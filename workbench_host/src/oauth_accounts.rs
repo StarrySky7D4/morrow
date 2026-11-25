@@ -440,7 +440,20 @@ impl Login {
         account_expires_ms: u64,
         cancel: CancellationToken,
     ) -> Result<Tokens> {
+        self.complete_since(now_ms, Instant::now(), account_expires_ms, cancel)
+            .await
+    }
+    async fn complete_since(
+        self,
+        observed_ms: u64,
+        observed_at: Instant,
+        account_expires_ms: u64,
+        cancel: CancellationToken,
+    ) -> Result<Tokens> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        if observed_ms == 0 || observed_ms >= account_expires_ms {
+            return Err(Error::Expired);
+        }
         let until = tokio::time::Instant::from_std(self.deadline);
         let receive = async {
             loop {
@@ -504,6 +517,11 @@ impl Login {
             }
         };
         let code = tokio::select! { _ = cancel.cancelled()=>return Err(Error::Expired), result = tokio::time::timeout_at(until, receive)=>result.map_err(|_|Error::Expired)?? };
+        // The issuer creates the access token after the browser returns. Use the
+        // start of the exchange as a conservative issuance time.
+        let elapsed_ms =
+            u64::try_from(observed_at.elapsed().as_millis()).map_err(|_| Error::Invalid)?;
+        let exchange_ms = observed_ms.checked_add(elapsed_ms).ok_or(Error::Invalid)?;
         self.provider
             .exchange(
                 &[
@@ -513,7 +531,7 @@ impl Login {
                     ("code_verifier", &self.verifier),
                 ],
                 None,
-                now_ms,
+                exchange_ms,
                 account_expires_ms,
                 cancel,
             )

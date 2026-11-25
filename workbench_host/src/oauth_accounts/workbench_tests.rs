@@ -141,6 +141,36 @@ fn register(w: &mut Workbench, s: &Selection, service: &Service) -> [u8; 32] {
     .unwrap()
 }
 #[test]
+fn browser_approval_time_does_not_consume_the_new_access_token_lifetime() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (service, server) = rt.block_on(super::service_with_lifetime(3));
+    let directory = tempfile::tempdir().unwrap();
+    let mut w = Workbench::open_managed(directory.path(), None).unwrap();
+    w.bind_supervised_channel_owner().unwrap();
+    let selected = install(&mut w, directory.path());
+    let key = register(&mut w, &selected, &service);
+    let started = login(&mut w, &selected, key, 1);
+    assert_eq!(started.phase, 1, "{}", started.error);
+
+    std::thread::sleep(Duration::from_millis(3100));
+    confirm(&rt, &started.url, "alpha");
+    let finished = completed(&mut w, &selected, key, 1);
+    assert_eq!(service.data.lock().unwrap().exchanges, 1);
+    assert_eq!(
+        finished.phase, 2,
+        "freshly issued access should be available"
+    );
+    assert_eq!(finished.accounts.len(), 1);
+    assert_eq!(finished.accounts[0].1, 1);
+    w.finish().unwrap();
+    server.abort();
+}
+
+#[test]
 fn sign_out_while_the_original_guest_request_is_waiting_is_account_scoped_and_durable() {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)

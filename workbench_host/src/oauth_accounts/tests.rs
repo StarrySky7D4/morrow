@@ -203,14 +203,10 @@ async fn browse(url: &Url, account: Option<&str>) -> morrow_network_node::HttpRe
         .await
         .unwrap()
 }
-async fn connect(store: &mut Store, provider: &Provider, account_name: &str, now: u64) -> Account {
-    let e = Enrollment::new(store, provider.clone(), [7; 32], now, 60000)
-        .await
-        .unwrap();
-    let account = e.account.clone();
-    let response = browse(&e.browser_url(), Some(account_name)).await;
+async fn approved_redirect(browser: &Url, account_name: &str) -> Url {
+    let response = browse(browser, Some(account_name)).await;
     assert_eq!(response.status, 307);
-    let redirect = Url::parse(
+    Url::parse(
         &response
             .headers
             .iter()
@@ -218,7 +214,14 @@ async fn connect(store: &mut Store, provider: &Provider, account_name: &str, now
             .unwrap()
             .1,
     )
-    .unwrap();
+    .unwrap()
+}
+async fn connect(store: &mut Store, provider: &Provider, account_name: &str, now: u64) -> Account {
+    let e = Enrollment::new(store, provider.clone(), [7; 32], now, 60000)
+        .await
+        .unwrap();
+    let account = e.account.clone();
+    let redirect = approved_redirect(&e.browser_url(), account_name).await;
     let outcome = tokio::spawn(e.receive(CancellationToken::new()));
     for field in ["state", "iss"] {
         let mut bad = redirect.clone();
@@ -246,6 +249,24 @@ fn begin(account: &Account, store: &mut Store, now: u64) -> accounts::Rotation {
         Refresh::Start(r) => r,
         _ => panic!("expected one admitted rotation"),
     }
+}
+
+#[tokio::test]
+async fn waiting_in_the_browser_keeps_the_original_account_approval_deadline() {
+    let (service, server) = service_with_lifetime(90).await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("oauth.db"), Default::default()).unwrap();
+    let provider = Provider::fixture(&service.origin);
+    let enrollment = Enrollment::new(&store, provider, [7; 32], 123_000, 1000)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let redirect = approved_redirect(&enrollment.browser_url(), "alpha").await;
+    let receipt = tokio::spawn(enrollment.receive(CancellationToken::new()));
+    assert_eq!(browse(&redirect, None).await.status, 200);
+    assert!(matches!(receipt.await.unwrap(), Err(Error::Expired)));
+    assert_eq!(service.data.lock().unwrap().exchanges, 0);
+    server.abort();
 }
 fn auth_header(store: &Store, account: &Account, provider: &Provider, now: u64) -> String {
     let record = store
@@ -310,56 +331,68 @@ async fn two_accounts_reopen_single_rotation_wrong_issuer_and_signout_wins() {
     assert!(morrow_audit::credentials::open(&alice_record).is_err());
     assert!(morrow_audit::oauth_credentials::bearer([9; 32], &alice_record).is_err());
     assert!(!alice_record.container().windows(7).any(|v| v == b"fixture"));
-    let rotate = begin(&alice, &mut store, now + 3001);
+    let access_deadline = |account: &Account| {
+        account
+            .status(&store, now)
+            .unwrap()
+            .access_expires_ms
+            .unwrap()
+    };
+    let expired_at = access_deadline(&alice).max(access_deadline(&bob));
+    let rotate = begin(&alice, &mut store, expired_at);
     assert!(matches!(
-        alice.begin_refresh(&mut store, now + 3001).unwrap(),
+        alice.begin_refresh(&mut store, expired_at).unwrap(),
         Refresh::Pending(_)
     ));
     let mut concurrent = Store::open_existing(&db, Default::default()).unwrap();
     assert!(matches!(
-        alice.begin_refresh(&mut concurrent, now + 3001).unwrap(),
+        alice.begin_refresh(&mut concurrent, expired_at).unwrap(),
         Refresh::Pending(_)
     ));
-    let next = rotate.exchange(now + 3001, CancellationToken::new()).await;
-    assert_eq!(next.commit(&mut store, now + 3002).unwrap().revision, 3);
+    let next = rotate.exchange(expired_at, CancellationToken::new()).await;
+    let refreshed = next.commit(&mut store, expired_at + 1).unwrap();
+    assert_eq!(refreshed.revision, 3);
     assert!(matches!(
-        alice.begin_refresh(&mut concurrent, now + 3002).unwrap(),
+        alice
+            .begin_refresh(&mut concurrent, expired_at + 1)
+            .unwrap(),
         Refresh::Current(_)
     ));
     assert_eq!(
-        auth_header(&store, &alice, &provider, now + 3002),
+        auth_header(&store, &alice, &provider, expired_at + 1),
         "Bearer fixture-access-alpha-1"
     );
-    assert_eq!(bob.status(&store, now + 3002).unwrap().revision, 1);
+    assert_eq!(bob.status(&store, expired_at + 1).unwrap().revision, 1);
     assert_eq!(service.data.lock().unwrap().rotations, 1);
-    let rotation = begin(&bob, &mut store, now + 3002);
+    let rotation = begin(&bob, &mut store, expired_at + 1);
     let late: Update = rotation
-        .exchange(now + 3002, CancellationToken::new())
+        .exchange(expired_at + 1, CancellationToken::new())
         .await;
-    let signed_out = bob.sign_out(&mut concurrent, 2, now + 3003).unwrap();
+    let signed_out = bob.sign_out(&mut concurrent, 2, expired_at + 2).unwrap();
     assert_eq!(signed_out.state, State::SignedOut);
     assert_eq!(
-        late.commit(&mut store, now + 3003).unwrap_err(),
+        late.commit(&mut store, expired_at + 2).unwrap_err(),
         Error::NotApproved
     );
     assert!(matches!(
-        bob.begin_refresh(&mut store, now + 3004),
+        bob.begin_refresh(&mut store, expired_at + 3),
         Err(Error::Reauthorize)
     ));
     assert_eq!(
-        alice.status(&store, now + 3004).unwrap().state,
+        alice.status(&store, expired_at + 3).unwrap().state,
         State::Ready
     );
     service.data.lock().unwrap().refresh.clear();
-    let invalid = begin(&alice, &mut store, now + 7000)
-        .exchange(now + 7000, CancellationToken::new())
+    let next_expiry = refreshed.access_expires_ms.unwrap();
+    let invalid = begin(&alice, &mut store, next_expiry)
+        .exchange(next_expiry, CancellationToken::new())
         .await;
     assert_eq!(
-        invalid.commit(&mut store, now + 7000).unwrap_err(),
+        invalid.commit(&mut store, next_expiry).unwrap_err(),
         Error::Reauthorize
     );
     assert_eq!(
-        alice.status(&store, now + 7000).unwrap().state,
+        alice.status(&store, next_expiry).unwrap().state,
         State::SignInRequired
     );
     assert_eq!(service.data.lock().unwrap().rotations, 2);

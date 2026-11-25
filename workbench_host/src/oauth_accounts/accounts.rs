@@ -10,6 +10,7 @@ use morrow_core::{
     },
     store::Store,
 };
+use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
@@ -222,6 +223,7 @@ pub struct Enrollment {
     pub account: Account,
     login: Login,
     created_ms: u64,
+    created_at: Instant,
     expires_ms: u64,
     binding: [u8; 32],
 }
@@ -233,6 +235,7 @@ impl Enrollment {
         created_ms: u64,
         lifetime_ms: u64,
     ) -> Result<Self> {
+        let created_at = Instant::now();
         if created_ms == 0 || !(1000..=outbound_authority::MAX_LIFETIME_MS).contains(&lifetime_ms) {
             return Err(Error::Invalid);
         }
@@ -252,6 +255,7 @@ impl Enrollment {
             account,
             login: Login::new(provider).await?,
             created_ms,
+            created_at,
             expires_ms,
             binding,
         })
@@ -262,7 +266,7 @@ impl Enrollment {
     pub async fn receive(self, cancel: CancellationToken) -> Result<Update> {
         let tokens = self
             .login
-            .complete(self.created_ms, self.expires_ms, cancel)
+            .complete_since(self.created_ms, self.created_at, self.expires_ms, cancel)
             .await?;
         Ok(Update {
             account: self.account,

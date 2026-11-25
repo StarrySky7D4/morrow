@@ -56,6 +56,8 @@ GET/HEAD 正文不进入基础 profile；扩展方法需新声明，未知方法
 | HMAC / OAuth1 / 自定义签名 | 版本化受限 signer profile 对获准目标、方法、规范化请求及 body 摘要签名，并由宿主发送；不能提供可签任意字节或导出秘密的通用接口。缺 profile 明确报告不支持 |
 | mTLS / 企业 CA / 代理 | 作为独立平台配置 profile，由用户选择证书/信任/代理，guest 不关闭 TLS 验证、不读取私钥；底层能力及代理解析边界需独立验证 |
 
+Windows 宿主从浏览器确认后的令牌交换请求开始计算访问令牌的有效期，并以用户在本机批准的账户到期时间为上限。
+
 服务适配可描述认证服务器、token 服务器和资源服务器；它们分别校验范围，不把同一账号理解为可向任意域发送 token。Discovery、下一页 URL、文件下载/CDN、预签名上传链接均为不可信输入，扩张目标范围需要宿主决策；不能给新目标复制原站认证头。
 
 JSON API、GraphQL、服务错误结构、分页字段和业务重试规则由插件类型化适配。宿主提供可复用的 pagination iterator、backoff 与诊断元数据，但不猜测任意 JSON 的 next/error 字段。OpenAPI 可作为开发期导入生成 C/C++/Rust 服务代码与声明建议；生成后仍走同一能力接口，不能运行期动态安装 schema 或自动批准 servers 列表。[OpenAPI 规范](https://spec.openapis.org/oas/latest.html)
