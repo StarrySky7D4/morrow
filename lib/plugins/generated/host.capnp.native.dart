@@ -742,7 +742,17 @@ Action? actionFromUint16(int v) =>
     v < Action.values.length ? Action.values[v] : null;
 int actionToUint16(Action v) => v.index;
 
-enum OAuthAction { services, accounts, login, refresh, poll, cancel, logout }
+enum OAuthAction {
+  services,
+  accounts,
+  login,
+  refresh,
+  poll,
+  cancel,
+  logout,
+  approveService,
+  removeService,
+}
 
 const EnumSchemaInfo oAuthActionSchema = EnumSchemaInfo(
   id: 0x88e4252b90a1e673,
@@ -756,6 +766,8 @@ const EnumSchemaInfo oAuthActionSchema = EnumSchemaInfo(
     EnumerantSchemaInfo(name: 'poll', codeOrder: 4, ordinal: 4),
     EnumerantSchemaInfo(name: 'cancel', codeOrder: 5, ordinal: 5),
     EnumerantSchemaInfo(name: 'logout', codeOrder: 6, ordinal: 6),
+    EnumerantSchemaInfo(name: 'approveService', codeOrder: 7, ordinal: 7),
+    EnumerantSchemaInfo(name: 'removeService', codeOrder: 8, ordinal: 8),
   ],
 );
 
@@ -1538,7 +1550,7 @@ final class RequestBuilder extends StructBuilder {
   bool hasPluginContentTask() => hasPointerField(64);
 
   OAuthControlBuilder initOauthControl() {
-    return initStructFieldWith(65, (r) => OAuthControlBuilder(r), 2, 5);
+    return initStructFieldWith(65, (r) => OAuthControlBuilder(r), 2, 6);
   }
 
   bool hasOauthControl() => hasPointerField(65);
@@ -3681,6 +3693,11 @@ final class OAuthControlReader extends StructReader {
   Uint8List? get cursor => getDataField(3);
 
   Uint8List? get snapshot => getDataField(4);
+
+  OAuthServiceReader? get configuration => getStructFieldWith(
+    5,
+    (r) => OAuthServiceReader(r, capabilities: capabilityTable),
+  );
 }
 
 final class OAuthControlBuilder extends StructBuilder {
@@ -3729,6 +3746,12 @@ final class OAuthControlBuilder extends StructBuilder {
   set snapshot(Uint8List? v) {
     setDataField(4, v);
   }
+
+  OAuthServiceBuilder initConfiguration() {
+    return initStructFieldWith(5, (r) => OAuthServiceBuilder(r), 0, 8);
+  }
+
+  bool hasConfiguration() => hasPointerField(5);
 }
 
 final class _OAuthControlFactory
@@ -3738,7 +3761,7 @@ final class _OAuthControlFactory
   @override
   int get dataWords => 2;
   @override
-  int get ptrWords => 5;
+  int get ptrWords => 6;
   @override
   OAuthControlReader fromRawReader(RawStructReader r) => OAuthControlReader(r);
   @override
@@ -3756,7 +3779,7 @@ const StructSchemaInfo oAuthControlSchema = StructSchemaInfo(
   displayName: 'host.capnp:OAuthControl',
   shortName: 'OAuthControl',
   dataWords: 2,
-  pointerWords: 5,
+  pointerWords: 6,
   fields: [
     FieldSchemaInfo(
       name: 'action',
@@ -3820,6 +3843,14 @@ const StructSchemaInfo oAuthControlSchema = StructSchemaInfo(
       body: SlotFieldSchemaInfo(
         offset: 4,
         type: PrimitiveTypeSchemaInfo('Data'),
+      ),
+    ),
+    FieldSchemaInfo(
+      name: 'configuration',
+      codeOrder: 8,
+      body: SlotFieldSchemaInfo(
+        offset: 5,
+        type: StructRefTypeSchemaInfo(0x8553b0a91266bb16),
       ),
     ),
   ],

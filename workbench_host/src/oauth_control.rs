@@ -1,5 +1,5 @@
-//! Account controls on the original Windows workbench. Only trusted host
-//! provisioning adds an approved service. The private UI wire carries IDs.
+//! Account controls on the original Windows workbench.
+mod services;
 mod withdrawal;
 use crate::{
     Result, Workbench, WorkbenchState,
@@ -110,16 +110,13 @@ fn wall() -> Result<u64> {
 fn selected(state: &WorkbenchState, selection: &Selection, active: bool) -> Result<()> {
     crate::channel_binding::require_owner(state.local_channel_owner)?;
     let manager = state.manager.as_ref().ok_or(Error::NotApproved)?;
-    let choice = manager
-        .selection(&selection.package)
-        .ok_or(Error::NotApproved)?;
-    if manager.revision() != selection.revision
-        || choice.digest != selection.digest
-        || (active
-            && (!choice.enabled
-                || ![IoCapability::HttpRequest, IoCapability::CredentialUse]
-                    .iter()
-                    .all(|v| choice.approved_io.contains(v))))
+    let choice =
+        manager.checked_selection(&selection.package, selection.digest, selection.revision)?;
+    if active
+        && (!choice.enabled
+            || ![IoCapability::HttpRequest, IoCapability::CredentialUse]
+                .iter()
+                .all(|v| choice.approved_io.contains(v)))
     {
         return Err(Error::NotApproved.into());
     }
@@ -205,8 +202,7 @@ impl Drop for Accounts {
     }
 }
 impl Workbench {
-    /// Trusted callers supply a previously approved provider. No UI/guest RPC
-    /// can register an arbitrary issuer or replace an existing service URL.
+    /// Trusted host provisioning for the lifetime of this workbench.
     pub fn bind_approved_oauth_service(
         &mut self,
         sel: Selection,
@@ -248,13 +244,19 @@ impl Workbench {
     pub fn oauth_services(&self, sel: &Selection) -> Result<Vec<ServiceReview>> {
         self.product_gate().check()?;
         selected(self.local_state()?, sel, false)?;
-        Ok(self
+        let mut reviews: Vec<_> = self
             .oauth_accounts
             .services
             .values()
             .filter(|s| s.package == sel.package && s.digest == sel.digest)
             .map(Service::review)
-            .collect())
+            .collect();
+        for service in self.saved_oauth_services(sel)? {
+            if !reviews.iter().any(|r| r.key == service.key) {
+                reviews.push(service.review());
+            }
+        }
+        Ok(reviews)
     }
     pub fn oauth_account_page(
         &mut self,
@@ -265,7 +267,7 @@ impl Workbench {
     ) -> Result<(Vec<Status>, [u8; 32], Option<[u8; 32]>)> {
         self.product_gate().check()?;
         selected(self.local_state()?, sel, false)?;
-        let service = self.oauth_accounts.service(sel, key)?;
+        let service = self.selected_oauth_service(sel, key)?;
         let state = self.state.local_mut()?;
         let witness = state
             .manager
@@ -321,7 +323,7 @@ impl Workbench {
         let gate = self.product_gate();
         gate.check()?;
         selected(self.local_state()?, sel, true)?;
-        let service = self.oauth_accounts.service(sel, key)?;
+        let service = self.selected_oauth_service(sel, key)?;
         if reference.is_none() && !(1..=30).contains(&days) {
             return Err(Error::Invalid.into());
         }
@@ -435,13 +437,17 @@ impl Workbench {
             return withdrawal.poll(sel, service);
         }
         let authorized = gate.check().is_ok() && selected(self.local_state()?, sel, true).is_ok();
-        let accounts = &mut self.oauth_accounts;
-        if accounts.job.as_ref().is_none_or(|j| j.view.key != key) {
+        if self
+            .oauth_accounts
+            .job
+            .as_ref()
+            .is_none_or(|j| j.view.key != key)
+        {
             // Losing an owner's reply cannot prove whether an earlier operation committed.
             // Only the current selection may query its own account list to reconcile it.
-            accounts.service(sel, service)?;
             gate.check()?;
             selected(self.local_state()?, sel, false)?;
+            self.selected_oauth_service(sel, service)?;
             return Ok(Work {
                 key,
                 account: None,
@@ -450,6 +456,7 @@ impl Workbench {
                 status: None,
             });
         }
+        let accounts = &mut self.oauth_accounts;
         let job = accounts
             .job
             .as_mut()
@@ -516,8 +523,7 @@ impl Workbench {
         // A user may still withdraw an existing account after disabling the plugin.
         selected(self.local_state()?, sel, false)?;
         let account = self
-            .oauth_accounts
-            .service(sel, service)?
+            .selected_oauth_service(sel, service)?
             .account(reference)?;
         let state = self.local_state_mut()?;
         state.host.prepare_write()?;

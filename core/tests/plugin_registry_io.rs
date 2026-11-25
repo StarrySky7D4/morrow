@@ -86,6 +86,7 @@ fn legacy(d: &TempDir, p: &Package, revision: u64) -> Vec<u8> {
                 approved_io_capabilities: vec![],
                 approved_blob_upload: false,
                 approved_fs_watch: false,
+                oauth_services: vec![],
             }],
             dependency_locks: vec![],
         },
@@ -117,6 +118,62 @@ fn v1_migration_is_durable_advances_once_and_never_infers_io_from_content() {
     drop(r);
     assert_eq!(open(&d).unwrap().revision(), 18);
 }
+#[test]
+fn reviewed_services_require_current_io_approval_and_are_cleared_on_package_upgrade() {
+    use morrow_core::plugin_package::registry::ApprovedOAuthService;
+    let (d, mut registry) = setup();
+    let caps = vec![IoCapability::HttpRequest, IoCapability::CredentialUse];
+    let original = package("1.0.0", caps.clone());
+    install(&d, &original);
+    let digest = original.digest();
+    registry.select(digest, 0).unwrap();
+    let service = ApprovedOAuthService {
+        key: vec![7; 32],
+        name: "Example".into(),
+        issuer: "https://id.example.org".into(),
+        authorize: "https://id.example.org/authorize".into(),
+        token: "https://id.example.org/token".into(),
+        resource: "https://api.example.org/".into(),
+        client_id: "public-client".into(),
+        scopes: "cards.read".into(),
+    };
+    assert!(
+        registry
+            .set_oauth_services(ID, digest, registry.revision(), vec![service.clone()])
+            .is_err()
+    );
+    registry
+        .approve_io(
+            ID,
+            digest,
+            caps.iter().copied().collect(),
+            registry.revision(),
+        )
+        .unwrap();
+    registry
+        .set_enabled(ID, digest, true, registry.revision())
+        .unwrap();
+    let before = registry.revision();
+    registry
+        .set_oauth_services(ID, digest, before, vec![service.clone()])
+        .unwrap();
+    assert_eq!(
+        registry.set_oauth_services(ID, digest, before, vec![]),
+        Err(Error::RevisionConflict)
+    );
+    assert_eq!(read(&d).schema_version, 5);
+    drop(registry);
+    let mut registry = open(&d).unwrap();
+    assert_eq!(
+        registry.selection(ID).unwrap().oauth_services,
+        vec![service]
+    );
+    let next = package("1.1.0", caps);
+    install(&d, &next);
+    registry.select(next.digest(), registry.revision()).unwrap();
+    assert!(registry.selection(ID).unwrap().oauth_services.is_empty());
+}
+
 #[test]
 fn io_approval_is_independent_subset_cas_and_noop_does_not_republish() {
     let (d, mut r) = setup();

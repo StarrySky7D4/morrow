@@ -215,7 +215,17 @@ Action? actionFromUint16(int v) =>
     v < Action.values.length ? Action.values[v] : null;
 int actionToUint16(Action v) => v.index;
 
-enum OAuthAction { services, accounts, login, refresh, poll, cancel, logout }
+enum OAuthAction {
+  services,
+  accounts,
+  login,
+  refresh,
+  poll,
+  cancel,
+  logout,
+  approveService,
+  removeService,
+}
 
 OAuthAction? oAuthActionFromUint16(int v) =>
     v < OAuthAction.values.length ? OAuthAction.values[v] : null;
@@ -1000,7 +1010,7 @@ final class RequestBuilder extends StructBuilder {
   bool hasPluginContentTask() => hasPointerField(64);
 
   OAuthControlBuilder initOauthControl() {
-    return initStructFieldWith(65, (r) => OAuthControlBuilder(r), 2, 5);
+    return initStructFieldWith(65, (r) => OAuthControlBuilder(r), 2, 6);
   }
 
   bool hasOauthControl() => hasPointerField(65);
@@ -1853,6 +1863,11 @@ final class OAuthControlReader extends StructReader {
   Uint8List? get cursor => getDataField(3);
 
   Uint8List? get snapshot => getDataField(4);
+
+  OAuthServiceReader? get configuration => getStructFieldWith(
+    5,
+    (r) => OAuthServiceReader(r, capabilities: capabilityTable),
+  );
 }
 
 final class OAuthControlBuilder extends StructBuilder {
@@ -1904,6 +1919,12 @@ final class OAuthControlBuilder extends StructBuilder {
   set snapshot(Uint8List? v) {
     setDataField(4, v);
   }
+
+  OAuthServiceBuilder initConfiguration() {
+    return initStructFieldWith(5, (r) => OAuthServiceBuilder(r), 0, 8);
+  }
+
+  bool hasConfiguration() => hasPointerField(5);
 }
 
 final class _OAuthControlFactory
@@ -1911,7 +1932,7 @@ final class _OAuthControlFactory
   @override
   int get dataWords => 2;
   @override
-  int get ptrWords => 5;
+  int get ptrWords => 6;
   @override
   OAuthControlReader fromRawReader(RawStructReader r) => OAuthControlReader(r);
   @override

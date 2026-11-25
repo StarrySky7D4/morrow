@@ -13,7 +13,17 @@ abstract interface class WorkbenchOAuthControl {
   );
 }
 
-enum OAuthAction { services, accounts, login, refresh, poll, cancel, logout }
+enum OAuthAction {
+  services,
+  accounts,
+  login,
+  refresh,
+  poll,
+  cancel,
+  logout,
+  approveService,
+  removeService,
+}
 
 enum OAuthState { available, refreshing, signInRequired, signedOut }
 
@@ -95,6 +105,29 @@ class OAuthService {
       throw const FormatException('Invalid Windows sign-in request');
     }
     return value;
+  }
+}
+
+class OAuthServiceConfiguration {
+  const OAuthServiceConfiguration({
+    required this.name,
+    required this.issuer,
+    required this.authorize,
+    required this.token,
+    required this.resource,
+    required this.clientId,
+    required this.scopes,
+  });
+  final String name, issuer, authorize, token, resource, clientId, scopes;
+
+  void encode(host.OAuthServiceBuilder out) {
+    out.name = name;
+    out.issuer = issuer;
+    out.authorize = authorize;
+    out.tokenEndpoint = token;
+    out.resource = resource;
+    out.clientId = clientId;
+    out.scopes = scopes;
   }
 }
 
@@ -183,13 +216,17 @@ class OAuthCommand {
     this.days = 0,
     this.cursor,
     this.snapshot,
+    this.configuration,
   });
   final OAuthAction action;
+  final OAuthServiceConfiguration? configuration;
   final Uint8List? service, account, key, cursor, snapshot;
   final BigInt? revision;
   final int days;
   void encode(host.OAuthControlBuilder out) {
     out.action = host.OAuthAction.values.byName(action.name);
+    if (action == OAuthAction.approveService)
+      configuration!.encode(out.initConfiguration());
     if (service != null) out.service = _id(service);
     if (account != null) out.account = _id(account);
     if (key != null) out.key = _id(key);
@@ -200,6 +237,15 @@ class OAuthCommand {
   }
 
   OAuthResult decode(host.OAuthViewReader r) {
+    if (action == OAuthAction.approveService ||
+        action == OAuthAction.removeService) {
+      final confirmed = _id(r.key);
+      if (action == OAuthAction.removeService &&
+          accountHex(confirmed) != accountHex(service!)) {
+        throw const FormatException('Service approval receipt changed');
+      }
+      return OAuthResult(key: confirmed);
+    }
     final services = <OAuthService>[], entries = <OAuthEntry>[];
     final serviceRows = r.services, rows = r.accounts;
     if ((serviceRows?.length ?? 0) > 8 || (rows?.length ?? 0) > 16)

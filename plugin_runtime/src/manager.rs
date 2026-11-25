@@ -527,7 +527,12 @@ impl Manager {
         }
         Ok(())
     }
-    fn checked_selection(&self, id: &str, digest: [u8; 32], revision: u64) -> Result<&Selection> {
+    pub fn checked_selection(
+        &self,
+        id: &str,
+        digest: [u8; 32],
+        revision: u64,
+    ) -> Result<&Selection> {
         self.check_revision(revision)?;
         let selection = self.selection(id).ok_or(Error::NotFound)?;
         if selection.digest != digest {
@@ -685,6 +690,27 @@ impl Manager {
         self.revoke_required_tree(id);
         self.registry.approve_io(id, digest, approved, revision)?;
         Ok(())
+    }
+    #[cfg(windows)]
+    pub fn set_oauth_services(
+        &mut self,
+        id: &str,
+        digest: [u8; 32],
+        revision: u64,
+        services: Vec<morrow_core::plugin_package::registry::ApprovedOAuthService>,
+    ) -> Result<()> {
+        self.registry
+            .validate_oauth_services(id, digest, revision, &services)?;
+        if self
+            .selection(id)
+            .is_some_and(|s| s.oauth_services == services)
+        {
+            return Ok(());
+        }
+        self.revoke_required_tree(id);
+        Ok(self
+            .registry
+            .set_oauth_services(id, digest, revision, services)?)
     }
     /// Independent exact-package ceiling. A live upload operation requires a separate original-owner binding.
     pub fn approve_blob_upload(

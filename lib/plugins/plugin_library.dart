@@ -1986,6 +1986,12 @@ class _PluginLibraryState extends State<PluginLibrary> {
                 backend: oauth,
                 entries: _entries,
                 revision: _revision!,
+                onCatalogChanged: () async {
+                  await _guard((backend, epoch) async {
+                    await _loadPages(backend, epoch);
+                    if (_current(backend, epoch)) widget.onChanged();
+                  }, (l) => l.pluginsListUnknown);
+                },
               ),
             ),
           if (widget.backend is WorkbenchCredentialControl) ...[

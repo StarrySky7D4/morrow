@@ -678,6 +678,7 @@ pub fn descriptor() -> Value {
         "legacy_abi1": {"runtime_route_exists": true, "frozen_original_profile": false},
         "reviewed_windows_accounts": if cfg!(windows) { Some(json!({
             "provider_registration": "trusted_host",
+            "service_approval": "user_reviews_each_service_for_exact_plugin_in_library",
             "authorization_code_pkce": "S256", "browser": "external",
             "credential_storage": "windows_current_user_dpapi",
             "account_reference": "package_library_and_service_bound",

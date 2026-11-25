@@ -64,6 +64,29 @@ pub(super) fn handle(
                 row.set_scopes(s.scopes.as_str());
             }
         }
+        A::ApproveService => {
+            if !p.has_configuration() {
+                return Err("missing reviewed service".into());
+            }
+            let s = p.get_configuration()?;
+            if !s.get_key()?.is_empty() {
+                return Err("unexpected service key".into());
+            }
+            let provider = crate::oauth_accounts::Provider::reviewed(
+                &text(s.get_issuer())?,
+                &text(s.get_authorize())?,
+                &text(s.get_token_endpoint())?,
+                &text(s.get_resource())?,
+                &text(s.get_client_id())?,
+                &text(s.get_scopes())?,
+            )?;
+            out.set_key(&host.approve_oauth_service(&sel, text(s.get_name())?, provider)?);
+        }
+        A::RemoveService => {
+            let key = id(p.get_service()?)?;
+            host.remove_oauth_service(&sel, key)?;
+            out.set_key(&key);
+        }
         A::Accounts => {
             let (rows, snapshot, next) = host.oauth_account_page(
                 &sel,

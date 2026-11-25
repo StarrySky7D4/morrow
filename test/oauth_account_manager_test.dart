@@ -61,6 +61,9 @@ class Accounts extends endpoints.FakeEndpoints
     switch (cmd.action) {
       case OAuthAction.services:
         return OAuthResult(services: [service, foreign]);
+      case OAuthAction.approveService:
+      case OAuthAction.removeService:
+        return OAuthResult(key: cmd.service ?? ref(7));
       case OAuthAction.accounts:
         return OAuthResult(accounts: rows, snapshot: ref(9));
       case OAuthAction.login:

@@ -404,6 +404,10 @@ def reviewed_windows_accounts(value, platform):
         "account_reference": "package_library_and_service_bound", "refresh": "single_claim_rotation",
         "guest_secret_access": False,
     }, "reviewed Windows accounts")
+    if "service_approval" in value:
+        reviewed_workbench_fields(value, {
+            "service_approval": "user_reviews_each_service_for_exact_plugin_in_library",
+        }, "Windows service approval")
     if "in_flight_sign_out" in value:
         reviewed_workbench_fields(value, {
             "in_flight_sign_out": "reviewed_account_original_owner_receipt",

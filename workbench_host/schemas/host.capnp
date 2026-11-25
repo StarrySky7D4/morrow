@@ -91,10 +91,11 @@ struct Response {
 }
 
 # Private Windows user controls. Secrets are held by the original workbench.
-enum OAuthAction { services @0; accounts @1; login @2; refresh @3; poll @4; cancel @5; logout @6; }
+enum OAuthAction { services @0; accounts @1; login @2; refresh @3; poll @4; cancel @5; logout @6; approveService @7; removeService @8; }
 struct OAuthControl {
  action @0 :OAuthAction; service @1 :Data; account @2 :Data; key @3 :Data;
  expectedRevision @4 :UInt64; days @5 :UInt16; cursor @6 :Data; snapshot @7 :Data;
+ configuration @8 :OAuthService;
 }
 struct OAuthService { key @0 :Data; name @1 :Text; issuer @2 :Text; authorize @3 :Text; resource @4 :Text; scopes @5 :Text; tokenEndpoint @6 :Text; clientId @7 :Text; }
 struct OAuthAccount { reference @0 :Data; revision @1 :UInt64; state @2 :UInt16; accessExpiresMs @3 :UInt64; }

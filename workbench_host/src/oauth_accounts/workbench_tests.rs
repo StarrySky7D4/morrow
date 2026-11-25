@@ -141,6 +141,63 @@ fn register(w: &mut Workbench, s: &Selection, service: &Service) -> [u8; 32] {
     .unwrap()
 }
 #[test]
+fn approved_public_service_requires_sign_out_before_removal() {
+    use morrow_audit::oauth_credentials::{self, Tokens};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let dir = tempfile::tempdir().unwrap();
+    let mut owner = Workbench::open_managed(dir.path(), None).unwrap();
+    owner.bind_supervised_channel_owner().unwrap();
+    let mut selection = install(&mut owner, dir.path());
+    let origin = "https://resource.example.org";
+    let provider = Provider::reviewed(
+        "https://id.example.org",
+        "https://id.example.org/authorize",
+        "https://id.example.org/token",
+        origin,
+        "public-client",
+        "cards.read",
+    )
+    .unwrap();
+    let key = owner
+        .approve_oauth_service(&selection, "Reviewed service".into(), provider.clone())
+        .unwrap();
+    selection.revision = test_plugin::revision(&owner);
+    let reference = [25; 32];
+    let store = owner.local_state_mut().unwrap().host.store_local_mut();
+    let library = store.tls_store_identity().unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let record = oauth_credentials::seal(
+        oauth_credentials::Account {
+            binding: provider
+                .binding(&library, &selection.digest, &reference)
+                .unwrap(),
+            resource_scope: oauth_credentials::resource_scope(&library, &selection.digest, origin),
+            reference,
+            revision: 1,
+            created_ms: now,
+            expires_ms: now + 60000,
+        },
+        &Tokens {
+            access: "local-access".to_owned().into(),
+            refresh: "local-refresh".to_owned().into(),
+            access_expires_ms: now + 30000,
+        },
+    )
+    .unwrap();
+    store.save_outbound_authority_local(&record, 0).unwrap();
+    assert!(owner.remove_oauth_service(&selection, key).is_err());
+    assert_eq!(owner.oauth_services(&selection).unwrap().len(), 1);
+    owner.oauth_sign_out(&selection, key, reference, 1).unwrap();
+    owner.remove_oauth_service(&selection, key).unwrap();
+    selection.revision = test_plugin::revision(&owner);
+    assert!(owner.oauth_services(&selection).unwrap().is_empty());
+    owner.finish().unwrap();
+}
+
+#[test]
 fn browser_approval_time_does_not_consume_the_new_access_token_lifetime() {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)

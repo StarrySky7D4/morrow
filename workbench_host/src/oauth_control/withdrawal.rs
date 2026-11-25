@@ -151,7 +151,16 @@ impl Workbench {
         key: [u8; 32],
     ) -> Result<Work> {
         self.product_gate().check()?;
-        self.oauth_accounts.service(sel, service)?;
+        if self.local_state().is_ok() {
+            self.selected_oauth_service(sel, service)?;
+        } else if !self
+            .oauth_accounts
+            .reviewed
+            .get(&reference)
+            .is_some_and(|r| &r.selection == sel && r.service == service && r.is_current())
+        {
+            return Err(Error::NotApproved.into());
+        }
         if let Some(previous) = &mut self.oauth_accounts.withdrawal {
             previous.read_receipt();
             if previous.pending.is_some() {

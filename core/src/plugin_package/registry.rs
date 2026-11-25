@@ -11,10 +11,38 @@ mod proto {
     include!(concat!(env!("OUT_DIR"), "/morrow.plugin.registry.v1.rs"));
 }
 const MAGIC: &[u8; 8] = b"MORROWG1";
+pub use proto::ApprovedOAuthService;
 const MAX_RAW: usize = 512 * 1024;
 pub const MAX_CONTAINER: usize = MAX_RAW + MAX_RAW / 255 + 128;
 pub const MAX_SELECTIONS: usize = 1024;
 pub const MAX_DEPENDENCY_LOCKS: usize = 1024;
+
+fn check_services(services: &[ApprovedOAuthService]) -> Result<()> {
+    if services.len() > 8 || services.windows(2).any(|w| w[0].key >= w[1].key) {
+        return Err(Error::Invalid("service approval count or order"));
+    }
+    for s in services {
+        if s.key.len() != 32
+            || s.key.iter().all(|b| *b == 0)
+            || [
+                (&s.name, 100),
+                (&s.issuer, 2048),
+                (&s.authorize, 2048),
+                (&s.token, 2048),
+                (&s.resource, 2048),
+                (&s.client_id, 256),
+                (&s.scopes, 512),
+            ]
+            .iter()
+            .any(|(text, limit)| {
+                text.is_empty() || text.len() > *limit || text.chars().any(char::is_control)
+            })
+        {
+            return Err(Error::Invalid("invalid public service configuration"));
+        }
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selection {
@@ -29,6 +57,7 @@ pub struct Selection {
     pub approved_blob_upload: bool,
     /// Exact-package watch ceiling. No FileList approval or restored selection implies it.
     pub approved_fs_watch: bool,
+    pub oauth_services: Vec<ApprovedOAuthService>,
 }
 /// Persistent exact-version approval; this is not a live instance binding or object grant.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,7 +119,7 @@ impl Registry {
             let state = proto::Registry::decode(raw.as_slice())
                 .map_err(|_| Error::Invalid("registry protobuf"))?;
             // Refuse unknown/noncanonical data rather than silently rewriting and losing it.
-            if !matches!(state.schema_version, 1..=4) || state.encode_to_vec() != raw {
+            if !matches!(state.schema_version, 1..=5) || state.encode_to_vec() != raw {
                 return Err(Error::UnsupportedVersion);
             }
             let legacy = state.schema_version == 1;
@@ -99,6 +128,23 @@ impl Registry {
             }
             if state.schema_version < 4 && state.selections.iter().any(|s| s.approved_fs_watch) {
                 return Err(Error::UnsupportedVersion);
+            }
+            if state.schema_version < 5
+                && state
+                    .selections
+                    .iter()
+                    .any(|s| !s.oauth_services.is_empty())
+            {
+                return Err(Error::UnsupportedVersion);
+            }
+            if state
+                .selections
+                .iter()
+                .map(|s| s.oauth_services.len())
+                .sum::<usize>()
+                > 32
+            {
+                return Err(Error::Limit);
             }
             result.format_version = state.schema_version.max(2);
             if legacy
@@ -125,6 +171,7 @@ impl Registry {
                     return Err(Error::Invalid("registry ordering"));
                 }
                 previous = Some(entry.package_id.clone());
+                check_services(&entry.oauth_services)?;
                 let digest: [u8; 32] = entry.digest.try_into().map_err(|_| Error::Integrity)?;
                 if entry.approved_capabilities.len() > 7 {
                     return Err(Error::Limit);
@@ -158,6 +205,7 @@ impl Registry {
                         approved_io,
                         approved_blob_upload: entry.approved_blob_upload,
                         approved_fs_watch: entry.approved_fs_watch,
+                        oauth_services: entry.oauth_services,
                     },
                 );
             }
@@ -238,6 +286,58 @@ impl Registry {
     }
     pub fn selections(&self) -> impl Iterator<Item = &Selection> {
         self.selections.values()
+    }
+    /// The trusted account settings owner supplies reviewed public configuration.
+    pub fn validate_oauth_services(
+        &self,
+        id: &str,
+        digest: [u8; 32],
+        revision: u64,
+        services: &[ApprovedOAuthService],
+    ) -> Result<()> {
+        self.check_revision(revision)?;
+        check_services(services)?;
+        let selected = self.selection(id).ok_or(Error::NotFound)?;
+        if selected.digest != digest {
+            return Err(Error::RevisionConflict);
+        }
+        if services
+            .iter()
+            .any(|s| !selected.oauth_services.contains(s))
+        {
+            if !selected.enabled
+                || ![IoCapability::HttpRequest, IoCapability::CredentialUse]
+                    .iter()
+                    .all(|c| selected.approved_io.contains(c))
+            {
+                return Err(Error::Invalid(
+                    "service approval requires approved network and credentials",
+                ));
+            }
+            self.load(selected)?;
+        }
+        let others: usize = self
+            .selections()
+            .filter(|s| s.package_id != id)
+            .map(|s| s.oauth_services.len())
+            .sum();
+        if others + services.len() > 32 {
+            return Err(Error::Limit);
+        }
+        Ok(())
+    }
+
+    pub fn set_oauth_services(
+        &mut self,
+        id: &str,
+        digest: [u8; 32],
+        revision: u64,
+        services: Vec<ApprovedOAuthService>,
+    ) -> Result<()> {
+        self.validate_oauth_services(id, digest, revision, &services)?;
+        let mut next = self.selections.clone();
+        next.get_mut(id).ok_or(Error::NotFound)?.oauth_services = services;
+        self.commit(next, self.dependencies.clone())
     }
     pub fn selection(&self, id: &str) -> Option<&Selection> {
         self.selections.get(id)
@@ -479,7 +579,9 @@ impl Registry {
         let revision = self.revision.checked_add(1).ok_or(Error::Limit)?;
         let state = proto::Registry {
             schema_version: self.format_version.max(
-                if next.values().any(|s| s.approved_fs_watch) {
+                if next.values().any(|s| !s.oauth_services.is_empty()) {
+                    5
+                } else if next.values().any(|s| s.approved_fs_watch) {
                     4
                 } else if next.values().any(|s| s.approved_blob_upload) {
                     3
@@ -513,6 +615,7 @@ impl Registry {
                         .collect(),
                     approved_blob_upload: s.approved_blob_upload,
                     approved_fs_watch: s.approved_fs_watch,
+                    oauth_services: s.oauth_services.clone(),
                 })
                 .collect(),
         };
@@ -540,6 +643,7 @@ impl Registry {
             approved_io: BTreeSet::new(),
             approved_blob_upload: false,
             approved_fs_watch: false,
+            oauth_services: Vec::new(),
         };
         if let Some(previous) = self.selections.get(id) {
             let old = self.load(previous)?;
@@ -796,7 +900,7 @@ mod tests {
         duplicate.extend_from_slice(&[8, 1]); // Repeated scalar field.
         assert_eq!(reject(&duplicate), Error::UnsupportedVersion);
         let mut future = state.clone();
-        future.schema_version = 5;
+        future.schema_version = 6;
         assert_eq!(reject(&future.encode_to_vec()), Error::UnsupportedVersion);
         let mut zero = state;
         zero.revision = 0;
@@ -812,6 +916,7 @@ mod tests {
             approved_io_capabilities: vec![],
             approved_blob_upload: false,
             approved_fs_watch: false,
+            oauth_services: vec![],
         };
         let duplicate = proto::Registry {
             schema_version: 1,

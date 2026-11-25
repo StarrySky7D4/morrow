@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'oauth_accounts.dart';
+import 'oauth_service_form.dart';
 import 'plugin_library.dart' show PluginLibraryEntry;
 
 class OAuthAccountManager extends StatefulWidget {
@@ -13,16 +14,43 @@ class OAuthAccountManager extends StatefulWidget {
     required this.entries,
     required this.revision,
     this.openBrowser,
+    this.onCatalogChanged,
   });
   final WorkbenchOAuthControl backend;
   final List<PluginLibraryEntry> entries;
   final BigInt revision;
   final Future<bool> Function(Uri)? openBrowser;
+  final Future<void> Function()? onCatalogChanged;
   @override
   State<OAuthAccountManager> createState() => _OAuthManagerState();
 }
 
+class _PendingAccountAction {
+  _PendingAccountAction(
+    PluginLibraryEntry plugin,
+    this.revision,
+    this.service,
+    this.key,
+    this.withdrawal,
+    this.accounts,
+  ) : package = plugin.id,
+      digest = accountHex(plugin.digest);
+  final String package, digest;
+  final OAuthService service;
+  final List<OAuthEntry> accounts;
+  final BigInt revision;
+  final Uint8List key;
+  final OAuthEntry? withdrawal;
+  bool matches(PluginLibraryEntry plugin, BigInt current) =>
+      revision == current &&
+      package == plugin.id &&
+      digest == accountHex(plugin.digest);
+}
+
 class _OAuthManagerState extends State<OAuthAccountManager> {
+  static final _pending = Expando<_PendingAccountAction>(
+    'pending Windows account request',
+  );
   PluginLibraryEntry? _plugin;
   List<OAuthService> _services = [];
   OAuthService? _service;
@@ -32,6 +60,7 @@ class _OAuthManagerState extends State<OAuthAccountManager> {
   int _generation = 0;
   bool _busy = false;
   String _message = '';
+  String _serviceNotice = '';
   String t(String en, String zh) =>
       Localizations.localeOf(context).languageCode == 'zh' ? zh : en;
   bool current(int g) => mounted && g == _generation;
@@ -42,9 +71,37 @@ class _OAuthManagerState extends State<OAuthAccountManager> {
   Future<OAuthResult> call(OAuthCommand command) =>
       widget.backend.accountControl(_plugin!, widget.revision, command);
   @override
+  void initState() {
+    super.initState();
+    restoreOriginal();
+  }
+
+  void restoreOriginal() {
+    final original = _pending[widget.backend];
+    if (original == null) return;
+    final plugin = widget.entries
+        .where((e) => original.matches(e, widget.revision))
+        .firstOrNull;
+    if (plugin == null) {
+      _pending[widget.backend] = null;
+    } else {
+      _plugin = plugin;
+      _services = [original.service];
+      _service = original.service;
+      _key = original.key;
+      _withdrawing = original.withdrawal;
+      _accounts = original.accounts;
+    }
+  }
+
+  @override
   void didUpdateWidget(covariant OAuthAccountManager old) {
     super.didUpdateWidget(old);
     if (old.backend != widget.backend || old.revision != widget.revision) {
+      final previous = _plugin;
+      final original = _pending[widget.backend];
+      if (original != null && original.revision != widget.revision)
+        _pending[widget.backend] = null;
       _generation++;
       _plugin = null;
       _service = null;
@@ -54,12 +111,41 @@ class _OAuthManagerState extends State<OAuthAccountManager> {
       _services = [];
       _busy = false;
       _message = '';
+      restoreOriginal();
+      if (old.backend != widget.backend ||
+          previous == null ||
+          !widget.entries.any(
+            (p) =>
+                p.id == previous.id &&
+                accountHex(p.digest) == accountHex(previous.digest),
+          )) {
+        _serviceNotice = '';
+      }
+      if (_key == null && old.backend == widget.backend && previous != null) {
+        final retained = widget.entries
+            .where(
+              (p) =>
+                  p.id == previous.id &&
+                  accountHex(p.digest) == accountHex(previous.digest),
+            )
+            .firstOrNull;
+        final g = _generation;
+        if (retained != null)
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (current(g)) selectPlugin(retained);
+          });
+      }
     }
   }
 
   Future<void> selectPlugin(PluginLibraryEntry row) async {
     final g = ++_generation;
     setState(() {
+      if (_plugin != null &&
+          (_plugin!.id != row.id ||
+              accountHex(_plugin!.digest) != accountHex(row.digest))) {
+        _serviceNotice = '';
+      }
       _plugin = row;
       _services = [];
       _service = null;
@@ -135,6 +221,84 @@ class _OAuthManagerState extends State<OAuthAccountManager> {
         ),
       ) ??
       false;
+
+  Future<void> editService({OAuthService? remove}) async {
+    if (_busy || _key != null || _plugin == null) return;
+    final g = _generation, plugin = _plugin!;
+    setState(() {
+      _busy = true;
+      _serviceNotice = '';
+    });
+    var submitted = false;
+    try {
+      final pluginReview = [plugin.name, plugin.id, accountHex(plugin.digest)];
+      late OAuthCommand command;
+      if (remove == null) {
+        final c = await showDialog<OAuthServiceConfiguration>(
+          context: context,
+          builder: (_) => const OAuthServiceForm(),
+        );
+        if (c == null || !current(g)) return;
+        final details = [
+          ...pluginReview,
+          c.name,
+          '${t('Issuer', '签发方')} ${c.issuer}',
+          '${t('Browser destination', '浏览器地址')} ${c.authorize}',
+          '${t('Token exchange', '凭据交换地址')} ${c.token}',
+          '${t('Resource', '访问目标')} ${c.resource}',
+          '${t('Client ID', '客户端标识')} ${c.clientId}',
+          '${t('Permissions', '权限')} ${c.scopes}',
+        ];
+        if (!await review(
+              t('Approve this service for this plugin?', '为此插件批准该服务？'),
+              details.join('\n'),
+              t('Approve service', '批准服务'),
+            ) ||
+            !current(g))
+          return;
+        command = OAuthCommand(OAuthAction.approveService, configuration: c);
+      } else {
+        if (!await review(
+              t('Remove this service approval?', '移除此服务的批准？'),
+              [
+                ...pluginReview,
+                remove.name,
+                remove.issuer.toString(),
+                accountHex(remove.key),
+              ].join('\n'),
+              t('Remove approval', '移除批准'),
+            ) ||
+            !current(g))
+          return;
+        command = OAuthCommand(OAuthAction.removeService, service: remove.key);
+      }
+      submitted = true;
+      await call(command);
+      if (current(g))
+        setState(
+          () => _serviceNotice = remove == null
+              ? t('Service approved.', '服务已批准。')
+              : t('Approval removed.', '已移除批准。'),
+        );
+    } catch (_) {
+      if (current(g))
+        setState(
+          () => _serviceNotice = t(
+            'Service change unconfirmed. Check the listed services and public settings.',
+            '服务变更待核对。请查看服务列表和公开配置。',
+          ),
+        );
+    } finally {
+      if (current(g)) {
+        setState(() => _busy = false);
+        if (submitted) {
+          if (widget.onCatalogChanged != null) await widget.onCatalogChanged!();
+          if (current(g)) await selectPlugin(plugin);
+        }
+      }
+    }
+  }
+
   Future<void> perform(OAuthAction op, [OAuthEntry? row]) async {
     final g = _generation, s = _service;
     if (s == null || _busy) return;
@@ -175,6 +339,14 @@ class _OAuthManagerState extends State<OAuthAccountManager> {
         setState(() {
           _key = newOAuthKey();
           _withdrawing = op == OAuthAction.logout ? row : null;
+          _pending[widget.backend] = _PendingAccountAction(
+            _plugin!,
+            widget.revision,
+            s,
+            _key!,
+            _withdrawing,
+            List.unmodifiable(_accounts),
+          );
         });
       }
       final cmd = OAuthCommand(
@@ -227,6 +399,12 @@ class _OAuthManagerState extends State<OAuthAccountManager> {
           }
           setState(() {
             _accounts = [
+              if (!_accounts.any(
+                (item) =>
+                    accountHex(item.reference) ==
+                    accountHex(original.reference),
+              ))
+                confirmed,
               for (final item in _accounts)
                 if (accountHex(item.reference) ==
                     accountHex(original.reference))
@@ -236,6 +414,7 @@ class _OAuthManagerState extends State<OAuthAccountManager> {
             ];
             _key = null;
             _withdrawing = null;
+            _pending[widget.backend] = null;
             _message = t('Signed out of this account.', '已退出此账户。');
           });
           return;
@@ -255,6 +434,7 @@ class _OAuthManagerState extends State<OAuthAccountManager> {
         setState(() {
           _key = null;
           _withdrawing = null;
+          _pending[widget.backend] = null;
           _message = message;
         });
         await loadAccounts(g, s);
@@ -316,6 +496,11 @@ class _OAuthManagerState extends State<OAuthAccountManager> {
           Wrap(
             spacing: 8,
             children: [
+              if (active)
+                TextButton(
+                  onPressed: locked ? null : () => editService(),
+                  child: Text(t('Add OAuth service', '添加 OAuth 服务')),
+                ),
               for (final s in _services)
                 OutlinedButton(
                   onPressed: locked ? null : () => selectService(s),
@@ -339,6 +524,20 @@ class _OAuthManagerState extends State<OAuthAccountManager> {
                   onPressed: _busy ? null : () => selectService(_service!),
                   child: Text(t('Reload accounts', '重新读取账户')),
                 ),
+                if (_accounts.every((row) => row.state == OAuthState.signedOut))
+                  TextButton(
+                    onPressed: locked
+                        ? null
+                        : () => editService(remove: _service!),
+                    child: Text(t('Remove service approval', '移除服务批准')),
+                  )
+                else
+                  Text(
+                    t(
+                      'Sign out of each account to remove this service.',
+                      '请先退出此服务下的每个账户，再移除批准。',
+                    ),
+                  ),
               ],
             ),
           if (_key != null)
@@ -388,6 +587,7 @@ class _OAuthManagerState extends State<OAuthAccountManager> {
             ),
         ],
         if (_message.isNotEmpty) Text(_message),
+        if (_serviceNotice.isNotEmpty) Text(_serviceNotice),
       ],
     );
   }

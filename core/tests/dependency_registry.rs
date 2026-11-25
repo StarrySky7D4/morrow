@@ -494,6 +494,7 @@ fn maximum_lock_snapshot_opens_and_one_more_approval_preserves_it() {
             approved_io_capabilities: vec![],
             approved_blob_upload: false,
             approved_fs_watch: false,
+            oauth_services: vec![],
         });
         if index < 64 {
             for n in 0..16 {
@@ -515,6 +516,7 @@ fn maximum_lock_snapshot_opens_and_one_more_approval_preserves_it() {
         approved_io_capabilities: vec![],
         approved_blob_upload: false,
         approved_fs_watch: false,
+        oauth_services: vec![],
     });
     assert_eq!(state.dependency_locks.len(), MAX_DEPENDENCY_LOCKS);
     let saved = container(&state.encode_to_vec());
