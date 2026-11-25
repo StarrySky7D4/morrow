@@ -298,7 +298,7 @@ impl Store {
 mod tests {
     use super::*;
     use crate::{
-        file_mutation::{MutationRequest, Target},
+        file_mutation::{Disposition, MutationRequest, Target},
         io_evidence::Material,
     };
     use sha2::{Digest, Sha256};
