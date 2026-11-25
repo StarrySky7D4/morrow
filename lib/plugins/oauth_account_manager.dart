@@ -292,8 +292,16 @@ class _OAuthManagerState extends State<OAuthAccountManager> {
       if (current(g)) {
         setState(() => _busy = false);
         if (submitted) {
-          if (widget.onCatalogChanged != null) await widget.onCatalogChanged!();
-          if (current(g)) await selectPlugin(plugin);
+          if (widget.onCatalogChanged == null) {
+            await selectPlugin(plugin);
+          } else {
+            await widget.onCatalogChanged!();
+            if (current(g)) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (current(g)) selectPlugin(plugin);
+              });
+            }
+          }
         }
       }
     }

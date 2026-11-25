@@ -11,7 +11,6 @@ import 'package:morrow_studio/plugins/workbench_native.dart';
 
 import 'changes_cursor_product_native_test.dart' show closeOwner, install;
 import 'external_plugin_native_test.dart' show entireCatalog;
-import 'oauth_account_manager_test.dart' show tap;
 import 'oauth_service_review_test.dart' show fillServiceReview;
 import 'plugin_tools_native_test.dart' show pumpHost;
 
@@ -23,6 +22,11 @@ void main() {
       builtin = env['MORROW_WORKBENCH_PACKAGE'];
   final unavailable =
       !Platform.isWindows || [root, host, supervisor, builtin].contains(null);
+  if (!unavailable) {
+    // This page exchanges real IPC messages with the packaged Windows host.
+    LiveTestWidgetsFlutterBinding().framePolicy =
+        LiveTestWidgetsFlutterBindingFramePolicy.onlyPumps;
+  }
   Future<RustWorkbench> open(Directory dir) => RustWorkbench.open(
     executable: host!,
     supervisorExecutable: supervisor!,
@@ -52,6 +56,15 @@ void main() {
       RustWorkbench? desk;
       late PluginLibraryEntry pluginEntry;
       final directory = Directory('$root/workbench-ui');
+      // Keep the real host's response timers on their original deadline.
+      Future<void> press(String label) async {
+        final target = find.text(label).last;
+        await t.ensureVisible(target);
+        await t.tap(target);
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 250));
+      }
+
       try {
         await t.runAsync(() async {
           expect(directory.existsSync(), isFalse);
@@ -104,8 +117,8 @@ void main() {
               .evaluate()
               .isNotEmpty,
         );
-        await fillServiceReview(t);
-        await tap(t, 'Cancel');
+        await fillServiceReview(t, press: press);
+        await press('Cancel');
         await t.runAsync(() async {
           final catalog = await entireCatalog(desk!);
           expect(
@@ -117,8 +130,8 @@ void main() {
             isEmpty,
           );
         });
-        await fillServiceReview(t);
-        await tap(t, 'Approve service');
+        await fillServiceReview(t, press: press);
+        await press('Approve service');
         final name = find.descendant(
           of: group,
           matching: find.text('Workbench test service'),
@@ -143,8 +156,8 @@ void main() {
                       .onPressed !=
                   null,
         );
-        await tap(t, 'Remove service approval');
-        await tap(t, 'Remove approval');
+        await press('Remove service approval');
+        await press('Remove approval');
         await pumpHost(
           t,
           () => find
@@ -165,9 +178,11 @@ void main() {
         });
       } finally {
         await t.pumpWidget(const SizedBox.shrink());
-        await t.runAsync(() async {
-          if (desk != null) await closeOwner(desk!);
-        });
+        if (desk != null) {
+          await t.runAsync(() async {
+            await closeOwner(desk!);
+          });
+        }
       }
     },
     skip: unavailable,

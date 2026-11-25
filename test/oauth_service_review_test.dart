@@ -5,8 +5,12 @@ import 'package:morrow_studio/plugins/oauth_accounts.dart';
 
 import 'oauth_account_manager_test.dart' as account;
 
-Future<void> fillServiceReview(WidgetTester t) async {
-  await account.tap(t, 'Add OAuth service');
+Future<void> fillServiceReview(
+  WidgetTester t, {
+  Future<void> Function(String)? press,
+}) async {
+  final tap = press ?? (String label) => account.tap(t, label);
+  await tap('Add OAuth service');
   final values = [
     'Workbench test service',
     'https://issuer.example.org',
@@ -21,7 +25,7 @@ Future<void> fillServiceReview(WidgetTester t) async {
     await t.ensureVisible(field);
     await t.enterText(field, values[i]);
   }
-  await account.tap(t, 'Review service');
+  await tap('Review service');
   for (final value in [...values.take(6), 'cards.read cards.write']) {
     expect(find.textContaining(value), findsWidgets);
   }
