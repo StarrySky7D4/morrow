@@ -1,6 +1,7 @@
 import 'package:file_selector/file_selector.dart';
 import 'pending_ui_writes.dart';
 import 'plugins/workbench_recovery.dart';
+import 'plugins/legacy_library_location.dart';
 import 'plugins/workbench_shutdown.dart';
 import 'plugins/application_shutdown.dart';
 import 'plugins/workbench_self_check.dart';
@@ -310,6 +311,48 @@ Future<void> _startSession(List<String> arguments) async {
           : selected.substring('--data-directory='.length),
     );
     recoveryDirectory = directory;
+    if (Platform.isWindows &&
+        selected == null &&
+        check == null &&
+        startupCheck == null &&
+        await hasLegacySupervisor(directory)) {
+      // Recognize the legacy profile before creating a host or claiming an
+      // owner. A different profile must be selected explicitly by the user.
+      await _desktopInitialization;
+      if (_applicationClose.requested) return;
+      _renderApplication(
+        WorkbenchRecovery(
+          locale: previewLocale,
+          onChooseLibrary: () async {
+            final local = Platform.environment['LOCALAPPDATA'];
+            final libraries = local == null
+                ? null
+                : Directory('$local/Morrow/preview-libraries');
+            final path = await getDirectoryPath(
+              initialDirectory: libraries != null && await libraries.exists()
+                  ? libraries.path
+                  : null,
+              canCreateDirectories: true,
+            );
+            if (path == null || _applicationClose.requested) return null;
+            final problem = await checkLibraryFolder(
+              directory,
+              Directory(path),
+            );
+            if (problem != null || _applicationClose.requested) return problem;
+            await _sessions.run(
+              () => _startSession([
+                ...arguments,
+                '--data-directory=$path',
+                '--managed-library',
+              ]),
+            );
+            return null;
+          },
+        ),
+      );
+      return;
+    }
     if (Platform.isWindows) {
       _ownerManager = WorkbenchOwnerManager(
         supervisor: '$executable/morrow-workbench-supervisor.exe',

@@ -91,7 +91,8 @@ if (-not $SkipVerify) {
   $env:MORROW_CODEX_ASSIST_BUNDLE = (Resolve-Path build/windows/x64/runner/Release/plugins).Path
   Checked flutter @('test','--no-pub','--concurrency=1',"--packages=$packages",
     'test/rust_workbench_integration_test.dart','test/codex_assist_test.dart',
-    'test/codex_assist_native_test.dart','test/codex_assist_widget_native_test.dart')
+    'test/codex_assist_native_test.dart','test/codex_assist_widget_native_test.dart',
+    'test/legacy_library_start_test.dart','test/workbench_recovery_test.dart')
 }
 Checked python @('-X','utf8','tool/package_preview_source.py',$sourceArchive,'--check')
 New-Item -ItemType Directory -Force -Path $destination | Out-Null

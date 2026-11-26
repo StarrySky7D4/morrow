@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'host_notices.dart';
+import 'legacy_library_location.dart';
 import 'workbench_supervision.dart';
 import 'workbench_owner_management.dart';
 import 'session_coordinator.dart';
@@ -40,13 +41,14 @@ class WorkbenchRecovery extends StatefulWidget {
     this.message,
     this.failure,
     this.locale,
-    required this.onRetry,
+    this.onRetry,
+    this.onChooseLibrary,
     this.onRestore,
     this.onRestoreSnapshot,
     this.session,
     this.onPreviewOwner,
     this.onRecoverOwner,
-  });
+  }) : assert((onRetry == null) != (onChooseLibrary == null));
   final Future<WorkbenchOwnerPreview> Function()? onPreviewOwner;
   final Future<WorkbenchOwnerRecovery> Function(WorkbenchOwnerPreview)?
   onRecoverOwner;
@@ -54,7 +56,8 @@ class WorkbenchRecovery extends StatefulWidget {
   final Object? failure;
   final Locale? locale;
   final SessionCoordinator? session;
-  final Future<void> Function() onRetry;
+  final Future<void> Function()? onRetry;
+  final Future<LibraryFolderProblem?> Function()? onChooseLibrary;
   final Future<void> Function()? onRestore;
   final Future<void> Function()? onRestoreSnapshot;
   @override
@@ -71,6 +74,10 @@ class _WorkbenchRecoveryState extends State<WorkbenchRecovery> {
   @override
   void didUpdateWidget(WorkbenchRecovery oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if ((oldWidget.onChooseLibrary == null) !=
+        (widget.onChooseLibrary == null)) {
+      _folderProblem = null;
+    }
     if (oldWidget.session != widget.session) {
       oldWidget.session?.removeListener(_sessionChanged);
       widget.session?.addListener(_sessionChanged);
@@ -112,6 +119,7 @@ class _WorkbenchRecoveryState extends State<WorkbenchRecovery> {
       widget.session?.owner == null ||
       widget.session?.transportExitCode != null;
   Object? _error;
+  LibraryFolderProblem? _folderProblem;
   String _words(BuildContext context, String zh, String en) =>
       L10n.of(context).localeName.startsWith('zh') ? zh : en;
   Future<void> _previewOwner() async {
@@ -363,7 +371,13 @@ class _WorkbenchRecoveryState extends State<WorkbenchRecovery> {
                           ),
                           const SizedBox(height: 16),
                           Text(
-                            l.recoveryTitle,
+                            widget.onChooseLibrary == null
+                                ? l.recoveryTitle
+                                : _words(
+                                    context,
+                                    '选择工作台卡库',
+                                    'Choose a workbench library',
+                                  ),
                             style: TextStyle(
                               fontSize: 24,
                               fontWeight: FontWeight.w600,
@@ -380,11 +394,17 @@ class _WorkbenchRecoveryState extends State<WorkbenchRecovery> {
                             const SizedBox(height: 12),
                           ],
                           Text(
-                            widget.message ??
-                                workbenchFailureMessage(
-                                  widget.failure ?? StateError('startup'),
-                                  localization: l,
-                                ),
+                            widget.onChooseLibrary != null
+                                ? _words(
+                                    context,
+                                    '默认卡库来自早期版本。要继续使用原卡片，请选择已完成迁移的副本。也可以选择独立卡库或空文件夹开始使用。',
+                                    'Your default library was created by an earlier version. Choose a migrated copy to use its cards, or select a separate library or an empty folder.',
+                                  )
+                                : widget.message ??
+                                      workbenchFailureMessage(
+                                        widget.failure ?? StateError('startup'),
+                                        localization: l,
+                                      ),
                             style: const TextStyle(height: 1.6),
                           ),
                           if (widget.onRestoreSnapshot != null) ...[
@@ -464,6 +484,28 @@ class _WorkbenchRecoveryState extends State<WorkbenchRecovery> {
                                 ),
                               ),
                           ],
+                          if (_folderProblem case final problem?) ...[
+                            const SizedBox(height: 12),
+                            Text(switch (problem) {
+                              LibraryFolderProblem.original => _words(
+                                context,
+                                '请选择旧卡库目录以外的独立文件夹。',
+                                'Choose a separate folder outside the original library.',
+                              ),
+                              LibraryFolderProblem.legacy => _words(
+                                context,
+                                '这个卡库也来自早期版本。请选择已迁移的副本或空文件夹。',
+                                'This library also uses the earlier format. Choose a migrated copy or an empty folder.',
+                              ),
+                              LibraryFolderProblem.incomplete =>
+                                l.recoveryMigrationIncomplete,
+                              LibraryFolderProblem.unrelated => _words(
+                                context,
+                                '请选择卡库文件夹，或新建一个空文件夹。',
+                                'Choose a library folder or create an empty folder.',
+                              ),
+                            }, style: TextStyle(color: colors.error)),
+                          ],
                           if (_error != null) ...[
                             const SizedBox(height: 16),
                             Text(
@@ -497,13 +539,39 @@ class _WorkbenchRecoveryState extends State<WorkbenchRecovery> {
                             spacing: 12,
                             runSpacing: 12,
                             children: [
-                              FilledButton.tonal(
-                                key: const ValueKey('retry-workbench'),
-                                onPressed: _blocked
-                                    ? null
-                                    : () => _run(widget.onRetry),
-                                child: Text(l.recoveryRetry),
-                              ),
+                              if (widget.onChooseLibrary != null)
+                                FilledButton.icon(
+                                  key: const ValueKey(
+                                    'choose-workbench-library',
+                                  ),
+                                  icon: const Icon(Icons.folder_open_outlined),
+                                  onPressed: _blocked
+                                      ? null
+                                      : () => _run(() async {
+                                          final problem =
+                                              await widget.onChooseLibrary!();
+                                          if (mounted) {
+                                            setState(
+                                              () => _folderProblem = problem,
+                                            );
+                                          }
+                                        }),
+                                  label: Text(
+                                    _words(
+                                      context,
+                                      '选择卡库文件夹',
+                                      'Choose library folder',
+                                    ),
+                                  ),
+                                )
+                              else
+                                FilledButton.tonal(
+                                  key: const ValueKey('retry-workbench'),
+                                  onPressed: _blocked
+                                      ? null
+                                      : () => _run(widget.onRetry!),
+                                  child: Text(l.recoveryRetry),
+                                ),
                               if (widget.onRestore != null)
                                 OutlinedButton.icon(
                                   onPressed: _blocked
