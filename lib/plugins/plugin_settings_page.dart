@@ -16,7 +16,9 @@ class PluginSettingsPage extends StatelessWidget {
     super.key,
     required this.backend,
     required this.onChanged,
+    this.openCodexCard,
   });
+  final VoidCallback? openCodexCard;
   final Object backend;
   final VoidCallback onChanged;
 
@@ -32,6 +34,16 @@ class PluginSettingsPage extends StatelessWidget {
         padding: const EdgeInsets.only(bottom: 20),
         child: SettingsSections(
           children: [
+            if (openCodexCard != null)
+              ListTile(
+                leading: const Icon(Icons.edit_note),
+                title: Text(
+                  Localizations.localeOf(context).languageCode == 'zh'
+                      ? 'Codex 交互卡片'
+                      : 'Codex interaction card',
+                ),
+                onTap: openCodexCard,
+              ),
             if (backend is WorkbenchPluginControl)
               Glass(
                 p: p,

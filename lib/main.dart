@@ -1,3 +1,8 @@
+import 'plugins/codex_assist.dart';
+import 'plugins/codex_assist_card.dart';
+import 'plugins/credential_manager.dart';
+import 'plugins/endpoint_control.dart';
+import 'plugins/io_task_control.dart';
 import 'theme_plugins/theme_plugin_controller.dart';
 import 'theme_plugins/theme_artwork.dart';
 import 'editor_draft_handoff_recovery_dialog.dart';
@@ -94,6 +99,7 @@ import 'window_effects.dart';
 part 'pages/workspace_pages.dart';
 part 'pages/component_menus.dart';
 part 'pages/card_order.dart';
+part 'pages/codex_cards.dart';
 
 Future<void> main(List<String> arguments) async {
   if (await bootstrap.startRustWorkbench(arguments)) return;
@@ -3270,6 +3276,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       CanvasSettingsRoute<void>(
         builder: (_) => PluginSettingsPage(
           backend: backend,
+          openCodexCard: canUseCodexCards ? () => openCodexCard() : null,
           onChanged: () {
             if (themes != null) unawaited(themes.refresh());
             if (mounted) setState(() => _queries.invalidate());
@@ -4579,7 +4586,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     return true;
   }
 
-  Future<void> createIdea() async {
+  Future<void> createIdea({
+    CodexProposal? codexDraft,
+    String? codexTitle,
+  }) async {
     final backend = widget.workbench;
     final target = Idea.nextId();
     WorkbenchEditorSession? editor;
@@ -4609,6 +4619,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       context: context,
       builder: (_) => NewIdeaDialog(
         targetId: target,
+        codexDraft: codexDraft,
+        codexTitle: codexTitle,
         editor: editor,
         draftOwner: draftOwner,
         draftRuntime: backend is WorkbenchEditorDraftRuntime
@@ -4869,7 +4881,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> openIdea(Idea idea, {String? initialAction}) async {
+  Future<void> openIdea(
+    Idea idea, {
+    String? initialAction,
+    CodexProposal? codexDraft,
+  }) async {
+    final expectedCodexRevision = idea.contentRevision;
     if (initialAction != null && !canChangeCard(idea)) return;
     final backend = widget.workbench;
     void rebindVersionedDialog(
@@ -5107,6 +5124,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                 ),
               ),
               actions: [
+                if (canUseCodexCards && !idea.contentDeleted)
+                  TextButton(
+                    key: const ValueKey('card-codex'),
+                    onPressed: () => Navigator.pop(dialogContext, 'codex'),
+                    child: const Text('Codex'),
+                  ),
                 TextButton(
                   onPressed: () => Navigator.pop(dialogContext, 'delete'),
                   child: Text(
@@ -5129,6 +5152,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           ),
         );
     if (!mounted || !identical(widget.workbench, backend)) return;
+    if (action == 'codex') {
+      await openCodexCard(idea);
+      return;
+    }
     if (action == 'edit') {
       WorkbenchEditorSession? editor;
       EditorDraftOwner? draftOwner;
@@ -5139,6 +5166,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
               .retainedEditorDraft(idea.id);
         }
         autofocusTitle = draftOwner == null;
+        if (codexDraft != null && draftOwner != null) {
+          throw StateError('An existing draft needs review');
+        }
         if (draftOwner != null) {
           editor = draftOwner.editor;
           idea = draftOwner.baseline ?? idea;
@@ -5173,6 +5203,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         } else {
           editor = await _openEditor(idea.id, false);
         }
+        if (codexDraft != null &&
+            (editor is! WorkbenchEditorOperationIdentity ||
+                (editor as WorkbenchEditorOperationIdentity).sourceRevision !=
+                    expectedCodexRevision)) {
+          throw StateError('The reviewed card revision changed');
+        }
         draftOwner ??= await _retainEditorDraft(
           backend,
           editor,
@@ -5195,6 +5231,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           editor: editor,
           draftOwner: draftOwner,
           autofocusTitle: autofocusTitle,
+          codexDraft: codexDraft,
           draftRuntime: backend is WorkbenchEditorDraftRuntime
               ? backend as WorkbenchEditorDraftRuntime
               : null,
@@ -5336,6 +5373,8 @@ class NewIdeaDialog extends StatefulWidget {
   const NewIdeaDialog({
     super.key,
     this.initialIdea,
+    this.codexDraft,
+    this.codexTitle,
     this.initialCategory = '灵感',
     this.readClipboard,
     this.importAttachment,
@@ -5352,6 +5391,8 @@ class NewIdeaDialog extends StatefulWidget {
     this.isCurrent,
   });
   final Idea? initialIdea;
+  final CodexProposal? codexDraft;
+  final String? codexTitle;
   final String? targetId;
   final bool initialFavorite;
   final bool Function()? isCurrent;
@@ -6214,6 +6255,25 @@ class _NewIdeaDialogState extends State<NewIdeaDialog> {
           onError: (Object _) {},
         ),
       );
+    }
+    final proposal = widget.codexDraft;
+    if (proposal != null) {
+      if (widget.codexTitle != null) title.text = widget.codexTitle!;
+      if (proposal.body != null) description.text = proposal.body!;
+      if (proposal.todos.isNotEmpty) {
+        if (idea?.versioned != null) {
+          final checklist = proposal.todos.map((s) => '- [ ] $s').join('\n');
+          description.text = [
+            if (description.text.isNotEmpty) description.text,
+            checklist,
+          ].join('\n\n');
+        } else {
+          todos.text = [
+            if (todos.text.isNotEmpty) todos.text,
+            ...proposal.todos,
+          ].join('\n');
+        }
+      }
     }
   }
 

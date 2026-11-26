@@ -145,6 +145,10 @@ install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../build/workbench-host/release/morro
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../build/workbench-host/bundle/workbench.morrowplugin"
   DESTINATION "${CMAKE_INSTALL_PREFIX}/plugins" COMPONENT Runtime)
 
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../build/workbench-host/bundle/codex-assist.morrowplugin"
+              "${CMAKE_CURRENT_SOURCE_DIR}/../build/workbench-host/bundle/http-forward.morrowplugin"
+  DESTINATION "${CMAKE_INSTALL_PREFIX}/plugins" COMPONENT Runtime)
+
 # Match the versioned file produced by build_mid_autumn_theme.ps1. Its own
 # descriptor/artwork checks and immutable-package version check remain active.
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../plugins/mid_autumn/theme.json" MORROW_THEME_DESCRIPTOR)

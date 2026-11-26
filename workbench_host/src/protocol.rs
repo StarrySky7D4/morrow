@@ -585,10 +585,16 @@ impl ResponseTarget for Workbench {
                     wire::Action::IoRepair => host.repair_io(key)?,
                     wire::Action::IoAcknowledge => {
                         host.acknowledge_io(key)?;
+                        host.clear_sse_preview(key);
                         host.io_status()
                     }
                     _ => host.poll_io(key)?,
                 };
+                if action == wire::Action::IoPoll
+                    && r.get_operation()?.to_str()? == "morrow.sse.preview.v1"
+                {
+                    out.set_payload(&host.sse_preview(key, r.get_offset().try_into()?));
+                }
                 io_state_reply(
                     &status,
                     host.http_submission(),

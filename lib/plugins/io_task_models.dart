@@ -160,6 +160,10 @@ class IoTaskRead {
   final IoTaskResult? result;
 }
 
+abstract interface class WorkbenchHttpStreamPreview {
+  Future<(IoTaskSnapshot, Uint8List)> pollHttpStream(Uint8List key, int offset);
+}
+
 abstract interface class WorkbenchIoTaskControl {
   Future<IoTaskSnapshot> startHttp(HttpTaskRequest request);
   Future<IoTaskSnapshot> ioStatus();

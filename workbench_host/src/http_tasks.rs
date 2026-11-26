@@ -23,6 +23,7 @@ const MAX_SESSION_SUBMISSIONS: usize = 512;
 #[derive(Default)]
 pub(crate) struct HttpTasks {
     seen: BTreeSet<[u8; 32]>,
+    preview: Option<(TaskKey, morrow_network_node::managed_http::SsePreview)>,
 }
 pub struct HttpStart {
     pub submission: [u8; 32],
@@ -85,6 +86,26 @@ impl Workbench {
         } else {
             self.state.submission
         }
+    }
+
+    pub(crate) fn clear_sse_preview(&mut self, key: TaskKey) {
+        if self
+            .http_tasks
+            .preview
+            .as_ref()
+            .is_some_and(|(active, _)| *active == key)
+        {
+            self.http_tasks.preview = None;
+        }
+    }
+
+    pub(crate) fn sse_preview(&self, key: TaskKey, offset: usize) -> Vec<u8> {
+        self.http_tasks
+            .preview
+            .as_ref()
+            .filter(|(k, _)| *k == key)
+            .map(|(_, preview)| preview.read(offset))
+            .unwrap_or_default()
     }
 
     pub fn start_http(&mut self, request: HttpStart) -> Result<TaskKey> {
@@ -162,6 +183,13 @@ impl Workbench {
             .iter()
             .map(|v| format!("{v:02x}"))
             .collect::<String>();
+        let preview = (request.method == "POST"
+            && request.headers.iter().any(|h| {
+                h.name.eq_ignore_ascii_case("accept")
+                    && h.value.eq_ignore_ascii_case(b"text/event-stream")
+            }))
+        .then(morrow_network_node::managed_http::SsePreview::default);
+        let worker_preview = preview.clone();
         let mut input = HttpSubmission {
             operation_id: operation.into_bytes(),
             deadline_ms: request.timeout_ms,
@@ -177,7 +205,7 @@ impl Workbench {
         morrow_core::io::validate_http_submission(&input)?;
         self.http_tasks.seen.insert(request.submission);
         self.state.submission = Some(request.submission);
-        self.start_io(
+        let key = self.start_io(
             StartOptions {
                 package_id,
                 digest: request.package_digest,
@@ -210,7 +238,9 @@ impl Workbench {
                     .build()?;
                 let router = OwnedRouter {
                     request: frame.bytes().to_vec(),
-                    inner: endpoint.router(runtime.handle().clone()),
+                    inner: endpoint
+                        .router(runtime.handle().clone())
+                        .with_preview(worker_preview),
                     _runtime: runtime,
                 };
                 Ok(PreparedJob {
@@ -219,6 +249,8 @@ impl Workbench {
                     timeout: lifetime,
                 })
             },
-        )
+        )?;
+        self.http_tasks.preview = preview.map(|v| (key, v));
+        Ok(key)
     }
 }

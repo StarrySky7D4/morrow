@@ -33,6 +33,7 @@ import 'agent_task_discovery.dart';
 import 'agent_session_workspace.dart';
 import 'agent_session_controller.dart';
 import 'qualification_session_contract.dart';
+import 'codex_assist.dart' show WorkbenchCodexBundle;
 import 'credential_manager.dart';
 import 'oauth_accounts.dart';
 import 'endpoint_control.dart';
@@ -228,6 +229,8 @@ class RustWorkbench
         WorkbenchServiceTlsControl,
         WorkbenchTlsIdentityControl,
         WorkbenchIoTaskControl,
+        WorkbenchHttpStreamPreview,
+        WorkbenchCodexBundle,
         FileTaskBackend,
         FsWatchBackend,
         FsWatchPlatformCapabilities,
@@ -254,6 +257,7 @@ class RustWorkbench
     this._cache, [
     this._nativeProcess,
     this._qualification,
+    this._bundledPluginDirectory,
   ]) {
     channel.output.listen(_receive, onError: _fail, onDone: _ended);
     _stderrDone = channel.diagnostics.listen((bytes) {
@@ -627,6 +631,17 @@ class RustWorkbench
     return result;
   }
 
+  final Directory? _bundledPluginDirectory;
+
+  @override
+  String? bundledCodexPackage(String name) {
+    final directory = _bundledPluginDirectory;
+    if (directory == null || (name != 'codex-assist' && name != 'http-forward')) {
+      return null;
+    }
+    return File.fromUri(directory.uri.resolve('$name.morrowplugin')).path;
+  }
+
   final Process? _nativeProcess;
   final _QualificationSelection? _qualification;
   QualificationSessionControl? _qualificationControl;
@@ -767,6 +782,9 @@ class RustWorkbench
       cache,
       process,
       selection,
+      managed && Platform.isWindows
+          ? File(selection?.plan.package.path ?? package).absolute.parent
+          : null,
     );
     try {
       onStarted?.call(result);
@@ -1648,6 +1666,25 @@ class RustWorkbench
       return snapshot;
     }
     return _ioSnapshot(response, key: expected);
+  }
+
+  @override
+  Future<(IoTaskSnapshot, Uint8List)> pollHttpStream(
+    Uint8List key,
+    int offset,
+  ) async {
+    final expected = HttpTaskValidation.identity(key);
+    if (offset < 0 || offset > 65536) throw RangeError.range(offset, 0, 65536);
+    final response = await _call(host.Action.ioPoll, configure: (r) {
+      r.ioKey = expected;
+      r.operation = 'morrow.sse.preview.v1';
+      r.offset = offset;
+    });
+    final bytes = Uint8List.fromList(response.payload ?? const []);
+    if (bytes.length > 16384 || offset + bytes.length > 65536) {
+      throw const FormatException('Invalid SSE preview');
+    }
+    return (_ioSnapshot(response, key: expected), bytes);
   }
 
   @override

@@ -290,6 +290,7 @@ impl HttpEndpoint {
         HttpRouter {
             endpoint: self.clone(),
             runtime,
+            preview: None,
         }
     }
 }
@@ -297,11 +298,52 @@ fn field(digest: &mut Sha256, bytes: &[u8]) {
     digest.update((bytes.len() as u64).to_le_bytes());
     digest.update(bytes);
 }
+/// Read-only prefix for one admitted SSE call. Delivery rechecks the same live
+/// grant as the worker. Completion and durable outcomes still use the IO journal.
+#[derive(Clone, Default)]
+pub struct SsePreview(std::sync::Arc<std::sync::Mutex<PreviewState>>);
+#[derive(Default)]
+struct PreviewState {
+    bytes: Vec<u8>,
+    guard: Option<HttpCallGuard>,
+}
+impl SsePreview {
+    pub fn read(&self, offset: usize) -> Vec<u8> {
+        let Ok(state) = self.0.lock() else {
+            return Vec::new();
+        };
+        if !state.guard.as_ref().is_some_and(|g| g.check().is_ok()) {
+            return Vec::new();
+        }
+        state
+            .bytes
+            .get(offset..)
+            .unwrap_or_default()
+            .iter()
+            .take(16384)
+            .copied()
+            .collect()
+    }
+    fn append(&self, guard: &HttpCallGuard, chunk: &[u8]) {
+        if let Ok(mut state) = self.0.lock()
+            && guard.check().is_ok()
+        {
+            let count = chunk.len().min(65536 - state.bytes.len());
+            state.bytes.extend_from_slice(&chunk[..count]);
+            state.guard.get_or_insert_with(|| guard.clone());
+        }
+    }
+}
 pub struct HttpRouter {
+    preview: Option<SsePreview>,
     endpoint: HttpEndpoint,
     runtime: Handle,
 }
 impl HttpRouter {
+    pub fn with_preview(mut self, preview: Option<SsePreview>) -> Self {
+        self.preview = preview;
+        self
+    }
     fn prepare(
         &self,
         context: &mut RouteContext<'_>,
@@ -397,9 +439,18 @@ impl BrokerRouter for HttpRouter {
         let result = context.dispatch(&command, |_| {
             guard.check().map_err(|_| ())?;
             self.runtime.block_on(async {
-                tokio::time::timeout(duration, send(&endpoint, outbound, &owned_request, &guard))
-                    .await
-                    .map_err(|_| ())?
+                tokio::time::timeout(
+                    duration,
+                    send(
+                        &endpoint,
+                        outbound,
+                        &owned_request,
+                        &guard,
+                        self.preview.as_ref(),
+                    ),
+                )
+                .await
+                .map_err(|_| ())?
             })
         });
         // Endpoint-only revocation need not revoke the whole managed worker.
@@ -422,6 +473,7 @@ impl BrokerRouter for HttpRouter {
         };
         let endpoint = self.endpoint.inner.clone();
         let runtime = self.runtime.clone();
+        let preview = self.preview.clone();
         let owned_request = match Request::decode(request.bytes()) {
             Ok(owned) => owned,
             Err(_) => return RouteStart::Ready(Err(RouterFault::Denied)),
@@ -429,9 +481,18 @@ impl BrokerRouter for HttpRouter {
         let result = context.defer_dispatch(&command, move |_| {
             guard.check().map_err(|_| ())?;
             runtime.block_on(async {
-                tokio::time::timeout(duration, send(&endpoint, outbound, &owned_request, &guard))
-                    .await
-                    .map_err(|_| ())?
+                tokio::time::timeout(
+                    duration,
+                    send(
+                        &endpoint,
+                        outbound,
+                        &owned_request,
+                        &guard,
+                        preview.as_ref(),
+                    ),
+                )
+                .await
+                .map_err(|_| ())?
             })
         });
         match result {
@@ -454,9 +515,17 @@ async fn send(
     outbound: HttpRequest,
     request: &Request,
     guard: &HttpCallGuard,
+    preview: Option<&SsePreview>,
 ) -> std::result::Result<Vec<u8>, ()> {
     let cancel = CancellationToken::new();
-    let exchange = endpoint.client.send_raw(outbound, cancel.clone());
+    let observe = |bytes: &[u8]| {
+        if let Some(p) = preview {
+            p.append(guard, bytes);
+        }
+    };
+    let exchange = endpoint
+        .client
+        .send_raw_observing(outbound, cancel.clone(), Some(&observe));
     tokio::pin!(exchange);
     let mut tick = tokio::time::interval(Duration::from_millis(5));
     loop {

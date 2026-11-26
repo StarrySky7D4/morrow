@@ -87,14 +87,18 @@ if (-not $compiledWithFramework) { throw 'Release app.so lacks compiler evidence
 if (-not $SkipVerify) {
   $env:MORROW_WORKBENCH_HOST = (Resolve-Path build/workbench-host/release/morrow-workbench-host.exe).Path
   $env:MORROW_WORKBENCH_PACKAGE = (Resolve-Path build/workbench-host/bundle/workbench.morrowplugin).Path
-  Checked flutter @('test','--no-pub',"--packages=$packages",'test/rust_workbench_integration_test.dart')
+  $env:MORROW_WORKBENCH_SUPERVISOR = (Resolve-Path build/workbench-host/release/morrow-workbench-supervisor.exe).Path
+  $env:MORROW_CODEX_ASSIST_BUNDLE = (Resolve-Path build/windows/x64/runner/Release/plugins).Path
+  Checked flutter @('test','--no-pub','--concurrency=1',"--packages=$packages",
+    'test/rust_workbench_integration_test.dart','test/codex_assist_test.dart',
+    'test/codex_assist_native_test.dart','test/codex_assist_widget_native_test.dart')
 }
 Checked python @('-X','utf8','tool/package_preview_source.py',$sourceArchive,'--check')
 New-Item -ItemType Directory -Force -Path $destination | Out-Null
 $releaseRoot = (Resolve-Path build/windows/x64/runner/Release).Path
 foreach ($file in Get-ChildItem -LiteralPath $releaseRoot -Recurse -File) {
   $relative = [IO.Path]::GetRelativePath($releaseRoot, $file.FullName)
-  # Only the two freshly built first-party packages are shipped; old cached
+  # Only the explicitly listed first-party packages are shipped; old cached
   # plugins in a reused Flutter Release directory never enter this preview.
   if ($relative.StartsWith('plugins' + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { continue }
   $targetFile = Join-Path $destination $relative
@@ -108,6 +112,12 @@ Copy-Item -LiteralPath build/workbench-host/release/morrow-workbench-supervisor.
 Copy-Item -LiteralPath build/workbench-host/release/morrow-workbench-host.exe -Destination $destination
 New-Item -ItemType Directory -Force -Path (Join-Path $destination plugins) | Out-Null
 Copy-Item -LiteralPath build/workbench-host/bundle/workbench.morrowplugin -Destination (Join-Path $destination plugins/workbench.morrowplugin)
+foreach ($plugin in 'codex-assist','http-forward') {
+  $built = "build/workbench-host/bundle/$plugin.morrowplugin"
+  $installed = Join-Path $releaseRoot "plugins/$plugin.morrowplugin"
+  if ((Get-FileHash -LiteralPath $built).Hash -ne (Get-FileHash -LiteralPath $installed).Hash) {throw "Installed $plugin package differs from build"}
+  Copy-Item -LiteralPath $built -Destination (Join-Path $destination "plugins/$plugin.morrowplugin")
+}
 $theme = Get-Content plugins/mid_autumn/theme.json -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($theme.version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Invalid Mid-Autumn theme version' }
 $themeName = "morrow-mid-autumn-$($theme.version).morrowplugin"
@@ -145,7 +155,7 @@ Copy-Item -Path packaging/licenses/* -Destination $licenses -Recurse -Force
 $toolchain = & rustc --print sysroot
 if ($LASTEXITCODE -ne 0) {throw 'Cannot locate Rust library notices'}
 Copy-Item -LiteralPath (Join-Path $toolchain 'share/doc/rust/COPYRIGHT-library.html') -Destination (Join-Path $licenses 'Rust-COPYRIGHT-library.html') -Force
-$manifests = @('workbench_host/Cargo.toml', 'plugins/workbench/Cargo.toml', 'plugins/mid_autumn/Cargo.toml')
+$manifests = @('workbench_host/Cargo.toml', 'plugins/workbench/Cargo.toml', 'plugins/mid_autumn/Cargo.toml', 'plugins/codex_assist/Cargo.toml', 'plugins/http_forward/Cargo.toml')
 $packages = foreach ($manifest in $manifests) {
   $metadata = & cargo metadata --offline --locked --manifest-path $manifest --format-version 1
   if ($LASTEXITCODE -ne 0) {throw "Cannot inventory Rust libraries for $manifest"}

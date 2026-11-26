@@ -155,6 +155,15 @@ impl Client {
         request: HttpRequest,
         cancel: CancellationToken,
     ) -> Result<RawHttpResponse> {
+        self.send_raw_observing(request, cancel, None).await
+    }
+
+    pub(crate) async fn send_raw_observing(
+        &self,
+        request: HttpRequest,
+        cancel: CancellationToken,
+        observer: Option<&(dyn Fn(&[u8]) + Send + Sync)>,
+    ) -> Result<RawHttpResponse> {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
@@ -203,7 +212,7 @@ impl Client {
         tokio::select! {
             biased;
             _ = cancel.cancelled() => Err(Error::Cancelled),
-            result = tokio::time::timeout(self.limits.timeout, self.execute(target, request, headers)) => {
+            result = tokio::time::timeout(self.limits.timeout, self.execute(target, request, headers, observer)) => {
                 if cancel.is_cancelled() { return Err(Error::Cancelled); }
                 result.map_err(|_| Error::Timeout)?
             }
@@ -214,6 +223,7 @@ impl Client {
         target: Url,
         request: HttpRequest,
         headers: HeaderMap,
+        observer: Option<&(dyn Fn(&[u8]) + Send + Sync)>,
     ) -> Result<RawHttpResponse> {
         let host = target.host_str().ok_or(Error::Invalid)?;
         let port = target.port_or_known_default().ok_or(Error::Invalid)?;
@@ -292,6 +302,13 @@ impl Client {
             }
             output_headers.push((name.as_str().to_owned(), value.as_bytes().to_vec()));
         }
+        let sse = response.status().is_success()
+            && response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|h| h.to_str().ok())
+                .and_then(|v| v.split(';').next())
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("text/event-stream"));
         let mut stream = response.bytes_stream();
         let mut body = Vec::new();
         while let Some(chunk) = stream.next().await {
@@ -304,6 +321,9 @@ impl Client {
                 return Err(Error::Limit);
             }
             body.extend_from_slice(&chunk);
+            if sse && let Some(receive) = observer {
+                receive(&chunk);
+            }
         }
         Ok(RawHttpResponse {
             status,
