@@ -12,6 +12,7 @@ import 'plugin_library.dart';
 const codexPluginId = 'org.morrow.codex-assist';
 const codexTransportId = 'org.example.morrow.http-forward';
 const codexActions = {
+  'codex.assist.ask',
   'codex.assist.rewrite',
   'codex.assist.breakdown',
   'codex.assist.summarize',
@@ -50,6 +51,10 @@ final class CodexCatalog {
   final List<PluginLibraryEntry> entries;
   PluginLibraryEntry? find(String id) =>
       entries.where((e) => e.id == id).firstOrNull;
+  bool get cardReady =>
+      find(codexPluginId)?.enabled == true &&
+      find(codexPluginId)?.available == true &&
+      find(codexPluginId)!.handlers.any((h) => h.name == 'codex.assist.ask');
   bool get ready {
     final assistant = find(codexPluginId), transport = find(codexTransportId);
     return assistant != null &&
@@ -100,11 +105,11 @@ final class CodexAssist {
     return CodexCatalog(revision, entries);
   }
 
-  /// Only called after the user approves installation and network transport.
-  Future<CodexCatalog> enableBundled() async {
+  /// The user enables the card or approves the API connection before installing.
+  Future<CodexCatalog> enableBundled({bool withTransport = true}) async {
     for (final spec in [
       (codexPluginId, 'codex-assist'),
-      (codexTransportId, 'http-forward'),
+      if (withTransport) (codexTransportId, 'http-forward'),
     ]) {
       final path = bundlePath(spec.$2);
       if (path == null) throw StateError('Windows plugin bundle unavailable');
@@ -121,7 +126,10 @@ final class CodexAssist {
       }
       var state = await catalog();
       var installed = state.find(spec.$1);
-      if (installed == null) {
+      if (installed == null ||
+          (spec.$1 == codexPluginId &&
+              installed.version == '0.1.0' &&
+              expected.version == '0.2.0')) {
         check();
         await plugins.importPlugin(path, expected.digest, state.revision);
         state = await catalog();
@@ -154,10 +162,13 @@ final class CodexAssist {
     return catalog();
   }
 
-  Future<void> requireBundled(CodexCatalog state) async {
+  Future<void> requireBundled(
+    CodexCatalog state, {
+    bool withTransport = true,
+  }) async {
     for (final spec in [
       (codexPluginId, 'codex-assist'),
-      (codexTransportId, 'http-forward'),
+      if (withTransport) (codexTransportId, 'http-forward'),
     ]) {
       check();
       final path = bundlePath(spec.$2);
@@ -234,18 +245,24 @@ final class CodexAssist {
     String action,
     String model,
     String instruction,
-    List<CodexCardSource> selected,
-  ) {
+    List<CodexCardSource> selected, {
+    String format = 'responses',
+    String? previousAnswer,
+  }) {
     if (!codexActions.contains(action) ||
         selected.isEmpty ||
         selected.length > 16 ||
-        (action != 'codex.assist.summarize' && selected.length != 1) ||
+        ((action == 'codex.assist.rewrite' ||
+                action == 'codex.assist.breakdown') &&
+            selected.length != 1) ||
         selected.map((v) => v.id).toSet().length != selected.length) {
       throw const FormatException('Invalid card selection');
     }
     if (model.trim().isEmpty ||
         utf8.encode(model.trim()).length > 128 ||
-        utf8.encode(instruction).length > 1024) {
+        utf8.encode(instruction).length > 4096 ||
+        (action == 'codex.assist.ask' && instruction.trim().isEmpty) ||
+        !const {'responses', 'chat'}.contains(format)) {
       throw const FormatException('Invalid model or instructions');
     }
     var truncated = false;
@@ -277,6 +294,8 @@ final class CodexAssist {
       final json = jsonEncode({
         'model': model.trim(),
         'instruction': instruction,
+        'format': format,
+        if (previousAnswer != null) 'previous_answer': clip(previousAnswer),
         'cards': cards,
       });
       final bytes = utf8.encode(json);
@@ -339,8 +358,10 @@ final class CodexRequest {
     CodexCatalog state,
     StoredEndpoint endpoint,
     Uint8List body,
-    void Function(String) onPreview,
-  ) async {
+    void Function(String) onPreview, {
+    String target = '/v1/responses',
+    bool chat = false,
+  }) async {
     if (_sent || _cancelled) throw StateError('This request has already ended');
     if (body.length > endpoint.policy.maxRequestBytes) {
       throw const FormatException(
@@ -358,7 +379,7 @@ final class CodexRequest {
       packageDigest: state.find(codexTransportId)!.digest,
       registryRevision: state.revision,
       method: 'POST',
-      target: '/v1/responses',
+      target: target,
       headers: [
         for (final h in [
           ('Content-Type', 'application/json'),
@@ -386,7 +407,7 @@ final class CodexRequest {
       throw StateError('Unconfirmed request identity');
     }
     final key = _key = s.key!;
-    final preview = CodexResponseStream();
+    final preview = CodexResponseStream(chat: chat);
     var offset = 0;
     final deadline = Stopwatch()..start();
     bool readTerminal = false;
@@ -444,7 +465,7 @@ final class CodexRequest {
       )) {
         throw const FormatException('Expected a Responses event stream');
       }
-      final finalStream = CodexResponseStream();
+      final finalStream = CodexResponseStream(chat: chat);
       finalStream.add(http.body);
       onPreview(finalStream.preview);
       return finalStream.finish();

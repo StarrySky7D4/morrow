@@ -662,6 +662,7 @@ class _MorrowAppState extends State<MorrowApp> {
         palette,
       ),
       home: Studio(
+        libraryDirectory: widget.libraryDirectory,
         desktopCaption: widget.nativeBackground != null && isWindowsDesktop,
         palette: palette,
         onTheme: (value) =>
@@ -891,11 +892,13 @@ class Studio extends StatefulWidget {
     required this.onReady,
     this.restored,
     this.workbench,
+    this.libraryDirectory,
     this.desktopCaption = false,
     this.onSurfaces,
   });
   final ValueChanged<SurfaceSettings>? onSurfaces;
   final WorkbenchBackend? workbench;
+  final String? libraryDirectory;
   final bool desktopCaption;
   final Palette palette;
   final ValueChanged<StudioTheme> onTheme;
@@ -5128,7 +5131,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                   TextButton(
                     key: const ValueKey('card-codex'),
                     onPressed: () => Navigator.pop(dialogContext, 'codex'),
-                    child: const Text('Codex'),
+                    child: Text(Localizations.localeOf(context).languageCode == 'zh' ? '问 Codex' : 'Ask Codex'),
                   ),
                 TextButton(
                   onPressed: () => Navigator.pop(dialogContext, 'delete'),

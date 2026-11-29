@@ -1,7 +1,9 @@
 import 'dart:convert';
 
-/// Only a completed Responses event can produce a draft. Deltas are display-only.
+/// Drafts require a completed Responses message or a normal chat stop.
 final class CodexResponseStream {
+  CodexResponseStream({this.chat = false});
+  final bool chat;
   final _line = <int>[];
   final _data = <String>[];
   final _text = StringBuffer();
@@ -45,7 +47,14 @@ final class CodexResponseStream {
 
   void _dispatch(String data) {
     if (data == '[DONE]') {
+      if (_ended || (chat && completed == null)) {
+        throw const FormatException('Missing completed response');
+      }
       _ended = true;
+      return;
+    }
+    if (chat && !_ended) {
+      _chatChunk(jsonDecode(data));
       return;
     }
     if (_ended || completed != null) {
@@ -106,6 +115,45 @@ final class CodexResponseStream {
           );
         }
         completed = finalText;
+    }
+  }
+
+  void _chatChunk(Object? data) {
+    if (data is! Map || data['error'] != null || data['choices'] is! List) {
+      throw const FormatException('Invalid Chat Completions chunk');
+    }
+    final id = data['id'];
+    if (id is! String || id.isEmpty || (_id != null && id != _id)) {
+      throw const FormatException('Response identity changed');
+    }
+    _id = id;
+    final choices = data['choices'] as List;
+    if (choices.isEmpty && data['usage'] is Map) return;
+    if (completed != null || choices.length != 1 || choices.first is! Map) {
+      throw const FormatException('Unexpected chat choice');
+    }
+    final choice = choices.first as Map;
+    final delta = choice['delta'];
+    if (choice['index'] != 0 ||
+        delta is! Map ||
+        (delta['role'] != null && delta['role'] != 'assistant') ||
+        delta['tool_calls'] != null ||
+        delta['function_call'] != null) {
+      throw const FormatException('Expected an assistant text response');
+    }
+    final content = delta['content'];
+    if (content != null) {
+      if (content is! String) throw const FormatException('Expected text');
+      _text.write(content);
+    }
+    final finish = choice['finish_reason'];
+    if (finish != null) {
+      if (finish != 'stop' || preview.trim().isEmpty) {
+        throw const FormatException(
+          'The model stopped without a complete answer',
+        );
+      }
+      completed = preview;
     }
   }
 

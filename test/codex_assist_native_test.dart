@@ -90,7 +90,17 @@ void main() {
           isCurrent: () => true,
           bundlePath: (name) => '$path/$name.morrowplugin',
         );
+        final previous = env['MORROW_PREVIOUS_CODEX_PACKAGE'];
+        if (previous != null) {
+          final before = await svc.catalog();
+          final old = (await desk.inspectPlugin(previous)).entries.single;
+          expect(old.id, codexPluginId);
+          expect(old.version, '0.1.0');
+          await desk.importPlugin(previous, old.digest, before.revision);
+          expect((await svc.catalog()).cardReady, isFalse);
+        }
         final state = await svc.enableBundled();
+        expect(state.find(codexPluginId)!.version, '0.2.0');
         await svc.requireBundled(state);
         expect(state.ready, isTrue);
         expect(
@@ -98,7 +108,7 @@ void main() {
             state,
             true,
           )).nodes.where((n) => codexActions.contains(n.action)).length,
-          3,
+          4,
         );
         final (bounded, shortened) = CodexAssist.contextBytes(
           'codex.assist.rewrite',

@@ -75,6 +75,7 @@ extension _StudioCodexCards on _StudioState {
             if (!i.contentDeleted) i.id: i.title,
         },
         initialCard: initial?.id,
+        libraryDirectory: widget.libraryDirectory,
         readSelection: source,
         credentials: backend is WorkbenchCredentialControl
             ? backend as WorkbenchCredentialControl

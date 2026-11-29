@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:morrow_studio/plugins/codex_assist.dart';
+import 'package:morrow_studio/plugins/codex_connection.dart';
 import 'package:morrow_studio/plugins/codex_response_stream.dart';
 
 String event(Map<String, Object?> value) =>
@@ -26,6 +27,71 @@ String terminal(String text) => event({
 });
 
 void main() {
+  test(
+    'connection preserves provider prefixes and rejects ambiguous addresses',
+    () {
+      final base = CodexAddress.parse(
+        'https://example.test/api/openai/v1/',
+        CodexApi.chat,
+      );
+      expect(base.origin, 'https://example.test');
+      expect(base.target, '/api/openai/v1/chat/completions');
+      final exact = CodexAddress.parse(
+        'http://127.0.0.1:11434/v1/responses',
+        CodexApi.chat,
+      );
+      expect(exact.profile, 2);
+      expect(exact.api, CodexApi.responses);
+      for (final bad in [
+        'https://user@site.test/v1',
+        'http://online.test/v1',
+        'https://x.test/a/../b',
+        'https://x.test/v1?k=a',
+        'https://x.test//host',
+        'https://x.test/v1#secret',
+      ]) {
+        expect(
+          () => CodexAddress.parse(bad, CodexApi.chat),
+          throwsFormatException,
+        );
+      }
+    },
+  );
+  test('Chat Completions confirms visible text and rejects partial or failed streams', () {
+    String chunk(String id, Map delta, String? finish) => event({
+      'id': id,
+      'choices': [
+        {'index': 0, 'delta': delta, 'finish_reason': finish},
+      ],
+    });
+    final body =
+        chunk('one', {
+          'role': 'assistant',
+          'reasoning_content': 'private reasoning',
+        }, null) +
+        chunk('one', {'content': '你好😀'}, null);
+    final stop = chunk('one', {}, 'stop');
+    final stream = CodexResponseStream(chat: true);
+    for (final byte in utf8.encode(
+      '$body$stop${event({'id': 'one', 'choices': [], 'usage': {}})}data: [DONE]\n\n',
+    )) {
+      stream.add([byte]);
+    }
+    expect(stream.finish(), '你好😀');
+    for (final broken in [
+      body,
+      '${body}data: [DONE]\n\n',
+      body + chunk('other', {}, 'stop'),
+      body + chunk('one', {}, 'length'),
+      body + chunk('one', {'tool_calls': []}, 'stop'),
+    ]) {
+      expect(() {
+        final s = CodexResponseStream(chat: true);
+        s.add(utf8.encode(broken));
+        s.finish();
+      }, throwsFormatException);
+    }
+  });
   test('SSE handles split UTF-8, CRLF and exact terminal confirmation', () {
     final stream = CodexResponseStream();
     for (final b in utf8.encode(
