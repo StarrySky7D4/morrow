@@ -89,9 +89,11 @@ if (-not $SkipVerify) {
   $env:MORROW_WORKBENCH_PACKAGE = (Resolve-Path build/workbench-host/bundle/workbench.morrowplugin).Path
   $env:MORROW_WORKBENCH_SUPERVISOR = (Resolve-Path build/workbench-host/release/morrow-workbench-supervisor.exe).Path
   $env:MORROW_CODEX_ASSIST_BUNDLE = (Resolve-Path build/windows/x64/runner/Release/plugins).Path
+  $env:MORROW_TEST_PDF_HELPER = (Resolve-Path build/windows/x64/runner/Release/morrow-document-page.exe).Path
   Checked flutter @('test','--no-pub','--concurrency=1',"--packages=$packages",
     'test/rust_workbench_integration_test.dart','test/codex_assist_test.dart',
     'test/codex_assist_native_test.dart','test/codex_assist_widget_native_test.dart','test/codex_session_store_test.dart',
+    'test/codex_library_widget_test.dart','test/codex_documents_test.dart',
     'test/legacy_library_start_test.dart','test/workbench_recovery_test.dart')
 }
 Checked python @('-X','utf8','tool/package_preview_source.py',$sourceArchive,'--check')

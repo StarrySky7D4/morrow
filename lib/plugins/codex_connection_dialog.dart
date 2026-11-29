@@ -315,8 +315,8 @@ class _CodexConnectionDialogState extends State<CodexConnectionDialog> {
                   const SizedBox(height: 12),
                   Text(
                     t(
-                      '保存后，卡片可向此服务发送经你确认的内容。',
-                      'Saving approves this service for card requests you confirm.',
+                      '此连接用于选择模型，并在你发送时提交问题和引用。',
+                      'This connection is used to choose a model and send the questions and references you submit.',
                     ),
                     style: Theme.of(context).textTheme.bodySmall,
                   ),

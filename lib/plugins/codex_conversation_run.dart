@@ -40,7 +40,7 @@ class CodexConversationRun {
     check();
     await assist.requireBundled(catalog, withTransport: !config.subscription);
     final history = book.recent(s, t);
-    final payload = {
+    final payload = <String, dynamic>{
       'action': t.action,
       'question': t.question,
       'references': reader.links,
@@ -48,19 +48,58 @@ class CodexConversationRun {
       'recent_turns': history,
       if (t.number > 1) 'history_index': 'history',
     };
+    // The guest transform and approved HTTP endpoint use bounded messages.
+    // Keep the original in the turn and expose it by Unicode offset when needed.
+    final inlineBudget = config.subscription
+        ? 48000
+        : (endpoint?.policy.maxRequestBytes ?? 65536) ~/ 3;
+    final paged = utf8.encode(jsonEncode(payload)).length > inlineBudget;
+    if (paged) {
+      final chars = t.question.runes;
+      final head = String.fromCharCodes(chars.take(900));
+      final length = chars.length;
+      final tail = length > 1800
+          ? String.fromCharCodes(chars.skip(length - 900))
+          : '';
+      payload['question'] = tail.isEmpty ? t.question : '$head\n[…]\n$tail';
+      payload['question_ref'] = 'question';
+      payload['question_characters'] = chars.length;
+      payload['recent_turns'] = const [];
+    }
     final composed = await assist.invoke(
       catalog,
       'codex.assist.session',
       Uint8List.fromList(utf8.encode(jsonEncode(payload))),
     );
     final plan = jsonDecode(utf8.decode(composed)) as Map;
-    final instructions = plan['instructions'] as String,
-        input = jsonEncode(plan['input']);
-    final useTool = reader.links.isNotEmpty || t.number > 1;
-    String read(Object? args) {
-      check();
-      return reader.read(args);
+    final prompt = Map<String, dynamic>.from(plan['input'] as Map);
+    // The local client has no 64-KiB HTTP envelope. Give ordinary long
+    // questions to the model verbatim; very large ones remain pageable.
+    if (paged &&
+        config.subscription &&
+        utf8.encode(t.question).length <= 256 * 1024) {
+      prompt['question'] = t.question;
+      prompt.remove('question_ref');
+      prompt.remove('question_characters');
     }
+    final instructions = plan['instructions'] as String,
+        input = jsonEncode(prompt);
+    final useTool =
+        reader.links.isNotEmpty ||
+        t.number > 1 ||
+        prompt.containsKey('question_ref');
+    Future<CodexReadResult> read(Object? args, {int? imageBudget}) async {
+      check();
+      final result = await reader.resolve(
+        args,
+        imageBudget: imageBudget ?? (config.subscription ? 950000 : 14000),
+      );
+      check();
+      return result;
+    }
+
+    final model =
+        s.models[config.modelKey] ?? (config.subscription ? '' : config.model);
 
     check();
     if (config.subscription) {
@@ -70,6 +109,7 @@ class CodexConversationRun {
         instructions,
         input,
         preview,
+        model: model,
         read: useTool ? read : null,
       );
     }
@@ -88,34 +128,55 @@ class CodexConversationRun {
       if (chat) {'role': 'system', 'content': instructions},
       {'role': 'user', 'content': input},
     ];
+    final rounds = <List<Map<String, dynamic>>>[];
+    bool omitted = false;
     var prefix = '';
     while (true) {
       check();
-      final body = {
-        'model': config.model,
-        'stream': true,
-        if (chat)
-          'messages': messages
-        else ...{
-          'store': false,
-          'instructions': instructions,
-          'input': messages,
-          if (useTool) 'include': ['reasoning.encrypted_content'],
-        },
-        if (useTool)
-          'tools': [
-            if (chat)
-              {'type': 'function', 'function': function}
-            else
-              {'type': 'function', ...function},
-          ],
-      };
+      Uint8List encodeRequest() {
+        final transcript = [
+          ...messages,
+          if (omitted)
+            {
+              'role': 'user',
+              'content': 'Earlier reference lookups in this turn are available again through morrow_read.',
+            },
+          for (final group in rounds) ...group,
+        ];
+        final body = {
+          'model': model,
+          'stream': true,
+          if (chat)
+            'messages': transcript
+          else ...{
+            'store': false,
+            'instructions': instructions,
+            'input': transcript,
+            if (useTool) 'include': ['reasoning.encrypted_content'],
+          },
+          if (useTool)
+            'tools': [
+              if (chat)
+                {'type': 'function', 'function': function}
+              else
+                {'type': 'function', ...function},
+            ],
+        };
+        return Uint8List.fromList(utf8.encode(jsonEncode(body)));
+      }
+
+      var encoded = encodeRequest();
+      while (encoded.length > e.policy.maxRequestBytes && rounds.length > 1) {
+        rounds.removeAt(0);
+        omitted = true;
+        encoded = encodeRequest();
+      }
       final request = CodexRequest(assist.io);
       _stop = request.cancel;
       final round = await request.runRound(
         catalog,
         e,
-        Uint8List.fromList(utf8.encode(jsonEncode(body))),
+        encoded,
         (value) {
           if (!stopped && value.isNotEmpty) preview(prefix + value);
         },
@@ -126,22 +187,53 @@ class CodexConversationRun {
       check();
       if (round.calls.isEmpty) return prefix + round.text;
       if (round.text.isNotEmpty) prefix += '${round.text}\n\n';
-      messages.addAll(round.replay);
+      final group = [...round.replay];
+      final images = <Map<String, dynamic>>[];
       for (final call in round.calls) {
         if (call.name != morrowReadName) {
           throw const FormatException('Unexpected requested tool');
         }
-        final result = read(jsonDecode(call.arguments));
-        messages.add(
+        final result = await read(
+          jsonDecode(call.arguments),
+          imageBudget: (14000 ~/ round.calls.length).clamp(800, 14000),
+        );
+        group.add(
           chat
-              ? {'role': 'tool', 'tool_call_id': call.id, 'content': result}
+              ? {
+                  'role': 'tool',
+                  'tool_call_id': call.id,
+                  'content': result.text,
+                }
               : {
                   'type': 'function_call_output',
                   'call_id': call.id,
-                  'output': result,
+                  'output': result.image == null
+                      ? result.text
+                      : [
+                          {'type': 'input_text', 'text': result.text},
+                          {'type': 'input_image', 'image_url': result.image},
+                        ],
                 },
         );
+        if (chat && result.image != null) {
+          images.add({
+            'role': 'user',
+            'content': [
+              {
+                'type': 'text',
+                'text':
+                    'Image returned for the preceding attachment lookup: ${call.arguments}',
+              },
+              {
+                'type': 'image_url',
+                'image_url': {'url': result.image},
+              },
+            ],
+          });
+        }
       }
+      group.addAll(images);
+      rounds.add(group);
     }
   }
 }

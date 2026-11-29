@@ -6,6 +6,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:morrow_studio/main.dart';
+import 'package:morrow_studio/attachments/attachment.dart';
+import 'package:morrow_studio/media/texture_source.dart';
+import 'package:morrow_studio/plugins/codex_login.dart';
 import 'package:morrow_studio/content/idea_markdown.dart';
 import 'package:morrow_studio/plugins/codex_connection.dart';
 import 'package:morrow_studio/plugins/studio_storage.dart';
@@ -46,6 +49,8 @@ class Desk {
       directory: root,
     );
     if (seed) {
+      final attachment = File.fromUri(root.uri.resolve('trail-notes.txt'));
+      await attachment.writeAsString('The attachment codeword is MOSS-ORBIT.');
       for (final row in [
         ('field', title, secret),
         ('other', 'Other card', other),
@@ -59,6 +64,19 @@ class Desk {
             Idea.icons.first,
             const Color(0xff334455),
             id: row.$1,
+            attachments: row.$1 == 'field'
+                ? [
+                    IdeaAttachment(
+                      source: TextureSource(
+                        location: attachment.path,
+                        name: 'trail-notes.txt',
+                        kind: TextureKind.file,
+                        local: true,
+                      ),
+                      size: await attachment.length(),
+                    ),
+                  ]
+                : const [],
           ),
         );
       }
@@ -384,10 +402,21 @@ void main() {
         await w.mount(t);
         await enable(t);
         await dragCard(t);
-        await send(
-          t,
-          'Read the linked card. Give its codeword, then write eight different complete sentences about a woodland trail.',
+        final discovered = await t.runAsync(() => CodexLogin().models());
+        final model = discovered!.firstWhere((m) => m.isDefault).id;
+        await visibleTap(t, key('codex-model-picker'));
+        await visibleTap(t, key('codex-model-$model'));
+        final entries = List.generate(
+          550,
+          (i) => '观测记录第$i项，今天木栈道干燥，溪流清澈。',
+        ).join('\n');
+        final message =
+            '$entries\nThe final marker is CEDAR-FOLD. Read the linked card and its trail-notes.txt attachment. Start with all three markers (card, attachment, final marker), then write eight different complete English sentences about a woodland trail.';
+        expect(message.runes.length, greaterThan(4096));
+        debugPrint(
+          'Selected catalog model $model; question ${message.runes.length} Unicode characters.',
         );
+        await send(t, message);
         final seen = <String>{};
         final end = DateTime.now().add(const Duration(minutes: 3));
         while (DateTime.now().isBefore(end)) {
@@ -399,6 +428,8 @@ void main() {
             }
             if (widget is IdeaMarkdown) {
               expect(widget.data, contains(secret));
+              expect(widget.data, contains('MOSS-ORBIT'));
+              expect(widget.data, contains('CEDAR-FOLD'));
               expect(
                 seen.where((v) => v.length < widget.data.length).length,
                 greaterThanOrEqualTo(2),

@@ -11,6 +11,9 @@ import 'codex_connection.dart';
 import 'codex_connection_dialog.dart';
 import 'codex_conversation_run.dart';
 import 'codex_reference.dart';
+import 'codex_session_controls.dart';
+import 'codex_model_picker.dart';
+import 'codex_read_tool.dart';
 import 'codex_sessions.dart';
 import 'credential_manager.dart';
 import 'endpoint_control.dart';
@@ -51,6 +54,8 @@ class _CodexAssistCardState extends State<CodexAssistCard> {
       focus = FocusNode(),
       scroll = ScrollController();
   CodexCatalog? catalog;
+  CodexRequest? _modelLookup;
+  Future<void>? _lookupFinished;
   UiDocumentModel? form;
   List<StoredEndpoint> endpoints = [];
   CodexConnection connection = const CodexConnection();
@@ -60,8 +65,143 @@ class _CodexAssistCardState extends State<CodexAssistCard> {
   CodexSessions get book => widget.book;
   String t(String zh, String en) =>
       Localizations.localeOf(context).languageCode == 'zh' ? zh : en;
-  String get destination =>
-      connection.subscription ? t('本机 Codex', 'Local Codex') : connection.model;
+  String get selectedModel =>
+      book.current?.models[connection.modelKey] ??
+      (connection.subscription ? '' : connection.model);
+  String get destination => selectedModel.isNotEmpty
+      ? selectedModel
+      : connection.subscription
+      ? t('本机 Codex · 默认', 'Local Codex · default')
+      : connection.model;
+
+  Future<List<CodexModelOption>> Function()? _remoteModels(
+    CodexConnection config,
+  ) {
+    if (config.subscription) return null;
+    final e = endpoints
+        .where((v) => CodexConnection.ref(v) == config.reference)
+        .firstOrNull;
+    if (e == null || !e.policy.methods.contains('GET')) return null;
+    final address = CodexAddress.parse(config.url, config.api);
+    final base = address.target.substring(
+      0,
+      address.target.length - address.api.suffix.length,
+    );
+    final service = widget.assist, state = catalog!;
+    return () async {
+      final request = _modelLookup = CodexRequest(service.io);
+      final lookup = request.modelList(state, e, '${base}models');
+      _lookupFinished = lookup.then<void>((_) {}, onError: (Object _) {});
+      final ids = await lookup;
+      return [for (final id in ids) (id: id, label: id, isDefault: false)];
+    };
+  }
+
+  Future<void> pickModel(CodexSession s) async {
+    final config = connection, b = book;
+    if (!config.subscription && config.url.isEmpty) {
+      await settings();
+      return;
+    }
+    final model = await showDialog<String>(
+      context: context,
+      builder: (_) => CodexModelPicker(
+        t: t,
+        local: config.subscription,
+        current: selectedModel,
+        saved: [
+          if (!config.subscription) config.model,
+          for (final entry in b.items)
+            if (entry.models[config.modelKey] case final String id) id,
+        ],
+        remote: catalog == null ? null : _remoteModels(config),
+      ),
+    );
+    final cleanup = _lookupFinished;
+    if (cleanup != null) {
+      await _modelLookup?.cancel();
+      await cleanup;
+      _modelLookup = null;
+      _lookupFinished = null;
+    }
+    if (model == null || !mounted || b.current != s) return;
+    s.models[config.modelKey] = model;
+    await b.meta(s);
+    b.changed();
+  }
+
+  Future<void> manage(CodexSession s, String action) async {
+    switch (action) {
+      case 'rename':
+        await renameCodexSession(context, book, s, t);
+      case 'archive':
+        await book.archive(s, true);
+      case 'archived':
+        await showCodexArchive(context, book, t);
+      case 'delete':
+        await deleteCodexSession(context, book, s, t);
+    }
+  }
+
+  Future<void> longText(String text, {CodexSession? edit}) async {
+    final b = book;
+    await showDialog<void>(
+      context: context,
+      builder: (c) => Dialog(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 860, maxHeight: 650),
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        edit != null
+                            ? t('编辑长文', 'Edit long message')
+                            : t('完整问题', 'Full question'),
+                        style: Theme.of(c).textTheme.titleMedium,
+                      ),
+                    ),
+                    IconButton(
+                      key: const ValueKey('codex-long-close'),
+                      tooltip: t('完成', 'Done'),
+                      icon: const Icon(Icons.check),
+                      onPressed: () => Navigator.pop(c),
+                    ),
+                  ],
+                ),
+                Expanded(
+                  child: edit == null
+                      ? SingleChildScrollView(child: SelectableText(text))
+                      : TextFormField(
+                          key: const ValueKey('codex-long-field'),
+                          initialValue: text,
+                          autofocus: true,
+                          expands: true,
+                          minLines: null,
+                          maxLines: null,
+                          textAlignVertical: TextAlignVertical.top,
+                          decoration: const InputDecoration(
+                            border: OutlineInputBorder(),
+                          ),
+                          onChanged: (v) {
+                            edit.draft = v;
+                            b.modify(edit, notify: false);
+                          },
+                        ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (mounted) update();
+  }
+
   @override
   void initState() {
     super.initState();
@@ -81,6 +221,7 @@ class _CodexAssistCardState extends State<CodexAssistCard> {
   @override
   void dispose() {
     book.removeListener(update);
+    unawaited(_modelLookup?.cancel().catchError((Object _) {}));
     prompt.dispose();
     focus.dispose();
     scroll.dispose();
@@ -127,9 +268,14 @@ class _CodexAssistCardState extends State<CodexAssistCard> {
     try {
       await b.ready();
       final config = await CodexConnection.load(lib);
-      final state = enable
+      var state = enable
           ? await service.enableBundled(withTransport: !config.subscription)
           : await service.catalog();
+      final installed = state.find(codexPluginId);
+      if (installed?.enabled == true &&
+          CodexAssist.canUpgrade(installed!.version)) {
+        state = await service.enableBundled(withTransport: false);
+      }
       UiDocumentModel? doc;
       if (state.cardReady) {
         await service.requireBundled(state, withTransport: false);
@@ -170,6 +316,10 @@ class _CodexAssistCardState extends State<CodexAssistCard> {
   String label(String action) =>
       form?.nodes.where((n) => n.action == action).firstOrNull?.label ?? action;
   Future<void> send() async {
+    if (_lookupFinished case final pending?) {
+      await pending;
+      if (!mounted) return;
+    }
     final b = book,
         s = b.current,
         state = catalog,
@@ -189,15 +339,6 @@ class _CodexAssistCardState extends State<CodexAssistCard> {
         : prompt.text.trim();
     if (question.isEmpty) {
       focus.requestFocus();
-      return;
-    }
-    if (utf8.encode(question).length > 4096) {
-      setState(
-        () => notice = t(
-          '问题超过 4096 字节，请分开发送。',
-          'Split questions longer than 4096 bytes.',
-        ),
-      );
       return;
     }
     if ((action == 'codex.assist.rewrite' ||
@@ -349,6 +490,12 @@ class _CodexAssistCardState extends State<CodexAssistCard> {
         'Authentication was rejected. Check the API key in Model connection.',
       );
     }
+    if (s.contains('codex_model_unavailable')) {
+      return t(
+        '当前连接无法使用所选模型，请重新选择。',
+        'This connection cannot use the selected model. Choose another model.',
+      );
+    }
     if (s.contains('HTTP 404')) {
       return t(
         '服务未找到该接口或模型。请检查地址、接口格式和模型名。',
@@ -421,7 +568,21 @@ class _CodexAssistCardState extends State<CodexAssistCard> {
                 color: colors.primaryContainer,
                 borderRadius: BorderRadius.circular(14),
               ),
-              child: SelectableText(v.question),
+              child: v.question.length <= 1800
+                  ? SelectableText(v.question)
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SelectableText(
+                          '${String.fromCharCodes(v.question.runes.take(420))}…',
+                        ),
+                        TextButton(
+                          onPressed: () => longText(v.question),
+                          child: Text(t('查看完整问题', 'Read full question')),
+                        ),
+                      ],
+                    ),
             ),
           ),
           if (v.references.isNotEmpty)
@@ -546,7 +707,9 @@ class _CodexAssistCardState extends State<CodexAssistCard> {
                       isExpanded: true,
                       value: s.id,
                       items: [
-                        for (final item in book.items)
+                        for (final item in book.items.where(
+                          (i) => !i.archived || i == s,
+                        ))
                           DropdownMenuItem(
                             value: item.id,
                             child: Text(
@@ -580,6 +743,32 @@ class _CodexAssistCardState extends State<CodexAssistCard> {
                       if (mounted) focus.requestFocus();
                     }),
                     icon: const Icon(Icons.add, size: 20),
+                  ),
+                  PopupMenuButton<String>(
+                    key: const ValueKey('codex-session-menu'),
+                    tooltip: t('会话管理', 'Manage conversation'),
+                    icon: const Icon(Icons.more_horiz, size: 20),
+                    itemBuilder: (_) => [
+                      PopupMenuItem(
+                        value: 'rename',
+                        child: Text(t('重命名', 'Rename')),
+                      ),
+                      PopupMenuItem(
+                        value: 'archive',
+                        enabled: book.runningId != s.id,
+                        child: Text(t('归档', 'Archive')),
+                      ),
+                      PopupMenuItem(
+                        value: 'archived',
+                        child: Text(t('已归档会话', 'Archived conversations')),
+                      ),
+                      PopupMenuItem(
+                        value: 'delete',
+                        enabled: book.runningId != s.id,
+                        child: Text(t('删除会话', 'Delete conversation')),
+                      ),
+                    ],
+                    onSelected: (a) => settingAction(() => manage(s, a)),
                   ),
                 ],
               ),
@@ -711,6 +900,12 @@ class _CodexAssistCardState extends State<CodexAssistCard> {
                   maxLines: 4,
                   decoration: InputDecoration(
                     hintText: t('输入问题…', 'Ask a question…'),
+                    suffixIcon: IconButton(
+                      key: const ValueKey('codex-long-edit'),
+                      tooltip: t('展开输入框', 'Expand message editor'),
+                      icon: const Icon(Icons.open_in_full, size: 16),
+                      onPressed: () => longText(s.draft, edit: s),
+                    ),
                     border: const OutlineInputBorder(),
                     isDense: true,
                   ),
@@ -740,11 +935,30 @@ class _CodexAssistCardState extends State<CodexAssistCard> {
                       },
                     ),
                   Expanded(
-                    child: Text(
-                      destination,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.labelSmall,
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Tooltip(
+                        message: t('选择模型', 'Choose model'),
+                        child: TextButton(
+                          key: const ValueKey('codex-model-picker'),
+                          onPressed: running || loading
+                              ? null
+                              : () => settingAction(() => pickModel(s)),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  destination,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              const Icon(Icons.arrow_drop_down, size: 17),
+                            ],
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                   if (book.runningId == s.id)

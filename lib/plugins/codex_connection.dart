@@ -77,6 +77,9 @@ class CodexConnection {
     this.model = '',
     this.api = CodexApi.responses,
   });
+  String get modelKey => subscription
+      ? 'codex'
+      : jsonEncode([reference, Uri.tryParse(url)?.authority ?? url]);
   final bool subscription;
   final String reference, url, model;
   final CodexApi api;
@@ -155,7 +158,7 @@ Future<StoredEndpoint> approveCodexEndpoint(
     packageDigest: transport.digest,
     origin: address.origin,
     profile: address.profile,
-    methods: const ['POST'],
+    methods: const ['GET', 'POST'],
     credentialReference: credential?.reference ?? Uint8List(0),
     rootCertificate: Uint8List(0),
     maxRequestBytes: 65536,

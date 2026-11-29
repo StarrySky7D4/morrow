@@ -1,5 +1,5 @@
 pub const ID: &str = "org.morrow.codex-assist";
-pub const VERSION: &str = "0.3.0";
+pub const VERSION: &str = "0.4.0";
 pub const HANDLERS: [(&str, &str, &str, u32, u32); 7] = [
     (
         "codex.assist.session",

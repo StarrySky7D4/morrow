@@ -44,4 +44,9 @@ target_compile_options(${BINARY_NAME} PRIVATE /utf-8)
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.
-add_dependencies(${BINARY_NAME} flutter_assemble)
+add_executable(morrow-document-page "document_page.cpp")
+target_compile_features(morrow-document-page PRIVATE cxx_std_20)
+target_compile_definitions(morrow-document-page PRIVATE NOMINMAX)
+target_compile_options(morrow-document-page PRIVATE /utf-8 /EHsc)
+target_link_libraries(morrow-document-page PRIVATE windowsapp)
+add_dependencies(${BINARY_NAME} flutter_assemble morrow-document-page)

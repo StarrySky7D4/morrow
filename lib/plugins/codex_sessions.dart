@@ -50,11 +50,15 @@ class CodexSession {
   final String id;
   String title = '', draft = '', action = 'codex.assist.ask', provider = '';
   int updated = DateTime.now().microsecondsSinceEpoch;
+  bool archived = false;
+  final models = <String, String>{};
   final references = <String, String>{};
   List<CodexTurn>? turns;
   Map<String, dynamic> meta() => {
     'title': title,
     'provider': provider,
+    'archived': archived,
+    'models': Map.of(models),
     'draft': draft,
     'action': action,
     'updated': updated,
@@ -64,6 +68,10 @@ class CodexSession {
     final s = CodexSession(id);
     s.title = json['title'] as String;
     s.provider = json['provider'] as String? ?? '';
+    s.archived = json['archived'] as bool? ?? false;
+    s.models.addAll(
+      Map<String, String>.from(json['models'] as Map? ?? const {}),
+    );
     s.draft = json['draft'] as String;
     s.action = json['action'] as String;
     s.updated = json['updated'] as int;
@@ -77,6 +85,8 @@ class CodexSessions extends ChangeNotifier {
   final CodexSessionFiles files;
   final items = <CodexSession>[];
   CodexSession? current;
+  Iterable<CodexSession> get active => items.where((s) => !s.archived);
+  final _removing = <String>{};
   String? runningId;
   final _failedWrites = <String>{};
   bool get saveFailed => _failedWrites.isNotEmpty;
@@ -108,7 +118,16 @@ class CodexSessions extends ChangeNotifier {
       : _loading ??= _load().whenComplete(() => _loading = null);
   Future<void> _load() async {
     final restored = <CodexSession>[];
+    final deleted = (await files.list('d-')).map((k) => k.substring(2)).toSet();
+    for (final id in deleted) {
+      try {
+        await files.purge(id);
+      } catch (_) {
+        _failedWrites.add('d-$id');
+      }
+    }
     for (final key in await files.list('s-')) {
+      if (deleted.contains(key.substring(2))) continue;
       final meta = await files.read(key);
       if (meta != null) restored.add(CodexSession.from(key.substring(2), meta));
     }
@@ -117,10 +136,12 @@ class CodexSessions extends ChangeNotifier {
       ..addAll(restored)
       ..sort((a, b) => b.updated.compareTo(a.updated));
     final last = (await files.read('active'))?['id'];
-    if (items.isEmpty) {
+    if (active.isEmpty) {
       await create();
     } else {
-      await select(items.where((v) => v.id == last).firstOrNull ?? items.first);
+      await select(
+        active.where((v) => v.id == last).firstOrNull ?? active.first,
+      );
     }
   }
 
@@ -138,6 +159,7 @@ class CodexSessions extends ChangeNotifier {
   }
 
   Future<void> select(CodexSession s) async {
+    if (s.archived || !items.contains(s) || _removing.contains(s.id)) return;
     final generation = ++_selection;
     if (s.turns == null) {
       final keys = await files.list('t-${s.id}-')
@@ -149,16 +171,26 @@ class CodexSessions extends ChangeNotifier {
       }
       s.turns ??= turns;
     }
-    if (_selection != generation || _disposed) return;
+    if (_selection != generation ||
+        _disposed ||
+        s.archived ||
+        !items.contains(s) ||
+        _removing.contains(s.id)) {
+      return;
+    }
     current = s;
     changed();
     await _queue('active', {'id': s.id});
   }
 
-  Future<void> meta(CodexSession s) => _queue('s-${s.id}', s.meta());
+  Future<void> meta(CodexSession s) =>
+      _removing.contains(s.id) ? Future.value() : _queue('s-${s.id}', s.meta());
   Future<void> record(CodexSession s, CodexTurn t) =>
-      _queue('t-${s.id}-${t.number.toString().padLeft(10, '0')}', t.toJson());
+      _removing.contains(s.id) || !items.contains(s)
+      ? Future.value()
+      : _queue('t-${s.id}-${t.number.toString().padLeft(10, '0')}', t.toJson());
   void modify(CodexSession s, {bool notify = true}) {
+    if (!items.contains(s) || _removing.contains(s.id)) return;
     unawaited(meta(s).catchError((Object _) {}));
     if (notify) changed();
   }
@@ -168,7 +200,12 @@ class CodexSessions extends ChangeNotifier {
     String question,
     String action,
   ) async {
-    if (runningId != null) throw StateError('turn already running');
+    if (runningId != null ||
+        s.archived ||
+        _removing.contains(s.id) ||
+        !items.contains(s)) {
+      throw StateError('conversation unavailable');
+    }
     runningId = s.id;
     final t = CodexTurn(
       (s.turns!.lastOrNull?.number ?? 0) + 1,
@@ -195,6 +232,69 @@ class CodexSessions extends ChangeNotifier {
     }
     changed();
     return t;
+  }
+
+  Future<void> rename(CodexSession s, String name) async {
+    final title = name.trim();
+    if (title.isEmpty || !items.contains(s) || _removing.contains(s.id)) return;
+    final old = s.title;
+    s.title = title;
+    try {
+      await meta(s);
+    } catch (_) {
+      if (s.title == title) s.title = old;
+      rethrow;
+    }
+    changed();
+  }
+
+  Future<void> _nextActive() async {
+    if (active.isEmpty) {
+      await create();
+    } else {
+      await select(active.first);
+    }
+  }
+
+  Future<void> archive(CodexSession s, bool value) async {
+    if (!items.contains(s) || s.archived == value || _removing.contains(s.id)) {
+      return;
+    }
+    if (runningId == s.id) throw StateError('conversation still running');
+    s.archived = value;
+    try {
+      await meta(s);
+    } catch (_) {
+      s.archived = !value;
+      rethrow;
+    }
+    if (value && current == s) {
+      await _nextActive();
+    } else {
+      changed();
+    }
+  }
+
+  Future<void> remove(CodexSession s) async {
+    if (runningId == s.id) throw StateError('conversation still running');
+    if (!items.contains(s) || !_removing.add(s.id)) return;
+    try {
+      // The marker follows all pending writes and makes a partial purge resumable.
+      await _queue('d-${s.id}', const {'deleted': true});
+    } catch (_) {
+      _removing.remove(s.id);
+      rethrow;
+    }
+    items.remove(s);
+    if (current == s) {
+      current = null;
+      changed();
+      await _nextActive();
+    } else {
+      changed();
+    }
+    await files.purge(s.id);
+    _removing.remove(s.id);
   }
 
   void attach(CodexSession s, String id, String title) {

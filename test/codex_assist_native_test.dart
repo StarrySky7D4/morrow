@@ -95,12 +95,12 @@ void main() {
           final before = await svc.catalog();
           final old = (await desk.inspectPlugin(previous)).entries.single;
           expect(old.id, codexPluginId);
-          expect(old.version, isIn(['0.1.0', '0.2.0']));
+          expect(old.version, isIn(['0.1.0', '0.2.0', '0.3.0']));
           await desk.importPlugin(previous, old.digest, before.revision);
           expect((await svc.catalog()).cardReady, isFalse);
         }
         final state = await svc.enableBundled();
-        expect(state.find(codexPluginId)!.version, '0.3.0');
+        expect(state.find(codexPluginId)!.version, '0.4.0');
         await svc.requireBundled(state);
         expect(state.ready, isTrue);
         expect(

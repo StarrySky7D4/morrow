@@ -35,6 +35,27 @@ class CodexSessionFiles {
     return File.fromUri((await _root).uri.resolve('$key.json'));
   }
 
+  Future<void> purge(String id) async {
+    if (!RegExp(r'^[a-f0-9]{32}$').hasMatch(id)) {
+      throw const FormatException('Invalid conversation id');
+    }
+    final prefix = 't-$id-';
+    final root = await _root;
+    await for (final entry in root.list(followLinks: false)) {
+      if (entry is! File) continue;
+      final name = entry.uri.pathSegments.last;
+      if (name == 's-$id.json' ||
+          name == 's-$id.json.writing' ||
+          name.startsWith(prefix) &&
+              RegExp(r'^[0-9]+\.json(?:\.writing)?$')
+                  .hasMatch(name.substring(prefix.length))) {
+        await entry.delete();
+      }
+    }
+    final marker = await _file('d-$id');
+    if (await marker.exists()) await marker.delete();
+  }
+
   Future<Map<String, dynamic>?> read(String key) async {
     final file = await _file(key);
     if (!await file.exists()) return null;

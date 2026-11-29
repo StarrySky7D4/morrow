@@ -176,6 +176,7 @@ extension _StudioCodexCards on _StudioState {
         i.contentRevision,
         tasks,
         versioned: i.versioned != null,
+        attachments: i.attachments,
       );
     }
 

@@ -8,6 +8,59 @@ import 'package:morrow_studio/plugins/codex_reference.dart';
 import 'external_plugin_native_test.dart' show removeTestDirectory;
 
 void main() {
+  test('previous conversations, names and models survive restart; interrupted deletion purges only its owner', () async {
+    final dir = await Directory.systemTemp.createTemp(
+      'morrow-external-session-management-',
+    );
+    try {
+      final a = CodexSessions(dir.path);
+      await a.ready();
+      final old = a.current!;
+      final t = await a.begin(old, 'first', 'codex.assist.ask');
+      t.status = CodexTurnStatus.complete;
+      t.answer = 'persist me';
+      await a.record(old, t);
+      await expectLater(a.remove(old), throwsStateError);
+      a.runningId = null;
+      old.models['codex'] = 'model-a';
+      await a.rename(old, 'My archive');
+      final retained = await a.create();
+      retained.draft = 'Keep independently';
+      await a.meta(retained);
+      await a.archive(old, true);
+      a.dispose();
+      final b = CodexSessions(dir.path);
+      await b.ready();
+      final restored = b.items.singleWhere((s) => s.id == old.id);
+      expect(restored.archived, true);
+      expect(restored.title, 'My archive');
+      expect(b.current!.draft, 'Keep independently');
+      expect(restored.models['codex'], 'model-a');
+      await b.archive(restored, false);
+      await b.select(restored);
+      expect(restored.turns!.single.answer, 'persist me');
+      // A metadata file from before model selection or archiving still opens.
+      final prior = await b.files.read('s-${retained.id}');
+      prior!.remove('models');
+      prior.remove('archived');
+      await b.files.write('s-${retained.id}', prior);
+      await b.files.write('d-${old.id}', {'deleted': true});
+      b.dispose();
+      final c = CodexSessions(dir.path);
+      await c.ready();
+      expect(c.items.map((s) => s.id), [retained.id]);
+      expect(c.current!.models, isEmpty);
+      expect(await c.files.list('t-${old.id}-'), isEmpty);
+      expect(await c.files.read('d-${old.id}'), isNull);
+      await c.remove(c.current!);
+      expect(c.current!.id, isNot(retained.id));
+      expect(c.current!.turns, isEmpty);
+      c.dispose();
+    } finally {
+      await removeTestDirectory(dir);
+    }
+  }, skip: !Platform.isWindows);
+
   test('long sessions reopen with on-demand earlier turns, isolated libraries and an interrupted partial answer', () async {
     final dir = await Directory.systemTemp.createTemp(
       'morrow-external-session-history-',

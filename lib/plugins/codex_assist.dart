@@ -1,3 +1,5 @@
+import '../attachments/attachment.dart';
+
 import 'dart:convert';
 import 'dart:math';
 
@@ -32,11 +34,14 @@ final class CodexCardSource {
     this.revision,
     Iterable<(String, bool?)> tasks, {
     this.versioned = false,
-  }) : tasks = List.unmodifiable(tasks);
+    Iterable<IdeaAttachment> attachments = const [],
+  }) : tasks = List.unmodifiable(tasks),
+       attachments = List.unmodifiable(attachments);
   final String id, title, body, category, stage;
   final BigInt? revision;
   final List<(String, bool?)> tasks;
   final bool versioned;
+  final List<IdeaAttachment> attachments;
 }
 
 final class CodexProposal {
@@ -106,6 +111,9 @@ final class CodexAssist {
     return CodexCatalog(revision, entries);
   }
 
+  static bool canUpgrade(String version) =>
+      const {'0.1.0', '0.2.0', '0.3.0'}.contains(version);
+
   /// The user enables the card or approves the API connection before installing.
   Future<CodexCatalog> enableBundled({bool withTransport = true}) async {
     for (final spec in [
@@ -129,8 +137,8 @@ final class CodexAssist {
       var installed = state.find(spec.$1);
       if (installed == null ||
           (spec.$1 == codexPluginId &&
-              const {'0.1.0', '0.2.0'}.contains(installed.version) &&
-              expected.version == '0.3.0')) {
+              canUpgrade(installed.version) &&
+              expected.version == '0.4.0')) {
         check();
         await plugins.importPlugin(path, expected.digest, state.revision);
         state = await catalog();
@@ -314,8 +322,18 @@ final class CodexAssist {
     String action,
     String text,
   ) async {
+    final large =
+        action != 'codex.assist.breakdown' && utf8.encode(text).length > 8192;
+    if (text.trim().isEmpty || text.contains('\u0000')) {
+      throw const FormatException('Invalid proposed text');
+    }
     final input = Uint8List.fromList(
-      utf8.encode(jsonEncode({'action': action, 'text': text})),
+      utf8.encode(
+        jsonEncode({
+          'action': action,
+          if (large) 'text_ref': 'full_reply' else 'text': text,
+        }),
+      ),
     );
     final decoded = jsonDecode(
       utf8.decode(await invoke(state, 'codex.assist.proposal', input)),
@@ -331,6 +349,9 @@ final class CodexAssist {
         throw const FormatException('Invalid proposed tasks');
       }
       return CodexProposal(todos: List.unmodifiable(tasks));
+    }
+    if (large && decoded['body_ref'] == 'full_reply') {
+      return CodexProposal(body: text.trim());
     }
     final body = decoded['body'] as String;
     if (body.trim().isEmpty || utf8.encode(body).length > 32768) {
@@ -380,6 +401,67 @@ final class CodexRequest {
     required bool chat,
     bool allowReads = false,
   }) async {
+    final preview = CodexResponseStream(chat: chat, allowReads: allowReads);
+    final bytes = await _exchange(
+      state,
+      endpoint,
+      body,
+      target: target,
+      method: 'POST',
+      accept: 'text/event-stream',
+      onBytes: (data) {
+        preview.add(data);
+        onPreview(preview.preview);
+      },
+    );
+    final result = CodexResponseStream(chat: chat, allowReads: allowReads)
+      ..add(bytes);
+    onPreview(result.preview);
+    return result.finishRound();
+  }
+
+  Future<List<String>> modelList(
+    CodexCatalog state,
+    StoredEndpoint endpoint,
+    String target,
+  ) async {
+    if (!endpoint.policy.methods.contains('GET')) {
+      throw StateError('Model list unavailable for this connection');
+    }
+    final bytes = await _exchange(
+      state,
+      endpoint,
+      Uint8List(0),
+      target: target,
+      method: 'GET',
+      accept: 'application/json',
+    );
+    final parsed = jsonDecode(utf8.decode(bytes));
+    if (parsed is! Map || parsed['data'] is! List) {
+      throw const FormatException('Invalid model list');
+    }
+    final ids = <String>{};
+    for (final row in parsed['data'] as List) {
+      final id = row is Map ? row['id'] : null;
+      if (id is String &&
+          id.isNotEmpty &&
+          id.length <= 128 &&
+          !id.contains(RegExp(r'[\x00-\x1f\x7f]'))) {
+        ids.add(id);
+      }
+    }
+    return ids.toList();
+  }
+
+  Future<Uint8List> _exchange(
+    CodexCatalog state,
+    StoredEndpoint endpoint,
+    Uint8List body, {
+    required String target,
+    required String method,
+    required String accept,
+    void Function(Uint8List)? onBytes,
+  }) async {
     if (_sent || _cancelled) throw StateError('This request has already ended');
     if (body.length > endpoint.policy.maxRequestBytes) {
       throw const FormatException(
@@ -396,12 +478,12 @@ final class CodexRequest {
       endpointRevision: endpoint.revision,
       packageDigest: state.find(codexTransportId)!.digest,
       registryRevision: state.revision,
-      method: 'POST',
+      method: method,
       target: target,
       headers: [
         for (final h in [
-          ('Content-Type', 'application/json'),
-          ('Accept', 'text/event-stream'),
+          if (method == 'POST') ('Content-Type', 'application/json'),
+          ('Accept', accept),
         ])
           HttpTaskHeader(
             name: h.$1,
@@ -425,7 +507,6 @@ final class CodexRequest {
       throw StateError('Unconfirmed request identity');
     }
     final key = _key = s.key!;
-    final preview = CodexResponseStream(chat: chat, allowReads: allowReads);
     var offset = 0;
     final deadline = Stopwatch()..start();
     bool readTerminal = false;
@@ -438,13 +519,12 @@ final class CodexRequest {
           throw StateError('Unconfirmed request outcome');
         }
         await Future<void>.delayed(const Duration(milliseconds: 80));
-        if (io case WorkbenchHttpStreamPreview streaming) {
+        if (io case WorkbenchHttpStreamPreview streaming when onBytes != null) {
           final observation = await streaming.pollHttpStream(key, offset);
           s = observation.$1;
           if (observation.$2.isNotEmpty) {
             offset += observation.$2.length;
-            preview.add(observation.$2);
-            onPreview(preview.preview);
+            onBytes(observation.$2);
           }
         } else {
           s = await io.pollIo(key);
@@ -479,17 +559,11 @@ final class CodexRequest {
                     .first
                     .trim()
                     .toLowerCase() ==
-                'text/event-stream',
+                accept,
       )) {
-        throw const FormatException('Expected a Responses event stream');
+        throw FormatException('Expected $accept');
       }
-      final finalStream = CodexResponseStream(
-        chat: chat,
-        allowReads: allowReads,
-      );
-      finalStream.add(http.body);
-      onPreview(finalStream.preview);
-      return finalStream.finishRound();
+      return http.body;
     } finally {
       // Reclaim only an observed, exited owner. The ordinary IO history retains Unknown.
       try {
