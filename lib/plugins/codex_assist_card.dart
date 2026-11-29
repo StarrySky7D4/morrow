@@ -1,121 +1,154 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart' show Clipboard, ClipboardData;
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:morrow_core_client/ui.dart' show UiDocumentModel, UiNode, Kind;
+import 'package:morrow_core_client/ui.dart' show UiDocumentModel, Kind;
 
 import '../content/idea_markdown.dart';
 import 'codex_assist.dart';
 import 'codex_connection.dart';
 import 'codex_connection_dialog.dart';
-import 'codex_login.dart';
+import 'codex_conversation_run.dart';
+import 'codex_reference.dart';
+import 'codex_sessions.dart';
 import 'credential_manager.dart';
 import 'endpoint_control.dart';
-
-typedef CodexDraftChoice = ({
-  CodexProposal proposal,
-  CodexCardSource source,
-  bool create,
-});
 
 class CodexAssistCard extends StatefulWidget {
   const CodexAssistCard({
     super.key,
     required this.assist,
+    required this.book,
     required this.titles,
     required this.readSelection,
-    this.initialCard,
+    required this.openReference,
+    required this.flip,
+    required this.review,
     this.credentials,
     this.libraryDirectory,
   });
   final CodexAssist assist;
+  final CodexSessions book;
   final Map<String, String> titles;
   final CodexCardSource Function(String) readSelection;
-  final String? initialCard, libraryDirectory;
+  final void Function(String) openReference;
+  final Future<void> Function(
+    CodexProposal proposal,
+    CodexTurn turn,
+    bool create,
+  )
+  review;
+  final VoidCallback flip;
   final WorkbenchCredentialControl? credentials;
+  final String? libraryDirectory;
   @override
   State<CodexAssistCard> createState() => _CodexAssistCardState();
 }
 
 class _CodexAssistCardState extends State<CodexAssistCard> {
-  late final selected = <String>{
-    if (widget.initialCard != null) widget.initialCard!,
-  };
-  final prompt = TextEditingController();
-  final focus = FocusNode();
-  final answerKey = GlobalKey();
-  bool loaded = false, busy = true, pending = false, unconfirmed = false;
-  String kind = 'codex.assist.ask',
-      preview = '',
-      notice = '',
-      lastQuestion = '';
-  String? previous;
-  CodexCardSource? original;
-  CodexProposal? result;
+  final prompt = TextEditingController(),
+      focus = FocusNode(),
+      scroll = ScrollController();
   CodexCatalog? catalog;
-  UiDocumentModel? document;
+  UiDocumentModel? form;
   List<StoredEndpoint> endpoints = [];
   CodexConnection connection = const CodexConnection();
-  Future<void> Function()? cancel;
-  bool get zh => Localizations.localeOf(context).languageCode == 'zh';
-  String t(String cn, String en) => zh ? cn : en;
-  String get destination => connection.subscription
-      ? t('Codex 登录', 'Codex sign-in')
-      : connection.model;
-  bool get singular =>
-      kind == 'codex.assist.rewrite' || kind == 'codex.assist.breakdown';
-  bool get editable => !busy && !unconfirmed && result == null;
+  String notice = '';
+  bool loading = true, following = true, scrollQueued = false;
+  String? displayed, language;
+  CodexSessions get book => widget.book;
+  String t(String zh, String en) =>
+      Localizations.localeOf(context).languageCode == 'zh' ? zh : en;
+  String get destination =>
+      connection.subscription ? t('本机 Codex', 'Local Codex') : connection.model;
+  @override
+  void initState() {
+    super.initState();
+    book.addListener(update);
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (!loaded) {
-      loaded = true;
+    final lang = Localizations.localeOf(context).languageCode;
+    if (lang != language) {
+      language = lang;
       unawaited(load());
     }
   }
 
   @override
   void dispose() {
-    final stop = cancel;
-    if (stop != null) unawaited(stop().catchError((Object _) {}));
+    book.removeListener(update);
     prompt.dispose();
     focus.dispose();
+    scroll.dispose();
     super.dispose();
   }
 
-  Future<void> load({bool enable = false}) async {
-    setState(() {
-      busy = true;
-      notice = '';
-    });
-    try {
-      final config = await CodexConnection.load(widget.libraryDirectory);
-      final s = enable
-          ? await widget.assist.enableBundled(
-              withTransport: !config.subscription,
-            )
-          : await widget.assist.catalog();
-      if (!mounted) return;
-      UiDocumentModel? form;
-      if (s.cardReady) {
-        await widget.assist.requireBundled(s, withTransport: false);
-        form = await widget.assist.card(s, zh);
+  void update() {
+    if (!mounted) return;
+    final s = book.current;
+    if (s != null && (displayed != s.id || s.draft != prompt.text)) {
+      if (displayed != s.id) {
+        following = true;
+        notice = '';
       }
-      final choices = await widget.assist.choices(s);
+      displayed = s.id;
+      prompt.value = TextEditingValue(
+        text: s.draft,
+        selection: TextSelection.collapsed(offset: s.draft.length),
+      );
+    }
+    setState(() {});
+    if (following && !scrollQueued) {
+      scrollQueued = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        scrollQueued = false;
+        if (mounted && following && scroll.hasClients) {
+          scroll.jumpTo(scroll.position.minScrollExtent);
+        }
+      });
+    }
+  }
+
+  Future<void> load({bool enable = false}) async {
+    final b = book,
+        service = widget.assist,
+        lib = widget.libraryDirectory,
+        zh = language == 'zh';
+    if (mounted) {
+      setState(() {
+        loading = true;
+        notice = '';
+      });
+    }
+    try {
+      await b.ready();
+      final config = await CodexConnection.load(lib);
+      final state = enable
+          ? await service.enableBundled(withTransport: !config.subscription)
+          : await service.catalog();
+      UiDocumentModel? doc;
+      if (state.cardReady) {
+        await service.requireBundled(state, withTransport: false);
+        doc = await service.card(state, zh);
+      }
+      final list = await service.choices(state);
       if (mounted) {
-        setState(() {
-          catalog = s;
-          document = form;
-          connection = config;
-          endpoints = choices;
-        });
+        catalog = state;
+        connection = config;
+        form = doc;
+        endpoints = list;
       }
     } catch (e) {
-      if (mounted) setState(() => notice = message(e));
+      if (mounted) notice = message(e);
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) {
+        loading = false;
+        update();
+      }
     }
   }
 
@@ -131,72 +164,163 @@ class _CodexAssistCardState extends State<CodexAssistCard> {
         library: widget.libraryDirectory,
       ),
     );
-    if (saved == null || !mounted) return;
-    final changed =
-        saved.subscription != connection.subscription ||
-        saved.model != connection.model ||
-        saved.url != connection.url ||
-        saved.reference != connection.reference ||
-        saved.api != connection.api;
-    if (changed && (previous != null || result != null || unconfirmed)) {
-      nextQuestion(follow: false);
-    }
-    await load();
+    if (saved != null && mounted) await load();
   }
 
-  Future<bool> consent(
-    List<CodexCardSource> sources,
-    bool shortened,
-    String address,
-  ) async =>
-      await showDialog<bool>(
+  String label(String action) =>
+      form?.nodes.where((n) => n.action == action).firstOrNull?.label ?? action;
+  Future<void> send() async {
+    final b = book,
+        s = b.current,
+        state = catalog,
+        service = widget.assist,
+        config = connection,
+        source = widget.readSelection;
+    if (s == null ||
+        state == null ||
+        loading ||
+        b.runningId != null ||
+        form == null) {
+      return;
+    }
+    final action = s.action;
+    final question = prompt.text.trim().isEmpty && action != 'codex.assist.ask'
+        ? label(action)
+        : prompt.text.trim();
+    if (question.isEmpty) {
+      focus.requestFocus();
+      return;
+    }
+    if (utf8.encode(question).length > 4096) {
+      setState(
+        () => notice = t(
+          '问题超过 4096 字节，请分开发送。',
+          'Split questions longer than 4096 bytes.',
+        ),
+      );
+      return;
+    }
+    if ((action == 'codex.assist.rewrite' ||
+                action == 'codex.assist.breakdown') &&
+            s.references.length != 1 ||
+        action == 'codex.assist.summarize' && s.references.isEmpty) {
+      setState(
+        () => notice = t(
+          '请为此操作选择相应的参考卡片。',
+          'Choose the reference cards for this action.',
+        ),
+      );
+      return;
+    }
+    final endpoint = endpoints
+        .where((e) => CodexConnection.ref(e) == config.reference)
+        .firstOrNull;
+    if (!config.subscription && (endpoint == null || !state.ready)) {
+      await settings();
+      return;
+    }
+    final provider = config.subscription
+        ? 'codex'
+        : jsonEncode([config.url, config.model, config.reference]);
+    if (s.provider.isNotEmpty &&
+        s.provider != provider &&
+        s.turns!.isNotEmpty) {
+      final approve = await showDialog<bool>(
         context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text(t('发送给 $destination？', 'Send to $destination?')),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(address),
-                const SizedBox(height: 10),
-                Text(
-                  sources.map((s) => s.title).join('\n'),
-                  style: Theme.of(ctx).textTheme.titleSmall,
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  t(
-                    '将发送这些卡片的标题、正文、分类、阶段、待办、标识和版本，以及本次问题。',
-                    'Send the selected titles, text, categories, stages, tasks, IDs and revisions with your question.',
-                  ),
-                ),
-                if (previous != null)
-                  Text(
-                    t(
-                      '包含上一次的提问和回答。',
-                      'Includes the preceding question and answer.',
-                    ),
-                  ),
-                if (shortened)
-                  Text(t('部分卡片内容将截短。', 'Some card content will be shortened.')),
-              ],
+        builder: (c) => AlertDialog(
+          title: Text(
+            t(
+              '使用新连接继续此会话？',
+              'Continue this conversation with a new connection?',
+            ),
+          ),
+          content: Text(
+            t(
+              '本次发送允许 $destination 读取此会话的历史及列出的卡片引用。',
+              'This send allows $destination to use this conversation and the listed references.',
             ),
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
+              onPressed: () => Navigator.pop(c, false),
               child: Text(t('取消', 'Cancel')),
             ),
             FilledButton(
-              key: const ValueKey('codex-confirm'),
-              onPressed: () => Navigator.pop(ctx, true),
-              child: Text(t('发送一次', 'Send once')),
+              onPressed: () => Navigator.pop(c, true),
+              child: Text(t('确认发送', 'Confirm send')),
             ),
           ],
         ),
-      ) ??
-      false;
+      );
+      if (approve != true ||
+          !mounted ||
+          b.current != s ||
+          b.runningId != null) {
+        return;
+      }
+    }
+    final run = CodexConversationRun(service, state, config, endpoint);
+    final errors = t('本次请求中断。', 'The request was interrupted.');
+    CodexTurn? turn;
+    var lastWrite = DateTime.now();
+    try {
+      following = true;
+      notice = '';
+      s.provider = provider;
+      b.stopRunning = run.cancel;
+      turn = await b.begin(s, question, action);
+      final current = turn;
+      final reader = CodexReferenceReader(s, current, source);
+      final answer = await run.run(b, s, current, reader, (text) {
+        if (run.stopped || current.answer == text) return;
+        current.answer = text;
+        b.changed();
+        if (DateTime.now().difference(lastWrite).inMilliseconds > 500) {
+          lastWrite = DateTime.now();
+          unawaited(b.record(s, current).catchError((Object _) {}));
+        }
+      });
+      if (run.stopped) {
+        current.status = CodexTurnStatus.stopped;
+      } else {
+        current.answer = answer;
+        current.status = CodexTurnStatus.complete;
+      }
+    } catch (e) {
+      if (turn != null) {
+        turn.status = run.stopped
+            ? CodexTurnStatus.stopped
+            : CodexTurnStatus.failed;
+        turn.notice = run.stopped ? '' : (mounted ? message(e) : errors);
+      } else if (mounted) {
+        notice = message(e);
+      }
+    } finally {
+      if (turn != null) {
+        try {
+          await b.record(s, turn);
+        } catch (_) {
+          // The per-turn write error is retained by the session store.
+        }
+      }
+      if (b.runningId == s.id) b.runningId = null;
+      b.stopRunning = null;
+      b.changed();
+    }
+  }
+
+  Future<void> review(CodexTurn turn, bool create) async {
+    try {
+      final proposal = await widget.assist.proposal(
+        catalog!,
+        turn.action,
+        turn.answer,
+      );
+      if (mounted) await widget.review(proposal, turn, create);
+    } catch (e) {
+      if (mounted) setState(() => notice = message(e));
+    }
+  }
 
   String message(Object error) {
     final s = error.toString();
@@ -261,504 +385,392 @@ class _CodexAssistCardState extends State<CodexAssistCard> {
     );
   }
 
-  Future<void> send() async {
-    final s = catalog;
-    if (!editable || s == null || selected.isEmpty) return;
-    final question = prompt.text.trim();
-    if (kind == 'codex.assist.ask' && question.isEmpty) {
-      focus.requestFocus();
-      return;
-    }
-    if (utf8.encode(question).length > 4096) {
-      setState(
-        () => notice = t(
-          '问题太长，请缩短后再发送（最多 4096 字节）。',
-          'Shorten the question to 4096 bytes or fewer.',
-        ),
-      );
-      return;
-    }
-    if (singular && selected.length != 1) {
-      setState(
-        () => notice = t('此操作需要选一张卡片。', 'Select one card for this action.'),
-      );
-      return;
-    }
-    final endpoint = endpoints
-        .where((e) => CodexConnection.ref(e) == connection.reference)
-        .firstOrNull;
-    if (!connection.subscription &&
-        (endpoint == null || connection.model.isEmpty || !s.ready)) {
-      await settings();
-      return;
-    }
-    final useSignIn = connection.subscription;
-    final model = useSignIn ? 'codex' : connection.model;
-    setState(() {
-      busy = true;
-      notice = '';
-      preview = '';
-    });
-    CodexRequest? apiRun;
-    CodexLogin? loginRun;
+  Future<void> settingAction(Future<void> Function() change) async {
     try {
-      final address = useSignIn
-          ? null
-          : CodexAddress.parse(connection.url, connection.api);
-      final format = address?.api.name ?? 'responses';
-      final sources = [for (final id in selected) widget.readSelection(id)];
-      (Uint8List, bool) snapshot(List<CodexCardSource> cards) =>
-          CodexAssist.contextBytes(
-            kind,
-            model,
-            question,
-            cards,
-            format: format,
-            previousAnswer: previous,
-          );
-      final (input, shortened) = snapshot(sources);
-      if (!await consent(
-            sources,
-            shortened,
-            useSignIn
-                ? t('本机 Codex · ChatGPT 套餐', 'Local Codex · ChatGPT plan')
-                : address!.origin + address.target,
-          ) ||
-          !mounted) {
-        return;
-      }
-      final checked = await widget.assist.catalog();
-      await widget.assist.requireBundled(checked, withTransport: !useSignIn);
-      if (checked.revision != s.revision ||
-          !checked.cardReady ||
-          !listEquals(
-            input,
-            snapshot([for (final id in selected) widget.readSelection(id)]).$1,
-          )) {
-        throw StateError('selection changed');
-      }
-      if (!useSignIn &&
-          !(await widget.assist.choices(checked)).any(
-            (e) =>
-                listEquals(e.reference, endpoint!.reference) &&
-                e.revision == endpoint.revision &&
-                e.policy.origin == address!.origin,
-          )) {
-        throw StateError('connection changed');
-      }
-      if (!mounted) return;
-      final payload = await widget.assist.invoke(checked, kind, input);
-      if (!mounted) return;
-      void update(String text) {
-        if (mounted && text != preview) setState(() => preview = text);
-      }
-
-      late String answer;
-      if (useSignIn) {
-        final body = jsonDecode(utf8.decode(payload)) as Map;
-        loginRun = CodexLogin();
-        setState(() {
-          pending = true;
-          cancel = loginRun!.cancel;
-        });
-        answer = await loginRun.run(
-          body['instructions'] as String,
-          body['input'] as String,
-          update,
-        );
-      } else {
-        apiRun = CodexRequest(widget.assist.io);
-        setState(() {
-          pending = true;
-          cancel = apiRun!.cancel;
-        });
-        answer = await apiRun.run(
-          checked,
-          endpoint!,
-          payload,
-          update,
-          target: address!.target,
-          chat: address.api == CodexApi.chat,
-        );
-      }
-      if (!mounted) return;
-      final proposal = await widget.assist.proposal(checked, kind, answer);
-      if (mounted) {
-        setState(() {
-          result = proposal;
-          original = sources.first;
-          lastQuestion = question.isEmpty ? actionLabel(kind) : question;
-        });
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          final ctx = answerKey.currentContext;
-          if (ctx != null) {
-            Scrollable.ensureVisible(
-              ctx,
-              duration: const Duration(milliseconds: 180),
-            );
-          }
-        });
-      }
+      await change();
     } catch (e) {
-      if (mounted) {
-        setState(() {
-          unconfirmed = (apiRun?.sent ?? false) || (loginRun?.sent ?? false);
-          notice = message(e);
-        });
-      }
-    } finally {
-      if (mounted) {
-        setState(() {
-          busy = false;
-          pending = false;
-          cancel = null;
-        });
-      }
+      if (mounted) setState(() => notice = message(e));
     }
   }
 
-  String actionLabel(String action) =>
-      document?.nodes.where((n) => n.action == action).firstOrNull?.label ?? '';
-  String get answerText =>
-      result?.body ??
-      (result?.todos.isNotEmpty == true ? result!.todos.join('\n') : preview);
-  void nextQuestion({required bool follow}) {
-    setState(() {
-      previous = follow ? '$lastQuestion\n\n$answerText' : null;
-      result = null;
-      original = null;
-      preview = '';
-      unconfirmed = false;
-      notice = '';
-      kind = 'codex.assist.ask';
-      prompt.clear();
-    });
-    focus.requestFocus();
+  Widget turnView(CodexTurn v) {
+    final colors = Theme.of(context).colorScheme;
+    final complete = v.status == CodexTurnStatus.complete;
+    final status = switch (v.status) {
+      CodexTurnStatus.sending =>
+        v.answer.isEmpty
+            ? t('等待回答…', 'Waiting for reply…')
+            : t('正在回答', 'Writing'),
+      CodexTurnStatus.stopped => t('已停止', 'Stopped'),
+      CodexTurnStatus.interrupted => t('上次生成已中断', 'Previous reply interrupted'),
+      CodexTurnStatus.failed =>
+        v.notice.isEmpty ? t('请求失败', 'Request failed') : v.notice,
+      CodexTurnStatus.complete => '',
+    };
+    return Padding(
+      key: ValueKey('codex-turn-${v.number}'),
+      padding: const EdgeInsets.fromLTRB(0, 8, 0, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Align(
+            alignment: Alignment.centerRight,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              decoration: BoxDecoration(
+                color: colors.primaryContainer,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: SelectableText(v.question),
+            ),
+          ),
+          if (v.references.isNotEmpty)
+            Align(
+              alignment: Alignment.centerRight,
+              child: Text(
+                v.references.values.join(' · '),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.labelSmall,
+              ),
+            ),
+          const SizedBox(height: 9),
+          if (v.answer.isNotEmpty)
+            if (complete)
+              IdeaMarkdown(
+                key: ValueKey('codex-answer-${v.number}'),
+                data: v.answer,
+              )
+            else
+              SelectableText(
+                v.answer,
+                key: ValueKey('codex-answer-${v.number}'),
+              ),
+          if (status.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                status,
+                style: Theme.of(context).textTheme.labelSmall,
+              ),
+            ),
+          if (v.answer.isNotEmpty)
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                IconButton(
+                  tooltip: t('复制回答', 'Copy answer'),
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.copy_outlined, size: 15),
+                  onPressed: () =>
+                      Clipboard.setData(ClipboardData(text: v.answer)),
+                ),
+                if (complete)
+                  TextButton(
+                    onPressed: () => review(v, true),
+                    child: Text(t('存为新卡', 'Review in new draft')),
+                  ),
+                if (complete &&
+                    v.sourceStamp.isNotEmpty &&
+                    (v.action == 'codex.assist.rewrite' ||
+                        v.action == 'codex.assist.breakdown'))
+                  TextButton(
+                    onPressed: () => review(v, false),
+                    child: Text(t('审阅原卡修改', 'Review in original draft')),
+                  ),
+              ],
+            ),
+        ],
+      ),
+    );
   }
-
-  void review(bool create) => Navigator.pop(context, (
-    proposal: result!,
-    source: original!,
-    create: create,
-  ));
 
   @override
   Widget build(BuildContext context) {
-    final style = Theme.of(context);
-    final colors = style.colorScheme;
-    final form = document;
-    final field = form?.nodes
-        .where((n) => n.kind == Kind.textInput && n.action == 'instruction')
-        .firstOrNull;
-    final ask = form?.nodes
-        .where((n) => n.action == 'codex.assist.ask')
-        .firstOrNull;
+    final colors = Theme.of(context).colorScheme;
+    final s = book.current;
+    final currentTurns = s?.turns ?? [];
+    final running = book.runningId != null;
+    final doc = form;
     final actions =
-        form?.nodes.where(
-          (n) =>
-              n.kind == Kind.button &&
-              codexActions.contains(n.action) &&
-              n.action != 'codex.assist.ask',
-        ) ??
-        <UiNode>[];
-    final addable = widget.titles.entries.where(
-      (e) => !selected.contains(e.key),
-    );
-    return Dialog(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 640, maxHeight: 750),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(24, 18, 24, 14),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
+        doc?.nodes
+            .where(
+              (n) =>
+                  n.kind == Kind.button &&
+                  codexActions.contains(n.action) &&
+                  n.action != 'codex.assist.ask',
+            )
+            .toList() ??
+        [];
+    return Material(
+      color: colors.surface,
+      borderRadius: BorderRadius.circular(18),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.forum_outlined, size: 19),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    t('Codex 对话', 'Codex conversations'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                ),
+                IconButton(
+                  key: const ValueKey('codex-connection'),
+                  tooltip: t('模型连接', 'Model connection'),
+                  onPressed: loading || running ? null : settings,
+                  icon: const Icon(Icons.tune, size: 19),
+                ),
+                IconButton(
+                  key: const ValueKey('codex-flip-back'),
+                  tooltip: t('翻回外观设置', 'Show appearance'),
+                  onPressed: widget.flip,
+                  icon: const Icon(Icons.flip_to_back_outlined, size: 19),
+                ),
+              ],
+            ),
+            if (s != null)
               Row(
                 children: [
                   Expanded(
-                    child: Text(
-                      t('卡片助手', 'Card assistant'),
-                      style: style.textTheme.headlineSmall,
+                    child: DropdownButton<String>(
+                      key: const ValueKey('codex-sessions'),
+                      isExpanded: true,
+                      value: s.id,
+                      items: [
+                        for (final item in book.items)
+                          DropdownMenuItem(
+                            value: item.id,
+                            child: Text(
+                              (item.title.isEmpty
+                                      ? t('新会话', 'New conversation')
+                                      : item.title) +
+                                  (book.runningId == item.id ? ' …' : ''),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ],
+                      onChanged: (id) {
+                        if (id != null && id != s.id) {
+                          unawaited(
+                            settingAction(
+                              () => book.select(
+                                book.items.singleWhere((v) => v.id == id),
+                              ),
+                            ),
+                          );
+                        }
+                      },
                     ),
                   ),
-                  TextButton.icon(
-                    key: const ValueKey('codex-connection'),
-                    onPressed: busy ? null : settings,
-                    icon: const Icon(Icons.tune, size: 18),
-                    label: Text(t('模型连接', 'Model connection')),
-                  ),
                   IconButton(
-                    tooltip: t('关闭', 'Close'),
-                    onPressed: () => Navigator.pop(context),
-                    icon: const Icon(Icons.close),
+                    key: const ValueKey('codex-new-session'),
+                    tooltip: t('新建会话', 'New conversation'),
+                    onPressed: () => settingAction(() async {
+                      await book.create();
+                      if (mounted) focus.requestFocus();
+                    }),
+                    icon: const Icon(Icons.add, size: 20),
                   ),
                 ],
               ),
-              const Divider(height: 20),
-              Flexible(
+            if (loading) const LinearProgressIndicator(),
+            if (!loading && doc == null && catalog != null)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: FilledButton.tonal(
+                  key: const ValueKey('codex-enable'),
+                  onPressed: () => load(enable: true),
+                  child: Text(t('启用会话助手', 'Enable conversation assistant')),
+                ),
+              ),
+            if (notice.isNotEmpty || book.saveFailed)
+              Text(
+                notice.isNotEmpty
+                    ? notice
+                    : t(
+                        '会话保存失败，请检查可用空间。',
+                        'Could not save the conversation. Check available space.',
+                      ),
+                style: TextStyle(color: colors.error),
+              ),
+            const Divider(height: 12),
+            Expanded(
+              child: NotificationListener<UserScrollNotification>(
+                onNotification: (n) {
+                  following = n.metrics.extentBefore < 40;
+                  return false;
+                },
+                child: ListView.builder(
+                  key: ValueKey('codex-messages-${s?.id}'),
+                  controller: scroll,
+                  reverse: true,
+                  itemCount: currentTurns.length,
+                  itemBuilder: (_, i) =>
+                      turnView(currentTurns[currentTurns.length - 1 - i]),
+                ),
+              ),
+            ),
+            const Divider(height: 10),
+            if (s != null) ...[
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 88),
                 child: SingleChildScrollView(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    mainAxisSize: MainAxisSize.min,
+                  child: Wrap(
+                    spacing: 4,
+                    runSpacing: 2,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 4,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          Text(
-                            t('参考卡片', 'Card context'),
-                            style: style.textTheme.labelLarge,
-                          ),
-                          for (final id in selected)
-                            InputChip(
-                              label: ConstrainedBox(
-                                constraints: const BoxConstraints(
-                                  maxWidth: 300,
-                                ),
+                      if (widget.titles.isNotEmpty && s.references.length < 16)
+                        PopupMenuButton<String>(
+                          key: const ValueKey('codex-add-card'),
+                          tooltip: t('添加卡片引用', 'Add card reference'),
+                          icon: const Icon(Icons.attach_file, size: 18),
+                          itemBuilder: (_) => [
+                            for (final e in widget.titles.entries.where(
+                              (e) => !s.references.containsKey(e.key),
+                            ))
+                              PopupMenuItem(
+                                value: e.key,
                                 child: Text(
-                                  widget.titles[id] ?? id,
+                                  e.value,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               ),
-                              onDeleted: editable
-                                  ? () => setState(() {
-                                      selected.remove(id);
-                                      previous = null;
-                                    })
-                                  : null,
-                            ),
-                          if (addable.isNotEmpty && selected.length < 16)
-                            PopupMenuButton<String>(
-                              key: const ValueKey('codex-add-card'),
-                              enabled: editable,
-                              tooltip: t('添加卡片', 'Add card'),
-                              icon: const Icon(Icons.add_circle_outline),
-                              itemBuilder: (_) => [
-                                for (final e in addable)
-                                  PopupMenuItem(
-                                    value: e.key,
-                                    child: Text(
-                                      e.value,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                              ],
-                              onSelected: (id) => setState(() {
-                                selected.add(id);
-                                previous = null;
-                              }),
-                            ),
-                        ],
-                      ),
-                      if (selected.isEmpty)
-                        Text(
-                          t(
-                            '选择作为参考的卡片。',
-                            'Choose the cards to use as context.',
-                          ),
-                          style: style.textTheme.bodySmall,
+                          ],
+                          onSelected: (id) =>
+                              book.attach(s, id, widget.titles[id]!),
                         ),
-                      const SizedBox(height: 12),
-                      if (form == null && catalog != null && !busy) ...[
+                      if (s.references.isEmpty)
                         Text(
-                          t(
-                            '启用随包的卡片助手，即可就所选内容提问。',
-                            'Enable the bundled card assistant to ask about the selected content.',
-                          ),
+                          t('拖入卡片作为引用', 'Drop a card to reference it'),
+                          style: Theme.of(context).textTheme.bodySmall,
                         ),
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: FilledButton(
-                            key: const ValueKey('codex-enable'),
-                            onPressed: () => load(enable: true),
+                      for (final ref in s.references.entries)
+                        InputChip(
+                          tooltip: t(
+                            '打开引用卡片 · 本轮可按需读取',
+                            'Open linked card · available on demand for this turn',
+                          ),
+                          onPressed: widget.titles.containsKey(ref.key)
+                              ? () => widget.openReference(ref.key)
+                              : null,
+                          visualDensity: VisualDensity.compact,
+                          label: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 145),
                             child: Text(
-                              catalog!.find(codexPluginId) == null
-                                  ? t('启用卡片助手', 'Enable card assistant')
-                                  : t(
-                                      '更新并启用卡片助手',
-                                      'Update and enable card assistant',
-                                    ),
+                              widget.titles[ref.key] ?? ref.value,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                             ),
                           ),
+                          onDeleted: () {
+                            s.references.remove(ref.key);
+                            book.modify(s);
+                          },
                         ),
-                      ],
-                      if (field != null && ask != null) ...[
-                        if (previous != null)
-                          Align(
-                            alignment: Alignment.centerLeft,
-                            child: InputChip(
-                              label: Text(
-                                t('含上次问答', 'Previous exchange included'),
-                              ),
-                              onDeleted: editable
-                                  ? () => setState(() => previous = null)
-                                  : null,
-                            ),
-                          ),
-                        TextField(
-                          key: const ValueKey('codex-prompt'),
-                          controller: prompt,
-                          focusNode: focus,
-                          enabled: editable,
-                          minLines: 2,
-                          maxLines: 5,
-                          decoration: InputDecoration(
-                            labelText: t('你的问题', 'Your question'),
-                            hintText: field.label,
-                            border: const OutlineInputBorder(),
-                          ),
-                          onChanged: (_) => setState(() {}),
-                        ),
-                        const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 4,
-                          children: [
-                            for (final node in actions)
-                              ChoiceChip(
-                                label: Text(node.label),
-                                selected: kind == node.action,
-                                onSelected: editable && node.enabled
-                                    ? (on) => setState(
-                                        () => kind = on
-                                            ? node.action
-                                            : 'codex.assist.ask',
-                                      )
-                                    : null,
-                              ),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                destination,
-                                style: style.textTheme.bodySmall,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            if (pending)
-                              TextButton.icon(
-                                onPressed: cancel,
-                                icon: const Icon(Icons.stop, size: 16),
-                                label: Text(t('停止', 'Stop')),
-                              )
-                            else
-                              FilledButton.icon(
-                                key: const ValueKey('codex-send'),
-                                onPressed:
-                                    editable &&
-                                        selected.isNotEmpty &&
-                                        (!singular || selected.length == 1) &&
-                                        (kind != 'codex.assist.ask' ||
-                                            prompt.text.trim().isNotEmpty)
-                                    ? send
-                                    : null,
-                                icon: const Icon(Icons.arrow_upward, size: 18),
-                                label: Text(ask.label),
-                              ),
-                          ],
-                        ),
-                      ],
-                      if (busy)
-                        const Padding(
-                          padding: EdgeInsets.symmetric(vertical: 8),
-                          child: LinearProgressIndicator(),
-                        ),
-                      if (notice.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 8),
-                          child: SelectableText(
-                            notice,
-                            style: TextStyle(color: colors.error),
-                          ),
-                        ),
-                      if (unconfirmed)
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: TextButton(
-                            onPressed: () => nextQuestion(follow: false),
-                            child: Text(t('开始新的提问', 'Start a new question')),
-                          ),
-                        ),
-                      if (!busy && catalog == null)
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: TextButton(
-                            onPressed: load,
-                            child: Text(t('重新加载', 'Reload')),
-                          ),
-                        ),
-                      if (result != null || preview.isNotEmpty) ...[
-                        const Divider(height: 24),
-                        Row(
-                          key: answerKey,
-                          children: [
-                            Expanded(
-                              child: Text(
-                                t('回答', 'Answer'),
-                                style: style.textTheme.titleMedium,
-                              ),
-                            ),
-                            IconButton(
-                              tooltip: t('复制回答', 'Copy answer'),
-                              onPressed: () => Clipboard.setData(
-                                ClipboardData(text: answerText),
-                              ),
-                              icon: const Icon(Icons.copy_outlined, size: 17),
-                            ),
-                          ],
-                        ),
-                        if (result == null)
-                          SelectableText(preview)
-                        else if (result!.todos.isNotEmpty)
-                          for (final step in result!.todos)
-                            ListTile(
-                              dense: true,
-                              contentPadding: EdgeInsets.zero,
-                              leading: const Icon(
-                                Icons.check_box_outline_blank,
-                                size: 18,
-                              ),
-                              title: SelectableText(step),
-                            )
-                        else
-                          IdeaMarkdown(data: answerText),
-                      ],
                     ],
                   ),
                 ),
               ),
-              if (result != null) ...[
-                const Divider(),
-                Wrap(
-                  alignment: WrapAlignment.end,
-                  spacing: 6,
-                  runSpacing: 4,
-                  children: [
-                    TextButton(
-                      key: const ValueKey('codex-follow-up'),
-                      onPressed: () => nextQuestion(follow: true),
-                      child: Text(t('继续追问', 'Ask a follow-up')),
-                    ),
-                    if (singular)
-                      TextButton(
-                        onPressed: () => review(false),
-                        child: Text(t('在原卡草稿中审阅', 'Review in original draft')),
-                      ),
-                    FilledButton.tonal(
-                      onPressed: () => review(true),
-                      child: Text(t('在新卡草稿中审阅', 'Review in new draft')),
-                    ),
-                  ],
+              if (s.action != 'codex.assist.ask')
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: InputChip(
+                    label: Text(label(s.action)),
+                    onDeleted: () {
+                      s.action = 'codex.assist.ask';
+                      book.modify(s);
+                    },
+                  ),
                 ),
-              ],
+              CallbackShortcuts(
+                bindings: {
+                  const SingleActivator(
+                    LogicalKeyboardKey.enter,
+                    control: true,
+                  ): () {
+                    if (!prompt.value.composing.isValid) unawaited(send());
+                  },
+                },
+                child: TextField(
+                  key: const ValueKey('codex-prompt'),
+                  focusNode: focus,
+                  controller: prompt,
+                  minLines: 1,
+                  maxLines: 4,
+                  decoration: InputDecoration(
+                    hintText: t('输入问题…', 'Ask a question…'),
+                    border: const OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                  onChanged: (value) {
+                    s.draft = value;
+                    book.modify(s, notify: false);
+                    setState(() {});
+                  },
+                ),
+              ),
+              const SizedBox(height: 4),
+              Row(
+                children: [
+                  if (actions.isNotEmpty)
+                    PopupMenuButton<String>(
+                      key: const ValueKey('codex-actions'),
+                      tooltip: t('卡片操作', 'Card actions'),
+                      icon: const Icon(Icons.auto_fix_high_outlined, size: 17),
+                      itemBuilder: (_) => [
+                        for (final n in actions)
+                          PopupMenuItem(value: n.action, child: Text(n.label)),
+                      ],
+                      onSelected: (a) {
+                        s.action = a;
+                        book.modify(s);
+                        focus.requestFocus();
+                      },
+                    ),
+                  Expanded(
+                    child: Text(
+                      destination,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelSmall,
+                    ),
+                  ),
+                  if (book.runningId == s.id)
+                    TextButton.icon(
+                      key: const ValueKey('codex-stop'),
+                      icon: const Icon(Icons.stop, size: 15),
+                      label: Text(t('停止', 'Stop')),
+                      onPressed: book.stopRunning,
+                    )
+                  else
+                    FilledButton(
+                      key: const ValueKey('codex-send'),
+                      onPressed:
+                          !running &&
+                              !loading &&
+                              doc != null &&
+                              (prompt.text.trim().isNotEmpty ||
+                                  s.action != 'codex.assist.ask')
+                          ? send
+                          : null,
+                      child: Text(t('发送', 'Send')),
+                    ),
+                ],
+              ),
             ],
-          ),
+          ],
         ),
       ),
     );

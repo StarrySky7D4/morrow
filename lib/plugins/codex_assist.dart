@@ -54,7 +54,8 @@ final class CodexCatalog {
   bool get cardReady =>
       find(codexPluginId)?.enabled == true &&
       find(codexPluginId)?.available == true &&
-      find(codexPluginId)!.handlers.any((h) => h.name == 'codex.assist.ask');
+      find(codexPluginId)!.handlers
+          .any((h) => h.name == 'codex.assist.session');
   bool get ready {
     final assistant = find(codexPluginId), transport = find(codexTransportId);
     return assistant != null &&
@@ -128,8 +129,8 @@ final class CodexAssist {
       var installed = state.find(spec.$1);
       if (installed == null ||
           (spec.$1 == codexPluginId &&
-              installed.version == '0.1.0' &&
-              expected.version == '0.2.0')) {
+              const {'0.1.0', '0.2.0'}.contains(installed.version) &&
+              expected.version == '0.3.0')) {
         check();
         await plugins.importPlugin(path, expected.digest, state.revision);
         state = await catalog();
@@ -361,6 +362,23 @@ final class CodexRequest {
     void Function(String) onPreview, {
     String target = '/v1/responses',
     bool chat = false,
+  }) async => (await runRound(
+    state,
+    endpoint,
+    body,
+    onPreview,
+    target: target,
+    chat: chat,
+  )).text;
+
+  Future<CodexRound> runRound(
+    CodexCatalog state,
+    StoredEndpoint endpoint,
+    Uint8List body,
+    void Function(String) onPreview, {
+    required String target,
+    required bool chat,
+    bool allowReads = false,
   }) async {
     if (_sent || _cancelled) throw StateError('This request has already ended');
     if (body.length > endpoint.policy.maxRequestBytes) {
@@ -407,7 +425,7 @@ final class CodexRequest {
       throw StateError('Unconfirmed request identity');
     }
     final key = _key = s.key!;
-    final preview = CodexResponseStream(chat: chat);
+    final preview = CodexResponseStream(chat: chat, allowReads: allowReads);
     var offset = 0;
     final deadline = Stopwatch()..start();
     bool readTerminal = false;
@@ -465,10 +483,13 @@ final class CodexRequest {
       )) {
         throw const FormatException('Expected a Responses event stream');
       }
-      final finalStream = CodexResponseStream(chat: chat);
+      final finalStream = CodexResponseStream(
+        chat: chat,
+        allowReads: allowReads,
+      );
       finalStream.add(http.body);
       onPreview(finalStream.preview);
-      return finalStream.finish();
+      return finalStream.finishRound();
     } finally {
       // Reclaim only an observed, exited owner. The ordinary IO history retains Unknown.
       try {

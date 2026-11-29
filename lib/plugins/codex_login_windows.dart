@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'codex_read_tool.dart';
+
 /// The installed Codex client owns sign-in. Only card text crosses stdin.
 class CodexLogin {
   Process? _child;
@@ -110,91 +112,29 @@ class CodexLogin {
     '-c',
     'forced_login_method="chatgpt"',
   ];
-  Future<void> _checkAccount(String exe, Directory cwd) async {
-    final p = await _start(exe, [
-      ..._accountSettings,
-      'app-server',
-      '--listen',
-      'stdio://',
-    ], cwd);
-    final it = StreamIterator(
-      p.stdout.transform(utf8.decoder).transform(const LineSplitter()),
-    );
-    Future<Map> rpc(int id, String method, Map<String, Object?> params) async {
-      p.stdin.writeln(
-        jsonEncode({'id': id, 'method': method, 'params': params}),
-      );
-      await p.stdin.flush();
-      while (await it.moveNext()) {
-        final m = jsonDecode(it.current);
-        if (m is Map && m['id'] == id) {
-          if (m['result'] is! Map) {
-            throw StateError('codex_account_unavailable');
-          }
-          return m['result'] as Map;
-        }
-      }
-      throw StateError('codex_account_unavailable');
-    }
-
-    try {
-      await rpc(1, 'initialize', {
-        'clientInfo': {'name': 'morrow_card', 'version': '1'},
-      }).timeout(const Duration(seconds: 15));
-      p.stdin.writeln('{"method":"initialized"}');
-      final account = await rpc(2, 'account/read', {
-        'refreshToken': false,
-      }).timeout(const Duration(seconds: 15));
-      if (account['account']?['type'] != 'chatgpt') {
-        throw StateError('codex_sign_in');
-      }
-      final usage = await rpc(
-        3,
-        'account/rateLimits/read',
-        {},
-      ).timeout(const Duration(seconds: 15));
-      if (usage['ordinaryUsageAllowed'] != true) {
-        throw StateError('codex_allowance');
-      }
-    } on TimeoutException {
-      throw StateError('codex_account_unavailable');
-    } finally {
-      p.kill();
-      await it.cancel();
-      await p.exitCode;
-      if (identical(_child, p)) _child = null;
-    }
-  }
 
   Future<String> run(
     String instructions,
     String input,
-    void Function(String) preview,
-  ) async {
+    void Function(String) preview, {
+    String Function(Object? arguments)? read,
+  }) async {
     if (_begun) throw StateError('already_sent');
     _begun = true;
     final exe = await _executable();
     final cwd = await Directory.systemTemp.createTemp('morrow-codex-card-');
+    StreamIterator<String>? it;
     try {
-      await _checkAccount(exe, cwd);
       final p = await _start(exe, [
         ..._accountSettings,
-        'exec',
-        '--json',
-        '--ephemeral',
-        '--ignore-user-config',
-        '--ignore-rules',
-        '--skip-git-repo-check',
-        '--sandbox',
-        'read-only',
-        '-c',
-        'approval_policy="never"',
-        '-c',
-        'web_search="disabled"',
-        '-c',
-        'project_doc_max_bytes=0',
-        '-c',
-        'shell_environment_policy.inherit="none"',
+        for (final option in [
+          'approval_policy="never"',
+          'web_search="disabled"',
+          'sandbox_mode="read-only"',
+          'project_doc_max_bytes=0',
+          'mcp_servers={}',
+          'shell_environment_policy.inherit="none"',
+        ]) ...['-c', option],
         for (final feature in [
           'shell_tool',
           'unified_exec',
@@ -205,62 +145,214 @@ class CodexLogin {
           'multi_agent',
           'multi_agent_v2',
         ]) ...['--disable', feature],
-        '-',
+        'app-server',
+        '--listen',
+        'stdio://',
       ], cwd);
-      _sent = true;
-      String? answer;
-      var finished = false;
-      Future<void> consume() async {
-        await for (final line
-            in p.stdout
-                .transform(utf8.decoder)
-                .transform(const LineSplitter())) {
-          if (line.trim().isEmpty) continue;
-          final event = jsonDecode(line);
-          if (event is! Map) throw const FormatException('Invalid Codex event');
-          final item = event['item'];
-          if (event['type'] == 'item.completed' &&
-              item is Map &&
-              item['type'] == 'agent_message') {
-            final text = item['text'];
-            if (text is! String || utf8.encode(text).length > 32768) {
-              throw StateError('codex_answer_limit');
+      final lines = it = StreamIterator(
+        p.stdout.transform(utf8.decoder).transform(const LineSplitter()),
+      );
+      int seq = 0;
+      final early = <Map>[];
+      Future<void> send(Map value) async {
+        if (_cancelled) throw StateError('cancelled');
+        p.stdin.writeln(jsonEncode(value));
+        await p.stdin.flush();
+      }
+
+      Future<Map> next() async {
+        if (!await lines.moveNext()) {
+          throw StateError(
+            _cancelled ? 'cancelled' : 'codex_connection_closed',
+          );
+        }
+        final v = jsonDecode(lines.current);
+        if (v is! Map) {
+          throw const FormatException('Invalid Codex notification');
+        }
+        return v;
+      }
+
+      Future<Map> rpc(String method, Map params) async {
+        final id = ++seq;
+        await send({'id': id, 'method': method, 'params': params});
+        while (true) {
+          final m = await next();
+          if (m['id'] == id && !m.containsKey('method')) {
+            if (m['result'] is! Map) {
+              throw StateError('Codex RPC failed: $method');
             }
-            answer = text;
-            preview(text);
+            return m['result'] as Map;
           }
-          if (event['type'] == 'turn.failed' || event['type'] == 'error') {
-            throw StateError('codex_turn_failed');
+          if (m.containsKey('method')) {
+            if (early.length >= 1024) {
+              throw const FormatException('Too many early notifications');
+            }
+            early.add(m);
           }
-          if (event['type'] == 'turn.completed') finished = true;
         }
       }
 
-      final finishedOutput = consume();
-      // Observe both the output and stdin write concurrently if the process exits early.
-      await Future.wait<void>([
-        finishedOutput,
-        () async {
-          p.stdin.add(utf8.encode('$instructions\n\n$input'));
-          await p.stdin.close();
-        }(),
-      ], eagerError: true).timeout(const Duration(minutes: 3));
-      if (await p.exitCode != 0 ||
-          _cancelled ||
-          !finished ||
-          answer == null ||
-          answer!.trim().isEmpty) {
+      await rpc('initialize', {
+        'clientInfo': {'name': 'morrow_card', 'version': '2'},
+        'capabilities': {'experimentalApi': true},
+      }).timeout(const Duration(seconds: 20));
+      await send({'method': 'initialized'});
+      final account = await rpc('account/read', {
+        'refreshToken': false,
+      }).timeout(const Duration(seconds: 20));
+      if (account['account']?['type'] != 'chatgpt') {
+        throw StateError('codex_sign_in');
+      }
+      final allowance = await rpc(
+        'account/rateLimits/read',
+        {},
+      ).timeout(const Duration(seconds: 20));
+      if (allowance['ordinaryUsageAllowed'] != true) {
+        throw StateError('codex_allowance');
+      }
+      final thread = await rpc('thread/start', {
+        'ephemeral': true,
+        'cwd': cwd.path,
+        'modelProvider': 'openai',
+        'approvalPolicy': 'never',
+        'sandbox': 'read-only',
+        'allowProviderModelFallback': false,
+        'baseInstructions': instructions,
+        'selectedCapabilityRoots': [],
+        'dynamicTools': [
+          if (read != null)
+            {
+              'type': 'function',
+              'name': morrowReadName,
+              'description': morrowReadDescription,
+              'inputSchema': morrowReadSchema,
+              'deferLoading': false,
+            },
+        ],
+      }).timeout(const Duration(seconds: 40));
+      final threadId = thread['thread']?['id'];
+      if (threadId is! String ||
+          threadId.isEmpty ||
+          thread['modelProvider'] != 'openai') {
+        throw StateError('codex_account_unavailable');
+      }
+      _sent = true;
+      final turn = await rpc('turn/start', {
+        'threadId': threadId,
+        'input': [
+          {'type': 'text', 'text': input},
+        ],
+      }).timeout(const Duration(seconds: 45));
+      final turnId = turn['turn']?['id'];
+      if (turnId is! String || turnId.isEmpty) {
         throw StateError('codex_turn_failed');
       }
-      return answer!;
+      final text = <String, String>{},
+          ignored = <String>{},
+          closed = <String>{};
+      String visible() => text.values.where((v) => v.isNotEmpty).join('\n\n');
+      while (true) {
+        final m = early.isNotEmpty
+            ? early.removeAt(0)
+            : await next().timeout(const Duration(minutes: 3));
+        final method = m['method'], params = m['params'];
+        if (params is! Map) continue;
+        final ours =
+            params['threadId'] == threadId && params['turnId'] == turnId;
+        if (m.containsKey('id') && method != null) {
+          if (ours &&
+              method == 'item/tool/call' &&
+              params['tool'] == morrowReadName &&
+              read != null) {
+            final value = read(params['arguments']);
+            await send({
+              'id': m['id'],
+              'result': {
+                'success': true,
+                'contentItems': [
+                  {'type': 'inputText', 'text': value},
+                ],
+              },
+            });
+          } else {
+            await send({
+              'id': m['id'],
+              'error': {'code': -32601, 'message': 'Unsupported request'},
+            });
+          }
+          continue;
+        }
+        if (method == 'turn/completed' &&
+            params['threadId'] == threadId &&
+            params['turn']?['id'] == turnId) {
+          if (_cancelled ||
+              params['turn']['status'] != 'completed' ||
+              text.isEmpty ||
+              !closed.containsAll(text.keys) ||
+              visible().trim().isEmpty) {
+            throw StateError('codex_turn_failed');
+          }
+          return visible();
+        }
+        if (!ours) continue;
+        final item = params['item'];
+        if ((method == 'item/started' || method == 'item/completed') &&
+            item is Map &&
+            item['type'] == 'agentMessage') {
+          final id = item['id'] as String;
+          if (item['phase'] == 'commentary') {
+            ignored.add(id);
+            text.remove(id);
+            continue;
+          }
+          if (method == 'item/started') {
+            text.putIfAbsent(id, () => '');
+            continue;
+          }
+          final finalText = item['text'] as String;
+          if (text[id]?.isNotEmpty == true && text[id] != finalText) {
+            throw const FormatException('Inconsistent completed text');
+          }
+          text[id] = finalText;
+          closed.add(id);
+          preview(visible());
+        } else if (method == 'item/agentMessage/delta') {
+          final id = params['itemId'] as String;
+          if (ignored.contains(id)) continue;
+          if (closed.contains(id)) {
+            throw const FormatException('Text after completion');
+          }
+          text[id] = (text[id] ?? '') + (params['delta'] as String);
+          preview(visible());
+        }
+      }
+    } on TimeoutException {
+      throw StateError(
+        _sent ? 'codex_turn_timeout' : 'codex_account_unavailable',
+      );
     } finally {
-      final p = _child;
-      if (p != null) {
-        p.kill();
-        await p.exitCode;
+      final child = _child;
+      if (child != null) {
+        try {
+          await child.stdin.close();
+        } on IOException {
+          /* The stream closed with the client. */
+        }
+        try {
+          await child.exitCode.timeout(const Duration(seconds: 2));
+        } on TimeoutException {
+          child.kill();
+          await child.exitCode;
+        }
+        await it?.cancel();
         _child = null;
       }
-      if (await cwd.exists() && await cwd.list().isEmpty) await cwd.delete();
+      try {
+        if (await cwd.exists() && await cwd.list().isEmpty) await cwd.delete();
+      } on FileSystemException catch (e) {
+        if (e.osError?.errorCode != 32) rethrow;
+      }
     }
   }
 }

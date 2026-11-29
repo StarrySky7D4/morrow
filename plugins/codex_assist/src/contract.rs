@@ -1,6 +1,13 @@
 pub const ID: &str = "org.morrow.codex-assist";
-pub const VERSION: &str = "0.2.0";
-pub const HANDLERS: [(&str, &str, &str, u32, u32); 6] = [
+pub const VERSION: &str = "0.3.0";
+pub const HANDLERS: [(&str, &str, &str, u32, u32); 7] = [
+    (
+        "codex.assist.session",
+        "morrow.codex.session.v1",
+        "morrow.codex.request.v1",
+        65536,
+        65536,
+    ),
     (
         "codex.assist.card",
         "text.utf8",

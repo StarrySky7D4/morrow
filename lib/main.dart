@@ -1,5 +1,7 @@
 import 'plugins/codex_assist.dart';
 import 'plugins/codex_assist_card.dart';
+import 'plugins/codex_sessions.dart';
+import 'plugins/codex_reference.dart';
 import 'plugins/credential_manager.dart';
 import 'plugins/endpoint_control.dart';
 import 'plugins/io_task_control.dart';
@@ -1001,6 +1003,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   final quickNote = TextEditingController();
   final searchFocus = FocusNode();
   bool showAppearance = true;
+  bool codexFace = false;
+  int _codexFaceRevision = 0;
+  bool _hasDesktopRail = false;
+  CodexSessions? _codexSessions;
+  CodexSessions get codexBook =>
+      _codexSessions ??= CodexSessions(widget.libraryDirectory);
   bool compactSettingsOpen = false;
   final settingsNavigator = GlobalKey<NavigatorState>();
   bool sidebarExpanded = true;
@@ -1196,6 +1204,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     });
     sidebarExpanded = widget.restored?['sidebarExpanded'] as bool? ?? true;
     showAppearance = widget.restored?['appearanceExpanded'] as bool? ?? true;
+    unawaited(restoreCodexFace());
     final savedMusic = widget.restored?['music'] as Map<String, dynamic>?;
     music = MusicController(
       plugin: widget.workbench?.studio,
@@ -1247,19 +1256,25 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     onBack: closeCompactSettings,
     backKey: const ValueKey('compact-settings-back'),
     backTooltip: l.mainBackToWorkbench,
-    child: SingleChildScrollView(
-      key: const PageStorageKey('compact-settings-scroll'),
-      padding: const EdgeInsets.only(bottom: 20),
-      child: SettingsSections(
-        children: [
-          appearance(),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [scratchpad(), const SizedBox(height: 20), musicPanel()],
+    child: compactSettingsOpen && codexFace && canUseCodexCards
+        ? codexPanel()
+        : SingleChildScrollView(
+            key: const PageStorageKey('compact-settings-scroll'),
+            padding: const EdgeInsets.only(bottom: 20),
+            child: SettingsSections(
+              children: [
+                appearance(),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    scratchpad(),
+                    const SizedBox(height: 20),
+                    musicPanel(),
+                  ],
+                ),
+              ],
+            ),
           ),
-        ],
-      ),
-    ),
   );
 
   Map<String, dynamic> snapshot() => {
@@ -1292,6 +1307,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _queries.dispose();
+    _codexSessions?.dispose();
     _dismissDraftHandoffRoute();
     _draftHandoffRecovery?.dispose();
     music.dispose();
@@ -1304,7 +1320,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   @override
   void didUpdateWidget(Studio oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(widget.workbench, oldWidget.workbench)) {
+    if (!identical(widget.workbench, oldWidget.workbench) ||
+        widget.libraryDirectory != oldWidget.libraryDirectory) {
+      _codexSessions?.dispose();
+      _codexSessions = null;
+      codexFace = false;
+      unawaited(restoreCodexFace());
       _dismissDraftHandoffRoute();
       _draftHandoffRecovery?.dispose();
       _draftHandoffRecovery = null;
@@ -1826,6 +1847,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                 child: LayoutBuilder(
                   builder: (context, constraints) {
                     final desktop = constraints.maxWidth >= 1050;
+                    _hasDesktopRail = desktop;
                     final sidebar = constraints.maxWidth >= 760;
                     return PopScope(
                       canPop: !compactSettingsOpen,
@@ -1884,34 +1906,42 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                                                   ),
                                                   expanded: showAppearance,
                                                   axis: Axis.horizontal,
-                                                  extent: 276,
+                                                  extent:
+                                                      codexFace &&
+                                                          canUseCodexCards
+                                                      ? codexWidth(
+                                                          constraints.maxWidth,
+                                                        )
+                                                      : 276,
                                                   child: Padding(
                                                     padding:
                                                         const EdgeInsets.only(
                                                           left: 24,
                                                         ),
-                                                    child:
-                                                        SingleChildScrollView(
-                                                          child: Column(
-                                                            children: [
-                                                              appearance(
-                                                                showExpand: true,
-                                                              ),
-                                                              const SizedBox(
-                                                                height: 20,
-                                                              ),
-                                                              scratchpad(),
-                                                              const SizedBox(
-                                                                height: 20,
-                                                              ),
-                                                              musicPanel(),
-                                                              const SizedBox(
-                                                                height: 20,
-                                                              ),
-                                                              smallQuote(),
-                                                            ],
-                                                          ),
+                                                    child: sideFaces(
+                                                      compactSettingsOpen,
+                                                      SingleChildScrollView(
+                                                        child: Column(
+                                                          children: [
+                                                            appearance(
+                                                              showExpand: true,
+                                                            ),
+                                                            const SizedBox(
+                                                              height: 20,
+                                                            ),
+                                                            scratchpad(),
+                                                            const SizedBox(
+                                                              height: 20,
+                                                            ),
+                                                            musicPanel(),
+                                                            const SizedBox(
+                                                              height: 20,
+                                                            ),
+                                                            smallQuote(),
+                                                          ],
                                                         ),
+                                                      ),
+                                                    ),
                                                   ),
                                                 ),
                                             ],
@@ -1923,7 +1953,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                                       duration: motionDuration(context, 280),
                                       left: 0,
                                       right: desktop && showAppearance
-                                          ? 276
+                                          ? (codexFace && canUseCodexCards
+                                                ? codexWidth(
+                                                    constraints.maxWidth,
+                                                  )
+                                                : 276)
                                           : 0,
                                       bottom: 0,
                                       child: componentInteractions(
@@ -3279,7 +3313,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       CanvasSettingsRoute<void>(
         builder: (_) => PluginSettingsPage(
           backend: backend,
-          openCodexCard: canUseCodexCards ? () => openCodexCard() : null,
+          openCodexCard: canUseCodexCards
+              ? () {
+                  settingsNavigator.currentState!.pop();
+                  openCodexCard();
+                }
+              : null,
           onChanged: () {
             if (themes != null) unawaited(themes.refresh());
             if (mounted) setState(() => _queries.invalidate());
@@ -3414,20 +3453,39 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                 ),
               ),
               const SizedBox(width: 8),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 100),
-                child: Text(
-                  l.mainMakeYours,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.end,
-                  style: TextStyle(
-                    fontSize: 7,
-                    letterSpacing: 1,
-                    color: p.muted,
+              if (canUseCodexCards)
+                Tooltip(
+                  message: Localizations.localeOf(context).languageCode == 'zh'
+                      ? '翻到 Codex 对话'
+                      : 'Show Codex conversations',
+                  child: SizedBox(
+                    width: 54,
+                    child: TextButton(
+                      key: const ValueKey('codex-flip-open'),
+                      style: TextButton.styleFrom(
+                        padding: EdgeInsets.zero,
+                        minimumSize: const Size(48, 32),
+                      ),
+                      onPressed: () => openCodexCard(),
+                      child: const Text('Codex'),
+                    ),
+                  ),
+                )
+              else
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 100),
+                  child: Text(
+                    l.mainMakeYours,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.end,
+                    style: TextStyle(
+                      fontSize: 7,
+                      letterSpacing: 1,
+                      color: p.muted,
+                    ),
                   ),
                 ),
-              ),
               if (showExpand)
                 IconButton(
                   key: const ValueKey('settings-expand'),

@@ -1,6 +1,8 @@
 import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
+
 import 'appearance.dart';
 
 /// Move relative to an identity, never to an index captured before the drag.
@@ -16,10 +18,10 @@ List<T> moveRelative<T>(List<T> values, T source, T target, bool after) {
   return result;
 }
 
-class _HeldItem {
-  _HeldItem(this.scope, this.id, this.revision);
+class WorkbenchDragItem {
+  WorkbenchDragItem(this.scope, this.id, this.revision);
   final Object scope, id, revision;
-  final scroll = _DragScroll();
+  final _scroll = _DragScroll();
 }
 
 /// Keeps edge scrolling alive if a virtualized source card leaves the viewport.
@@ -91,10 +93,11 @@ class HoldReorder extends StatefulWidget {
     required this.onMove,
     this.child,
     this.builder,
+    this.directDrag = false,
   }) : assert((child == null) != (builder == null));
   final Object scope, id, revision;
   final String label;
-  final bool enabled;
+  final bool enabled, directDrag;
   final void Function(Object source, Object target, bool after) onMove;
   final Widget? child;
   final Widget Function(Widget handle)? builder;
@@ -104,8 +107,8 @@ class HoldReorder extends StatefulWidget {
 
 class _HoldReorderState extends State<HoldReorder> {
   bool? after;
-  _HeldItem? _payload;
-  bool accepts(_HeldItem item) =>
+  WorkbenchDragItem? _payload;
+  bool accepts(WorkbenchDragItem item) =>
       widget.enabled &&
       identical(item.scope, widget.scope) &&
       item.revision == widget.revision &&
@@ -121,57 +124,67 @@ class _HoldReorderState extends State<HoldReorder> {
     if (_payload?.scope != widget.scope ||
         _payload?.id != widget.id ||
         _payload?.revision != widget.revision) {
-      _payload = _HeldItem(widget.scope, widget.id, widget.revision);
+      _payload = WorkbenchDragItem(widget.scope, widget.id, widget.revision);
     }
     final payload = _payload!;
     final zh = Localizations.localeOf(context).languageCode == 'zh';
+    final feedback = Material(
+      color: Colors.transparent,
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 240),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        decoration: BoxDecoration(
+          color: p.surface,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: p.accent),
+          boxShadow: const [BoxShadow(blurRadius: 16, color: Colors.black26)],
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.drag_indicator_rounded, color: p.accent, size: 18),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                widget.label,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: p.ink, fontSize: 13),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
     Widget draggable(Widget child) => Listener(
       onPointerDown: (e) {
-        if (payload.scroll.timer != null) return;
-        payload.scroll.pointer = e.pointer;
-        payload.scroll.position = e.position;
+        if (payload._scroll.timer != null) return;
+        payload._scroll.pointer = e.pointer;
+        payload._scroll.position = e.position;
       },
-      child: LongPressDraggable<_HeldItem>(
-        data: payload,
-        delay: const Duration(milliseconds: 380),
-        maxSimultaneousDrags: widget.enabled ? 1 : 0,
-        allowedButtonsFilter: (buttons) => buttons == kPrimaryMouseButton,
-        dragAnchorStrategy: pointerDragAnchorStrategy,
-        onDragStarted: () => payload.scroll.start(context),
-        onDragCompleted: payload.scroll.stop,
-        onDraggableCanceled: (_, _) => payload.scroll.stop(),
-        feedback: Material(
-          color: Colors.transparent,
-          child: Container(
-            constraints: const BoxConstraints(maxWidth: 240),
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            decoration: BoxDecoration(
-              color: p.surface,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: p.accent),
-              boxShadow: const [
-                BoxShadow(blurRadius: 16, color: Colors.black26),
-              ],
+      child: widget.directDrag
+          ? Draggable<WorkbenchDragItem>(
+              data: payload,
+              feedback: feedback,
+              allowedButtonsFilter: (buttons) => buttons == kPrimaryMouseButton,
+              dragAnchorStrategy: pointerDragAnchorStrategy,
+              onDragStarted: () => payload._scroll.start(context),
+              onDragCompleted: payload._scroll.stop,
+              onDraggableCanceled: (_, _) => payload._scroll.stop(),
+              child: child,
+            )
+          : LongPressDraggable<WorkbenchDragItem>(
+              data: payload,
+              delay: const Duration(milliseconds: 380),
+              maxSimultaneousDrags: widget.enabled ? 1 : 0,
+              allowedButtonsFilter: (buttons) => buttons == kPrimaryMouseButton,
+              dragAnchorStrategy: pointerDragAnchorStrategy,
+              onDragStarted: () => payload._scroll.start(context),
+              onDragCompleted: payload._scroll.stop,
+              onDraggableCanceled: (_, _) => payload._scroll.stop(),
+              feedback: feedback,
+              child: child,
             ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.drag_indicator_rounded, color: p.accent, size: 18),
-                const SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    widget.label,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: p.ink, fontSize: 13),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-        child: child,
-      ),
     );
     final handle = draggable(
       Tooltip(
@@ -188,7 +201,7 @@ class _HoldReorderState extends State<HoldReorder> {
         ),
       ),
     );
-    return DragTarget<_HeldItem>(
+    return DragTarget<WorkbenchDragItem>(
       onWillAcceptWithDetails: (d) => accepts(d.data),
       onMove: (d) {
         if (accepts(d.data)) setState(() => after = trailing(d.offset));

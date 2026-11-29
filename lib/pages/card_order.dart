@@ -106,6 +106,7 @@ extension _CardOrder on _StudioState {
     revision: cardOrderRevision,
     label: displayTitle(idea),
     enabled: canOrderCards,
+    directDrag: codexFace && canUseCodexCards,
     onMove: moveCard,
     child: child,
   );
