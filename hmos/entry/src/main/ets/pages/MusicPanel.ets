@@ -339,7 +339,10 @@ export struct MusicPanelContent {
       }.width('100%').height(64).margin({ top: 8 })
       Row() {
         this.iconAction(0xf0193, '上一首', 'previous')
-        Button({ type: ButtonType.Normal }) { this.glyph(this.view.playback.phase === 'playing' ? 0xf0056 : 0xf00a0, 24, this.accent) }
+        Button({ type: ButtonType.Normal }) {
+          Text(String.fromCodePoint(this.view.playback.phase === 'playing' ? 0xf0056 : 0xf00a0))
+            .fontFamily('MorrowIcons').fontSize(24).fontColor(this.accent)
+        }
           .id('music-toggle').width(40).height(40).padding(0).backgroundColor(alpha(this.accent, .12)).borderRadius(this.round(12))
           .enabled(this.allowed('toggle')).accessibilityText(this.t(this.view.playback.phase === 'playing' ? '暂停音乐' : '播放音乐')).onClick((): void => this.issue('toggle'))
         this.iconAction(0xf0192, '下一首', 'next')

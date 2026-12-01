@@ -1,5 +1,7 @@
 # 持续追平 Windows 工作台
 
+2026-12-01 **v35 / dev25** 补齐随身听播放按钮与播放器的状态同步。API26 x86_64 模拟器验证本地 WAV 播放、暂停时跳转、后台暂停和本地 LRC 导入。[v35 验证](../reports/ui-source/v35/validation.md)
+
 2026-12-01 **v34 / dev24** 已完成字体设置的系统文件选择、完整原件校验和应用。模拟器实测 TTF、OTF、坏文件、取消、默认字体和 TTF 重启恢复。下一批重点为真实音乐操作和未覆盖的页面画面。[v34 验证](../reports/ui-source/v34/validation.md)
 
 2026-10-09 **v33 历史检查点**：待确认任务在详情和现有卡编辑器均提供“确认已完成 / 确认未完成”，不再由普通勾选框推断方向。决定绑定原卡快照、实际 TaskId、CAS 与页面归属，未知结果保留原请求，迟到或不完整回执不能清除它。外观设置已接入独立 `AppearancePreferences`：读取失败禁写，保留未知 JSON 值的原 literal；保存必须通过原字节核对、put、flush 和准确读回。同 namespace 的跨页面在途调用保持屏障，未知结果须显式核对，再单独保存预览。
@@ -129,9 +131,9 @@ dev.8 已接入原 `query_plan_v2` 的分页过滤、稳定排序和归并，复
 | 持久草稿、S1/S2、未知结果核对 | v25 原请求保存、S1 close、S2/S3 source0 business handoff 保留；v27 Index 已接实际父历史/当前完整子 writer 重启恢复，读取不提交业务或生成新操作，原 Session 已知结果及各项 Unknown/wire 保留 | 新 native 保存/关闭/重启设备闭环、protected 捕获、SDK 未交付事件及跨进程全局配额资格仍 OPEN；显式核对固定退役/close，不能复活 inactive parent |
 | 严格业务、当前 V2 正文与 own 接续 | v27 ordinary CardView 已据真实 decode/Origin 分类，详情重新编辑读最新完整 source/revision 并接 current_v2，保 TaskId/元数据 bytes；active原Session仍按continued_todos接续。191库+3附件和实际两类来源/迁移/新修订Store检查通过 | 不投影 old own LF，不自动重基，不把独立 plan/child/retire/close 事务称为多对象原子；本轮事务实现未改、未重跑旧fault vectors；完整设备/任务编辑/产品资格 OPEN |
 | 附件、剪贴板、Markdown/富文本、导入导出 | dev.19在dev.17/18快照/原件/富转换基础上将完整输出改为Unicode16 grapheme≤20000，回执绑定完整UTF-16/UTF-8长度和版本；完整未来选区粘贴异步preflight及pin后重检。原source限制、SHA、64MiB/20槽/sidecar保持。独立API26双指tester编译main/test HAP与10工具模型通过，未安装/执行设备手势 | 本轮Rust106和三项条件Flutter对照fresh通过；完整ETS/HAP/native身份见v19最终验证。系统富内容/Office持久闭环、dev19字段/IME与图片手势设备NOT_RUN。RTF插件仍2Mi+64KiB，无异常fallback；严格坏编码/RTF U+FFFD、直接输入formatter行为、更严格字节预算、200MiB容量、完整格式/惯性/GIF仍有差距 |
-| 音乐、歌词、解密 | 保留v31原wire持久确认/一次picker ticket/原目标歌词和v32共用凹陷；v33完整模型/构建保持。本轮实际安装旧dev22只观察首页/设置。旧dev21两次Download后picker关闭仍无导入播放资格 | 验真实picker/grant/codec/声音/seek/上下首/后台/中断/重启/FD与完整样式/框线，补第二外侧光阴影/父裁剪、在线/解密/metadata/封面/GC/protected/full parity，见[v33验证](../reports/ui-source/v33/validation.md) |
+| 音乐、歌词、解密 | dev24 通过系统选择器导入 WAV。dev25 升级后恢复曲目，验证扬声器输出链路、播放与暂停、暂停时位置跳转、后台暂停及本地 LRC 全文。[v35 验证](../reports/ui-source/v35/validation.md) | 验证其他格式、上下首、中断、重启、歌词页脚和全部样式。补齐元数据、封面、在线歌词和格式解密。 |
 | 插件包、动态 UI、HTTP/服务/文件任务 | 未接运行期宿主 | 跟进 Windows 实现与合约，接 Wasm 执行/权限/资源预算/服务与任务控制；区分 Windows 平台实现和共享业务块 |
-| 分发与资格 | v34/dev24/1000024，API26 调试包已安装于 x86_64 模拟器。1301 项逻辑检查、205 项 Rust 检查和双 ABI 构建通过。分支 `codex/ArkTsUI`。[v34 验证](../reports/ui-source/v34/validation.md) | 正式签名、ARM64 运行、真实音乐、Task 与外观偏好的设备验收、全页面像素和边框仍待验证。 |
+| 分发与资格 | v35/dev25/1000025，API26 调试包已安装于 x86_64 模拟器。1301 项回归检查通过，复用 v34 验证的双 ABI Rust 静态库。分支 `codex/ArkTsUI`。[v35 验证](../reports/ui-source/v35/validation.md) | 正式签名、ARM64 运行、Task 与外观偏好的设备验收、全页面像素和边框仍待验证。 |
 
 每一轮更新源码观察与实际功能证据，保护 `shared/reference.json` 的冻结来源。上游在途代码不得未经审查直接覆盖。新版本截图、测试日志和构建输入哈希分别记录，旧图不能被当成新包验收。
 

@@ -37,10 +37,10 @@ test('failed descriptor close retries exact FD object without releasing already 
   const f=platformFixture({closeFailure:true}),p=await f.platform.createMusicPlayer(f.source,f.files);await p.load();await assert.rejects(p.release(),/FD close/);
   f.options.closeFailure=false;await p.release();assert.equal(f.calls.filter(c=>c==='player-release').length,1);assert.equal(f.calls.filter(c=>c==='fd-close').length,2);
 });
-test('late platform state/time/error callbacks after close starts cannot escape callback generation guard',async()=>{
+test('late platform state, position, seek, duration and error callbacks are ignored once close starts',async()=>{
   const gate=deferred(),f=platformFixture({release:()=>gate.promise}),p=await f.platform.createMusicPlayer(f.source,f.files),events=[];
   p.onState(s=>events.push(s));p.onPosition(v=>events.push(v));p.onDuration(v=>events.push(v));p.onError(v=>events.push(v));await p.load();
-  const closing=p.release();await settle();f.listeners.stateChange('playing');f.listeners.timeUpdate(77);f.listeners.durationUpdate(77);f.listeners.error(new Error('late'));
+  const closing=p.release();await settle();f.listeners.stateChange('playing');f.listeners.timeUpdate(77);f.listeners.seekDone(88);f.listeners.durationUpdate(77);f.listeners.error(new Error('late'));
   assert.deepEqual(events,['initialized']);gate.resolve();await closing;
 });
 test('actual source or descriptor ownership revocation blocks callbacks and every subsequent control',async()=>{

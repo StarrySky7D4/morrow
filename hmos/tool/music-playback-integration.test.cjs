@@ -16,8 +16,10 @@ function integrated(options={}) {
 }
 test('real coordinator/platform composition receives actual state callbacks and releases player then FD then exact source',async()=>{
   const h=integrated();await h.model.select(identity(),true);await settle();assert.equal(h.model.view().phase,'playing');
-  await h.model.seek(1200);assert.equal(h.model.view().positionMs,0);h.f.listeners.timeUpdate(1200);assert.equal(h.model.view().positionMs,1200);
+  h.f.listeners.timeUpdate(1200);assert.equal(h.model.view().positionMs,1200);
   await h.model.pauseForBackground();h.model.foreground();await settle();assert.equal(h.model.view().phase,'paused');
+  await h.model.seek(2400);assert.equal(h.model.view().positionMs,1200);
+  h.f.listeners.seekDone(2350);assert.equal(h.model.view().positionMs,2350);assert.equal(h.model.view().phase,'paused');
   await h.model.close();assert.deepEqual(h.trace.slice(-3),['player-release','fd-close','release-source']);assert.equal(h.released(),1);assert.equal(h.model.view().phase,'idle');
 });
 test('real platform release failure propagates cleanup retention through coordinator and same-source explicit retry',async()=>{

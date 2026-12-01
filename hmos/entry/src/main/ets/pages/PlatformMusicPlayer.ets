@@ -60,6 +60,7 @@ export class PlatformMusicPlayer implements MusicPlayer {
       this.state(state);
     });
     player.on('timeUpdate', (value: number): void => { if (this.active(generation)) { this.position(value); } });
+    player.on('seekDone', (value: number): void => { if (this.active(generation)) { this.position(value); } });
     player.on('durationUpdate', (value: number): void => { if (this.active(generation)) { this.duration(value); } });
     player.on('error', (_error: BusinessError): void => {
       if (this.active(generation)) { this.failure('歌曲无法播放，请检查文件或更换音频格式。'); }
