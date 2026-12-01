@@ -96,7 +96,9 @@ export struct MusicPanelContent {
     if (this.view.working || this.view.library.busy || this.view.playback.busy) { return this.t('正在加载…'); }
     if (!current) { return this.t('导入喜欢的本地音乐'); }
     const position: number = this.view.library.order.indexOf(current.track_id) + 1;
-    return position.toString() + ' / ' + this.view.library.order.length.toString() + ' · ' + this.t(this.playing() ? '正在播放' : '已暂停');
+    const playback: string = position.toString() + ' / ' + this.view.library.order.length.toString() + ' · ' +
+      this.t(this.playing() ? '正在播放' : '已暂停');
+    return current.artist ? playback + ' · ' + current.artist : playback;
   }
   private hasCurrentLyrics(): boolean {
     const current = this.current(), lyrics = this.view.library.lyrics;
@@ -333,6 +335,7 @@ export struct MusicPanelContent {
             Text(this.current()?.title || this.t('留一点空间给音乐')).fontFamily(this.family()).fontSize(11).lineHeight(15.4).fontColor(this.ink)
               .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
             Text(this.status()).fontFamily(this.family()).fontSize(9).fontColor(this.muted).width('100%')
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         }.width('100%').padding(8).borderRadius(this.round(14)).backgroundColor(Color.Transparent)
         RecessedGlassRelief({ style: this.style, depth: this.depth, depthMultiplier: -.8, dark: this.dark, surface: this.surface, radius: this.round(14) })

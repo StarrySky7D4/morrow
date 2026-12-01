@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-02 **v55 / dev45** 随身听导入时读取曲名、歌手和内嵌歌词。标签与曲目一起保存，仍可手动导入 LRC 替换歌词。[v55 验证](reports/ui-source/v55/validation.md)
+
 2026-12-02 **v54 / dev44** 对齐磨砂、超透与液体玻璃之间的 360 毫秒过渡。快速切回时沿用当前玻璃颜色、模糊和光边强度。[v54 验证](reports/ui-source/v54/validation.md)
 
 2026-12-02 **v53 / dev43** 玻璃面板的外部阴影按 Windows 设计裁剪到边界外 6 vp。已在宽屏六个工作台分区和窄屏概览、详情与设置复查。[v53 验证](reports/ui-source/v53/validation.md)

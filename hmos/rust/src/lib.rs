@@ -32,6 +32,7 @@ mod editor_business;
 mod editor_intent;
 mod editor_handoff;
 mod music_bridge;
+mod music_metadata;
 mod font;
 pub mod markdown;
 pub mod query_plan_v2;

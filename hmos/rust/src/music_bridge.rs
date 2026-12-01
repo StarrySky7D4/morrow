@@ -1,6 +1,7 @@
 //! Isolated development music library. Snapshot staging and library publication
 //! are separate durable transactions; neither proves AVPlayer or protected IO.
 use crate::{Engine, Reply, Request, Result, err, hex, unhex};
+use crate::music_metadata::{AudioMetadata, Capture, TaggedReader};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use morrow_core::{content::{Attachment, CardRecord}, content_change::ContentChange,
     lifecycle::GrantKind, transaction::{self, Lookup}};
@@ -369,7 +370,7 @@ fn inspect(e: &Engine, request: &ImportRequest) -> Result<Reply> {
     v.operation_id = request.operation_id.clone(); v.operation_revision = rev.to_string(); v.repeated = true;
     reply(e, v)
 }
-fn ready(e: &mut Engine, request: &ImportRequest) -> Result<Reply> {
+fn ready(e: &mut Engine, request: &ImportRequest, imported_metadata: Option<AudioMetadata>) -> Result<Reply> {
     original(e, request)?; let op = internal("ready", request); let literal = import_literal(request)?;
     if let Some(rev) = observed_write(e, &op, &literal)? {
         return mutation_reply(e, &op, rev, true, Some(&request.track_id));
@@ -378,25 +379,55 @@ fn ready(e: &mut Engine, request: &ImportRequest) -> Result<Reply> {
     let entry = l.entries.iter_mut().find(|x| x.request == *request).ok_or("MusicImportChanged")?;
     if entry.phase != "pending" { return Err("MusicImportNotPending".into()); }
     let Some(blob) = retained(e, entry)? else { return inspect(e, request); };
+    let metadata = match imported_metadata {
+        Some(metadata) => metadata,
+        None => {
+            let mut capture = Capture::new(blob.byte_length);
+            let exported = e.host.store_local().export_blob_local(&blob.id, &mut capture).map_err(err)?;
+            if exported != blob { return Err("MusicRetainedSourceChanged".into()); }
+            capture.finish()
+        }
+    };
     entry.phase = "ready".into(); entry.blob_id = blob.id;
     let (_, mut p) = prefs(&l)?;
-    p.tracks.push(preferences::Track { source: Some(preferences::Source { location: source(&request.track_id),
+    let fallback = preferences::Track { source: Some(preferences::Source { location: source(&request.track_id),
         name: request.name.clone(), kind: "audio".into(), local: true }),
-        title: request.name.rsplit_once('.').map_or(request.name.as_str(), |(v,_)| v).into(), ..Default::default() });
-    set_prefs(&mut l, &p)?;
+        title: request.name.rsplit_once('.').map_or(request.name.as_str(), |(v,_)| v).into(), ..Default::default() };
+    let mut track = fallback.clone();
+    if !metadata.title.is_empty() { track.title = metadata.title; }
+    track.artist = metadata.artist;
+    track.duration = metadata.duration_ms as f64 / 1000.;
+    if !metadata.lyrics.is_empty() && parsed_lyrics(&metadata.lyrics).is_ok() {
+        track.lyrics = metadata.lyrics;
+        track.lyric_source = "音频内嵌".into();
+    }
+    let optional_tags = track != fallback;
+    let new_track = p.tracks.len();
+    p.tracks.push(track);
     let previous = l.generation; l.generation = previous.checked_add(1).ok_or("MusicRevisionLimit")?;
     l.last_operation = op.clone(); l.last_request_json = literal;
-    let rev = write(e, &l, previous)?;
+    let attempt = set_prefs(&mut l, &p).and_then(|()| write(e, &l, previous));
+    let rev = match attempt {
+        // An aggregate budget must not turn optional tags into a failed import.
+        Err(ref code) if optional_tags && matches!(code.as_str(), "preferences budget" | "MusicLibraryBytes") => {
+            p.tracks[new_track] = fallback;
+            set_prefs(&mut l, &p)?;
+            write(e, &l, previous)?
+        }
+        result => result?,
+    };
     mutation_reply(e, &op, rev, false, Some(&request.track_id))
 }
 pub(crate) fn import_from(e: &mut Engine, request: &ImportRequest, reader: &mut impl Read) -> Result<Reply> {
     original(e, request)?;
     let l = current(e)?; let entry = l.entries.iter().find(|x| x.request == *request).ok_or("MusicImportChanged")?;
-    if entry.phase != "pending" { return ready(e, request); }
+    if entry.phase != "pending" { return ready(e, request, None); }
     // A retained owner is authoritative: explicit retry does not read replacement bytes.
     if retained(e, entry)?.is_none() {
+        let length = number(&request.byte_length)?;
+        let mut reader = TaggedReader::new(reader, length);
         e.effect = "unknown";
-        let staged = e.host.store_local_mut().stage_blob_retained(reader, number(&request.byte_length)?,
+        let staged = e.host.store_local_mut().stage_blob_retained(&mut reader, length,
             hash(&request.sha256)?, &internal("owner", request), crate::unix_millis()?);
         match staged {
             Ok(_) => e.effect = "not_committed", // only Ready's operation is the outward mutation receipt
@@ -406,8 +437,9 @@ pub(crate) fn import_from(e: &mut Engine, request: &ImportRequest, reader: &mut 
                 return Err(x.to_string());
             }
         }
+        return ready(e, request, reader.finish());
     }
-    ready(e, request)
+    ready(e, request, None)
 }
 pub(crate) fn export_to(e: &Engine, command: &Command, writer: &mut impl Write) -> Result<crate::file_stream::FileMetadata> {
     let Command::Export { library_revision, track_id, import_operation, byte_length, sha256 } = command else { return Err("MusicExportCommand".into()); };
@@ -500,7 +532,7 @@ pub(crate) fn execute(e: &mut Engine, command: Command) -> Result<Reply> {
     match &command {
         Command::ImportBegin { request } => return begin(e, request),
         Command::ImportInspect { request } => return inspect(e, request),
-        Command::Reconcile { request } => return ready(e, request),
+        Command::Reconcile { request } => return ready(e, request, None),
         Command::SetLyrics { .. } | Command::Reorder { .. } | Command::Remove { .. } |
         Command::Select { .. } | Command::ShowLyrics { .. } => return mutate(e, &command),
         Command::ImportFile { .. } | Command::Export { .. } => return Err("MusicFileDescriptorRequired".into()),

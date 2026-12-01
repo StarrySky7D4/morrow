@@ -18,6 +18,69 @@ fn import(e: &mut Engine, r: &ImportRequest, mut data: &[u8]) -> Value {
 }
 fn revision(v: &Value) -> String { v["music"]["library_revision"].as_str().unwrap().into() }
 
+fn id3_fixture() -> Vec<u8> {
+    fn sync_size(size: usize) -> [u8; 4] {
+        [((size >> 21) & 127) as u8, ((size >> 14) & 127) as u8, ((size >> 7) & 127) as u8, (size & 127) as u8]
+    }
+    let mut frames = Vec::new();
+    let utf16_title: Vec<u8> = [1, 0xff, 0xfe].into_iter()
+        .chain("月光".encode_utf16().flat_map(u16::to_le_bytes)).collect();
+    for (name, text) in [(b"TIT2", utf16_title.as_slice()), (b"TPE1", b"\x03Fixture Artist"),
+        (b"USLT", b"\x03eng\x00[00:00.50]Verse\n[00:01.25]Chorus"), (b"TLEN", b"\x031750")] {
+        frames.extend(name);
+        frames.extend(sync_size(text.len()));
+        frames.extend([0, 0]);
+        frames.extend(text);
+    }
+    let mut bytes = b"ID3\x04\x00\x00".to_vec();
+    bytes.extend(sync_size(frames.len()));
+    bytes.extend(frames);
+    bytes.extend(b"synthetic test payload");
+    bytes
+}
+
+#[test]
+fn verified_tags_survive_reconcile_and_do_not_replace_user_lyrics_on_retry() {
+    let audio = id3_fixture();
+    for recover in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut e = engine(&dir);
+        let r = request("tagged-track", "tagged-import", 0, &audio);
+        let ready = if recover {
+            call(&mut e, Command::ImportBegin { request:r.clone() }).unwrap();
+            e.host.store_local_mut().stage_blob_retained(&mut audio.as_slice(), audio.len() as u64,
+                hash(&r.sha256).unwrap(), &internal("owner", &r), crate::unix_millis().unwrap()).unwrap();
+            drop(e);
+            e = engine(&dir);
+            call(&mut e, Command::Reconcile { request:r.clone() }).unwrap()
+        } else {
+            import(&mut e, &r, &audio)
+        };
+        assert_eq!(ready["effect"], "committed");
+        drop(e);
+        let mut e = engine(&dir);
+        let loaded = read(&mut e);
+        let track = &loaded["music"]["tracks"][0];
+        assert_eq!(track["title"], "月光");
+        assert_eq!(track["artist"], "Fixture Artist");
+        assert_eq!(track["duration_ms"], "1750");
+        assert_eq!(track["lyric_source"], "音频内嵌");
+        let lyric = call(&mut e, Command::LyricsRead { library_revision:revision(&loaded),
+            track_id:r.track_id.clone(), position_ms:"600".into() }).unwrap();
+        assert_eq!(lyric["music"]["lyrics"]["text"], "[00:00.50]Verse\n[00:01.25]Chorus");
+        assert_eq!(lyric["music"]["lyrics"]["active_index"], 0);
+
+        call(&mut e, Command::SetLyrics { library_revision:revision(&loaded), operation_id:"user-lyrics".into(),
+            track_id:r.track_id.clone(), lyrics:"Manual replacement".into(), lyric_source:"歌词文件".into() }).unwrap();
+        let retry = call(&mut e, Command::Reconcile { request:r.clone() }).unwrap();
+        assert_eq!(retry["music"]["repeated"], true);
+        assert_eq!(retry["music"]["operation_revision"], "2");
+        let lyric = call(&mut e, Command::LyricsRead { library_revision:revision(&retry),
+            track_id:r.track_id, position_ms:"0".into() }).unwrap();
+        assert_eq!(lyric["music"]["lyrics"]["text"], "Manual replacement");
+    }
+}
+
 #[test]
 fn durable_pending_ready_reopen_and_exact_verified_export() {
     let dir = tempfile::tempdir().unwrap(); let mut e = engine(&dir);
