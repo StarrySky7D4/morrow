@@ -1,5 +1,7 @@
 # 持续追平 Windows 工作台
 
+2026-12-02 **v54 / dev44** 补齐共用玻璃的颜色、模糊和光边过渡。宽屏采样验证中间帧和快速切回，窄屏验证材质预览取消。[v54 验证](../reports/ui-source/v54/validation.md)
+
 2026-12-02 **v53 / dev43** 对齐玻璃面板外部阴影的 6 vp 边界。宽屏概览、五个分区和窄屏概览、详情、设置完成前后对照。[v53 验证](../reports/ui-source/v53/validation.md)
 
 2026-12-02 **v52 / dev42** 对齐外观设置滑块的七种形状、样式过渡和步进。全局设置拖动时预览，松手后保存，组件材质仍由应用按钮确认。[v52 验证](../reports/ui-source/v52/validation.md)
@@ -163,6 +165,7 @@ dev.8 已接入原 `query_plan_v2` 的分页过滤、稳定排序和归并，复
 | 快捷记录 | v43 发送、回车及菜单共用直接保存，复用原事务。项目、实验、收藏在 API26 x86_64 模拟器核对。[v43 验证](../reports/ui-source/v43/validation.md) | 补实际输入法候选、设备异常回复及 ARM64 验证。 |
 | 七种风格、玻璃模式、深度、色盘、组件材质跟随 | v49 补齐共享液体玻璃画布的底层材质并对齐默认画布和概览插图的颜色。v48 液体玻璃边光跟随指针，纯色画布的弹层取画布底色。v45 各分区摘要独立使用材质。v44 去除正文编辑区的重复内框与滚动条。v36 对齐三个样式的亮侧外部阴影。[v49 验证](../reports/ui-source/v49/validation.md) · [v48 验证](../reports/ui-source/v48/validation.md) · [v45 验证](../reports/ui-source/v45/validation.md) · [v44 验证](../reports/ui-source/v44/validation.md) · [v36 验证](../reports/ui-source/v36/validation.md) | 逐页对照不同风格、主题和宽度下的边线及材质跟随。Flutter 的背景折射仍待对齐。 |
 | 玻璃面板绘制边界 | v53 主阴影和亮侧阴影共用 6 vp 裁剪。两台模拟器完成同位置截图，并对概览、分区摘要和详情采样。[v53 验证](../reports/ui-source/v53/validation.md) | 继续核对深色、其他样式及各弹层的像素表现。 |
+| 玻璃材质过渡 | v54 磨砂、超透和液体玻璃间使用 360 毫秒曲线，颜色、模糊和光边从当前帧继续。宽屏截取中间帧，窄屏确认局部预览可取消。[v54 验证](../reports/ui-source/v54/validation.md) | 深色、其他样式、帧率和支持原生沉浸材质的设备待验。 |
 | 设置过渡与位置 | v44 对齐工作台与设置的 320 毫秒画布过渡。440 vp 双向截图、工作台卡片位置和设置首页滚动位置恢复通过。[v44 验证](../reports/ui-source/v44/validation.md) | 实测其他宽度、系统减少动效和设置子页的过渡。 |
 | 外观及材质滑块 | v52 对齐七种轨道和滑块形状、180 毫秒形状过渡及设置步进。触控使用原生 Slider，全局设置松手后写入偏好。[v52 验证](../reports/ui-source/v52/validation.md) | 复查深色主题的逐控件像素、系统减少动效、物理键鼠和辅助功能读屏。 |
 | 详情、编辑器和网络素材弹层 | v51 对齐三种弹层的淡入淡出与缩放。v50 统一标题区、玻璃边缘和背景遮罩。[v51 验证](../reports/ui-source/v51/validation.md) · [v50 验证](../reports/ui-source/v50/validation.md) | 复查真机软键盘、高对比主题与系统减少动效开关。 |
@@ -177,7 +180,7 @@ dev.8 已接入原 `query_plan_v2` 的分页过滤、稳定排序和归并，复
 | 附件、剪贴板、Markdown/富文本、导入导出 | dev.19在dev.17/18快照/原件/富转换基础上将完整输出改为Unicode16 grapheme≤20000，回执绑定完整UTF-16/UTF-8长度和版本；完整未来选区粘贴异步preflight及pin后重检。原source限制、SHA、64MiB/20槽/sidecar保持。独立API26双指tester编译main/test HAP与10工具模型通过，未安装/执行设备手势 | 本轮Rust106和三项条件Flutter对照fresh通过；完整ETS/HAP/native身份见v19最终验证。系统富内容/Office持久闭环、dev19字段/IME与图片手势设备NOT_RUN。RTF插件仍2Mi+64KiB，无异常fallback；严格坏编码/RTF U+FFFD、直接输入formatter行为、更严格字节预算、200MiB容量、完整格式/惯性/GIF仍有差距 |
 | 音乐、歌词、解密 | dev24 通过系统选择器导入 WAV。dev25 升级后恢复曲目，验证扬声器输出链路、播放与暂停、暂停时位置跳转、后台暂停及本地 LRC 全文。[v35 验证](../reports/ui-source/v35/validation.md) | 验证其他格式、上下首、中断、重启、歌词页脚和全部样式。补齐元数据、封面、在线歌词和格式解密。 |
 | 插件包、动态 UI、HTTP/服务/文件任务 | 未接运行期宿主 | 跟进 Windows 实现与合约，接 Wasm 执行/权限/资源预算/服务与任务控制；区分 Windows 平台实现和共享业务块 |
-| 分发与资格 | v53/dev43/1000043，API26 调试包已安装于两个 x86_64 模拟器。1383 项回归通过，复用 v43 的双 ABI Rust 静态库。分支 `codex/ArkTsUI`。[v53 验证](../reports/ui-source/v53/validation.md) | 正式签名、ARM64 运行、任务与外观偏好的其他设备场景、全页面像素和边框仍待验证。 |
+| 分发与资格 | v54/dev44/1000044，API26 调试包已安装于两个 x86_64 模拟器。1385 项回归通过，复用 v43 的双 ABI Rust 静态库。分支 `codex/ArkTsUI`。[v54 验证](../reports/ui-source/v54/validation.md) | 正式签名、ARM64 运行、任务与外观偏好的其他设备场景、全页面像素和边框仍待验证。 |
 
 每一轮更新源码观察与实际功能证据，保护 `shared/reference.json` 的冻结来源。上游在途代码不得未经审查直接覆盖。新版本截图、测试日志和构建输入哈希分别记录，旧图不能被当成新包验收。
 

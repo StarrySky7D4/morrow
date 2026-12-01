@@ -51,6 +51,7 @@ import { TextureLinkDialog } from './TextureLinkDialog';
 import { StudioDialogLayer } from './StudioDialogLayer';
 import { SurfaceRelief } from './SurfaceRelief';
 import { GlassShadows } from './GlassShadows';
+import { GlassMaterialRim, GlassMaterialAnimator, GlassPaint, GlassPaintScene, blendGlassPaint } from './GlassMaterialMotion';
 import { RecessedGlassRelief } from './RecessedGlassRelief';
 import { AmbientBackdrop, IdeaOrb, GlassRim, PaperBackdrop } from './StudioArtwork';
 import { common } from '@kit.AbilityKit';
@@ -330,6 +331,10 @@ struct Index {
   @State styleDepth: number = 1;
   @State stylePickerOpen: boolean = false;
   @State surfaceAreas: Record<string, number[]> = {};
+  @State private glassProgress: number = 1;
+  private glassFrom: GlassPaintScene | undefined = undefined;
+  private glassTarget: GlassPaintScene | undefined = undefined;
+  private readonly glassAnimator: GlassMaterialAnimator = new GlassMaterialAnimator();
   @State theme: string = '白色';
   @State themeColor: string = '';
   @State toneGray: number = 0;
@@ -356,6 +361,7 @@ struct Index {
   private textureMotionChanged: (reduced: boolean) => void = (reduced: boolean): void => {
     if (!this.pageAlive) { return; }
     this.textureMotionReduced = reduced;
+    if (reduced) { this.finishGlassPaint(); }
     this.textureVideo?.setPlaying(this.textureShouldPlay());
   };
   private textureKey: string = '';
@@ -657,6 +663,7 @@ struct Index {
     this.settingsOpen = false;
   }
   aboutToDisappear(): void {
+    this.finishGlassPaint();
     this.unsubscribeFont?.();
     this.unsubscribeFont = undefined;
     this.revokeFontRoute();
@@ -699,6 +706,7 @@ struct Index {
   }
   private foregroundChanged(): void {
     this.appearanceEpoch++;
+    if (!this.foreground) { this.finishGlassPaint(); }
     if (this.foreground) {
       const pickerReturn = this.fontPickerReturn;
       this.fontPickerReturn = undefined;
@@ -3018,6 +3026,7 @@ struct Index {
     });
   }
   private applyAppearance(v: AppearanceSnapshot): void {
+    this.finishGlassPaint();
     this.theme = v.theme; this.mode = v.mode; this.glassOpacity = v.opacity; this.radius = v.radius;
     this.themeColor = v.accent; this.toneGray = v.grayscale; this.lightness = v.lightness;
     this.canvasBackground = v.background; this.solid = v.solid; this.canvasLiquid = v.canvasLiquid;
@@ -3381,9 +3390,64 @@ struct Index {
   private materialGradient(m: MaterialChoice | undefined, mode: string, readable: boolean = false,
     tint: string = m?.color || this.surface()): LinearGradientOptions {
     const opacity = m ? Math.max(readable ? .8 : 0, m.opacity / 100) : this.glassOpacity / 100;
-    if (m || mode === '磨砂') { return { direction: GradientDirection.RightBottom, colors: [[alpha(tint, opacity), 0], [alpha(tint, opacity), 1]] }; }
-    if (mode === '超透') { return { direction: GradientDirection.RightBottom, colors: [[alpha(tint, readable ? .86 : this.dark ? .12 : .1), 0], [alpha(tint, readable ? .8 : .025), 1]] }; }
+    if (m || mode === '磨砂') {
+      const color = alpha(tint, opacity);
+      return { direction: GradientDirection.RightBottom, colors: [[color, 0], [color, .5], [color, 1]] };
+    }
+    if (mode === '超透') {
+      const top = readable ? .86 : this.dark ? .12 : .1, bottom = readable ? .8 : .025;
+      return { direction: GradientDirection.RightBottom,
+        colors: [[alpha(tint, top), 0], [alpha(tint, (top + bottom) / 2), .5], [alpha(tint, bottom), 1]] };
+    }
     return { direction: GradientDirection.RightBottom, colors: [[alpha(tint, readable ? .88 : this.dark ? .4 : .25), 0], [alpha(tint, readable ? .82 : this.dark ? .24 : .09), .5], [alpha(tint, readable ? .88 : this.dark ? .34 : .18), 1]] };
+  }
+  private glassPaintTarget(id: string): GlassPaint {
+    switch (id) {
+      case 'dialog': return { blur: this.materialBlur(), gradient: this.dialogGradient() };
+      case 'readable': return { blur: this.materialBlur(), gradient: this.gradient('', true) };
+      case 'preview': return { blur: this.previewMaterial()?.blur ?? this.materialBlur(),
+        gradient: this.materialGradient(this.previewMaterial(), this.previewMode()) };
+      default: {
+        const component = id.substring('panel:'.length);
+        return { blur: this.materialBlur(component), gradient: this.gradient(component) };
+      }
+    }
+  }
+  private captureGlassPaint(): GlassPaintScene {
+    const specific = new Map<string, GlassPaint>();
+    for (const id of ['dialog', 'readable']) { specific.set(id, this.glassPaintTarget(id)); }
+    if (this.settingsPage.startsWith('材质 /')) { specific.set('preview', this.glassPaintTarget('preview')); }
+    for (const item of this.materials) { specific.set('panel:' + item.id, this.glassPaintTarget('panel:' + item.id)); }
+    if (specific.has('panel:summary')) {
+      for (const id of summaryMaterialIds) { specific.set('panel:' + id, this.glassPaintTarget('panel:' + id)); }
+    }
+    return new GlassPaintScene(this.glassPaintTarget('panel:'), specific);
+  }
+  private finishGlassPaint(): void {
+    this.glassAnimator.cancel();
+    this.glassFrom = undefined;
+    this.glassTarget = undefined;
+    this.glassProgress = 1;
+  }
+  private animateGlass(update: () => void): void {
+    if (!this.liquidMotionEnabled()) { this.finishGlassPaint(); update(); return; }
+    const before = this.captureGlassPaint();
+    update();
+    const target = this.captureGlassPaint();
+    if (before.same(target)) { return; }
+    this.glassFrom = this.glassFrom && this.glassTarget ? this.glassFrom.blend(this.glassTarget, this.glassProgress) : before;
+    this.glassTarget = target;
+    this.glassProgress = 0;
+    this.glassAnimator.play(this.getUIContext(), (t: number): void => { this.glassProgress = t; },
+      (): void => this.finishGlassPaint());
+  }
+  private glassPaint(id: string = 'panel:'): GlassPaint {
+    const t = this.glassProgress;
+    if (t < 1 && this.glassFrom && this.glassTarget && this.liquidMotionEnabled() &&
+      (id !== 'preview' || this.glassTarget.specific.has(id))) {
+      return blendGlassPaint(this.glassFrom.get(id), this.glassTarget.get(id), t);
+    }
+    return this.glassPaintTarget(id);
   }
   private beginMaterial(id: string, returnPage: string = '组件与卡片'): void {
     const existing = this.materials.find((m: MaterialChoice) => m.id === id);
@@ -3424,8 +3488,8 @@ struct Index {
       else { this.finishMaterial(); }
       return;
     }
-    this.materials = next;
-    this.persistAppearance(); this.finishMaterial();
+    this.animateGlass((): void => { this.materials = next; this.persistAppearance(); });
+    this.finishMaterial();
   }
   private loadTipDraft(texts: TipTexts): void {
     this.tipEpoch++;
@@ -3538,7 +3602,7 @@ struct Index {
   private setMaterialValue(field: string, value: number): void {
     const v = JSON.parse(JSON.stringify(this.materialDraft)) as MaterialChoice;
     if (field === 'blur') { v.blur = value; } else if (field === 'opacity') { v.opacity = value; } else if (field === 'depth') { v.depth = value; } else { v.radius = value; }
-    this.materialDraft = v;
+    this.animateGlass((): void => { this.materialDraft = v; });
   }
   private cardAction(c: CardView, action: string, value: string = ''): void {
     if (!this.canChangeCard(c)) { return; }
@@ -3807,13 +3871,11 @@ struct Index {
     Stack() {
       GlassShadows({ panelWidth: this.surfaceAreas[layoutId + ':' + base]?.[0] ?? 0,
         panelHeight: this.surfaceAreas[layoutId + ':' + base]?.[1] ?? 0, corner: this.round(base, id),
-        shade: this.surfaceShadow(id), light: this.surfaceHighlight(id) })
+        shade: this.surfaceShadow(id), light: this.surfaceHighlight(id), motion: this.liquidMotionEnabled() })
       // Only the search Glass has an inset. The material highlights use the outer cast above.
       if (id === 'search') { RecessedGlassRelief({ style: this.visualStyle, depth: this.depthFor(id), depthMultiplier: -1,
         dark: this.dark, surface: this.surface(), radius: this.round(base, id) }) }
-      if (this.hasLiquidRim(id)) {
-        GlassRim({ dark: this.dark, radius: this.round(base, id), interactive: this.liquidMotionEnabled() })
-      }
+      GlassMaterialRim({ dark: this.dark, radius: this.round(base, id), liquid: this.hasLiquidRim(id), motion: this.liquidMotionEnabled() })
     }.width(this.surfaceAreas[layoutId + ':' + base]?.[0] ?? 0).height(this.surfaceAreas[layoutId + ':' + base]?.[1] ?? 0)
       .clip(false).hitTestBehavior(this.hasLiquidRim(id) && this.liquidMotionEnabled() ? HitTestMode.Transparent : HitTestMode.None)
   }
@@ -4075,7 +4137,7 @@ struct Index {
       }.width('100%').constraintSize({ minHeight: this.sidebarHeight }).justifyContent(FlexAlign.SpaceBetween)
         .padding({ left: 16, right: 16, top: 26, bottom: 16 })
     }.scrollBar(BarState.Off).align(Alignment.TopStart).height('100%').width(this.viewportWidth >= 1050 ? 208 : 176)
-      .backgroundColor(this.glass()).backdropBlur(this.materialBlur('navigation')).linearGradient(this.gradient('navigation'))
+      .backgroundColor(this.glass()).backdropBlur(this.glassPaint('panel:navigation').blur).linearGradient(this.glassPaint('panel:navigation').gradient)
       .overlay(this.Rim('navigation', 26))
       .onAreaChange((_, area: Area) => {
         this.sidebarHeight = Number(area.height);
@@ -4166,7 +4228,7 @@ struct Index {
         else { Text(this.t('×')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(18).fontColor(this.muted()).onClick(() => { this.search = ''; }) }
       }.padding({ left: 12, right: 12 }).height(38).width(this.viewportWidth >= 760 ? 246 : undefined)
         .layoutWeight(this.viewportWidth >= 760 ? 0 : 1).borderRadius(this.round(12, 'search')).backgroundColor(this.glass())
-        .backdropBlur(this.materialBlur('search')).linearGradient(this.gradient('search')).overlay(this.Rim('search', 12))
+        .backdropBlur(this.glassPaint('panel:search').blur).linearGradient(this.glassPaint('panel:search').gradient).overlay(this.Rim('search', 12))
         .onAreaChange((_, area: Area) => this.rememberSurface('search', 12, area))
         .border(this.glassBorder('search'))
         .id('component-menu-search').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'search'))
@@ -4218,7 +4280,7 @@ struct Index {
           .padding({ top: 5, bottom: 5 }).margin({ top: 20 }).onClick(() => this.newCard())
       }.alignItems(HorizontalAlign.Start).padding(25).width('100%')
     }.width('100%').height(214).borderRadius(this.round(23, 'hero'))
-      .backgroundColor(this.glass()).backdropBlur(this.materialBlur('hero')).linearGradient(this.gradient('hero'))
+      .backgroundColor(this.glass()).backdropBlur(this.glassPaint('panel:hero').blur).linearGradient(this.glassPaint('panel:hero').gradient)
       .overlay(this.Rim('hero', 23))
       .onAreaChange((_, area: Area) => this.rememberSurface('hero', 23, area))
       .border(this.glassBorder('hero'))
@@ -4266,7 +4328,7 @@ struct Index {
         }.width('100%')
       }
     }.alignItems(HorizontalAlign.Start).padding(22).width('100%').backgroundColor(this.glass())
-      .backdropBlur(this.materialBlur(id)).linearGradient(this.gradient(id))
+      .backdropBlur(this.glassPaint('panel:' + id).blur).linearGradient(this.glassPaint('panel:' + id).gradient)
       .overlay(this.Rim(id))
       .onAreaChange((_, area: Area) => this.rememberSurface(id, 20, area))
       .borderRadius(this.round(20, id)).border(this.glassBorder(id))
@@ -4357,7 +4419,7 @@ struct Index {
         Text(`待办  ${c.tasks.filter((t: TaskView) => t.completion === 1).length} / ${c.tasks.length}`).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()).margin({ top: 12 })
       }
     }.alignItems(HorizontalAlign.Start).padding({ left: 19, right: 13, top: 16, bottom: 17 }).width('100%')
-      .backgroundColor(this.glass()).backdropBlur(this.materialBlur('card:' + c.id)).linearGradient(this.gradient('card:' + c.id))
+      .backgroundColor(this.glass()).backdropBlur(this.glassPaint('panel:card:' + c.id).blur).linearGradient(this.glassPaint('panel:card:' + c.id).gradient)
       .overlay(this.Rim('card:' + c.id, 19))
       .onAreaChange((_, area: Area) => this.rememberSurface('card:' + c.id, 19, area))
       .borderRadius(this.round(19, 'card:' + c.id)).border(this.glassBorder('card:' + c.id))
@@ -4394,7 +4456,7 @@ struct Index {
           this.Glyph(() => 0xf013c,  24, () => this.muted()); Text(this.t('没有找到匹配的想法')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.muted())
           Text(this.t('查看全部')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent()).onClick(() => { this.search = ''; this.navigate('概览'); })
         }.width('100%').height(160).justifyContent(FlexAlign.Center).backgroundColor(this.glass()).borderRadius(this.round(20, 'empty'))
-          .backdropBlur(this.materialBlur('empty')).linearGradient(this.gradient('empty'))
+          .backdropBlur(this.glassPaint('panel:empty').blur).linearGradient(this.glassPaint('panel:empty').gradient)
           .overlay(this.Rim('empty', 20))
           .onAreaChange((_, area: Area) => this.rememberSurface('empty', 20, area))
           .border(this.glassBorder('empty'))
@@ -4413,7 +4475,7 @@ struct Index {
           .width(30).height(30).borderRadius(this.round(10)).backgroundColor('#147662BA').accessibilityText('记录想法')
           .id('quick-capture-save').enabled(this.canCaptureIdea()).onClick(() => { this.captureIdea(); })
       }.padding({ left: 16, right: 9, top: 8, bottom: 8 }).width('100%').backgroundColor(this.glass())
-        .backdropBlur(this.materialBlur('quick')).linearGradient(this.gradient('quick'))
+        .backdropBlur(this.glassPaint('panel:quick').blur).linearGradient(this.glassPaint('panel:quick').gradient)
         .overlay(this.Rim('quick', 17))
         .onAreaChange((_, area: Area) => this.rememberSurface('quick', 17, area))
         .borderRadius(this.round(17, 'quick')).border(this.glassBorder('quick'))
@@ -4555,7 +4617,7 @@ struct Index {
         }
       }
     }.alignItems(HorizontalAlign.Start).padding(18).width('100%').borderRadius(this.round(20, 'card:' + c.id))
-      .backgroundColor(Color.Transparent).backdropBlur(this.materialBlur('card:' + c.id)).linearGradient(this.gradient('card:' + c.id))
+      .backgroundColor(Color.Transparent).backdropBlur(this.glassPaint('panel:card:' + c.id).blur).linearGradient(this.glassPaint('panel:card:' + c.id).gradient)
       .border(this.glassBorder('card:' + c.id)).overlay(this.Rim('card:' + c.id))
       .onAreaChange((_, area: Area) => this.rememberSurface('card:' + c.id, 20, area))
       .id('card-context:' + c.id).focusable(true).onClick(() => this.openDetail(c))
@@ -4575,7 +4637,10 @@ struct Index {
       step: options.step ?? 1, compact: options.compact ?? false, tight: options.tight ?? false,
       visualStyle: this.visualStyle, depth: this.styleDepth, dark: this.dark, surface: this.surface(), ink: this.ink(),
       accent: this.accent(), motion: this.liquidMotionEnabled(),
-      onPreview: (v: number): void => { change(v); if (options.save) { this.previewAppearanceInput(); } },
+      onPreview: (v: number): void => {
+        if (options.save) { this.animateGlass((): void => { change(v); this.previewAppearanceInput(); }); }
+        else { change(v); }
+      },
       onCommit: (): void => { if (options.save) { this.persistAppearance(); } } })
   }
   @Builder
@@ -4593,7 +4658,7 @@ struct Index {
         }.justifyContent(FlexAlign.Center).height(62).layoutWeight(1).borderRadius(this.round(10))
           .backgroundColor(this.mode === mode ? alpha(this.accent(), .14) : alpha(this.surface(), .12))
           .border({ width: 1, color: this.mode === mode ? alpha(this.accent(), .5) : this.line() })
-          .onClick(() => { this.mode = mode; this.persistAppearance(); })
+          .onClick(() => this.animateGlass((): void => { this.mode = mode; this.persistAppearance(); }))
       })
     }.width('100%')
   }
@@ -4674,7 +4739,7 @@ struct Index {
         Circle().width(76).height(76).fill('#D7E5D9').position({ right: 12, bottom: -10 })
         Column() { this.Glyph(() => this.mode === '磨砂' ? 0xf5c9 : this.mode === '超透' ? 0xf0695 : 0xe374,  19, () => this.ink()); ContentSlot(this.preview) }
           .justifyContent(FlexAlign.Center).width('38%').height(75).borderRadius(this.round(13))
-          .backdropBlur(this.materialBlur()).linearGradient(this.gradient()).overlay(this.Rim('', 13, 'preview'))
+          .backdropBlur(this.glassPaint().blur).linearGradient(this.glassPaint().gradient).overlay(this.Rim('', 13, 'preview'))
           .onAreaChange((_, area: Area) => this.rememberSurface('preview', 13, area))
           .onAppear(() => { this.mounted = true; this.refreshPreview(); }).onDisAppear(() => { this.mounted = false; native.releasePreview(this.preview); })
       }.height(108).width('100%').borderRadius(this.round(14)).clip(true)
@@ -4689,14 +4754,15 @@ struct Index {
                 .width(40).height(40).backgroundColor(theme === '白色' ? '#FAFAFC' : theme === '自定义' ? '#CFD1DA' : '#302E3E')
                 .borderRadius(20).border({ width: 1.5, color: this.theme === theme ? this.accent() : '#22888899' })
               Text(this.t(theme)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.theme === theme ? this.accent() : this.muted())
-            }.layoutWeight(1).onClick(() => { this.theme = theme; this.persistAppearance(); })
+            }.layoutWeight(1).onClick(() => this.animateGlass((): void => { this.theme = theme; this.persistAppearance(); }))
           })
         }.width('100%')
         Button(this.t('主题色彩色罗盘'), { type: ButtonType.Normal }).width('100%').height(38).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
           .border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(11) }).onClick(() => { this.colorTarget = 'theme'; this.colorDraft = this.themeColor || '#7662BA'; this.openSettings('色彩罗盘'); })
         Row() {
           Text(this.themeColor ? '全局颜色 · ' + this.themeColor : '默认主题色 · 全局控件').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()).layoutWeight(1)
-          Text(this.t('恢复默认')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent()).onClick(() => { this.themeColor = ''; this.persistAppearance(); })
+          Text(this.t('恢复默认')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent())
+            .onClick(() => this.animateGlass((): void => { this.themeColor = ''; this.persistAppearance(); }))
         }.width('100%')
       }.width('100%').margin({ top: 22 })
       if (this.theme === '自定义') {
@@ -4723,7 +4789,7 @@ struct Index {
             Text(this.t(bg)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.canvasBackground === bg ? this.accent() : this.muted())
           }.justifyContent(FlexAlign.Center).width('48%').height(38).margin({ top: 8 }).borderRadius(this.round(10))
             .backgroundColor(this.canvasBackground === bg ? alpha(this.accent(), .14) : Color.Transparent).border({ width: this.styleEdgeWidth(), color: this.line() })
-            .onClick(() => { this.canvasBackground = bg; this.persistAppearance(); })
+            .onClick(() => this.animateGlass((): void => { this.canvasBackground = bg; this.persistAppearance(); }))
         })
       }.width('100%').margin({ top: 2 })
       Row() {
@@ -4767,7 +4833,7 @@ struct Index {
       }
       this.AppearanceState()
     }.alignItems(HorizontalAlign.Start).padding(19).width('100%').borderRadius(this.round(22, 'appearance'))
-      .backdropBlur(this.materialBlur('appearance')).linearGradient(this.gradient('appearance'))
+      .backdropBlur(this.glassPaint('panel:appearance').blur).linearGradient(this.glassPaint('panel:appearance').gradient)
       .overlay(this.Rim('appearance', 22))
       .onAreaChange((_, area: Area) => this.rememberSurface('appearance', 22, area))
       .border(this.glassBorder('appearance'))
@@ -4857,7 +4923,7 @@ struct Index {
       }, (s: string) => s)
       Text(this.tipTexts.caption || this.t('慢一点，也是在向前。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).fontColor(this.muted()).width('100%')
     }.padding(19).width('100%').borderRadius(this.round(22, 'daily'))
-      .backdropBlur(this.materialBlur('daily')).linearGradient(this.gradient('daily'))
+      .backdropBlur(this.glassPaint('panel:daily').blur).linearGradient(this.glassPaint('panel:daily').gradient)
       .overlay(this.Rim('daily', 22))
       .onAreaChange((_, area: Area) => this.rememberSurface('daily', 22, area)).border(this.glassBorder('daily'))
       .id('component-menu-daily').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'daily', settingsHome))
@@ -4870,8 +4936,8 @@ struct Index {
     MusicPanelContent({ view: this.musicView, callbacks: this.musicCallbacks, fontFamily: this.fontFamily,
       locale: this.locale, ink: this.ink(), muted: this.muted(), accent: this.accent(), line: this.line(), dark: this.dark, surface: this.surface(),
       style: this.visualStyle, depth: this.styleDepth, radiusScale: this.round(20) / 20 })
-      .padding(16).width('100%').borderRadius(this.round(22, 'music')).backdropBlur(this.materialBlur('music'))
-      .linearGradient(this.gradient('music')).overlay(this.Rim('music', 22))
+      .padding(16).width('100%').borderRadius(this.round(22, 'music')).backdropBlur(this.glassPaint('panel:music').blur)
+      .linearGradient(this.glassPaint('panel:music').gradient).overlay(this.Rim('music', 22))
       .onAreaChange((_, area: Area) => this.rememberSurface('music', 22, area))
       .border(this.glassBorder('music'))
   }
@@ -4897,7 +4963,7 @@ struct Index {
     const v = JSON.parse(JSON.stringify(this.materialDraft)) as MaterialChoice;
     if (field === 'mode') { v.mode = value; } else if (field === 'enabled') { v.enabled = value === 'true'; }
     else if (field === 'follow') { v.follow = value; } else { v.color = value; }
-    this.materialDraft = v;
+    this.animateGlass((): void => { this.materialDraft = v; });
   }
   private materialIds(): string[] {
     const legacySummary = this.materials.some((m: MaterialChoice) => m.follow === 'summary') ? ['summary'] : [];
@@ -5051,7 +5117,7 @@ struct Index {
           .id('tip-apply').enabled(this.canApplyTipSettings()).onClick(() => this.applyMaterial())
       }.width('100%')
     }.width('100%').padding(12).margin({ top: 10, bottom: 10 }).borderRadius(this.round(18))
-      .backdropBlur(this.materialBlur()).linearGradient(this.gradient('', true))
+      .backdropBlur(this.glassPaint('readable').blur).linearGradient(this.glassPaint('readable').gradient)
   }
   @Builder
   MaterialEditor() {
@@ -5072,8 +5138,7 @@ struct Index {
         Circle().width(90).height(90).fill('#C5DCCB').position({ right: 14, bottom: 0 })
         Column({ space: 12 }) { Text(this.t('一个想法，正悄悄发芽。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(16).fontColor(this.ink()); Text(this.t('给尚未成形的念头一点空间。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.muted()) }
           .justifyContent(FlexAlign.Center).width('88%').height(110).borderRadius(this.previewRadius())
-          .backdropBlur(this.previewMaterial()?.blur ?? this.materialBlur())
-          .linearGradient(this.materialGradient(this.previewMaterial(), this.previewMode()))
+          .backdropBlur(this.glassPaint('preview').blur).linearGradient(this.glassPaint('preview').gradient)
           .border(this.glassBorder('', this.previewMode()))
           .overlay(this.DraftRim()).onAreaChange((_, area: Area) => this.rememberSurface('material-preview', 0, area))
       }.height(150).width('100%').clip(true)
@@ -5105,7 +5170,7 @@ struct Index {
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End }) {
         Button(this.tipSettingsRoute() ? (this.locale === 'zh' ? '恢复默认材质' : 'Restore default material') : this.t('恢复默认'),
           { type: ButtonType.Normal }).fontSize(12).borderRadius(this.round(11)).backgroundColor(Color.Transparent).fontColor(this.accent())
-          .onClick(() => { const v = new MaterialChoice(); v.id = this.materialDraft.id; this.materialDraft = v; })
+          .onClick(() => this.animateGlass((): void => { const v = new MaterialChoice(); v.id = this.materialDraft.id; this.materialDraft = v; }))
         if (!this.tipSettingsRoute()) {
           Button(this.t('取消'), { type: ButtonType.Normal }).fontSize(12).borderRadius(this.round(11)).backgroundColor(Color.Transparent).fontColor(this.accent()).onClick(() => this.backSettings())
           Button(this.t('应用'), { type: ButtonType.Normal }).fontSize(12).borderRadius(this.round(11)).backgroundColor(this.accent()).fontColor(this.dark ? '#302D43' : '#FFFFFF').onClick(() => this.applyMaterial())
@@ -5119,10 +5184,9 @@ struct Index {
       GlassShadows({ panelWidth: this.surfaceAreas['material-preview:0']?.[0] ?? 0,
         panelHeight: this.surfaceAreas['material-preview:0']?.[1] ?? 0, corner: this.previewRadius(),
         shade: this.surfaceShadow('', this.visualStyle, this.previewDepth(), this.previewMode()),
-        light: this.surfaceHighlight('', this.previewDepth()) })
-      if (this.previewMode() === '液体玻璃') {
-        GlassRim({ dark: this.dark, radius: this.previewRadius(), interactive: this.liquidMotionEnabled() })
-      }
+        light: this.surfaceHighlight('', this.previewDepth()), motion: this.liquidMotionEnabled() })
+      GlassMaterialRim({ dark: this.dark, radius: this.previewRadius(), liquid: this.previewMode() === '液体玻璃',
+        motion: this.liquidMotionEnabled() })
     }.width(this.surfaceAreas['material-preview:0']?.[0] ?? 0).height(this.surfaceAreas['material-preview:0']?.[1] ?? 0)
       .clip(false).hitTestBehavior(this.previewMode() === '液体玻璃' && this.liquidMotionEnabled() ? HitTestMode.Transparent : HitTestMode.None)
   }
@@ -5187,7 +5251,12 @@ struct Index {
         Button(this.t('取消'), { type: ButtonType.Normal }).fontSize(12).borderRadius(this.round(11)).fontColor(this.accent()).backgroundColor(Color.Transparent).onClick(() => this.backSettings())
         Button(this.t('应用颜色'), { type: ButtonType.Normal }).fontSize(12).borderRadius(this.round(11)).fontColor(this.dark ? '#302D43' : '#FFFFFF').backgroundColor(this.accent()).enabled(/^#[0-9a-fA-F]{6}$/.test(this.colorDraft)).onClick(() => {
           if (this.colorTarget === 'material') { this.changeMaterial('color', this.colorDraft); }
-          else { if (this.colorTarget === 'solid') { this.solid = this.colorDraft; } else { this.themeColor = this.colorDraft; } this.persistAppearance(); }
+          else {
+            this.animateGlass((): void => {
+              if (this.colorTarget === 'solid') { this.solid = this.colorDraft; } else { this.themeColor = this.colorDraft; }
+              this.persistAppearance();
+            });
+          }
           this.backSettings();
         })
       }.width('100%')
@@ -5258,7 +5327,7 @@ struct Index {
 
   @Styles
   studioSurface() {
-    .backdropBlur(this.materialBlur()).linearGradient(this.dialogGradient()).borderRadius(this.round(28))
+    .backdropBlur(this.glassPaint('dialog').blur).linearGradient(this.glassPaint('dialog').gradient).borderRadius(this.round(28))
     .border(this.glassBorder())
   }
 
@@ -5512,7 +5581,7 @@ struct Index {
         }.width('100%')
       }.layoutWeight(1).width('100%').scrollBar(BarState.Off).align(Alignment.TopStart)
     }.padding(24).width(Math.min(620, this.viewportWidth - 40)).height(Math.min(560, this.viewportHeight - 48))
-      .backdropBlur(this.materialBlur()).linearGradient(this.dialogGradient()).borderRadius(this.round(24))
+      .backdropBlur(this.glassPaint('dialog').blur).linearGradient(this.glassPaint('dialog').gradient).borderRadius(this.round(24))
       .overlay(this.Rim('', 24))
       .onAreaChange((_, area: Area) => this.rememberSurface('', 24, area))
       .border(this.glassBorder())

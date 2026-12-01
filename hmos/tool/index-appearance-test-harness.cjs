@@ -92,6 +92,7 @@ function harness(options={}) {
   Object.assign(result,{foreground:true,musicEpoch:0,editorInputEpoch:0,editorOpen:false,workspaceRestoreTimer:-1,
     getUIContext:()=>({getHostContext:()=>host,getFont:()=>({registerFont(){events.push({kind:'font-register'});}})}),
     refreshPreview(){events.push({kind:'preview'});},refreshFont(){},restoreCardOrder(){},start(){},
+    finishGlassPaint(){},animateGlass(update){update();},
     directInput:controller,inputPolicy:controller,fieldPolicy:controller,todoDragPosition(){},closeAttachmentPreview(){},
     mediaPlayback:{pauseForBackground(){}},exitMediaFullscreen(){},bindInputRules(){},refreshFieldCounts(){},
     markdown:controller,inlineImages:controller,queries:controller,cardOrder:controller,

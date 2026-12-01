@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-02 **v54 / dev44** 对齐磨砂、超透与液体玻璃之间的 360 毫秒过渡。快速切回时沿用当前玻璃颜色、模糊和光边强度。[v54 验证](reports/ui-source/v54/validation.md)
+
 2026-12-02 **v53 / dev43** 玻璃面板的外部阴影按 Windows 设计裁剪到边界外 6 vp。已在宽屏六个工作台分区和窄屏概览、详情与设置复查。[v53 验证](reports/ui-source/v53/validation.md)
 
 2026-12-02 **v52 / dev42** 外观设置、组件材质和色彩罗盘的滑块使用 Flutter 的七种风格。拖动时实时预览，全局设置在松手后保存。[v52 验证](reports/ui-source/v52/validation.md)

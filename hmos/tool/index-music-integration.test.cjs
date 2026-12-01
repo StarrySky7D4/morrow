@@ -26,6 +26,7 @@ function page(f) {
   } }, { filename });
   const p = new exports.ActualIndexMusic();
   Object.assign(p, { pageAlive: true, foreground: true, music: f.controller, musicView: f.controller.view(), musicEpoch: 0,
+    finishGlassPaint() {},
     mediaToggleWorking: false, attachmentPreviewOpen: false, attachmentPreviewClosing: false, attachmentPreviewKind: 'audio',
     attachmentPreviewEpoch: 1, mediaView: { token: 'attachment-1' }, attachmentPreviewFailure: '', editorOpen: false,
     editorInputEpoch: 0, directInput: { stop() {} }, inputPolicy: { stop() {} }, fieldPolicy: { stop() {} },

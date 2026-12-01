@@ -230,6 +230,7 @@ function harness(options = {}) {
   const fieldPolicy = new m.EditorFieldPolicy(async wire => { const request = JSON.parse(wire); events.push({ kind: 'field', request });
     if (options.fieldIntercept) await options.fieldIntercept(request, page, draft); return JSON.stringify(fieldReply(request.field, request.text)); });
   Object.assign(page, { ready: true, pageAlive: true, foreground: true, textureMotionReduced: true, editorOpen: true, editorDraft: draft, editorValues: m.copyValues(values), fieldPolicy,
+    finishGlassPaint() {},
     editorInputEpoch: 0, attachmentEditorIdentity: 'index-editor-owner', editorViewOwner: 'index-editor-owner', editorViewVisible: true, editorViewRevoked: false,
     editorBoundary: '', draftCaptureIncomplete: false, draftCaptureBlocked: new Set(), draftFocusedFields: new Set(['title', 'description']),
     draftSelectionPending: new Set(), draftRestoreInput: false, draftRetiredIdentity: '', retirementInput: new Map(), inputRevisions: new Map(),

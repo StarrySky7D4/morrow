@@ -96,6 +96,7 @@ export struct IdeaOrb {
 export struct GlassRim {
   @Prop @Watch('resized') dark: boolean = false;
   @Prop @Watch('resized') radius: number = 20;
+  @Prop @Watch('resized') intensity: number = 1;
   @Prop @Watch('motionChanged') interactive: boolean = false;
   private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
   private paintTimer: number = -1;
@@ -218,20 +219,22 @@ export struct GlassRim {
   private draw(): void {
     const c = this.ctx; const w = c.width; const h = c.height;
     c.clearRect(0, 0, w, h);
-    if (w < 12 || h < 12) { return; }
+    if (w < 12 || h < 12 || this.intensity <= 0) { return; }
     const centered = this.lightX * this.lightX + this.lightY * this.lightY < .0001;
     const dx = centered ? -.65 : this.lightX; const dy = centered ? -.8 : this.lightY;
     const inset = .8;
     const x = w / 2 + (w / 2 - inset) * dx; const y = h / 2 + (h / 2 - inset) * dy;
-    const glow = 1 + .38 * this.press;
+    const strength = this.intensity, glow = 1 + .38 * this.press;
     const g = c.createLinearGradient(x, y, w - x, h - y);
-    g.addColorStop(0, `rgba(255,255,255,${Math.min(1, (this.dark ? .70 : .94) * glow)})`);
-    g.addColorStop(.36, 'rgba(255,255,255,0.08)'); g.addColorStop(.66, 'rgba(119,121,159,0.12)');
-    g.addColorStop(1, `rgba(255,255,255,${.55 * glow})`);
+    g.addColorStop(0, `rgba(255,255,255,${Math.min(1, (this.dark ? .70 : .94) * glow * strength)})`);
+    g.addColorStop(.36, `rgba(255,255,255,${.08 * strength})`);
+    g.addColorStop(.66, `rgba(119,121,159,${.12 * strength})`);
+    g.addColorStop(1, `rgba(255,255,255,${.55 * glow * strength})`);
     c.strokeStyle = g; c.lineWidth = 1.6; this.rimPath(.8, this.radius);
-    const inner = c.createLinearGradient(x, y, w / 2, h / 2); inner.addColorStop(0, 'rgba(255,255,255,0.17)'); inner.addColorStop(1, 'rgba(255,255,255,0)');
+    const inner = c.createLinearGradient(x, y, w / 2, h / 2);
+    inner.addColorStop(0, `rgba(255,255,255,${.17 * strength})`); inner.addColorStop(1, 'rgba(255,255,255,0)');
     c.strokeStyle = inner; c.lineWidth = 3; this.rimPath(2.8, this.radius - 2);
-    c.strokeStyle = 'rgba(255,255,255,0.1)'; c.lineWidth = .65; this.rimPath(5.8, this.radius - 5);
+    c.strokeStyle = `rgba(255,255,255,${.1 * strength})`; c.lineWidth = .65; this.rimPath(5.8, this.radius - 5);
   }
   build() {
     Canvas(this.ctx).width('100%').height('100%')

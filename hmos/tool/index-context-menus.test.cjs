@@ -40,6 +40,7 @@ function page(patch = {}) {
     captureIdea() { actions.push(['capture', this.capture]); },
     openSettings(name) { this.settingsPage = name; this.settingsOpen = true; actions.push(['settings', name]); },
     persistAppearance() { actions.push(['persist']); },
+    animateGlass(update) { update(); },
     musicAction(action, track, value) { actions.push([action, track, value]); },
     canChangeCard: () => true, canNudge: () => true,
     openDetail(card) { actions.push(['view', card.id]); },
