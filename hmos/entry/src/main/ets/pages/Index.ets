@@ -50,6 +50,7 @@ import { PlatformTextureVideo } from './PlatformTextureVideo';
 import { TextureLinkDialog } from './TextureLinkDialog';
 import { StudioDialogLayer } from './StudioDialogLayer';
 import { SurfaceRelief } from './SurfaceRelief';
+import { GlassShadows } from './GlassShadows';
 import { RecessedGlassRelief } from './RecessedGlassRelief';
 import { AmbientBackdrop, IdeaOrb, GlassRim, PaperBackdrop } from './StudioArtwork';
 import { common } from '@kit.AbilityKit';
@@ -3804,7 +3805,9 @@ struct Index {
   @Builder
   Rim(id: string = '', base: number = 20, layoutId: string = id) {
     Stack() {
-      this.Highlight(() => this.surfaceHighlight(id), () => this.round(base, id))
+      GlassShadows({ panelWidth: this.surfaceAreas[layoutId + ':' + base]?.[0] ?? 0,
+        panelHeight: this.surfaceAreas[layoutId + ':' + base]?.[1] ?? 0, corner: this.round(base, id),
+        shade: this.surfaceShadow(id), light: this.surfaceHighlight(id) })
       // Only the search Glass has an inset. The material highlights use the outer cast above.
       if (id === 'search') { RecessedGlassRelief({ style: this.visualStyle, depth: this.depthFor(id), depthMultiplier: -1,
         dark: this.dark, surface: this.surface(), radius: this.round(base, id) }) }
@@ -3819,13 +3822,6 @@ struct Index {
   }
   private liquidMotionEnabled(): boolean {
     return this.pageAlive && this.foreground && !this.textureMotionReduced && !this.settingsTransitionBusy;
-  }
-  @Builder
-  Highlight(shadow: () => ShadowOptions | undefined, radius: () => number) {
-    if (shadow() !== undefined) {
-      Stack() {}
-        .width('100%').height('100%').borderRadius(radius()).shadow(shadow()).hitTestBehavior(HitTestMode.None)
-    }
   }
   private rememberSurface(id: string, base: number, area: Area): void {
     const key = id + ':' + base; const w = Number(area.width); const h = Number(area.height);
@@ -4085,7 +4081,7 @@ struct Index {
         this.sidebarHeight = Number(area.height);
         this.rememberSurface('navigation', 26, area);
       })
-      .shadow(this.surfaceShadow('navigation')).borderRadius(this.round(26, 'navigation')).border(this.glassBorder('navigation'))
+      .borderRadius(this.round(26, 'navigation')).border(this.glassBorder('navigation'))
       .id('component-menu-navigation').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'navigation'))
       .bindContextMenuByResponseType(this.surfaceMenu('navigation'), ResponseType.RightClick)
       .bindMenu(this.keyboardMenuAnchor === 'navigation', this.surfaceMenu('navigation'),
@@ -4123,7 +4119,7 @@ struct Index {
       .backgroundColor(this.material('corner-tips') ? alpha(this.material('corner-tips')?.color || this.surface(),
         (this.material('corner-tips')?.opacity ?? 0) / 100) : alpha(this.accent(), .065))
       .backdropBlur(this.material('corner-tips')?.blur ?? 0).overlay(this.Rim('corner-tips', 16))
-      .onAreaChange((_, area: Area) => this.rememberSurface('corner-tips', 16, area)).shadow(this.surfaceShadow('corner-tips'))
+      .onAreaChange((_, area: Area) => this.rememberSurface('corner-tips', 16, area))
       .border(this.material('corner-tips') ? this.glassBorder('corner-tips') : { width: 0, color: Color.Transparent })
       .id('component-menu-corner-tips').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'corner-tips'))
       .bindContextMenuByResponseType(this.surfaceMenu('corner-tips'), ResponseType.RightClick)
@@ -4172,7 +4168,7 @@ struct Index {
         .layoutWeight(this.viewportWidth >= 760 ? 0 : 1).borderRadius(this.round(12, 'search')).backgroundColor(this.glass())
         .backdropBlur(this.materialBlur('search')).linearGradient(this.gradient('search')).overlay(this.Rim('search', 12))
         .onAreaChange((_, area: Area) => this.rememberSurface('search', 12, area))
-        .shadow(this.surfaceShadow('search')).border(this.glassBorder('search'))
+        .border(this.glassBorder('search'))
         .id('component-menu-search').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'search'))
         .bindContextMenuByResponseType(this.surfaceMenu('search'), ResponseType.RightClick)
         .bindMenu(this.keyboardMenuAnchor === 'search', this.surfaceMenu('search'),
@@ -4225,7 +4221,7 @@ struct Index {
       .backgroundColor(this.glass()).backdropBlur(this.materialBlur('hero')).linearGradient(this.gradient('hero'))
       .overlay(this.Rim('hero', 23))
       .onAreaChange((_, area: Area) => this.rememberSurface('hero', 23, area))
-      .shadow(this.surfaceShadow('hero')).border(this.glassBorder('hero'))
+      .border(this.glassBorder('hero'))
       .id('component-menu-hero').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'hero'))
       .bindContextMenuByResponseType(this.surfaceMenu('hero'), ResponseType.RightClick)
       .bindMenu(this.keyboardMenuAnchor === 'hero', this.surfaceMenu('hero'),
@@ -4273,7 +4269,7 @@ struct Index {
       .backdropBlur(this.materialBlur(id)).linearGradient(this.gradient(id))
       .overlay(this.Rim(id))
       .onAreaChange((_, area: Area) => this.rememberSurface(id, 20, area))
-      .shadow(this.surfaceShadow(id)).borderRadius(this.round(20, id)).border(this.glassBorder(id))
+      .borderRadius(this.round(20, id)).border(this.glassBorder(id))
       .id('component-menu-summary').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, id))
       .bindContextMenuByResponseType(this.surfaceMenu(id), ResponseType.RightClick)
       .bindMenu(this.keyboardMenuAnchor === id, this.surfaceMenu(id),
@@ -4364,7 +4360,7 @@ struct Index {
       .backgroundColor(this.glass()).backdropBlur(this.materialBlur('card:' + c.id)).linearGradient(this.gradient('card:' + c.id))
       .overlay(this.Rim('card:' + c.id, 19))
       .onAreaChange((_, area: Area) => this.rememberSurface('card:' + c.id, 19, area))
-      .shadow(this.surfaceShadow('card:' + c.id)).borderRadius(this.round(19, 'card:' + c.id)).border(this.glassBorder('card:' + c.id))
+      .borderRadius(this.round(19, 'card:' + c.id)).border(this.glassBorder('card:' + c.id))
       .id('card-context:' + c.id).focusable(true).onClick(() => this.openDetail(c))
       .onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'card:' + c.id))
       .bindContextMenuWithResponse(this.cardMenu(c))
@@ -4401,7 +4397,7 @@ struct Index {
           .backdropBlur(this.materialBlur('empty')).linearGradient(this.gradient('empty'))
           .overlay(this.Rim('empty', 20))
           .onAreaChange((_, area: Area) => this.rememberSurface('empty', 20, area))
-          .shadow(this.surfaceShadow('empty')).border(this.glassBorder('empty'))
+          .border(this.glassBorder('empty'))
           .id('component-menu-empty').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'empty'))
           .bindContextMenuByResponseType(this.surfaceMenu('empty'), ResponseType.RightClick)
           .bindMenu(this.keyboardMenuAnchor === 'empty', this.surfaceMenu('empty'),
@@ -4420,7 +4416,7 @@ struct Index {
         .backdropBlur(this.materialBlur('quick')).linearGradient(this.gradient('quick'))
         .overlay(this.Rim('quick', 17))
         .onAreaChange((_, area: Area) => this.rememberSurface('quick', 17, area))
-        .shadow(this.surfaceShadow('quick')).borderRadius(this.round(17, 'quick')).border(this.glassBorder('quick'))
+        .borderRadius(this.round(17, 'quick')).border(this.glassBorder('quick'))
         .margin({ top: 22, bottom: 94 })
         .id('component-menu-quick').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'quick'))
         .bindContextMenuByResponseType(this.surfaceMenu('quick'), ResponseType.RightClick)
@@ -4474,7 +4470,7 @@ struct Index {
         .width('100%').margin({ top: 8 }).borderRadius(this.round(14, 'footer'))
         .backgroundColor(this.material('footer') ? alpha(this.material('footer')?.color || this.surface(), (this.material('footer')?.opacity ?? 0) / 100) : Color.Transparent)
         .backdropBlur(this.material('footer')?.blur ?? 0).overlay(this.Rim('footer', 14))
-        .onAreaChange((_, area: Area) => this.rememberSurface('footer', 14, area)).shadow(this.surfaceShadow('footer'))
+        .onAreaChange((_, area: Area) => this.rememberSurface('footer', 14, area))
         .border(this.material('footer') ? this.glassBorder('footer') : { width: 0, color: Color.Transparent })
         .id('component-menu-footer').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'footer'))
         .bindContextMenuByResponseType(this.surfaceMenu('footer'), ResponseType.RightClick)
@@ -4561,7 +4557,7 @@ struct Index {
     }.alignItems(HorizontalAlign.Start).padding(18).width('100%').borderRadius(this.round(20, 'card:' + c.id))
       .backgroundColor(Color.Transparent).backdropBlur(this.materialBlur('card:' + c.id)).linearGradient(this.gradient('card:' + c.id))
       .border(this.glassBorder('card:' + c.id)).overlay(this.Rim('card:' + c.id))
-      .onAreaChange((_, area: Area) => this.rememberSurface('card:' + c.id, 20, area)).shadow(this.surfaceShadow('card:' + c.id))
+      .onAreaChange((_, area: Area) => this.rememberSurface('card:' + c.id, 20, area))
       .id('card-context:' + c.id).focusable(true).onClick(() => this.openDetail(c))
       .onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'card:' + c.id))
       .bindContextMenuWithResponse(this.cardMenu(c))
@@ -4676,7 +4672,10 @@ struct Index {
       Stack() {
         Circle().width(58).height(58).fill('#C9B4E0').position({ x: 20, y: 13 })
         Circle().width(76).height(76).fill('#D7E5D9').position({ right: 12, bottom: -10 })
-        Column() { this.Glyph(() => this.mode === '磨砂' ? 0xf5c9 : this.mode === '超透' ? 0xf0695 : 0xe374,  19, () => this.ink()); ContentSlot(this.preview) }.justifyContent(FlexAlign.Center).width('38%').height(75).borderRadius(this.round(13)).backdropBlur(this.materialBlur()).linearGradient(this.gradient()).overlay(this.Rim('preview', 13)).onAreaChange((_, area: Area) => this.rememberSurface('preview', 13, area)).shadow(this.surfaceShadow(''))
+        Column() { this.Glyph(() => this.mode === '磨砂' ? 0xf5c9 : this.mode === '超透' ? 0xf0695 : 0xe374,  19, () => this.ink()); ContentSlot(this.preview) }
+          .justifyContent(FlexAlign.Center).width('38%').height(75).borderRadius(this.round(13))
+          .backdropBlur(this.materialBlur()).linearGradient(this.gradient()).overlay(this.Rim('', 13, 'preview'))
+          .onAreaChange((_, area: Area) => this.rememberSurface('preview', 13, area))
           .onAppear(() => { this.mounted = true; this.refreshPreview(); }).onDisAppear(() => { this.mounted = false; native.releasePreview(this.preview); })
       }.height(108).width('100%').borderRadius(this.round(14)).clip(true)
         .linearGradient({ direction: GradientDirection.RightBottom, colors: [[this.dark ? '#424260' : '#D9E5DB', 0], [this.dark ? '#736381' : '#D6C3E5', .5], [this.dark ? '#343E45' : '#EDDED6', 1]] })
@@ -4771,7 +4770,7 @@ struct Index {
       .backdropBlur(this.materialBlur('appearance')).linearGradient(this.gradient('appearance'))
       .overlay(this.Rim('appearance', 22))
       .onAreaChange((_, area: Area) => this.rememberSurface('appearance', 22, area))
-      .shadow(this.surfaceShadow('appearance')).border(this.glassBorder('appearance'))
+      .border(this.glassBorder('appearance'))
   }
   @Builder
   AppearanceState() {
@@ -4860,7 +4859,7 @@ struct Index {
     }.padding(19).width('100%').borderRadius(this.round(22, 'daily'))
       .backdropBlur(this.materialBlur('daily')).linearGradient(this.gradient('daily'))
       .overlay(this.Rim('daily', 22))
-      .onAreaChange((_, area: Area) => this.rememberSurface('daily', 22, area)).shadow(this.surfaceShadow('daily')).border(this.glassBorder('daily'))
+      .onAreaChange((_, area: Area) => this.rememberSurface('daily', 22, area)).border(this.glassBorder('daily'))
       .id('component-menu-daily').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'daily', settingsHome))
       .bindContextMenuByResponseType(this.surfaceMenu('daily', settingsHome), ResponseType.RightClick)
       .bindMenu(this.keyboardMenuAnchor === 'daily', this.surfaceMenu('daily', settingsHome),
@@ -4874,7 +4873,7 @@ struct Index {
       .padding(16).width('100%').borderRadius(this.round(22, 'music')).backdropBlur(this.materialBlur('music'))
       .linearGradient(this.gradient('music')).overlay(this.Rim('music', 22))
       .onAreaChange((_, area: Area) => this.rememberSurface('music', 22, area))
-      .shadow(this.surfaceShadow('music')).border(this.glassBorder('music'))
+      .border(this.glassBorder('music'))
   }
   @Builder
   Quote() {
@@ -5077,7 +5076,6 @@ struct Index {
           .linearGradient(this.materialGradient(this.previewMaterial(), this.previewMode()))
           .border(this.glassBorder('', this.previewMode()))
           .overlay(this.DraftRim()).onAreaChange((_, area: Area) => this.rememberSurface('material-preview', 0, area))
-          .shadow(this.surfaceShadow('', this.visualStyle, this.previewDepth(), this.previewMode()))
       }.height(150).width('100%').clip(true)
       Column({ space: 18 }) {
       Select(['跟随主题', '磨砂', '超透', '液体玻璃'].map((s: string): SelectOption => { return { value: this.t(s) }; }))
@@ -5118,7 +5116,10 @@ struct Index {
   @Builder
   DraftRim() {
     Stack() {
-      this.Highlight(() => this.surfaceHighlight('', this.previewDepth()), () => this.previewRadius())
+      GlassShadows({ panelWidth: this.surfaceAreas['material-preview:0']?.[0] ?? 0,
+        panelHeight: this.surfaceAreas['material-preview:0']?.[1] ?? 0, corner: this.previewRadius(),
+        shade: this.surfaceShadow('', this.visualStyle, this.previewDepth(), this.previewMode()),
+        light: this.surfaceHighlight('', this.previewDepth()) })
       if (this.previewMode() === '液体玻璃') {
         GlassRim({ dark: this.dark, radius: this.previewRadius(), interactive: this.liquidMotionEnabled() })
       }
@@ -5258,7 +5259,7 @@ struct Index {
   @Styles
   studioSurface() {
     .backdropBlur(this.materialBlur()).linearGradient(this.dialogGradient()).borderRadius(this.round(28))
-    .shadow(this.surfaceShadow()).border(this.glassBorder())
+    .border(this.glassBorder())
   }
 
   @Builder
@@ -5514,7 +5515,7 @@ struct Index {
       .backdropBlur(this.materialBlur()).linearGradient(this.dialogGradient()).borderRadius(this.round(24))
       .overlay(this.Rim('', 24))
       .onAreaChange((_, area: Area) => this.rememberSurface('', 24, area))
-      .shadow(this.surfaceShadow()).border(this.glassBorder())
+      .border(this.glassBorder())
   }
   @Builder
   EditorAttachments() {
