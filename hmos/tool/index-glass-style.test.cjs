@@ -31,7 +31,8 @@ function builder(name) {
 }
 const appearance = {}; vm.runInNewContext(compile(fs.readFileSync(modelFile, 'utf8'), modelFile), { exports: appearance });
 const methods = ['surfaceShadow', 'surfaceHighlight', 'depthFor', 'material', 'modeFor', 'round', 'surface', 'tone', 'baseColor', 'ink',
-  'muted', 'accent', 'line', 'glassEdge', 'glassBorder', 'materialBlur', 'gradient', 'materialGradient'];
+  'muted', 'accent', 'line', 'glassEdge', 'glassBorder', 'materialBlur', 'gradient', 'materialGradient', 'hasLiquidRim',
+  'liquidMotionEnabled', 'dialogGradient', 'canvasBackgroundColorValue'];
 const builders = ['Rim', 'DraftRim', 'Highlight', 'MusicPanel'];
 const code = compile('export class ActualGlass {\n' + methods.map(method).join('\n') + '\n' + builders.map(builder).join('\n') + '\n}', file);
 function page(density = 1) {
@@ -41,11 +42,12 @@ function page(density = 1) {
     return new Proxy({}, { get: (_, name) => (...args) => { node.attributes[name] = args; return new Proxy({}, handler(node)); } });
   }
   function handler(node) { return { get: (_, name) => (...args) => { node.attributes[name] = args; return new Proxy({}, handler(node)); } }; }
-  vm.runInNewContext(code, { exports, ...appearance, Color: { Transparent: 'transparent' }, HitTestMode: { None: 'none' }, GradientDirection: { RightBottom: 'right-bottom' },
+  vm.runInNewContext(code, { exports, ...appearance, Color: { Transparent: 'transparent' }, HitTestMode: { None: 'none', Transparent: 'transparent' }, GradientDirection: { RightBottom: 'right-bottom' },
     Stack: () => component('Stack'), RecessedGlassRelief: props => component('RecessedGlassRelief', props),
     GlassRim: props => component('GlassRim', props), MusicPanelContent: props => component('MusicPanelContent', props) }, { filename: file });
   const p = new exports.ActualGlass(); Object.assign(p, { visualStyle: 'flat', styleDepth: 1, mode: '磨砂', dark: false,
     radius: 20, theme: '白色', themeColor: '', toneGray: 0, lightness: 88.5, materials: [], glassOpacity: 76,
+    pageAlive: true, foreground: true, textureMotionReduced: false, settingsTransitionBusy: false, canvasBackground: '默认', solid: '',
     fontFamily: '', locale: 'zh', musicView: {}, musicCallbacks: {}, surfaceAreas: { 'music:22': [220, 400], 'search:12': [400, 42] },
     getUIContext: () => ({ vp2px: value => { pxCalls.push(value); return value * density; } }),
     rememberSurface() {}, previewMode: () => p.mode, previewRadius: () => p.round(20), previewDepth: () => p.styleDepth });
@@ -150,6 +152,124 @@ test('actual Liquid rim remains optical and Footer/preview keep their separate m
   h.p.materials = [h.material('footer', {})]; h.nodes.length = 0; h.p.Rim('footer', 14); assert.deepEqual(h.nodes.map(n => n.type), ['Stack', 'GlassRim']);
   h.nodes.length = 0; h.p.DraftRim(); assert.deepEqual(h.nodes.map(n => n.type), ['Stack', 'GlassRim']);
   h.p.mode = '磨砂'; h.nodes.length = 0; h.p.DraftRim(); assert.deepEqual(h.nodes.map(n => n.type), ['Stack']);
+});
+
+test('liquid optics admit input without blocking siblings only while effects are enabled', () => {
+  const h = page();
+  h.p.mode = '液体玻璃';
+  h.p.Rim('hero', 23);
+  assert.equal(h.nodes[1].props.interactive, true);
+  assert.deepEqual(plain(h.nodes[0].attributes.hitTestBehavior), ['transparent']);
+  for (const [flag, value] of [['textureMotionReduced', true], ['foreground', false], ['settingsTransitionBusy', true]]) {
+    const next = page();
+    next.p.mode = '液体玻璃'; next.p[flag] = value;
+    next.p.Rim('hero', 23);
+    assert.equal(next.nodes[1].props.interactive, false);
+    assert.deepEqual(plain(next.nodes[0].attributes.hitTestBehavior), ['none']);
+  }
+  h.nodes.length = 0; h.p.Rim('corner-tips', 16);
+  assert.deepEqual(h.nodes.map(n => n.type), ['Stack']);
+  assert.deepEqual(plain(h.nodes[0].attributes.hitTestBehavior), ['none']);
+});
+
+test('readable dialogs inherit the solid canvas color and preserve per-mode opacity', () => {
+  const { p, material } = page();
+  p.canvasBackground = '纯色'; p.solid = '#E5DEF0';
+  assert.deepEqual(plain(p.dialogGradient().colors), [['#c2E5DEF0', 0], ['#c2E5DEF0', 1]]);
+  assert.deepEqual(plain(p.gradient('hero').colors), [['#c2FFFFFF', 0], ['#c2FFFFFF', 1]]);
+  p.mode = '超透';
+  assert.deepEqual(plain(p.dialogGradient().colors), [['#dbE5DEF0', 0], ['#ccE5DEF0', 1]]);
+  p.mode = '液体玻璃';
+  assert.deepEqual(plain(p.dialogGradient().colors), [['#e0E5DEF0', 0], ['#d1E5DEF0', .5], ['#e0E5DEF0', 1]]);
+  p.solid = ''; p.mode = '磨砂';
+  assert.deepEqual(plain(p.dialogGradient().colors), [['#c2F9F8FC', 0], ['#c2F9F8FC', 1]]);
+  p.canvasBackground = '纹理';
+  assert.deepEqual(plain(p.dialogGradient().colors), [['#c2FFFFFF', 0], ['#c2FFFFFF', 1]]);
+  const local = material('sample', { opacity: 15, color: '#123456' });
+  assert.deepEqual(plain(p.materialGradient(local, '超透', true).colors), [['#cc123456', 0], ['#cc123456', 1]]);
+  assert.deepEqual(plain(p.materialGradient(local, '超透').colors), [['#26123456', 0], ['#26123456', 1]]);
+});
+
+function opticalRim() {
+  const artPath = path.resolve(__dirname, '../entry/src/main/ets/pages/StudioArtwork.ets');
+  const art = fs.readFileSync(artPath, 'utf8');
+  const start = art.indexOf('export struct GlassRim');
+  const logic = art.slice(start, art.indexOf('  build() {', start)).replace('export struct', 'export class')
+    .replace(/@Prop |@Watch\('[^']+'\) /g, '') + '}';
+  const timers = new Map(), animators = [], exports = {};
+  let timer = 0;
+  class Drawing {
+    width = 200;
+    height = 100;
+    gradients = [];
+    strokes = [];
+    clearRect() { this.gradients.length = 0; this.strokes.length = 0; }
+    createLinearGradient(...coordinates) {
+      const stops = [];
+      this.gradients.push({ coordinates, stops });
+      return { addColorStop: (stop, color) => stops.push([stop, color]) };
+    }
+    stroke() { this.strokes.push(this.lineWidth); }
+    beginPath() {}
+    moveTo() {}
+    lineTo() {}
+    arcTo() {}
+    closePath() {}
+  }
+  const MouseAction = { Move: 1, Press: 2 }, MouseButton = { Left: 1, Right: 2 };
+  const TouchType = { Down: 1, Cancel: 2 }, SourceType = { Mouse: 1, TouchScreen: 2 };
+  vm.runInNewContext(compile(logic, artPath), { exports, CanvasRenderingContext2D: Drawing, RenderingContextSettings: class {},
+    MouseAction, MouseButton, TouchType, SourceType,
+    setTimeout(callback) { timers.set(++timer, callback); return timer; },
+    clearTimeout(handle) { timers.delete(handle); }
+  });
+  const rim = new exports.GlassRim();
+  rim.canvasReady = true;
+  rim.interactive = true;
+  rim.getUIContext = () => ({ createAnimator(config) {
+    const a = { config, play() {}, cancel() { this.onCancel?.(); } };
+    animators.push(a); return a;
+  } });
+  function draw() { const pending = [...timers.values()]; timers.clear(); pending.forEach(callback => callback()); }
+  return { rim, draw, timers, animators, MouseAction, MouseButton, TouchType, SourceType };
+}
+
+test('liquid rim repositions both gradients and preserves the three designed strokes', () => {
+  const h = opticalRim();
+  h.rim.mouse({ action: h.MouseAction.Move, x: 20, y: 15 });
+  h.rim.mouse({ action: h.MouseAction.Move, x: 180, y: 85 });
+  assert.equal(h.timers.size, 1, 'pointer moves coalesce to one redraw');
+  h.draw();
+  assert.deepEqual(h.rim.ctx.strokes, [1.6, 3, .65]);
+  const [outer, inner] = h.rim.ctx.gradients;
+  const round = values => plain(values).map(value => Math.round(value * 100) / 100);
+  assert.deepEqual(round(outer.coordinates), [179.36, 84.44, 20.64, 15.56]);
+  assert.deepEqual(round(inner.coordinates), [179.36, 84.44, 100, 50]);
+  h.rim.interactive = false;
+  h.rim.motionChanged();
+  h.draw();
+  assert.equal(h.rim.lightX, -.65); assert.equal(h.rim.lightY, -.8);
+  h.rim.mouse({ action: h.MouseAction.Move, x: 180, y: 85 });
+  assert.equal(h.timers.size, 0);
+});
+
+test('primary input pulses for 180 then 320 ms and retires callbacks when the rim disappears', () => {
+  const h = opticalRim();
+  h.rim.mouse({ action: h.MouseAction.Press, button: h.MouseButton.Right, x: 20, y: 15 });
+  assert.equal(h.animators.length, 0);
+  h.rim.touch({ type: h.TouchType.Down, source: h.SourceType.Mouse, changedTouches: [{ x: 20, y: 15 }] });
+  assert.equal(h.animators.length, 0, 'synthesized mouse touch does not start a duplicate pulse');
+  h.rim.touch({ type: h.TouchType.Down, source: h.SourceType.TouchScreen, changedTouches: [{ x: 20, y: 15 }] });
+  assert.equal(h.animators[0].config.duration, 180);
+  h.animators[0].onFrame(1); h.draw();
+  assert.equal(h.rim.ctx.gradients[0].stops[0][1], 'rgba(255,255,255,1)');
+  h.animators[0].onFinish();
+  assert.equal(h.animators[1].config.duration, 320);
+  h.animators[1].onFrame(.4);
+  h.rim.aboutToDisappear();
+  h.animators[1].onFrame(.9); h.animators[1].onFinish();
+  assert.equal(h.rim.press, 0);
+  assert.equal(h.timers.size, 0);
 });
 
 test('actual music inner uses global Appearance while outer material keeps local radius and depth', () => {

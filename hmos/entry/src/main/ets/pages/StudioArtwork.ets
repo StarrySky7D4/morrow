@@ -1,3 +1,5 @@
+import { AnimatorResult } from '@kit.ArkUI';
+
 // Design geometry ported from lib/main.dart AmbientPainter and OrbPainter.
 // Keep these procedural: the Flutter source is the reference, not a screenshot asset.
 @Component
@@ -65,17 +67,116 @@ export struct IdeaOrb {
 export struct GlassRim {
   @Prop @Watch('resized') dark: boolean = false;
   @Prop @Watch('resized') radius: number = 20;
-  @Prop @Watch('resized') lightX: number = -.65;
-  @Prop @Watch('resized') lightY: number = -.8;
+  @Prop @Watch('motionChanged') interactive: boolean = false;
   private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
-  private resizeTimer: number = -1;
+  private paintTimer: number = -1;
+  private canvasReady: boolean = false;
+  private lightX: number = -.65;
+  private lightY: number = -.8;
+  private press: number = 0;
+  private generation: number = 0;
+  private animator: AnimatorResult | undefined = undefined;
+
   private resized(): void {
-    // Canvas dimensions settle after layout; redraw the final size, including
-    // radius/theme changes, without leaving strokes from the previous bounds.
-    if (this.resizeTimer !== -1) { clearTimeout(this.resizeTimer); }
-    this.resizeTimer = setTimeout(() => { this.resizeTimer = -1; this.draw(); }, 16);
+    // Coalesce size and pointer updates. Draw against the current canvas size.
+    if (!this.canvasReady || this.paintTimer !== -1) { return; }
+    this.paintTimer = setTimeout((): void => {
+      this.paintTimer = -1;
+      if (this.canvasReady) { this.draw(); }
+    }, 16);
   }
-  aboutToDisappear(): void { if (this.resizeTimer !== -1) { clearTimeout(this.resizeTimer); } }
+
+  aboutToDisappear(): void {
+    this.canvasReady = false;
+    if (this.paintTimer !== -1) { clearTimeout(this.paintTimer); this.paintTimer = -1; }
+    this.resetInteraction();
+  }
+
+  private motionChanged(): void {
+    if (!this.interactive) { this.resetInteraction(); }
+  }
+
+  private resetLight(): void {
+    this.lightX = -.65; this.lightY = -.8;
+    this.resized();
+  }
+
+  private cancelPulse(): void {
+    this.generation++;
+    const animator = this.animator;
+    this.animator = undefined;
+    if (animator) {
+      try { animator.cancel(); } catch (_) { /* This pulse no longer owns the canvas. */ }
+    }
+  }
+
+  private resetInteraction(): void {
+    this.cancelPulse();
+    this.press = 0;
+    this.resetLight();
+  }
+
+  private pointLightAt(x: number, y: number): void {
+    const w = this.ctx.width; const h = this.ctx.height;
+    if (!this.interactive || !this.canvasReady || w <= 0 || h <= 0 || !Number.isFinite(x) || !Number.isFinite(y)) { return; }
+    const nextX = Math.max(-1, Math.min(1, x / w * 2 - 1));
+    const nextY = Math.max(-1, Math.min(1, y / h * 2 - 1));
+    if ((this.lightX - nextX) ** 2 + (this.lightY - nextY) ** 2 <= .0004) { return; }
+    this.lightX = nextX; this.lightY = nextY;
+    this.resized();
+  }
+
+  private runPulse(rising: boolean, generation: number): void {
+    const owns = (): boolean => this.canvasReady && this.interactive && generation === this.generation;
+    if (!owns()) { return; }
+    try {
+      const animator = this.getUIContext().createAnimator({
+        duration: rising ? 180 : 320, begin: rising ? 0 : 1, end: rising ? 1 : 0,
+        easing: 'linear', delay: 0, fill: 'forwards', direction: 'normal', iterations: 1
+      });
+      this.animator = animator;
+      animator.onFrame = (value: number): void => {
+        if (owns()) { this.press = Math.max(0, Math.min(1, value)); this.resized(); }
+      };
+      const clear = (): void => {
+        if (owns()) { this.animator = undefined; this.press = 0; this.resized(); }
+      };
+      animator.onFinish = (): void => {
+        if (!owns()) { return; }
+        if (rising) { this.runPulse(false, generation); }
+        else { clear(); }
+      };
+      animator.onCancel = clear;
+      animator.play();
+    } catch (_) {
+      this.cancelPulse();
+      this.press = 0;
+      this.resized();
+    }
+  }
+
+  private pressAt(x: number, y: number): void {
+    if (!this.interactive || !this.canvasReady) { return; }
+    this.pointLightAt(x, y);
+    this.cancelPulse();
+    this.press = 0;
+    this.runPulse(true, this.generation);
+  }
+
+  private mouse(event: MouseEvent): void {
+    if (event.action === MouseAction.Move) { this.pointLightAt(event.x, event.y); }
+    if (event.action === MouseAction.Press && event.button === MouseButton.Left) { this.pressAt(event.x, event.y); }
+  }
+
+  private touch(event: TouchEvent): void {
+    if (event.source === SourceType.Mouse || !this.interactive) { return; }
+    if (event.type === TouchType.Cancel) { this.resetInteraction(); return; }
+    if (event.type === TouchType.Down && event.changedTouches.length > 0) {
+      const point = event.changedTouches[0];
+      this.pressAt(point.x, point.y);
+    }
+  }
+
   private rimPath(inset: number, radius: number): void {
     const c = this.ctx; const w = c.width - inset * 2; const h = c.height - inset * 2;
     const r = Math.max(0, Math.min(radius, w / 2, h / 2));
@@ -89,15 +190,28 @@ export struct GlassRim {
     const c = this.ctx; const w = c.width; const h = c.height;
     c.clearRect(0, 0, w, h);
     if (w < 12 || h < 12) { return; }
-    const g = c.createLinearGradient((1 + this.lightX) * w / 2, (1 + this.lightY) * h / 2, (1 - this.lightX) * w / 2, (1 - this.lightY) * h / 2);
-    g.addColorStop(0, this.dark ? 'rgba(255,255,255,0.70)' : 'rgba(255,255,255,0.94)');
-    g.addColorStop(.36, 'rgba(255,255,255,0.08)'); g.addColorStop(.66, 'rgba(119,121,159,0.12)'); g.addColorStop(1, 'rgba(255,255,255,0.55)');
+    const centered = this.lightX * this.lightX + this.lightY * this.lightY < .0001;
+    const dx = centered ? -.65 : this.lightX; const dy = centered ? -.8 : this.lightY;
+    const inset = .8;
+    const x = w / 2 + (w / 2 - inset) * dx; const y = h / 2 + (h / 2 - inset) * dy;
+    const glow = 1 + .38 * this.press;
+    const g = c.createLinearGradient(x, y, w - x, h - y);
+    g.addColorStop(0, `rgba(255,255,255,${Math.min(1, (this.dark ? .70 : .94) * glow)})`);
+    g.addColorStop(.36, 'rgba(255,255,255,0.08)'); g.addColorStop(.66, 'rgba(119,121,159,0.12)');
+    g.addColorStop(1, `rgba(255,255,255,${.55 * glow})`);
     c.strokeStyle = g; c.lineWidth = 1.6; this.rimPath(.8, this.radius);
-    const inner = c.createLinearGradient(0, 0, w / 2, h / 2); inner.addColorStop(0, 'rgba(255,255,255,0.17)'); inner.addColorStop(1, 'rgba(255,255,255,0)');
+    const inner = c.createLinearGradient(x, y, w / 2, h / 2); inner.addColorStop(0, 'rgba(255,255,255,0.17)'); inner.addColorStop(1, 'rgba(255,255,255,0)');
     c.strokeStyle = inner; c.lineWidth = 3; this.rimPath(2.8, this.radius - 2);
     c.strokeStyle = 'rgba(255,255,255,0.1)'; c.lineWidth = .65; this.rimPath(5.8, this.radius - 5);
   }
-  build() { Canvas(this.ctx).width('100%').height('100%').onReady(() => this.draw()).onAreaChange(() => this.resized()).hitTestBehavior(HitTestMode.None) }
+  build() {
+    Canvas(this.ctx).width('100%').height('100%')
+      .onReady((): void => { this.canvasReady = true; this.draw(); })
+      .onAreaChange(() => this.resized())
+      .onMouse((event: MouseEvent) => this.mouse(event)).onTouch((event: TouchEvent) => this.touch(event))
+      .onHover((hovered: boolean) => { if (!hovered && this.interactive) { this.resetLight(); } })
+      .hitTestBehavior(this.interactive ? HitTestMode.Transparent : HitTestMode.None).accessibilityLevel('no')
+  }
 }
 
 @Component

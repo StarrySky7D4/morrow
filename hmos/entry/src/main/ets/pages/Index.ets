@@ -3337,9 +3337,13 @@ struct Index {
   private gradient(id: string = '', readable: boolean = false): LinearGradientOptions {
     return this.materialGradient(this.material(id), this.modeFor(id), readable);
   }
-  private materialGradient(m: MaterialChoice | undefined, mode: string, readable: boolean = false): LinearGradientOptions {
-    const tint = m?.color || this.surface();
-    const opacity = m ? m.opacity / 100 : this.glassOpacity / 100;
+  private dialogGradient(): LinearGradientOptions {
+    const tint = this.canvasBackground === '纯色' ? this.canvasBackgroundColorValue() : this.surface();
+    return this.materialGradient(undefined, this.mode, true, tint);
+  }
+  private materialGradient(m: MaterialChoice | undefined, mode: string, readable: boolean = false,
+    tint: string = m?.color || this.surface()): LinearGradientOptions {
+    const opacity = m ? Math.max(readable ? .8 : 0, m.opacity / 100) : this.glassOpacity / 100;
     if (m || mode === '磨砂') { return { direction: GradientDirection.RightBottom, colors: [[alpha(tint, opacity), 0], [alpha(tint, opacity), 1]] }; }
     if (mode === '超透') { return { direction: GradientDirection.RightBottom, colors: [[alpha(tint, readable ? .86 : this.dark ? .12 : .1), 0], [alpha(tint, readable ? .8 : .025), 1]] }; }
     return { direction: GradientDirection.RightBottom, colors: [[alpha(tint, readable ? .88 : this.dark ? .4 : .25), 0], [alpha(tint, readable ? .82 : this.dark ? .24 : .09), .5], [alpha(tint, readable ? .88 : this.dark ? .34 : .18), 1]] };
@@ -3761,14 +3765,20 @@ struct Index {
   Rim(id: string = '', base: number = 20) {
     Stack() {
       this.Highlight(() => this.surfaceHighlight(id), () => this.round(base, id))
-      if ((id !== 'footer' && id !== 'corner-tips') || this.material(id)) {
-        // Only the search Glass has an inset. The material highlights use the outer cast above.
-        if (id === 'search') { RecessedGlassRelief({ style: this.visualStyle, depth: this.depthFor(id), depthMultiplier: -1,
-          dark: this.dark, surface: this.surface(), radius: this.round(base, id) }) }
-        if (this.modeFor(id) === '液体玻璃') { GlassRim({ dark: this.dark, radius: this.round(base, id) }).hitTestBehavior(HitTestMode.None) }
+      // Only the search Glass has an inset. The material highlights use the outer cast above.
+      if (id === 'search') { RecessedGlassRelief({ style: this.visualStyle, depth: this.depthFor(id), depthMultiplier: -1,
+        dark: this.dark, surface: this.surface(), radius: this.round(base, id) }) }
+      if (this.hasLiquidRim(id)) {
+        GlassRim({ dark: this.dark, radius: this.round(base, id), interactive: this.liquidMotionEnabled() })
       }
     }.width(this.surfaceAreas[id + ':' + base]?.[0] ?? 0).height(this.surfaceAreas[id + ':' + base]?.[1] ?? 0)
-      .clip(false).hitTestBehavior(HitTestMode.None)
+      .clip(false).hitTestBehavior(this.hasLiquidRim(id) && this.liquidMotionEnabled() ? HitTestMode.Transparent : HitTestMode.None)
+  }
+  private hasLiquidRim(id: string): boolean {
+    return ((id !== 'footer' && id !== 'corner-tips') || !!this.material(id)) && this.modeFor(id) === '液体玻璃';
+  }
+  private liquidMotionEnabled(): boolean {
+    return this.pageAlive && this.foreground && !this.textureMotionReduced && !this.settingsTransitionBusy;
   }
   @Builder
   Highlight(shadow: () => ShadowOptions | undefined, radius: () => number) {
@@ -5052,9 +5062,11 @@ struct Index {
   DraftRim() {
     Stack() {
       this.Highlight(() => this.surfaceHighlight('', this.previewDepth()), () => this.previewRadius())
-      if (this.previewMode() === '液体玻璃') { GlassRim({ dark: this.dark, radius: this.previewRadius() }) }
+      if (this.previewMode() === '液体玻璃') {
+        GlassRim({ dark: this.dark, radius: this.previewRadius(), interactive: this.liquidMotionEnabled() })
+      }
     }.width(this.surfaceAreas['material-preview:0']?.[0] ?? 0).height(this.surfaceAreas['material-preview:0']?.[1] ?? 0)
-      .clip(false).hitTestBehavior(HitTestMode.None)
+      .clip(false).hitTestBehavior(this.previewMode() === '液体玻璃' && this.liquidMotionEnabled() ? HitTestMode.Transparent : HitTestMode.None)
   }
   @Builder
   FontSettings() {
@@ -5267,7 +5279,7 @@ struct Index {
         Button('完成', { type: ButtonType.Normal }).fontSize(12).fontColor(this.ink()).backgroundColor(alpha(this.accent(), .12)).height(40).enabled(!this.busy).onClick(() => this.closeDetail())
       }.width('100%')
     }.padding(24).width(Math.min(470, this.viewportWidth - 24)).constraintSize({ maxHeight: this.viewportHeight - 40 })
-      .backdropBlur(this.materialBlur()).linearGradient(this.gradient('', true)).borderRadius(this.round(23))
+      .backdropBlur(this.materialBlur()).linearGradient(this.dialogGradient()).borderRadius(this.round(23))
       .overlay(this.Rim('', 23))
       .onAreaChange((_, area: Area) => this.rememberSurface('', 23, area))
       .shadow(this.surfaceShadow()).border(this.glassBorder()).id('card-detail')
@@ -5394,7 +5406,7 @@ struct Index {
         }.width('100%')
       }.layoutWeight(1).width('100%').scrollBar(BarState.Off).align(Alignment.TopStart)
     }.padding(24).width(Math.min(620, this.viewportWidth - 40)).height(Math.min(560, this.viewportHeight - 48))
-      .backdropBlur(this.materialBlur()).linearGradient(this.gradient('', true)).borderRadius(this.round(24))
+      .backdropBlur(this.materialBlur()).linearGradient(this.dialogGradient()).borderRadius(this.round(24))
       .overlay(this.Rim('', 24))
       .onAreaChange((_, area: Area) => this.rememberSurface('', 24, area))
       .shadow(this.surfaceShadow()).border(this.glassBorder())
@@ -5483,7 +5495,7 @@ struct Index {
   Editor(owner: string) {
     Stack() { this.EditorContents(owner) }
       .width(Math.min(820, this.viewportWidth - 40)).height(Math.max(160, Math.min(760, this.viewportHeight - 40)))
-      .backdropBlur(this.materialBlur()).linearGradient(this.gradient('', true)).borderRadius(this.round(28))
+      .backdropBlur(this.materialBlur()).linearGradient(this.dialogGradient()).borderRadius(this.round(28))
       .overlay(this.Rim('', 28))
       .onAreaChange((_, area: Area) => this.rememberSurface('', 28, area))
       .shadow(this.surfaceShadow()).border(this.glassBorder())

@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-02 **v48 / dev38** 液体玻璃的亮边随指针移动，按下时短暂增强。使用纯色画布时，草稿、详情和编辑器弹层沿用画布底色。[v48 验证](reports/ui-source/v48/validation.md)
+
 2026-12-02 **v47 / dev37** 宽屏侧栏和外观面板按 Windows 工作台的方式收放，保留面板滚动位置，并在应用重启后恢复展开状态。[v47 验证](reports/ui-source/v47/validation.md)
 
 2026-12-02 **v46 / dev36** 侧栏和底栏提示按顺序轮换。组件设置可编辑提示和小事清单，支持调整顺序与恢复默认。小事改名和排序时保留完成标记。[v46 验证](reports/ui-source/v46/validation.md)
