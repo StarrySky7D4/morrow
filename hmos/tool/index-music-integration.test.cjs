@@ -8,7 +8,7 @@ const { fixture, ready, settle, deferred } = require('./music-workbench-test-har
 const ts = require(process.env.HMOS_TYPESCRIPT_PATH || 'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
 const filename = path.resolve(__dirname, '../entry/src/main/ets/pages/Index.ets');
 const source = fs.readFileSync(filename, 'utf8');
-const methods = ['musicAction', 'musicReorder', 'beforeMusicPlay', 'toggleAttachmentMedia', 'foregroundChanged', 'start'];
+const methods = ['musicAction', 'musicReorder', 'beforeMusicPlay', 'toggleAttachmentMedia', 'foregroundChanged', 'start', 'refreshFont'];
 function extract(name) {
   const match = new RegExp('^  private (?:async )?' + name + '\\(', 'm').exec(source);
   assert.ok(match, 'actual Index method ' + name);

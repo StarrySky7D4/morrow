@@ -32,6 +32,7 @@ mod editor_business;
 mod editor_intent;
 mod editor_handoff;
 mod music_bridge;
+mod font;
 pub mod markdown;
 pub mod query_plan_v2;
 
@@ -83,6 +84,7 @@ pub struct Request {
     business_handoff: Option<editor_handoff::Envelope>,
     business_retirement: Option<editor_handoff::Envelope>,
     music: Option<music_bridge::Command>,
+    font: Option<font::Save>,
     #[serde(skip)]
     transport_json: String,
 }
@@ -134,6 +136,8 @@ pub struct Reply {
     intent_next_after: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     music: Option<music_bridge::View>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    font: Option<font::View>,
 }
 impl Reply {
     fn failure(message: String) -> Self {
@@ -149,7 +153,7 @@ impl Reply {
             profile: "development-unsealed",
             effect: "unknown",
             imports: vec![],
-            editor_commit: None, editor_intents: None, intent_next_after: None, music: None,
+            editor_commit: None, editor_intents: None, intent_next_after: None, music: None, font: None,
         }
     }
 }
@@ -182,10 +186,11 @@ impl Engine {
         Ok(Some(selected))
     }
     fn import_reply(&self, imports: Vec<editor_draft_staging::DraftImportRecord>) -> Reply {
-        Reply { ok: true, error: String::new(), cards: vec![], ids: vec![], drafts: vec![], markdown: markdown::MarkdownDoc::default(), paste_text: String::new(), receipt_revision: String::new(), profile: "development-unsealed", effect: self.effect, imports: imports.into_iter().map(Into::into).collect(), editor_commit: None, editor_intents: None, intent_next_after: None, music: None }
+        Reply { ok: true, error: String::new(), cards: vec![], ids: vec![], drafts: vec![], markdown: markdown::MarkdownDoc::default(), paste_text: String::new(), receipt_revision: String::new(), profile: "development-unsealed", effect: self.effect, imports: imports.into_iter().map(Into::into).collect(), editor_commit: None, editor_intents: None, intent_next_after: None, music: None, font: None }
     }
     pub fn import_from(&mut self, request: Request, reader: &mut impl std::io::Read) -> Result<Reply> {
         self.effect = "not_committed";
+        font::reject_other_envelope(&request)?;
         music_bridge::reject_other_envelope(&request)?;
         editor_business::reject_other_envelope(&request)?;
         editor_intent::reject_other_envelope(&request)?;
@@ -202,6 +207,7 @@ impl Engine {
     }
     pub fn export_to(&mut self, request: Request, writer: &mut impl std::io::Write) -> Result<file_stream::FileMetadata> {
         self.effect = "not_committed";
+        font::reject_other_envelope(&request)?;
         music_bridge::reject_other_envelope(&request)?;
         editor_business::reject_other_envelope(&request)?;
         editor_intent::reject_other_envelope(&request)?;
@@ -294,6 +300,9 @@ impl Engine {
                     editor_intent::validate_journal(&card)?;
                 } else if music_bridge::is_library(&card) {
                     music_bridge::validate_library(&card)?;
+                } else if font::is_preference(&card) {
+                    // Font metadata is read and validated independently of cards.
+                    continue;
                 } else {
                     ids.push(id);
                 }
@@ -374,6 +383,7 @@ impl Engine {
                 }
                 if editor_intent::is_journal(&card) { editor_intent::validate_journal(&card)?; continue; }
                 if music_bridge::is_library(&card) { music_bridge::validate_library(&card)?; continue; }
+                if font::is_preference(&card) { continue; }
                 if candidates.len() >= 256 {
                     return Err("DevelopmentCardLimit".into());
                 }
@@ -441,10 +451,12 @@ impl Engine {
     }
     pub fn execute(&mut self, r: Request) -> Result<Reply> {
         self.effect = "not_committed";
+        font::reject_other_envelope(&r)?;
         music_bridge::reject_other_envelope(&r)?;
         editor_business::reject_other_envelope(&r)?;
         editor_intent::reject_other_envelope(&r)?;
         editor_handoff::reject_other_envelope(&r)?;
+        if matches!(r.action.as_str(), "font_read" | "font_save") { return font::execute(self, r); }
         if r.action == "music" { return music_bridge::execute(self, music_bridge::take_command(r)?); }
         if matches!(r.action.as_str(), "music_import" | "music_export") { return Err("MusicFileDescriptorRequired".into()); }
         if matches!(r.action.as_str(), "draft_continue_business" | "draft_continue_business_retire") { return editor_handoff::execute(self, r); }
@@ -489,7 +501,7 @@ impl Engine {
                 paste_text,
                 receipt_revision: String::new(),
                 profile: "development-unsealed",
-                effect: self.effect, imports: vec![], editor_commit: None, editor_intents: None, intent_next_after: None, music: None,
+                effect: self.effect, imports: vec![], editor_commit: None, editor_intents: None, intent_next_after: None, music: None, font: None,
             });
         }
         if r.action == "query" {
@@ -505,7 +517,7 @@ impl Engine {
                 paste_text: String::new(),
                 receipt_revision: String::new(),
                 profile: "development-unsealed",
-                effect: self.effect, imports: vec![], editor_commit: None, editor_intents: None, intent_next_after: None, music: None,
+                effect: self.effect, imports: vec![], editor_commit: None, editor_intents: None, intent_next_after: None, music: None, font: None,
             });
         }
         if r.action.starts_with("draft_") {
@@ -590,7 +602,7 @@ impl Engine {
                 paste_text: String::new(),
                 receipt_revision: String::new(),
                 profile: "development-unsealed",
-                effect: self.effect, imports: vec![], editor_commit: None, editor_intents: None, intent_next_after: None, music: None,
+                effect: self.effect, imports: vec![], editor_commit: None, editor_intents: None, intent_next_after: None, music: None, font: None,
             };
             if history_read && serde_json::to_vec(&reply).map_err(err)?.len() > LIMIT {
                 return Err("DraftHistoryReplyBytesLimit".into());
@@ -788,7 +800,7 @@ impl Engine {
             paste_text: String::new(),
             receipt_revision: receipt,
             profile: "development-unsealed",
-            effect: self.effect, imports: vec![], editor_commit: None, editor_intents: None, intent_next_after: None, music: None,
+            effect: self.effect, imports: vec![], editor_commit: None, editor_intents: None, intent_next_after: None, music: None, font: None,
         })
     }
     fn commit_result(
@@ -855,6 +867,7 @@ pub fn dispatch(input: &str) -> String {
         }
         let mut r: Request = serde_json::from_str(input).map_err(|_| "InvalidRequest")?;
         r.transport_json = input.to_owned();
+        font::reject_other_envelope(&r)?;
         music_bridge::reject_other_envelope(&r)?;
         editor_business::reject_other_envelope(&r)?;
         editor_intent::reject_other_envelope(&r)?;
@@ -882,7 +895,7 @@ pub fn dispatch(input: &str) -> String {
                 paste_text: String::new(),
                 receipt_revision: String::new(),
                 profile: "development-unsealed",
-                effect: "not_committed", imports: vec![], editor_commit: None, editor_intents: None, intent_next_after: None, music: None,
+                effect: "not_committed", imports: vec![], editor_commit: None, editor_intents: None, intent_next_after: None, music: None, font: None,
             });
         }
         let engine = slot.as_mut().ok_or("NotOpen")?;
@@ -956,6 +969,13 @@ pub unsafe extern "C" fn morrow_hmos_free(value: *mut c_char) {
 #[cfg(unix)]
 fn c_reply(reply: impl Serialize) -> *mut c_char {
     CString::new(serde_json::to_string(&reply).expect("serializable reply")).expect("JSON has no raw NUL").into_raw()
+}
+/// Inspect the application-owned copy, consuming only the duplicated descriptor.
+#[cfg(unix)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn morrow_hmos_font_inspect(owned_fd: i32) -> *mut c_char {
+    let result = unsafe { take_file(owned_fd) }.and_then(font::inspect_file);
+    c_reply(file_stream::FileReply::from_result(result))
 }
 #[cfg(unix)]
 unsafe fn take_file(fd: i32) -> Result<std::fs::File> {

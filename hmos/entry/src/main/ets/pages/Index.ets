@@ -30,6 +30,8 @@ import { preferences } from '@kit.ArkData';
 import { AppearanceSnapshot, MaterialChoice, alpha, mix, contrast, visualStyles, visualStyleLabels, styleRadiusScale, resolveMaterial, normalizeMaterials, canFollow } from '../model/Appearance';
 import { AppearancePreferences, AppearancePreferenceView, appearancePreferenceStatus, appearancePreferenceName,
   appearancePreferenceKey, validateAppearanceCandidate } from '../model/AppearancePreferences';
+import { FontChoice, FontView } from '../model/FontWorkbench';
+import { FontFiles, applicationFontFiles } from '../model/FontFiles';
 import { SurfaceRelief } from './SurfaceRelief';
 import { RecessedGlassRelief } from './RecessedGlassRelief';
 import { AmbientBackdrop, IdeaOrb, GlassRim, PaperBackdrop } from './StudioArtwork';
@@ -147,7 +149,7 @@ struct Index {
   @State ready: boolean = false;
   @State message: string = '';
   @State @Watch('updateMarkdown') editorOpen: boolean = false;
-  @State settingsOpen: boolean = false;
+  @State @Watch('fontSettingsOpenChanged') settingsOpen: boolean = false;
   @State dark: boolean = false;
   @State glassOpacity: number = 76;
   @State radius: number = 20;
@@ -292,6 +294,12 @@ struct Index {
   @State canvasOpacity: number = 0;
   @State fontFamily: string = '';
   @State fontDraft: string = '';
+  @State fontView: FontView = new FontView();
+  private fontFiles: FontFiles | undefined;
+  private unsubscribeFont: (() => void) | undefined;
+  private legacyFontFamily: string = '';
+  private fontRouteEpoch: number = 0;
+  private fontPickerReturn: ((active: boolean) => void) | undefined;
   @State locale: string = 'zh';
   @State daily: string[] = [];
   @State materials: MaterialChoice[] = [];
@@ -426,7 +434,10 @@ struct Index {
       this.restoringWorkspace = false;
     }, 16);
   }
-  private settingsRouteChanged(): void { this.settingsScroller.scrollTo({ xOffset: 0, yOffset: 0 }); }
+  private settingsRouteChanged(): void {
+    this.revokeFontRoute();
+    this.settingsScroller.scrollTo({ xOffset: 0, yOffset: 0 });
+  }
   private preview: NodeContent = new NodeContent();
   private mounted: boolean = false;
   private pageAlive: boolean = false;
@@ -434,6 +445,8 @@ struct Index {
   aboutToAppear(): void {
     this.pageAlive = true;
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    this.fontFiles = applicationFontFiles(context);
+    this.unsubscribeFont = this.fontFiles.settings.subscribe((): void => this.refreshFont());
     if (!this.music) {
       this.music = new MusicWorkbench(context, {
         owned: (): boolean => this.pageAlive,
@@ -468,6 +481,9 @@ struct Index {
     return false;
   }
   aboutToDisappear(): void {
+    this.unsubscribeFont?.();
+    this.unsubscribeFont = undefined;
+    this.revokeFontRoute();
     this.appearanceEpoch++;
     this.appearancePreferences?.dispose();
     this.directInput.stop(); this.inputPolicy.stop(); this.todoDragPosition('', 0, false);
@@ -495,6 +511,12 @@ struct Index {
   }
   private foregroundChanged(): void {
     this.appearanceEpoch++;
+    if (this.foreground) {
+      const pickerReturn = this.fontPickerReturn;
+      this.fontPickerReturn = undefined;
+      pickerReturn?.(true);
+      this.refreshFont();
+    }
     if (this.appearancePreferences && this.pageAlive && this.foreground) {
       this.refreshAppearanceState();
       if (this.appearanceView.state === 'not-loaded') { this.restoreAppearance(); }
@@ -581,6 +603,7 @@ struct Index {
       if (!result.ok && result.error === 'AlreadyOpen') { result = await workbench.send(JSON.stringify(new Command())); }
       if (!result.ok) { this.message = result.error; return; }
       this.cards = result.cards; this.ready = true; this.message = ''; this.workspaceConditionsChanged();
+      this.refreshFont();
       await this.loadDrafts();
       await this.loadBusinessIntents();
       await this.music?.load();
@@ -2760,7 +2783,9 @@ struct Index {
     this.themeColor = v.accent; this.toneGray = v.grayscale; this.lightness = v.lightness;
     this.canvasBackground = v.background; this.solid = v.solid; this.canvasLiquid = v.canvasLiquid;
     this.canvasBlur = v.canvasBlur; this.canvasOpacity = v.canvasOpacity;
-    this.fontFamily = v.font; this.locale = v.locale; this.daily = v.daily; this.materials = v.materials;
+    this.legacyFontFamily = v.font;
+    if (!this.fontView || this.fontView.revision === '0') { this.fontFamily = v.font; }
+    this.locale = v.locale; this.daily = v.daily; this.materials = v.materials;
     this.visualStyle = v.visualStyle; this.styleDepth = v.styleDepth;
     this.dark = this.theme === '深色' || (this.theme === '自定义' && this.lightness < 46);
     this.refreshPreview();
@@ -2783,7 +2808,7 @@ struct Index {
     v.accent = this.themeColor; v.grayscale = this.toneGray; v.lightness = this.lightness;
     v.background = this.canvasBackground; v.solid = this.solid; v.canvasLiquid = this.canvasLiquid;
     v.canvasBlur = this.canvasBlur; v.canvasOpacity = this.canvasOpacity;
-    v.font = this.fontFamily; v.locale = this.locale; v.daily = this.daily; v.materials = this.materials;
+    v.font = this.legacyFontFamily; v.locale = this.locale; v.daily = this.daily; v.materials = this.materials;
     v.visualStyle = this.visualStyle; v.styleDepth = this.styleDepth;
     return v;
   }
@@ -2831,7 +2856,93 @@ struct Index {
   private openSettings(page: string): void {
     this.rememberWorkspace();
     this.settingsOpen = true; this.settingsPage = page;
-    if (page === '字体设置') { this.fontDraft = this.fontFamily; }
+    if (page === '字体设置') { this.fontDraft = this.fontView.revision === '0' ? this.legacyFontFamily : this.fontView.choice.family; }
+  }
+
+  private revokeFontRoute(): void {
+    this.fontRouteEpoch++;
+    const pickerReturn = this.fontPickerReturn;
+    this.fontPickerReturn = undefined;
+    pickerReturn?.(false);
+  }
+
+  private fontSettingsOpenChanged(): void {
+    if (!this.settingsOpen) { this.revokeFontRoute(); }
+  }
+
+  private refreshFont(): void {
+    if (!this.fontFiles || !this.ready || !this.pageAlive || !this.foreground) { return; }
+    const prior = this.fontView;
+    const view = this.fontFiles.settings.view();
+    this.fontView = view;
+    this.fontFamily = view.revision === '0' ? this.legacyFontFamily : view.family;
+    if (!view.busy && (view.revision !== prior.revision || prior.status === 'unloaded')) {
+      this.fontDraft = view.revision === '0' ? this.legacyFontFamily : view.choice.family;
+    }
+    if (!view.busy && view.status === 'unloaded') { this.readFont(); }
+  }
+
+  private readFont(): void {
+    const owner = this.appearanceOwner();
+    this.fontFiles?.settings.restore((): boolean => this.ready && this.appearanceOwned(owner));
+  }
+
+  private fontRouteOwned(epoch: number): boolean {
+    return this.pageAlive && this.ready && this.settingsOpen && this.settingsPage === '字体设置' && this.fontRouteEpoch === epoch;
+  }
+
+  private chooseFont(reset: boolean): void {
+    const epoch = this.fontRouteEpoch;
+    const owner = this.appearanceOwner();
+    const choice = new FontChoice();
+    choice.family = reset ? '' : this.fontDraft.trim();
+    this.fontFiles?.settings.change(async (): Promise<FontChoice> => choice,
+      (): boolean => this.fontRouteOwned(epoch) && this.appearanceOwned(owner));
+  }
+
+  private importFont(): void {
+    const files = this.fontFiles;
+    if (!files) { return; }
+    const epoch = this.fontRouteEpoch;
+    let owner = this.appearanceOwner();
+    const owns = (): boolean => this.fontRouteOwned(epoch) && this.appearanceOwned(owner);
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    files.settings.change((): Promise<FontChoice | undefined> => files.pick(context, async (): Promise<boolean> => {
+      if (!this.fontRouteOwned(epoch)) { return false; }
+      if (!this.foreground) {
+        const returned = await new Promise<boolean>((resolve): void => { this.fontPickerReturn = resolve; });
+        if (!returned) { return false; }
+      }
+      if (!this.fontRouteOwned(epoch) || !this.foreground) { return false; }
+      // Only this system picker return can rebind to its new foreground epoch.
+      owner = this.appearanceOwner();
+      return true;
+    }, owns), owns);
+  }
+
+  private retryFont(): void {
+    if (this.fontView.status === 'unknown') {
+      const epoch = this.fontRouteEpoch;
+      const owner = this.appearanceOwner();
+      this.fontFiles?.settings.retry((): boolean => this.fontRouteOwned(epoch) && this.appearanceOwned(owner));
+    } else {
+      this.readFont();
+    }
+  }
+
+  private currentFontLabel(): string {
+    return this.fontView.choice.name || this.fontView.choice.family ||
+      (this.fontView.revision === '0' ? this.legacyFontFamily : '') || this.t('默认字体');
+  }
+
+  private fontStatusText(): string {
+    switch (this.fontView.status) {
+      case 'unavailable': return this.t('已保存的字体不可用，暂时使用默认字体。');
+      case 'read-failed': return this.t('无法完成操作，请刷新并核对记录。');
+      case 'unknown': return this.t('有一项保存需要核对');
+      case 'failed': return this.t('字体无法加载，请检查文件或重启应用后重试。');
+      default: return '';
+    }
   }
   private pageFilters(): string[] {
     if (this.section === '灵感') { return ['全部', '待整理', '已整理']; }
@@ -3991,20 +4102,43 @@ struct Index {
   FontSettings() {
     Column({ space: 20 }) {
       Text(this.t('为你的空间选择字体')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(18).fontColor(this.ink())
-      Text('当前字体：' + (this.fontFamily || '系统默认')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).borderRadius(this.round(11)).fontColor(this.muted())
-      TextInput({ text: this.fontDraft, placeholder: this.t('输入系统字体名称') }).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).fontColor(this.ink()).backgroundColor(alpha(this.surface(), .6)).maxLength(128).onChange((v: string) => { this.fontDraft = v; })
+      Text(this.currentFontLabel()).id('font-current').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13)
+        .fontColor(this.ink()).width('100%')
+      TextInput({ text: this.fontDraft, placeholder: this.t('系统字体名称') }).id('font-family')
+        .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).fontColor(this.ink())
+        .backgroundColor(alpha(this.surface(), .6)).maxLength(128).enabled(this.fontView.canChange)
+        .onChange((value: string) => { this.fontDraft = value; }).onSubmit(() => this.chooseFont(false))
       Select(this.systemFonts().map((s: string): SelectOption => { return { value: s }; }))
-        .value(this.fontDraft || this.t('选择系统字体')).font({ size: 13 }).fontColor(this.ink()).backgroundColor(Color.Transparent).onSelect((_: number, s: string) => { this.fontDraft = s; })
-      Text(this.t('一个想法，正悄悄发芽。\nA little space for big ideas.\n0123456789')).fontFamily(this.fontDraft || 'HarmonyOS Sans').fontSize(22).lineHeight(35).fontColor(this.ink()).width('100%').padding(20).border({ width: this.styleEdgeWidth(), color: this.line(), radius: 16 })
-      Text(this.t('可选择本机已安装的系统字体；字体文件导入仍在适配。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.muted()).lineHeight(19)
-      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End }) {
-        Button(this.t('恢复默认'), { type: ButtonType.Normal }).fontSize(12).borderRadius(this.round(11)).fontColor(this.accent()).backgroundColor(Color.Transparent).onClick(() => { this.fontFamily = ''; this.fontDraft = ''; this.persistAppearance(); })
-        Button(this.t('导入字体'), { type: ButtonType.Normal }).fontSize(12).borderRadius(this.round(11)).fontColor(this.muted()).backgroundColor(Color.Transparent).enabled(false)
-        Button(this.t('应用字体'), { type: ButtonType.Normal }).fontSize(12).borderRadius(this.round(11)).fontColor(this.dark ? '#302D43' : '#FFFFFF').backgroundColor(this.accent()).onClick(() => {
-          if (!this.systemFonts().includes(this.fontDraft)) { this.message = '请选择本机可用的字体'; return; }
-          this.fontFamily = this.fontDraft; this.persistAppearance();
-        })
+        .value(this.fontDraft || this.t('选择系统字体')).font({ size: 13 }).fontColor(this.ink())
+        .backgroundColor(Color.Transparent).enabled(this.fontView.canChange)
+        .onSelect((_: number, family: string) => { this.fontDraft = family; })
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
+        Button(this.t('应用字体'), { type: ButtonType.Normal }).id('font-apply').fontSize(12).borderRadius(this.round(11))
+          .fontColor(this.dark ? '#302D43' : '#FFFFFF').backgroundColor(this.accent()).margin({ right: 8, bottom: 8 })
+          .enabled(this.fontView.canChange).onClick(() => this.chooseFont(false))
+        Button(this.t('导入字体文件'), { type: ButtonType.Normal }).id('font-import').fontSize(12).borderRadius(this.round(11))
+          .fontColor(this.accent()).backgroundColor(Color.Transparent).margin({ right: 8, bottom: 8 })
+          .enabled(this.fontView.canChange).onClick(() => this.importFont())
+        Button(this.t('恢复默认'), { type: ButtonType.Normal }).id('font-reset').fontSize(12).borderRadius(this.round(11))
+          .fontColor(this.accent()).backgroundColor(Color.Transparent).margin({ bottom: 8 })
+          .enabled(this.fontView.canChange).onClick(() => this.chooseFont(true))
       }.width('100%')
+      Text(this.t('支持 TTF / OTF，最大 20 MiB。未安装的系统字体会自动回退。'))
+        .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.muted()).lineHeight(19)
+      Text('Morrow · Aa 123\n中文 · 日本語 · 한국어 · Русский').id('font-preview')
+        .fontFamily(this.fontDraft || this.fontFamily || 'HarmonyOS Sans').fontSize(22).lineHeight(35).fontColor(this.ink())
+        .width('100%').padding({ top: 4, bottom: 4 })
+      if (this.fontView.busy) {
+        LoadingProgress().id('font-working').width(24).height(24).color(this.accent())
+      } else if (this.fontStatusText()) {
+        Text(this.fontStatusText()).id('font-status').fontFamily(this.fontFamily || 'HarmonyOS Sans')
+          .fontSize(12).lineHeight(20).fontColor(this.muted()).width('100%')
+        if (['unknown', 'read-failed', 'unavailable'].includes(this.fontView.status)) {
+          Button(this.t(this.fontView.status === 'unknown' ? '核对原保存' : '重试'), { type: ButtonType.Normal })
+            .id('font-retry').fontSize(12)
+            .fontColor(this.accent()).backgroundColor(Color.Transparent).onClick(() => this.retryFont())
+        }
+      }
     }.alignItems(HorizontalAlign.Start).padding(24).width('100%').borderRadius(this.round(20)).linearGradient(this.gradient('', true))
   }
   @Builder

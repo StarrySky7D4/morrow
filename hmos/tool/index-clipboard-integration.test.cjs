@@ -29,7 +29,8 @@ const methods = [
   section('  private async loadImports():', '  private importBoundary('),
   section('  private async acceptPreparedImport(', '  private async retryAttachment('),
   section('  private async addImportedAsset(', '  private async selectPendingImport('),
-  section('  private foregroundChanged():', '  private async switchMediaFullscreen(')
+  section('  private foregroundChanged():', '  private async switchMediaFullscreen('),
+  section('  private refreshFont():', '  private readFont():')
 ].join('\n');
 function compile(text, filename) {
   const compiled = ts.transpileModule(text, { fileName: filename, reportDiagnostics: true,

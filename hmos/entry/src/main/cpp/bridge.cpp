@@ -24,6 +24,7 @@ extern "C" char *morrow_hmos_import(const char *, int owned_fd);
 extern "C" char *morrow_hmos_export(const char *, int owned_fd);
 extern "C" char *morrow_hmos_prepare(int source_owned_fd, int destination_owned_fd, uint64_t max_bytes);
 extern "C" char *morrow_hmos_music_prepare(int source_owned_fd, int destination_owned_fd, uint64_t max_bytes);
+extern "C" char *morrow_hmos_font_inspect(int owned_fd);
 extern "C" char *morrow_hmos_clipboard_convert(const char *, int source_owned_fd);
 extern "C" char *morrow_hmos_clipboard_image(const char *, int source_owned_fd, int destination_owned_fd, uint64_t max_bytes);
 extern "C" void morrow_hmos_free(char *);
@@ -57,7 +58,7 @@ bool ReadField(napi_env env, napi_value value, std::string &result) {
     return Read(env, value, result);
 }
 napi_value Undefined(napi_env env) { napi_value v; napi_get_undefined(env, &v); return v; }
-enum class Operation { Request, EditorField, EditorInput, Import, Export, Prepare, MusicPrepare, ClipboardConvert, ClipboardImage };
+enum class Operation { Request, EditorField, EditorInput, Import, Export, Prepare, MusicPrepare, FontInspect, ClipboardConvert, ClipboardImage };
 struct Work {
     napi_async_work work{};
     napi_deferred deferred{};
@@ -110,6 +111,7 @@ void Execute(napi_env, void *data) {
         case Operation::EditorInput: reply = morrow_hmos_editor_input(w->request.c_str()); break;
         case Operation::Import: reply = morrow_hmos_import(w->request.c_str(), std::exchange(w->source_fd, -1)); break;
         case Operation::Export: reply = morrow_hmos_export(w->request.c_str(), std::exchange(w->source_fd, -1)); break;
+        case Operation::FontInspect: reply = morrow_hmos_font_inspect(std::exchange(w->source_fd, -1)); break;
         case Operation::ClipboardConvert: reply = morrow_hmos_clipboard_convert(w->request.c_str(), std::exchange(w->source_fd, -1)); break;
         case Operation::ClipboardImage: {
             const int source = std::exchange(w->source_fd, -1);
@@ -244,6 +246,24 @@ napi_value Prepare(napi_env env, napi_callback_info info, Operation operation) {
 }
 napi_value PrepareFile(napi_env env, napi_callback_info info) { return Prepare(env, info, Operation::Prepare); }
 napi_value PrepareMusicFile(napi_env env, napi_callback_info info) { return Prepare(env, info, Operation::MusicPrepare); }
+napi_value InspectFont(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value argv[2];
+    int fd;
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok ||
+        argc != 1 || !ReadFd(env, argv[0], fd)) {
+        napi_throw_type_error(env, "NATIVE_NOT_STARTED", "Expected the private font file descriptor");
+        return nullptr;
+    }
+    auto work = std::make_unique<Work>();
+    work->operation = Operation::FontInspect;
+    work->source_fd = Duplicate(fd);
+    if (work->source_fd < 0) {
+        napi_throw_error(env, "NATIVE_NOT_STARTED", "Cannot duplicate the private font file descriptor");
+        return nullptr;
+    }
+    return Queue(env, std::move(work));
+}
 
 ArkUI_NativeNodeAPI_1 *api = nullptr;
 struct Preview { ArkUI_NodeHandle root{}, title{}, detail{}; };
@@ -312,6 +332,7 @@ napi_value Init(napi_env env, napi_value exports) {
         {"exportFile",nullptr,ExportFile,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"prepareFile",nullptr,PrepareFile,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"prepareMusicFile",nullptr,PrepareMusicFile,nullptr,nullptr,nullptr,napi_default,nullptr},
+        {"inspectFont",nullptr,InspectFont,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"clipboardConvert",nullptr,ClipboardConvert,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"clipboardImage",nullptr,ClipboardImage,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"renderPreview",nullptr,Render,nullptr,nullptr,nullptr,napi_default,nullptr},

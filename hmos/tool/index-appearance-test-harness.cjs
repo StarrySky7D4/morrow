@@ -27,9 +27,11 @@ function builder(name) {
 }
 const fieldNames=['appearanceStatus','appearanceView','preferenceStore','appearancePreferences','appearancePage','appearanceEpoch',
   'appearanceInputRevision','appearanceInputError','appearanceOperation','pageAlive','dark','theme','mode','glassOpacity','radius','themeColor','toneGray','lightness',
-  'canvasBackground','solid','canvasLiquid','canvasBlur','canvasOpacity','fontFamily','locale','daily','materials','visualStyle','styleDepth'];
+  'canvasBackground','solid','canvasLiquid','canvasBlur','canvasOpacity','fontFamily','legacyFontFamily','fontRouteEpoch','fontPickerReturn',
+  'locale','daily','materials','visualStyle','styleDepth'];
 const methodNames=['appearanceOwner','appearanceOwned','appearanceStore','appearanceModel','refreshAppearanceState','waitAppearanceForeground','applyAppearance','restoreAppearance',
-  'appearanceUiValue','persistAppearance','recoverAppearance','saveAppearancePreview','aboutToAppear','aboutToDisappear','foregroundChanged','t'];
+  'appearanceUiValue','persistAppearance','recoverAppearance','saveAppearancePreview','revokeFontRoute',
+  'aboutToAppear','aboutToDisappear','foregroundChanged','t'];
 const pageCode=compile('export class ActualIndexAppearance {\n'+fieldNames.map(name=>member(name,true)).join('\n')+'\n'+
   methodNames.map(name=>member(name)).join('\n')+'\n'+builder('AppearanceState')+'\n}',sourcePath);
 const plain=value=>value===undefined?undefined:JSON.parse(JSON.stringify(value));
@@ -59,6 +61,7 @@ function harness(options={}) {
   class AttachmentFiles{previewCleanupPending(){return false;}}
   class AttachmentOpen{snapshot(){return{};}reconcile(){}}
   const globals={exports:{},...actual,preferences,util:{generateRandomUUID(){return'appearance-page-'+(++uuid);}},MusicWorkbench,AttachmentFiles,AttachmentOpen,
+    applicationFontFiles:()=>({settings:{subscribe:()=>()=>{}}}),
     $rawfile:value=>value,native:{releasePreview(){events.push({kind:'sibling-preview-release'});}},clearTimeout(){},
     Color:{Transparent:'transparent'},ButtonType:{Normal:'normal'},HorizontalAlign:{Start:'start'},
     Column:(...args)=>component('Column',...args),Text:(...args)=>component('Text',...args),Button:(...args)=>component('Button',...args)};
@@ -66,7 +69,7 @@ function harness(options={}) {
   function newPage() { const result=new globals.exports.ActualIndexAppearance();
   Object.assign(result,{foreground:true,musicEpoch:0,editorInputEpoch:0,editorOpen:false,workspaceRestoreTimer:-1,
     getUIContext:()=>({getHostContext:()=>host,getFont:()=>({registerFont(){events.push({kind:'font-register'});}})}),
-    refreshPreview(){events.push({kind:'preview'});},restoreCardOrder(){},start(){},
+    refreshPreview(){events.push({kind:'preview'});},refreshFont(){},restoreCardOrder(){},start(){},
     directInput:controller,inputPolicy:controller,fieldPolicy:controller,todoDragPosition(){},closeAttachmentPreview(){},
     mediaPlayback:{pauseForBackground(){}},exitMediaFullscreen(){},bindInputRules(){},refreshFieldCounts(){},
     markdown:controller,inlineImages:controller,queries:controller,cardOrder:controller,

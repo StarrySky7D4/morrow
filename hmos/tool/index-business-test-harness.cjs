@@ -49,7 +49,7 @@ for (const name of ['taskCardComplete', 'taskContextCurrent', 'canTaskAction', '
 // suites. Every helper here is extracted verbatim from the same freeze.
 for (const name of ['editorInputChanged', 'draftTextChanged', 'restoreSelection', 'fieldCountIndex', 'setFieldCount', 'fieldCountLabel',
   'refreshFieldCount', 'refreshFieldCounts', 'inputReadyFor', 'taskRenameChanged', 'mutate', 'renameTask', 'canEditTasks',
-  'foregroundChanged', 'editorLeaseMounted', 'editorLeaseRevoked', 'leaseTextChanged', 'leaseSelectionChanged', 'leaseFocusChanged',
+  'foregroundChanged', 'refreshFont', 'editorLeaseMounted', 'editorLeaseRevoked', 'leaseTextChanged', 'leaseSelectionChanged', 'leaseFocusChanged',
   'leaseUncaptured', 'revokeEditorView', 'remountEditorView', 'bindInputRules', 'retryInputRules', 'captureTodoRows',
   'closeSavedEditor', 'retireDraft', 'focusDraftField', 'blurDraftField', 'todoDragPosition', 'directInputChanged']) if (!names.includes(name)) names.push(name);
 // Root may introduce another business predicate while wiring Index. Include

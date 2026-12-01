@@ -1,5 +1,9 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-01 **v34 / dev24** 已把 Flutter 的字体选择与预览接入实际 ArkUI 设置页。TTF、OTF 导入、取消、恢复默认、坏文件拒绝及 TTF 重启恢复通过 API26 x86_64 模拟器验证。全页面字体、宽屏和真实 ARM64 运行仍待验证。[v34 验证](../reports/ui-source/v34/validation.md)
+
+以下各轮摘要保留当时的验证范围。
+
 2026-10-09 **v33 当前检查点**：待确认任务在详情和现有卡编辑器均提供“确认已完成 / 确认未完成”，不再由普通勾选框推断方向。决定绑定原卡快照、实际 TaskId、CAS 与页面归属，未知结果保留原请求，迟到或不完整回执不能清除它。外观设置已接入独立 `AppearancePreferences`：读取失败禁写，保留未知 JSON 值的原 literal；保存必须通过原字节核对、put、flush 和准确读回。同 namespace 的跨页面在途调用保持屏障，未知结果须显式核对，再单独保存预览。
 
 发布前完整实际 ETS/tool **1291/1291 PASS，0 fail/skip/cancel**，53 测试文件、171 输入前后一致；完整 API26 **SUCCESS /36.467s**，34 tasks全执行，325复制/368仓库来源精确核对。九语检查改用真实 Flutter 源固定fixture，默认不依赖本地build；12项无build隔离检查PASS，整套53文件的干净clone资格未验。字体导入本轮只有实际源/SDK设计审计，尚未实施。版本 **dev23/1000023**，HAP **31,564,598B /39F2E8A1…**，未签名、未安装。产品源/SDK/HAP保持不变，283 native来源和双ABI静态库精确复用v29，本轮无新Rust构建或测试资格。完整结果见 [v33 验证](../reports/ui-source/v33/validation.md)。
@@ -119,7 +123,7 @@ dev.15 历史源码交付 `0.1.0-hmos-dev.15` / `1000015`：文件选择器按�
 | HTTP/服务/TLS/凭据 | `network_node`, `workbench_host/*control`, `io_tasks` | 审查依赖与平台边界；本次未连接外部服务，未编译/运行完整网络节点；后台任务、权限、HUKS/TLS 适配待实现 |
 | 捕获/转换、富文本、表格/RTF | 原 capture 转换块，Flutter `clipboard_import.dart` / `office_clipboard.dart` / `rich_content.dart` | 保留dev.17授权快照/原件/内嵌图与dev.18来源分档、完整SHA和RTF string UTF8+BOM serialization。dev.19完整输出改为Unicode16 grapheme≤20000，回执绑定完整UTF-16/UTF-8长度和版本，无旧回执fallback；converter/output JSON各512KiB仍独立生效。正式Flutter插件RTF仍2Mi+64KiB且无异常fallback，严格坏编码/RTF U+FFFD、DOCX/XLSX/OLE包转换与捕获票据资格未等价；64MiB/20槽/sidecar不放宽。旧dev.18条件对照本轮在final Rust fresh重跑，真实系统富格式/Office提供者/原件图片持久闭环NOT_RUN，见 [dev.19字段审计](../reports/ui-source/v19/editor-field-policy-source-audit.md)与 [dev.18来源审计](../reports/ui-source/v18/clipboard-capacity-audit.md) |
 | 歌词/媒体与格式解密 | Flutter music_panel/little_tips + Native 独立曲库 | 保留v31完整原wire持久确认、一次picker ticket及原目标歌词，v32搜索/音乐共用七风格凹陷。v33源/完整模型/产品构建保持；本轮实际安装旧dev22，仅首页/设置绘制观察，不是音乐导入/播放资格。旧dev21两次Download后picker关闭保留为历史，不能断定提供者缺陷；真实选择/grant/codec/声音/seek/后台/上下首/中断/重启、第二外侧光阴影/父裁剪、在线/解密/metadata/封面/GC/protected/full parity OPEN，见[v33验证](../reports/ui-source/v33/validation.md) |
-| 语言、字体、主题、玻璃效果、稳定瀑布流 | Flutter `morrow_i18n`, fonts/layout/shaders，实际Windows Rust `ui_preferences.rs` | v33Task三条文案的27项期望取自18份真实ARB，默认固定fixture/显式live核对各12项PASS；无build隔离copy7输入/3Node/13读、外部0，限定证明12项可运行，整套53文件cleanclone未验。UiStrings字节未改，发布全量模型1291/171输入另验。字体只有31项实际源/SDK/官方本地文档设计审计：Rust FontPreference/global checked loader可复用，原件/选择/注册/恢复尚未实施；完整九语动态文案、字体/背景文件导入、真实glyph/宽屏设备仍OPEN |
+| 语言、字体、主题、玻璃效果、稳定瀑布流 | Flutter `morrow_i18n`、`lib/fonts`、layout/shaders 和 Windows Rust `ui_preferences.rs` | v34 字体设置接系统文件选择器、20 MiB 校验、私有原件和独立 Rust 偏好。API26 x86_64 实测 TTF/OTF 导入、TTF 重启恢复、坏文件拒绝、取消和默认字体。v33 的九语固定样本和显式 Flutter 源核对继续保留。完整九语动态文案、背景原件、全页面字体和宽屏仍待验。 |
 | 外观偏好读取、完整保存与未知结果 | actual Index、AppearancePreferences、ArkData Preferences；Flutter storageReadFailed与原Rust未知字段合同 | v33实际Index接studio-appearance/appearance-v1。正向has确认缺失；坏/空/非string或读取失败禁写；完整候选与confirmed current分开，未知JSON值literal保留。原raw preflight→put→flush→exact readback，同namespace跨页live屏障；终止Unknown必须显式recover，不put/default/replay，再单独save。61模型/32真实Index及独立6交接向量限定PASS，最终全量含本项。不是跨进程CAS或崩溃journal，真实ArkData/设备重启/断电NOT_RUN |
 | 七种风格、立体深度、组件材质跟随 | Flutter `appearance.dart`, `component_material_page.dart` | v32普通Glass额外raised轮廓移除、候选自身模式与主阴影物理px/fill=false在本轮旧dev22首页/设置观察；新拟态前后图片确认额外内侧轮廓消失且搜索凹陷保留。七风格PNG/实际UI树单独记录，不能关闭全部界面框线/主题/宽度像素资格。v33没有新paint改动；第二外侧光阴影/父裁剪、完整像素/动画/shader仍OPEN。dev.5历史资格独立保留 |
 | 工作区布局与位置 | Flutter `workspace_viewport.dart` / `stable_masonry_grid.dart` / `render_stable_masonry_grid.dart` | dev.7 改为原生 LazyVWaterFlowLayout + LazyForEach；页面/卡片身份稳定，修订内容和移动位置分别失效，保留 16 张交错记录验证。dev.8 最终包新增 440/744 vp 单/双列、四卡间距/排序/遍历与查询修订刷新；dev.6 保留 880/1488 vp 面板与五页位置恢复证据。完整主题、键盘/动画及内存/帧时资格仍未完成 |
