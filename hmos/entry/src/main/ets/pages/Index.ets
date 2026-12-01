@@ -45,6 +45,7 @@ import { RecessedGlassRelief } from './RecessedGlassRelief';
 import { AmbientBackdrop, IdeaOrb, GlassRim, PaperBackdrop } from './StudioArtwork';
 import { common } from '@kit.AbilityKit';
 import { NodeContent, LazyVWaterFlowLayout, LazyVWaterFlowLayoutAttribute, LengthMetrics, window } from '@kit.ArkUI';
+import { KeyCode } from '@kit.InputKit';
 import { util } from '@kit.ArkTS';
 import native from 'libmorrow.so';
 import { CardView, Command, Reply, TaskView, workbench } from '../model/Workbench';
@@ -91,6 +92,8 @@ class CardDrag {
 interface CardDragExtra { extraInfo?: string; }
 interface RawForkRetirementIdentity { operation_id: string; }
 interface RawForkRetirementCommand { fork_retirement: RawForkRetirementIdentity; }
+
+const dailyTasks: string[] = ['给自己倒一杯水', '把一个想法写下来', '留十分钟，随便探索'];
 
 @Component
 struct WorkspaceCardSlot {
@@ -158,6 +161,7 @@ struct Index {
   @State message: string = '';
   @State @Watch('updateMarkdown') editorOpen: boolean = false;
   private shortcutTitleOwner: string = '';
+  @State keyboardMenuAnchor: string = '';
   @State @Watch('fontSettingsOpenChanged') settingsOpen: boolean = false;
   @State dark: boolean = false;
   @State glassOpacity: number = 76;
@@ -334,6 +338,7 @@ struct Index {
   @State daily: string[] = [];
   @State materials: MaterialChoice[] = [];
   @State materialDraft: MaterialChoice = new MaterialChoice();
+  private materialReturnPage: string = '组件与卡片';
   @State @Watch('settingsRouteChanged') settingsPage: string = '设置';
   @State colorDraft: string = '#7662BA';
   @State colorTarget: string = 'theme';
@@ -531,10 +536,28 @@ struct Index {
     if (this.settingsOpen) { this.backSettings(); return true; }
     return false;
   }
-  private workbenchShortcutAvailable(): boolean {
-    return this.pageAlive && this.foreground && this.ready && !this.settingsOpen &&
+  private foregroundSurfaceAvailable(): boolean {
+    return this.pageAlive && this.foreground && this.ready &&
       !this.editorOpen && !this.detailId && !this.draftsOpen && !this.attachmentPreviewOpen &&
       !this.musicView.lyricsOpen && !this.textureLinkOpen;
+  }
+  private workbenchShortcutAvailable(): boolean {
+    return !this.settingsOpen && this.foregroundSurfaceAvailable();
+  }
+  private contextMenuAvailable(settingsHome: boolean): boolean {
+    return this.settingsOpen === settingsHome && (!settingsHome || this.settingsPage === '设置') &&
+      this.foregroundSurfaceAvailable();
+  }
+  private showKeyboardMenu(event: KeyEvent, anchor: string, settingsHome: boolean = false): boolean {
+    if (event.type !== KeyType.Down || !this.contextMenuAvailable(settingsHome)) { return false; }
+    const shiftedF10 = event.keyCode === KeyCode.KEYCODE_F10 && event.getModifierKeyState?.(['Shift']) &&
+      !event.getModifierKeyState?.(['Ctrl']) && !event.getModifierKeyState?.(['Alt']);
+    if (event.keyCode !== KeyCode.KEYCODE_MENU && !shiftedF10) { return false; }
+    this.keyboardMenuAnchor = anchor;
+    return true;
+  }
+  private keyboardMenuDismissed(anchor: string): void {
+    if (this.keyboardMenuAnchor === anchor) { this.keyboardMenuAnchor = ''; }
   }
   private focusWorkbenchSearch(): void {
     if (!this.workbenchShortcutAvailable()) { return; }
@@ -559,6 +582,10 @@ struct Index {
       return;
     }
     this.getUIContext().getFocusController().clearFocus();
+    if (this.settingsPage.startsWith('材质 /') || (this.settingsPage === '色彩罗盘' && this.colorTarget === 'material')) {
+      this.backSettings();
+      return;
+    }
     this.settingsOpen = false;
   }
   aboutToDisappear(): void {
@@ -2966,7 +2993,7 @@ struct Index {
     this.persistAppearance();
   }
   private backSettings(): void {
-    if (this.settingsPage.startsWith('材质 /')) { this.settingsPage = '组件与卡片'; }
+    if (this.settingsPage.startsWith('材质 /')) { this.finishMaterial(); }
     else if (this.settingsPage === '色彩罗盘' && this.colorTarget === 'material') { this.settingsPage = '材质 / ' + this.materialTitle(this.materialDraft.id); }
     else if (this.settingsPage !== '设置') { this.settingsPage = '设置'; }
     else { this.settingsOpen = false; }
@@ -3242,21 +3269,28 @@ struct Index {
     if (mode === '超透') { return { direction: GradientDirection.RightBottom, colors: [[alpha(tint, readable ? .86 : this.dark ? .12 : .1), 0], [alpha(tint, readable ? .8 : .025), 1]] }; }
     return { direction: GradientDirection.RightBottom, colors: [[alpha(tint, readable ? .88 : this.dark ? .4 : .25), 0], [alpha(tint, readable ? .82 : this.dark ? .24 : .09), .5], [alpha(tint, readable ? .88 : this.dark ? .34 : .18), 1]] };
   }
-  private beginMaterial(id: string): void {
+  private beginMaterial(id: string, returnPage: string = '组件与卡片'): void {
     const existing = this.materials.find((m: MaterialChoice) => m.id === id);
     const v = existing ? JSON.parse(JSON.stringify(existing)) as MaterialChoice : new MaterialChoice();
-    v.id = id; this.materialDraft = v; this.settingsPage = '材质 / ' + this.materialTitle(id);
+    v.id = id; this.materialDraft = v; this.materialReturnPage = returnPage;
+    const page = '材质 / ' + this.materialTitle(id);
+    if (this.settingsOpen) { this.settingsPage = page; }
+    else { this.openSettings(page); }
+  }
+  private finishMaterial(): void {
+    if (this.materialReturnPage) { this.settingsPage = this.materialReturnPage; }
+    else { this.settingsOpen = false; }
   }
   private materialTitle(id: string): string {
     if (id.startsWith('card:')) { return this.cards.find((c: CardView) => 'card:' + c.id === id)?.title ?? '卡片'; }
-    const ids = ['navigation', 'search', 'hero', 'appearance', 'daily', 'music', 'footer', 'quick', 'summary'];
-    const names = ['侧边导航', '搜索框', '首页引导', '空间外观', '此刻的小事', '随身听', '底部提示', '快捷记录', '分区摘要'];
-    return names[ids.indexOf(id)] ?? id;
+    const ids = ['navigation', 'search', 'hero', 'appearance', 'daily', 'music', 'footer', 'quick', 'summary', 'empty'];
+    const names = ['侧边导航', '搜索框', '首页引导', '空间外观', '此刻的小事', '随身听', '底部提示', '快捷记录', '分区摘要', '没有找到匹配的想法'];
+    return this.t(names[ids.indexOf(id)] ?? id);
   }
   private applyMaterial(): void {
     try { this.materials = normalizeMaterials(this.previewMaterials()); }
     catch (_) { this.message = '材质无效或形成循环跟随，未应用。'; return; }
-    this.persistAppearance(); this.settingsPage = '组件与卡片';
+    this.persistAppearance(); this.finishMaterial();
   }
   private setMaterialValue(field: string, value: number): void {
     const v = JSON.parse(JSON.stringify(this.materialDraft)) as MaterialChoice;
@@ -3611,9 +3645,66 @@ struct Index {
     this.submit(cmd);
   }
   private captureIdea(): void {
-    if (this.newCard() && this.capture.length > 0) {
+    if (this.capture.trim().length > 0 && this.newCard()) {
       this.editorInputChanged('title', this.capture); this.capture = '';
     }
+  }
+  private menuItem(label: string, allowed: () => boolean, action: () => void): MenuElement {
+    return {
+      value: this.t(label),
+      enabled: allowed(),
+      action: () => {
+        if (allowed()) {
+          this.keyboardMenuAnchor = '';
+          action();
+        }
+      }
+    };
+  }
+  private canUseSurfaceAction(settingsHome: boolean): boolean {
+    return this.contextMenuAvailable(settingsHome) && !this.busy && !this.pending && !this.businessWorking && !this.businessPending();
+  }
+  private setDailyCompletion(titles: string[], complete: boolean): void {
+    const remaining = this.daily.filter((title: string): boolean => !titles.includes(title));
+    this.daily = complete ? [...remaining, ...titles] : remaining;
+    this.persistAppearance();
+  }
+  private dailyTaskMenu(title: string, settingsHome: boolean): MenuElement[] {
+    const complete = !this.daily.includes(title);
+    return [this.menuItem(complete ? '确认已完成' : '确认未完成', () => this.canUseSurfaceAction(settingsHome),
+      () => this.setDailyCompletion([title], complete))];
+  }
+  private surfaceMenu(id: string, settingsHome: boolean = false): MenuElement[] {
+    const section = this.section;
+    const sameSection = (): boolean => (id !== 'summary' && id !== 'empty') || this.section === section;
+    const current = (): boolean => sameSection() && this.contextMenuAvailable(settingsHome);
+    const writable = (): boolean => sameSection() && this.canUseSurfaceAction(settingsHome);
+    const items: MenuElement[] = [];
+    if (id === 'navigation') {
+      for (const page of ['概览', '灵感', '进行中', '实验', '收藏', '回收站']) {
+        items.push(this.menuItem(this.label(page), current, () => this.navigate(page)));
+      }
+    }
+    if (id === 'hero' || id === 'empty' || id === 'summary') {
+      items.push(this.menuItem('新建灵感', writable, () => { this.newCard(); }));
+    }
+    if (id === 'search' || id === 'summary') {
+      items.push(this.menuItem('清空搜索', () => current() && this.search.length > 0, () => { this.search = ''; }));
+    }
+    if (id === 'quick') {
+      items.push(this.menuItem('新建灵感', () => writable() && this.capture.trim().length > 0, () => this.captureIdea()));
+    }
+    if (id === 'daily') {
+      items.push(this.menuItem('确认已完成', writable, () => this.setDailyCompletion(dailyTasks, true)));
+      items.push(this.menuItem('确认未完成', writable, () => this.setDailyCompletion(dailyTasks, false)));
+    }
+    if (id === 'footer') {
+      const show = !this.musicView.library.show_lyrics;
+      items.push(this.menuItem('底部显示歌词', () => writable() && this.musicView.canWrite,
+        () => { this.musicAction('lyrics_toggle', '', show ? 1 : 0); }));
+    }
+    items.push(this.menuItem('组件与卡片 · 独立设置', writable, () => this.beginMaterial(id, settingsHome ? '设置' : '')));
+    return items;
   }
   @Builder
   Glyph(code: () => number, size: number = 19, color: () => string = () => '#777184') {
@@ -3652,6 +3743,10 @@ struct Index {
       .overlay(this.Rim('navigation', 26))
       .onAreaChange((_, area: Area) => this.rememberSurface('navigation', 26, area))
       .shadow(this.surfaceShadow('navigation')).borderRadius(this.round(26, 'navigation')).border(this.glassBorder('navigation'))
+      .id('component-menu-navigation').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'navigation'))
+      .bindContextMenuByResponseType(this.surfaceMenu('navigation'), ResponseType.RightClick)
+      .bindMenu(this.keyboardMenuAnchor === 'navigation', this.surfaceMenu('navigation'),
+        { onDisappear: () => this.keyboardMenuDismissed('navigation') })
   }
   @Builder
   Header() {
@@ -3682,6 +3777,7 @@ struct Index {
         TextInput({ text: this.search, placeholder: this.t('搜索你的奇思妙想…') }).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).placeholderFont({ size: 11 }).fontColor(this.ink())
           .placeholderColor(this.muted()).backgroundColor(Color.Transparent).padding(0).height(38).layoutWeight(1)
           .id('workbench-search')
+          .onKeyPreIme((event: KeyEvent) => this.showKeyboardMenu(event, 'search'))
           .onChange((s: string) => { this.search = s; })
         if (this.search.length === 0) { Text(this.t('Ctrl K')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).fontColor(this.muted()) }
         else { Text(this.t('×')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(18).fontColor(this.muted()).onClick(() => { this.search = ''; }) }
@@ -3690,6 +3786,10 @@ struct Index {
         .backdropBlur(this.materialBlur('search')).linearGradient(this.gradient('search')).overlay(this.Rim('search', 12))
         .onAreaChange((_, area: Area) => this.rememberSurface('search', 12, area))
         .shadow(this.surfaceShadow('search')).border(this.glassBorder('search'))
+        .id('component-menu-search').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'search'))
+        .bindContextMenuByResponseType(this.surfaceMenu('search'), ResponseType.RightClick)
+        .bindMenu(this.keyboardMenuAnchor === 'search', this.surfaceMenu('search'),
+          { onDisappear: () => this.keyboardMenuDismissed('search') })
       Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf0258,  19, () => this.muted()) }
         .width(40).height(38).backgroundColor(Color.Transparent).accessibilityText('空间外观')
         .onClick(() => { if (this.viewportWidth >= 1050) { this.showAppearance = !this.showAppearance; } else { this.openSettings('设置'); } })
@@ -3737,6 +3837,10 @@ struct Index {
       .overlay(this.Rim('hero', 23))
       .onAreaChange((_, area: Area) => this.rememberSurface('hero', 23, area))
       .shadow(this.surfaceShadow('hero')).border(this.glassBorder('hero'))
+      .id('component-menu-hero').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'hero'))
+      .bindContextMenuByResponseType(this.surfaceMenu('hero'), ResponseType.RightClick)
+      .bindMenu(this.keyboardMenuAnchor === 'hero', this.surfaceMenu('hero'),
+        { onDisappear: () => this.keyboardMenuDismissed('hero') })
   }
   private introText(): string {
     return this.section === '灵感' ? '先接住，再整理。把值得继续的念头转成小项目。' :
@@ -3778,6 +3882,10 @@ struct Index {
       .overlay(this.Rim('summary'))
       .onAreaChange((_, area: Area) => this.rememberSurface('summary', 20, area))
       .shadow(this.surfaceShadow('summary')).borderRadius(this.round(20, 'summary')).border(this.glassBorder('summary'))
+      .id('component-menu-summary').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'summary'))
+      .bindContextMenuByResponseType(this.surfaceMenu('summary'), ResponseType.RightClick)
+      .bindMenu(this.keyboardMenuAnchor === 'summary', this.surfaceMenu('summary'),
+        { onDisappear: () => this.keyboardMenuDismissed('summary') })
   }
   @Builder
   CollectionHeader() {
@@ -3812,30 +3920,29 @@ struct Index {
     Text(c.title).fontSize(14).fontColor(this.ink()).maxLines(2).padding(16).width(220)
       .backgroundColor(this.dark ? '#FF292634' : '#FFFFFFFF').borderRadius(12)
   }
-  @Builder
-  CardMenu(c: CardView) {
-    Menu() {
-      MenuItem({ content: '查看详情' }).onClick(() => this.openDetail(c))
-      if (!c.deleted) {
-        MenuItem({ content: '前移卡片' }).enabled(this.canNudge(c, -1)).onClick(() => this.nudgeCard(c, -1))
-        MenuItem({ content: '后移卡片' }).enabled(this.canNudge(c, 1)).onClick(() => this.nudgeCard(c, 1))
-        MenuItem({ content: this.t('编辑') }).enabled(this.canChangeCard(c)).onClick(() => this.select(c))
-      }
-      MenuItem({ content: this.t('复制') }).onClick(() => this.copyCard(c))
-      if (c.category === '灵感' && !c.deleted) {
-        MenuItem({ content: '转为项目' }).enabled(this.canChangeCard(c)).onClick(() => this.cardAction(c, 'category'))
-      }
-      if (!c.deleted) {
-        MenuItem({ content: c.favorite ? '取消收藏' : '收藏' }).enabled(this.canChangeCard(c)).onClick(() => this.favoriteCard(c))
-        MenuItem({ content: '移入回收站' }).enabled(this.canChangeCard(c)).onClick(() => this.deleteCard(c))
-        MenuItem({ content: '组件设置' }).onClick(() => {
-          if (this.editorOpen || this.busy || this.pending) { return; }
-          this.closeDetail(); this.openSettings('组件与卡片'); this.beginMaterial('card:' + c.id);
-        })
-      } else {
-        MenuItem({ content: '撤销删除（8秒内）' }).enabled(!this.busy && !this.pending).onClick(() => this.restoreDeleted(c))
-      }
+  private cardMenu(c: CardView): MenuElement[] {
+    const current = (): boolean => this.workbenchShortcutAvailable() &&
+      this.cards.find((card: CardView): boolean => card.id === c.id)?.source === c.source;
+    const canChange = (): boolean => current() && this.canChangeCard(c);
+    const items: MenuElement[] = [this.menuItem('查看详情', current, () => this.openDetail(c))];
+    if (!c.deleted) {
+      items.push(this.menuItem('前移卡片', () => current() && this.canNudge(c, -1), () => this.nudgeCard(c, -1)),
+        this.menuItem('后移卡片', () => current() && this.canNudge(c, 1), () => this.nudgeCard(c, 1)),
+        this.menuItem('编辑', canChange, () => { this.select(c); }));
     }
+    items.push(this.menuItem('复制', current, () => { this.copyCard(c); }));
+    if (c.category === '灵感' && !c.deleted) {
+      items.push(this.menuItem('转为项目', canChange, () => this.cardAction(c, 'category')));
+    }
+    if (!c.deleted) {
+      items.push(this.menuItem(c.favorite ? '取消收藏' : '收藏', canChange, () => this.favoriteCard(c)),
+        this.menuItem('移入回收站', canChange, () => this.deleteCard(c)),
+        this.menuItem('组件与卡片 · 独立设置', () => current() && this.canUseSurfaceAction(false),
+          () => this.beginMaterial('card:' + c.id, '')));
+    } else {
+      items.push(this.menuItem('撤销删除（8秒内）', () => current() && !this.busy && !this.pending, () => this.restoreDeleted(c)));
+    }
+    return items;
   }
   @Builder
   IdeaCard(c: CardView) {
@@ -3866,7 +3973,11 @@ struct Index {
       .overlay(this.Rim('card:' + c.id, 19))
       .onAreaChange((_, area: Area) => this.rememberSurface('card:' + c.id, 19, area))
       .shadow(this.surfaceShadow('card:' + c.id)).borderRadius(this.round(19, 'card:' + c.id)).border(this.glassBorder('card:' + c.id))
-      .onClick(() => this.openDetail(c)).bindContextMenu(this.CardMenu(c), ResponseType.LongPress)
+      .id('card-context:' + c.id).focusable(true).onClick(() => this.openDetail(c))
+      .onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'card:' + c.id))
+      .bindContextMenuWithResponse(this.cardMenu(c))
+      .bindMenu(this.keyboardMenuAnchor === 'card:' + c.id, this.cardMenu(c),
+        { onDisappear: () => this.keyboardMenuDismissed('card:' + c.id) })
   }
   @Builder
   WorkspaceHeader() {
@@ -3891,12 +4002,22 @@ struct Index {
         Column({ space: 12 }) {
           this.Glyph(() => 0xf013c,  24, () => this.muted()); Text(this.t('没有找到匹配的想法')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.muted())
           Text(this.t('查看全部')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent()).onClick(() => { this.search = ''; this.navigate('概览'); })
-        }.width('100%').height(160).justifyContent(FlexAlign.Center).backgroundColor(this.glass()).borderRadius(this.round(20))
+        }.width('100%').height(160).justifyContent(FlexAlign.Center).backgroundColor(this.glass()).borderRadius(this.round(20, 'empty'))
+          .backdropBlur(this.materialBlur('empty')).linearGradient(this.gradient('empty'))
+          .overlay(this.Rim('empty', 20))
+          .onAreaChange((_, area: Area) => this.rememberSurface('empty', 20, area))
+          .shadow(this.surfaceShadow('empty')).border(this.glassBorder('empty'))
+          .id('component-menu-empty').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'empty'))
+          .bindContextMenuByResponseType(this.surfaceMenu('empty'), ResponseType.RightClick)
+          .bindMenu(this.keyboardMenuAnchor === 'empty', this.surfaceMenu('empty'),
+            { onDisappear: () => this.keyboardMenuDismissed('empty') })
       }
       Row({ space: 12 }) {
         this.Glyph(() => 0xf00d,  17, () => this.muted())
         TextInput({ text: this.capture, placeholder: this.t('脑海中闪过了什么？') }).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).placeholderFont({ size: 11 }).fontColor(this.ink()).placeholderColor(this.muted())
-          .padding(0).height(46).backgroundColor(Color.Transparent).layoutWeight(1).onChange((s: string) => { this.capture = s; }).onSubmit(() => this.captureIdea())
+          .padding(0).height(46).backgroundColor(Color.Transparent).layoutWeight(1).id('quick-capture-input')
+          .onKeyPreIme((event: KeyEvent) => this.showKeyboardMenu(event, 'quick'))
+          .onChange((s: string) => { this.capture = s; }).onSubmit(() => this.captureIdea())
         Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf57e,  17, () => this.accent()) }
           .width(30).height(30).borderRadius(this.round(10)).backgroundColor('#147662BA').accessibilityText('记录想法').onClick(() => this.captureIdea())
       }.padding({ left: 16, right: 12 }).width('100%').backgroundColor(this.glass())
@@ -3905,6 +4026,10 @@ struct Index {
         .onAreaChange((_, area: Area) => this.rememberSurface('quick', 15, area))
         .shadow(this.surfaceShadow('quick')).borderRadius(this.round(15, 'quick')).border(this.glassBorder('quick'))
         .margin({ top: 22, bottom: 94 })
+        .id('component-menu-quick').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'quick'))
+        .bindContextMenuByResponseType(this.surfaceMenu('quick'), ResponseType.RightClick)
+        .bindMenu(this.keyboardMenuAnchor === 'quick', this.surfaceMenu('quick'),
+          { onDisappear: () => this.keyboardMenuDismissed('quick') })
     }.width('100%')
   }
   @Builder
@@ -3931,7 +4056,7 @@ struct Index {
                 }
                 Blank()
                 Button('···', { type: ButtonType.Normal }).fontSize(21).fontColor(this.muted()).width(40).height(32).padding(0).backgroundColor(Color.Transparent)
-                  .id('card-menu:' + item.card.id).accessibilityText('卡片操作：' + item.card.title).bindMenu(this.CardMenu(item.card))
+                  .id('card-menu:' + item.card.id).accessibilityText('卡片操作：' + item.card.title).bindMenu(this.cardMenu(item.card))
               }.width('100%')
             }.width('100%').id('workspace-card:' + item.card.id)
               .backgroundColor(this.dragTarget === item.card.id ? alpha(this.accent(), .12) : Color.Transparent)
@@ -3953,6 +4078,10 @@ struct Index {
         .backgroundColor(this.material('footer') ? alpha(this.material('footer')?.color || this.surface(), (this.material('footer')?.opacity ?? 0) / 100) : Color.Transparent)
         .backdropBlur(this.material('footer')?.blur ?? 0).overlay(this.Rim('footer', 14))
         .onAreaChange((_, area: Area) => this.rememberSurface('footer', 14, area)).shadow(this.surfaceShadow('footer'))
+        .id('component-menu-footer').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'footer'))
+        .bindContextMenuByResponseType(this.surfaceMenu('footer'), ResponseType.RightClick)
+        .bindMenu(this.keyboardMenuAnchor === 'footer', this.surfaceMenu('footer'),
+          { onDisappear: () => this.keyboardMenuDismissed('footer') })
     }.layoutWeight(1).height('100%').onAreaChange((_, area: Area) => { this.contentWidth = Number(area.width); })
   }
   @Builder
@@ -4035,7 +4164,11 @@ struct Index {
       .backgroundColor(Color.Transparent).backdropBlur(this.materialBlur('card:' + c.id)).linearGradient(this.gradient('card:' + c.id))
       .border(this.glassBorder('card:' + c.id)).overlay(this.Rim('card:' + c.id))
       .onAreaChange((_, area: Area) => this.rememberSurface('card:' + c.id, 20, area)).shadow(this.surfaceShadow('card:' + c.id))
-      .onClick(() => this.openDetail(c)).bindContextMenu(this.CardMenu(c), ResponseType.LongPress)
+      .id('card-context:' + c.id).focusable(true).onClick(() => this.openDetail(c))
+      .onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'card:' + c.id))
+      .bindContextMenuWithResponse(this.cardMenu(c))
+      .bindMenu(this.keyboardMenuAnchor === 'card:' + c.id, this.cardMenu(c),
+        { onDisappear: () => this.keyboardMenuDismissed('card:' + c.id) })
   }
   @Builder
   SettingLabel(text: string, value: () => string = () => '') {
@@ -4299,20 +4432,28 @@ struct Index {
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
   @Builder
-  DailyPanel() {
+  DailyPanel(settingsHome: boolean = false) {
     Column({ space: 12 }) {
       Row({ space: 7 }) { this.Glyph(() => 0xeedd,  17, () => this.accent()); Text(this.t('此刻的小事')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontWeight(FontWeight.Medium).fontColor(this.ink()) }.width('100%')
-      ForEach(['给自己倒一杯水', '把一个想法写下来', '留十分钟，随便探索'], (s: string) => {
+      ForEach(dailyTasks, (s: string) => {
         Row({ space: 8 }) {
           Text(this.daily.includes(s) ? '✓' : '○').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(16).fontColor(this.accent())
           Text(this.t(s)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.muted()).decoration({ type: this.daily.includes(s) ? TextDecorationType.LineThrough : TextDecorationType.None })
-        }.width('100%').padding({ top: 4, bottom: 4 }).onClick(() => { this.daily = this.daily.includes(s) ? this.daily.filter((v: string) => v !== s) : [...this.daily, s]; this.persistAppearance(); })
+        }.width('100%').padding({ top: 4, bottom: 4 }).onClick(() => this.setDailyCompletion([s], !this.daily.includes(s)))
+          .id('component-menu-daily:' + s).focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'daily:' + s, settingsHome))
+          .bindContextMenuByResponseType(this.dailyTaskMenu(s, settingsHome), ResponseType.RightClick)
+          .bindMenu(this.keyboardMenuAnchor === 'daily:' + s, this.dailyTaskMenu(s, settingsHome),
+            { onDisappear: () => this.keyboardMenuDismissed('daily:' + s) })
       })
       Text(this.t('慢一点，也是在向前。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).fontColor(this.muted()).width('100%')
     }.padding(19).width('100%').borderRadius(this.round(22, 'daily'))
       .backdropBlur(this.materialBlur('daily')).linearGradient(this.gradient('daily'))
       .overlay(this.Rim('daily', 22))
       .onAreaChange((_, area: Area) => this.rememberSurface('daily', 22, area)).shadow(this.surfaceShadow('daily')).border(this.glassBorder('daily'))
+      .id('component-menu-daily').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'daily', settingsHome))
+      .bindContextMenuByResponseType(this.surfaceMenu('daily', settingsHome), ResponseType.RightClick)
+      .bindMenu(this.keyboardMenuAnchor === 'daily', this.surfaceMenu('daily', settingsHome),
+        { onDisappear: () => this.keyboardMenuDismissed('daily') })
   }
   @Builder
   MusicPanel() {
@@ -4349,7 +4490,7 @@ struct Index {
     this.materialDraft = v;
   }
   private materialIds(): string[] {
-    return Array.from(new Set<string>(['navigation', 'search', 'hero', 'appearance', 'daily', 'music', 'footer', 'quick', 'summary',
+    return Array.from(new Set<string>(['navigation', 'search', 'hero', 'appearance', 'daily', 'music', 'footer', 'quick', 'summary', 'empty',
       ...this.cards.filter((c: CardView) => !c.deleted).map((c: CardView) => 'card:' + c.id), ...this.materials.map((m: MaterialChoice) => m.id)]));
   }
   private followIds(): string[] {
@@ -4527,13 +4668,14 @@ struct Index {
     Column({ space: 20 }) {
       Row({ space: 12 }) {
         Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf572, 24, () => this.ink()) }.width(38).height(38).backgroundColor(Color.Transparent).fontColor(this.muted()).accessibilityText('返回').onClick(() => this.backSettings())
-        Text(this.t(this.settingsPage)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(18).fontColor(this.ink()).fontWeight(FontWeight.Medium)
+        Text(this.settingsPage.startsWith('材质 /') ? this.materialTitle(this.materialDraft.id) : this.t(this.settingsPage))
+          .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(18).fontColor(this.ink()).fontWeight(FontWeight.Medium)
       }.width('100%')
       Scroll(this.settingsScroller) {
         Column({ space: 20 }) {
           if (this.settingsPage === '设置') {
             this.Appearance()
-            this.DailyPanel()
+            this.DailyPanel(true)
             if (!this.textureVideoView.audible) { this.MusicPanel() }
             this.Quote()
           } else if (this.settingsPage === '组件与卡片') { this.MaterialList() }

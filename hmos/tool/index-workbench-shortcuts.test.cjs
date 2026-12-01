@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const { member } = require('./index-appearance-test-harness.cjs');
 const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
 
-const methods = ['workbenchShortcutAvailable', 'focusWorkbenchSearch', 'newCardFromShortcut',
+const methods = ['foregroundSurfaceAvailable', 'workbenchShortcutAvailable', 'focusWorkbenchSearch', 'newCardFromShortcut',
   'focusShortcutTitle', 'escapeSettingsFromShortcut', 'onBackPress'];
 const code = ts.transpileModule('export class ActualShortcuts {\n' + methods.map(name => member(name)).join('\n') + '\n}', {
   reportDiagnostics: true,
@@ -18,7 +18,7 @@ vm.runInNewContext(code.outputText, context);
 function page(patch = {}) {
   const actions = [];
   const view = Object.assign(new context.exports.ActualShortcuts(), {
-    pageAlive: true, foreground: true, ready: true, settingsOpen: false, editorOpen: false, detailId: '',
+    pageAlive: true, foreground: true, ready: true, settingsOpen: false, settingsPage: '设置', editorOpen: false, detailId: '',
     draftsOpen: false, attachmentPreviewOpen: false, textureLinkOpen: false, musicView: { lyricsOpen: false },
     editorViewOwner: '', shortcutTitleOwner: '',
     getUIContext: () => ({ getFocusController: () => ({
