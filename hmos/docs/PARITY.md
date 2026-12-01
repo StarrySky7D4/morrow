@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-02 **v61 / dev51** 按 Flutter 的长按排序对齐卡片拖动预览、前后插入线和边缘滚动。沿用分区顺序存储及按卡片身份移动的规则。[v61 验证](../reports/ui-source/v61/validation.md)
+
 2026-12-02 **v60 / dev50** 卡片详情直接使用 Rust 的 TaskId 命令。新增和重命名使用同一字段校验，排序、移除和批量完成按原卡片修订核对结果。[v60 验证](../reports/ui-source/v60/validation.md)
 
 2026-12-02 **v59 / dev49** 随身听复用七种样式的滑块和共用折叠组件。曲目菜单按原曲目身份调用已有排序、播放和移除操作，进度跳转绑定实际播放会话。[v59 验证](../reports/ui-source/v59/validation.md)
@@ -161,7 +163,7 @@ dev.15 历史源码交付 `0.1.0-hmos-dev.15` / `1000015`：文件选择器按�
 | TaskId 待办、同名独立、历史歧义 | `plugins/workbench/tasks_v2.rs`，Flutter `versioned_task_panel.dart` | v60 在卡片详情接入新增、改名、菜单和拖动排序、按原身份移除及批量完成和阶段事务。窄屏验证两条同名任务、移除后保留另一条及重启状态。保留 v33 对 completion=2 的两向明确决定。回执异常时保留同一 TaskId、卡片修订和原请求。[v60 验证](../reports/ui-source/v60/validation.md) · [v33 验证](../reports/ui-source/v33/validation.md) |
 | 字段字数、完整选区粘贴与业务准入 | Flutter `main.dart` / `tip_list_editor.dart` / `characters 1.4.1`，`editor_field.rs` / `editor_input.rs` | Unicode16/Windows formatter原真实对照保持，Index新卡多行1000/100行及一次create真实TaskId保持。v24 AFF普通字段焦点门禁与83B一次性初建回声能力修复已冻；B62旧native UI候选恢复`first 汉字 🧪 é.`并显示13/1000、keep关闭各限定PASS，业务提交0。新的文字/IME、多行编辑、业务保存/重启全闭环未由该流程验收；SDK实时输入、全篇连续选择与既有V2全文编辑仍OPEN，见 [实际阶段](../reports/ui-source/v24/device-fixed/progress-clipboard.json) |
 | 搜索和查询 | `query_v2` / `workbench_host/query_plan_v2.rs` | dev.8 接入单次完整 WAL 快照、原分页筛选/排序归并及 128 项 / 64 KiB 真实帧预算；标题/正文/假设/结论/附件名语义、UTF-16 和稳定收藏排序复用原实现。ArkTS 去抖、串行/coalesce、旧回包丢弃和显式失败；开发库仍 256 张，无 UI 响应分页、大库资格和生产 guest/捕获证据。回收站为独立既有视图 |
-| 阅读详情、卡片菜单、每页手动排序 | Flutter `openIdea` / `component_menus` / `card_order_preferences` / `hold_reorder` | dev.11 接原生 Markdown 阅读、显式进入草稿编辑、分类/阶段/TaskId勾选、收藏/复制/确认删除；卡片正文长按与菜单提供前后移动、转项目和组件设置。五页独立手动开关/顺序，筛选隐藏槽保持、保存失败回滚、过期视图与外部拖动拒绝。独立拖动柄采用鸿蒙原生手势；完整边缘自动滚动、鼠标/键盘菜单和详情任务编辑矩阵待补；不会写业务卡来存排序 |
+| 阅读详情、卡片菜单、每页手动排序 | Flutter `openIdea` / `component_menus` / `card_order_preferences` / `hold_reorder` | v61 补齐工作台卡片的插入线和边缘滚动，沿用触屏拖动柄。五页的自定义顺序独立保存，筛选时保留隐藏卡片的槽位。v42 接通右键和键盘菜单。Markdown 阅读、待办和草稿编辑沿用原入口。[v61 验证](../reports/ui-source/v61/validation.md) · [v42 验证](../reports/ui-source/v42/validation.md) |
 | ArkUI 原生节点 | 新 `entry/src/main/cpp/bridge.cpp` | 实际 NativeNode Column/Text 外观预览，NodeContent 挂载和销毁；编辑控件/导航为 ArkTS，非全 NDK UI |
 | ArkTS ↔ Rust | 新 N-API async work + Rust C ABI | 异步执行、串行准入、长度/UTF-8 校验、配对释放；不是 IPC 隔离或插件授权通道 |
 | 正式工作台宿主 | `workbench_host` | 已检查 API 与平台边界；未整体复制/接入，非 Windows 开库仍拒绝；新适配器不能冒充其内容/任务证据链 |

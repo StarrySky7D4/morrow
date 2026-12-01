@@ -62,7 +62,8 @@ import { util } from '@kit.ArkTS';
 import native from 'libmorrow.so';
 import { CardView, Command, Reply, TaskView, workbench } from '../model/Workbench';
 import { CardDataSource, WorkspaceCard } from '../model/CardDataSource';
-import { CardOrderPreferences, cardOrderPage } from '../model/CardOrder';
+import { CardDragBounds, CardDragPoint, CardDropSide, CardOrderPreferences, cardDragScrollDelta, cardDropSide,
+  cardOrderPage } from '../model/CardOrder';
 import { AttachmentFiles, PreparedAttachment, VerifiedPreview, AttachmentRecoveryDiagnostic, ClipboardConversion } from '../model/AttachmentFiles';
 import { AssetView, ImportRecord, ImportCommand, attachmentKind, attachmentSize, attachmentIcon, attachmentDetails, selectedImport, sameImport } from '../model/Attachments';
 import { QueryConditions, QueryState, QueryCoordinator } from '../model/QueryCoordinator';
@@ -102,6 +103,7 @@ class CardDrag {
   }
 }
 interface CardDragExtra { extraInfo?: string; }
+interface CardInsertion { target: string; side: CardDropSide; }
 interface SettingsSliderOptions {
   min?: number;
   step?: number;
@@ -153,9 +155,11 @@ struct Index {
   @State orderWorking: boolean = false;
   @State orderError: string = '';
   @State dragSource: string = '';
-  @State dragTarget: string = '';
+  @State private cardInsertion: CardInsertion | undefined = undefined;
   private heldCard: CardDrag | undefined = undefined;
-  private cardBounds: Map<string, number[]> = new Map();
+  private cardDragPoint: CardDragPoint | undefined = undefined;
+  private cardDragTimer: number = -1;
+  private visibleCardNodes: Map<string, WorkspaceCard> = new Map();
   @State title: string = '';
   @State @Watch('updateMarkdown') description: string = '';
   @State hypothesis: string = '';
@@ -471,6 +475,7 @@ struct Index {
   private detailOffset: number = 0;
   private workspaceCards: CardDataSource = new CardDataSource();
   private updateWorkspaceCards(): void {
+    if (this.heldCard && !this.ownsCardDrag(this.heldCard)) { this.endCardDrag(); }
     this.workspaceCards.replace(this.section, this.visibleCards());
     const page = cardOrderPage(this.section);
     if (page) { this.cardOrder.setView(page, this.pageCards().map((c: CardView): string => c.id),
@@ -675,6 +680,7 @@ struct Index {
   }
   aboutToDisappear(): void {
     this.finishGlassPaint();
+    if (this.heldCard) { this.endCardDrag(); }
     this.unsubscribeFont?.();
     this.unsubscribeFont = undefined;
     this.revokeFontRoute();
@@ -717,7 +723,10 @@ struct Index {
   }
   private foregroundChanged(): void {
     this.appearanceEpoch++;
-    if (!this.foreground) { this.finishGlassPaint(); }
+    if (!this.foreground) {
+      this.finishGlassPaint();
+      if (this.heldCard) { this.endCardDrag(); }
+    }
     if (this.foreground) {
       const pickerReturn = this.fontPickerReturn;
       this.fontPickerReturn = undefined;
@@ -4077,7 +4086,7 @@ struct Index {
       this.orderRevision.toString(), this.queryPhase, this.queryIds.join(','), this.queryRefreshing.toString()]);
   }
   private canOrderCards(): boolean {
-    return this.pageAlive && this.ready && !!cardOrderPage(this.section) && !this.busy && !this.pending && !this.editorOpen && !this.detailId &&
+    return this.pageAlive && this.foreground && this.ready && !!cardOrderPage(this.section) && !this.busy && !this.pending && !this.editorOpen && !this.detailId &&
       !this.draftsOpen && !this.settingsOpen && !this.cardOrder.busy && !this.cardOrder.loading && this.queryPhase === 'ready' && !this.queryRefreshing;
   }
   private sortLabel(): string {
@@ -4135,25 +4144,104 @@ struct Index {
     this.dragSource = c.id;
     return { extraInfo: this.heldCard.nonce, builder: (): void => { this.CardDragPreview(c); } };
   }
-  private acceptsCardDrag(extra: string | undefined, c: CardView): boolean {
+  private ownsCardDrag(held: CardDrag): boolean {
+    return this.heldCard === held && this.canOrderCards() && this.canChangeCard(held.card) &&
+      held.token === this.cardViewToken() && held.revision === this.cardOrder.revision;
+  }
+  private matchingCardDrag(extra: string | undefined): CardDrag | undefined {
     const held = this.heldCard;
-    if (!held || !extra || !this.canOrderCards() || !this.canChangeCard(held.card) || !this.canChangeCard(c) ||
-      held.token !== this.cardViewToken() || held.revision !== this.cardOrder.revision || held.card.id === c.id) { return false; }
-    try { return (JSON.parse(extra) as CardDragExtra).extraInfo === held.nonce; } catch (_) { return false; }
+    if (!held || !extra || !this.ownsCardDrag(held)) { return undefined; }
+    try { return (JSON.parse(extra) as CardDragExtra).extraInfo === held.nonce ? held : undefined; }
+    catch (_) { return undefined; }
   }
-  private hoverCard(event: DragEvent, extra: string | undefined, c: CardView): void {
-    const allowed = this.acceptsCardDrag(extra, c);
-    event.setResult(allowed ? DragResult.DROP_ENABLED : DragResult.DROP_DISABLED);
-    this.dragTarget = allowed ? c.id : '';
+  private cardDragBounds(id: string): CardDragBounds | undefined {
+    try {
+      const context = this.getUIContext();
+      const rect = context.getComponentUtils().getRectangleById(id);
+      const left = context.px2vp(rect.windowOffset.x), top = context.px2vp(rect.windowOffset.y);
+      const right = left + context.px2vp(rect.size.width), bottom = top + context.px2vp(rect.size.height);
+      if (Number.isFinite(left) && Number.isFinite(top) && Number.isFinite(right) && Number.isFinite(bottom) &&
+        right > left && bottom > top) {
+        return { left, top, right, bottom };
+      }
+    } catch (_) { /* Lazy cards may leave the tree between frames. */ }
+    return undefined;
   }
-  private dropCard(event: DragEvent, extra: string | undefined, c: CardView): void {
-    const held = this.heldCard; const bounds = this.cardBounds.get(this.section + ':' + c.id);
-    if (!held || !bounds || !this.acceptsCardDrag(extra, c)) { event.setResult(DragResult.DRAG_FAILED); this.endCardDrag(); return; }
-    const after = event.getWindowY() >= bounds[0] + bounds[1] / 2;
-    event.setResult(DragResult.DRAG_SUCCESSFUL); this.endCardDrag();
-    this.moveCard(held.card, c.id, after, held.token, held.revision);
+  private rememberCardNode(item: WorkspaceCard, visible: boolean): void {
+    if (visible) { this.visibleCardNodes.set(item.key, item); }
+    else if (this.visibleCardNodes.get(item.key) === item) { this.visibleCardNodes.delete(item.key); }
   }
-  private endCardDrag(): void { this.heldCard = undefined; this.dragSource = ''; this.dragTarget = ''; }
+  private workspaceInsertion(held: CardDrag, point: CardDragPoint, viewport: CardDragBounds | undefined): CardInsertion | undefined {
+    if (!viewport || !cardDropSide(point, viewport)) { return undefined; }
+    for (const item of this.visibleCardNodes.values()) {
+      const card = item.card;
+      if (item.key !== this.section + ':' + card.id || card.id === held.card.id || card.deleted) { continue; }
+      const bounds = this.cardDragBounds('workspace-card:' + card.id);
+      const side = bounds ? cardDropSide(point, bounds) : undefined;
+      if (side && this.canChangeCard(card)) { return { target: card.id, side }; }
+    }
+    return undefined;
+  }
+  private showCardInsertion(insertion: CardInsertion | undefined): void {
+    if (this.cardInsertion?.target !== insertion?.target || this.cardInsertion?.side !== insertion?.side) {
+      this.cardInsertion = insertion;
+    }
+  }
+  private hoverWorkspace(event: DragEvent, extra: string | undefined): void {
+    const held = this.matchingCardDrag(extra);
+    if (!held) { event.setResult(DragResult.DROP_DISABLED); return; }
+    const point: CardDragPoint = { x: event.getWindowX(), y: event.getWindowY() };
+    this.cardDragPoint = point;
+    const viewport = this.cardDragBounds('workspace-scroll');
+    const insertion = this.workspaceInsertion(held, point, viewport);
+    this.showCardInsertion(insertion);
+    event.setResult(insertion ? DragResult.DROP_ENABLED : DragResult.DROP_DISABLED);
+    if (insertion) { event.dragBehavior = DragBehavior.MOVE; }
+    if (viewport && cardDragScrollDelta(point, viewport) !== 0 && this.cardDragTimer === -1) {
+      this.cardDragTimer = setInterval((): void => this.scrollHeldCard(held), 16);
+    }
+  }
+  private scrollHeldCard(held: CardDrag): void {
+    if (!this.ownsCardDrag(held)) { this.endCardDrag(); return; }
+    const point = this.cardDragPoint, viewport = this.cardDragBounds('workspace-scroll');
+    const delta = point && viewport ? cardDragScrollDelta(point, viewport) : 0;
+    if (!delta || (delta > 0 && this.workspaceScroller.isAtEnd()) ||
+      (delta < 0 && this.workspaceScroller.currentOffset().yOffset <= 0)) {
+      this.stopCardDragScroll();
+      return;
+    }
+    this.workspaceScroller.scrollBy(0, delta);
+  }
+  private workspaceScrolled(): void {
+    this.rememberWorkspace();
+    const held = this.heldCard, point = this.cardDragPoint;
+    if (held && point && this.ownsCardDrag(held)) {
+      this.showCardInsertion(this.workspaceInsertion(held, point, this.cardDragBounds('workspace-scroll')));
+    }
+  }
+  private dropWorkspace(event: DragEvent, extra: string | undefined): void {
+    const held = this.matchingCardDrag(extra);
+    const point: CardDragPoint = { x: event.getWindowX(), y: event.getWindowY() };
+    const insertion = held ? this.workspaceInsertion(held, point, this.cardDragBounds('workspace-scroll')) : undefined;
+    event.setResult(insertion ? DragResult.DRAG_SUCCESSFUL : DragResult.DRAG_FAILED);
+    this.endCardDrag();
+    if (held && insertion) {
+      this.moveCard(held.card, insertion.target, insertion.side === 'after', held.token, held.revision);
+    }
+  }
+  private stopCardDragScroll(): void {
+    if (this.cardDragTimer !== -1) { clearInterval(this.cardDragTimer); this.cardDragTimer = -1; }
+  }
+  private leaveWorkspaceDrag(): void {
+    this.cardDragPoint = undefined;
+    this.showCardInsertion(undefined);
+    this.stopCardDragScroll();
+  }
+  private endCardDrag(): void {
+    this.leaveWorkspaceDrag();
+    this.heldCard = undefined;
+    this.dragSource = '';
+  }
   private restoreDeleted(c: CardView): void {
     if (!c.deleted || this.busy || this.pending || this.editorOpen || this.cards.find((v: CardView) => v.id === c.id)?.source !== c.source) { return; }
     if (Date.now() < Number(c.deleted_at) || Date.now() - Number(c.deleted_at) >= 8000) {
@@ -4663,8 +4751,12 @@ struct Index {
   }
   @Builder
   CardDragPreview(c: CardView) {
-    Text(c.title).fontSize(14).fontColor(this.ink()).maxLines(2).padding(16).width(220)
-      .backgroundColor(this.dark ? '#FF292634' : '#FFFFFFFF').borderRadius(12)
+    Row({ space: 8 }) {
+      this.Glyph(() => 0xf6e3, 18, () => this.accent())
+      Text(c.title).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).fontColor(this.ink())
+        .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+    }.width(240).padding({ left: 16, right: 16, top: 12, bottom: 12 })
+      .backgroundColor(this.surface()).border({ width: 1, color: this.accent(), radius: this.round(14) })
   }
   private cardMenu(c: CardView): MenuElement[] {
     const current = (): boolean => this.workbenchShortcutAvailable() &&
@@ -4795,33 +4887,42 @@ struct Index {
         // nearby prefetch; the header/footer cannot sit in a parent Column.
         LazyVWaterFlowLayout() {
           LazyForEach(this.workspaceCards, (item: WorkspaceCard) => {
-            Column() {
-              WorkspaceCardSlot({ value: item, content: this.WorkspaceCardContent.bind(this) })
-              Row({ space: 6 }) {
-                if (!item.card.deleted) {
-                  Button('⠿', { type: ButtonType.Normal }).fontSize(21).fontColor(this.muted()).width(40).height(32).padding(0).backgroundColor(Color.Transparent)
-                    .id('card-drag:' + item.card.id).accessibilityText('长按拖动卡片：' + item.card.title)
-                    .enabled(this.canOrderCards()).draggable(this.canOrderCards())
-                    .onDragStart((): DragItemInfo => this.beginCardDrag(item.card)).onDragEnd(() => this.endCardDrag())
-                }
-                Blank()
-                Button('···', { type: ButtonType.Normal }).fontSize(21).fontColor(this.muted()).width(40).height(32).padding(0).backgroundColor(Color.Transparent)
-                  .id('card-menu:' + item.card.id).accessibilityText('卡片操作：' + item.card.title).bindMenu(this.cardMenu(item.card))
-              }.width('100%')
+            Stack() {
+              Column() {
+                WorkspaceCardSlot({ value: item, content: this.WorkspaceCardContent.bind(this) })
+                Row({ space: 6 }) {
+                  if (!item.card.deleted) {
+                    Button('⠿', { type: ButtonType.Normal }).fontSize(21).fontColor(this.muted()).width(40).height(32).padding(0).backgroundColor(Color.Transparent)
+                      .id('card-drag:' + item.card.id).accessibilityText('长按拖动卡片：' + item.card.title)
+                      .enabled(this.canOrderCards()).draggable(this.canOrderCards())
+                      .onDragStart((): DragItemInfo => this.beginCardDrag(item.card)).onDragEnd((): void => this.endCardDrag())
+                  }
+                  Blank()
+                  Button('···', { type: ButtonType.Normal }).fontSize(21).fontColor(this.muted()).width(40).height(32).padding(0).backgroundColor(Color.Transparent)
+                    .id('card-menu:' + item.card.id).accessibilityText('卡片操作：' + item.card.title).bindMenu(this.cardMenu(item.card))
+                }.width('100%')
+              }.width('100%').opacity(this.dragSource === item.card.id ? .55 : 1)
+              if (this.cardInsertion?.target === item.card.id) {
+                Divider().color(this.accent()).strokeWidth(3).id('card-insert:' + this.cardInsertion?.side + ':' + item.card.id)
+                  .position({ left: 0, right: 0, top: this.cardInsertion?.side === 'before' ? 0 : undefined,
+                    bottom: this.cardInsertion?.side === 'after' ? 0 : undefined })
+                  .hitTestBehavior(HitTestMode.None)
+              }
             }.width('100%').id('workspace-card:' + item.card.id)
-              .backgroundColor(this.dragTarget === item.card.id ? alpha(this.accent(), .12) : Color.Transparent)
-              .opacity(this.dragSource === item.card.id ? .55 : 1)
-              .onAreaChange((_: Area, area: Area) => { this.cardBounds.set(this.section + ':' + item.card.id, [Number(area.globalPosition.y), Number(area.height)]); })
-              .onDragEnter((event: DragEvent, extra?: string) => this.hoverCard(event, extra, item.card))
-              .onDragMove((event: DragEvent, extra?: string) => this.hoverCard(event, extra, item.card))
-              .onDragLeave(() => { this.dragTarget = ''; })
-              .onDrop((event: DragEvent, extra?: string) => this.dropCard(event, extra, item.card))
+              .onVisibleAreaChange([0], (visible: boolean): void => this.rememberCardNode(item, visible))
+              .onDisAppear((): void => this.rememberCardNode(item, false))
           }, (item: WorkspaceCard) => item.key)
         }.columnsTemplate((this.section === '概览' && this.contentWidth >= 460) || (this.section === '进行中' && this.contentWidth >= 660) ? '1fr 1fr' : '1fr')
           .columnsGap(LengthMetrics.vp(14)).rowsGap(LengthMetrics.vp(14))
           .header(this.WorkspaceHeader).footer(this.WorkspaceFooter).width('100%')
       }.scrollBar(BarState.Off).width('100%').height('100%').align(Alignment.TopStart).id('workspace-scroll')
-        .onAppear(() => this.restoreWorkspace()).onDidScroll(() => this.rememberWorkspace())
+        .onAppear(() => this.restoreWorkspace()).onDidScroll((): void => this.workspaceScrolled())
+        // Scrolling and the drop target outlive the lazy source card.
+        .onDragEnter((event: DragEvent, extra?: string): void => this.hoverWorkspace(event, extra))
+        .onDragMove((event: DragEvent, extra?: string): void => this.hoverWorkspace(event, extra))
+        .onDragLeave((): void => this.leaveWorkspaceDrag())
+        .onDrop((event: DragEvent, extra?: string): void => this.dropWorkspace(event, extra))
+        .onDisAppear((): void => this.endCardDrag())
       MusicFooterContent({ view: this.musicView, callbacks: this.musicCallbacks, fontFamily: this.fontFamily,
         locale: this.locale, accent: this.accent(), muted: this.muted(), tipLines: this.tipLines('footer'),
         rotateTips: this.workbenchShortcutAvailable() && !this.textureMotionReduced })

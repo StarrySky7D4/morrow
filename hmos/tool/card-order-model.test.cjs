@@ -56,6 +56,37 @@ test('moveRelative uses target identity after removal, including before/after an
   assert.deepEqual([...h.api.moveRelative(a,'missing','a',false)],a); assert.deepEqual(a,['a','b','c','d']);
 });
 
+test('masonry drop uses the live card midpoint and rejects the column gap', () => {
+  const { api } = harness();
+  const left = { left: 20, right: 210, top: 50, bottom: 250 };
+  const right = { left: 224, right: 414, top: 50, bottom: 150 };
+  assert.equal(api.cardDropSide({ x: 100, y: 125 }, left), 'before');
+  assert.equal(api.cardDropSide({ x: 300, y: 125 }, right), 'after');
+  assert.equal(api.cardDropSide({ x: 217, y: 125 }, left), undefined);
+  assert.equal(api.cardDropSide({ x: 217, y: 125 }, right), undefined);
+  assert.equal(api.cardDropSide({ x: 100, y: 150 }, left), 'after');
+  assert.equal(api.cardDropSide({ x: 100, y: 250 }, left), undefined);
+  assert.equal(api.cardDropSide({ x: NaN, y: 125 }, left), undefined);
+});
+
+test('held card only scrolls in the source viewport edge zones', () => {
+  const { api } = harness();
+  const viewport = { left: 20, right: 420, top: 60, bottom: 660 };
+  const step = (x, y, bounds = viewport) => api.cardDragScrollDelta({ x, y }, bounds);
+  assert.equal(step(30, 123), -12);
+  assert.equal(step(30, 124), 0);
+  assert.equal(step(410, 596), 0);
+  assert.equal(step(410, 597), 12);
+  assert.equal(step(30, 27), 0);
+  assert.equal(step(410, 693), 0);
+  assert.equal(step(421, 657), 0);
+  assert.equal(step(30, Infinity), 0);
+  const short = { ...viewport, bottom: 120 };
+  assert.equal(step(30, 89, short), -12);
+  assert.equal(step(30, 90, short), 0);
+  assert.equal(step(30, 91, short), 12);
+});
+
 test('filtered moves replace visible slots and leave hidden card anchors unchanged', async () => {
   const h=harness(); const all=['a','hidden1','b','hidden2','c','d'], visible=['a','b','c','d'];
   h.coordinator.setView(P,all,visible,'filter-1'); const revision=h.coordinator.revision;

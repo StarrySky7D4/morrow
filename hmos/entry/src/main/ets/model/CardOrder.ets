@@ -61,6 +61,29 @@ export function moveRelative(values: string[], source: string, target: string, a
   result.splice(result.indexOf(target) + (after ? 1 : 0), 0, source); return result;
 }
 
+export interface CardDragPoint { x: number; y: number; }
+export interface CardDragBounds { left: number; top: number; right: number; bottom: number; }
+export type CardDropSide = 'before' | 'after';
+
+export function cardDropSide(point: CardDragPoint, bounds: CardDragBounds): CardDropSide | undefined {
+  if (!Number.isFinite(point.x) || !Number.isFinite(point.y) ||
+    point.x < bounds.left || point.x >= bounds.right || point.y < bounds.top || point.y >= bounds.bottom) {
+    return undefined;
+  }
+  return point.y >= (bounds.top + bounds.bottom) / 2 ? 'after' : 'before';
+}
+
+// HoldReorder: 64 vp edge zones, 12 vp per frame while the pointer remains at the edge.
+export function cardDragScrollDelta(point: CardDragPoint, viewport: CardDragBounds): number {
+  if (!Number.isFinite(point.x) || !Number.isFinite(point.y) || viewport.bottom <= viewport.top ||
+    point.x < viewport.left || point.x >= viewport.right || point.y < viewport.top - 32 || point.y > viewport.bottom + 32) {
+    return 0;
+  }
+  const edge = Math.min(64, (viewport.bottom - viewport.top) / 2);
+  if (point.y < viewport.top + edge) { return -12; }
+  return point.y > viewport.bottom - edge ? 12 : 0;
+}
+
 export class CardOrderPreferences {
   private read: () => Promise<string | undefined>;
   private write: (serialized: string) => Promise<void>;
