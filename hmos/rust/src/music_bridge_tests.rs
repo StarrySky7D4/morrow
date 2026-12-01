@@ -18,6 +18,24 @@ fn import(e: &mut Engine, r: &ImportRequest, mut data: &[u8]) -> Value {
 }
 fn revision(v: &Value) -> String { v["music"]["library_revision"].as_str().unwrap().into() }
 
+#[test]
+fn online_lyrics_opt_in_is_persisted_and_replayed_by_operation() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = engine(&dir);
+    assert_eq!(read(&mut e)["music"]["online_lyrics"], false);
+    let enable = Command::OnlineLyrics { library_revision:"0".into(), operation_id:"online-on".into(), flag:true };
+    assert_eq!(call(&mut e, enable.clone()).unwrap()["music"]["online_lyrics"], true);
+    drop(e);
+    let mut e = engine(&dir);
+    assert_eq!(read(&mut e)["music"]["online_lyrics"], true);
+    let disable = Command::OnlineLyrics { library_revision:"1".into(), operation_id:"online-off".into(), flag:false };
+    assert_eq!(call(&mut e, disable).unwrap()["music"]["online_lyrics"], false);
+    let repeated = call(&mut e, enable).unwrap();
+    assert_eq!(repeated["music"]["repeated"], true);
+    assert_eq!(repeated["music"]["operation_revision"], "1");
+    assert_eq!(repeated["music"]["online_lyrics"], false);
+}
+
 fn id3_fixture() -> Vec<u8> {
     fn sync_size(size: usize) -> [u8; 4] {
         [((size >> 21) & 127) as u8, ((size >> 14) & 127) as u8, ((size >> 7) & 127) as u8, (size & 127) as u8]

@@ -96,9 +96,11 @@ test('actual unsaved original lyrics entry keeps its real track id and original 
   assert.equal(h.dialog.lyricsTitle(), 'Viewer track A'); assert.equal(h.dialog.lyricsSource(), 'Saved source A'); assert.equal(h.dialog.lyricsText(), h.view.lyricsText);
   h.page.issue('lyrics_view', 'outside'); assert.equal(h.calls.length, 1);
 });
-test('actual lyrics status refuses the previously selected track text', () => {
+test('actual lyrics status uses the selected track recording after the lyrics detail is cleared', () => {
   const h = harness(); h.view.library.lyrics = { track_id: 'track-a', text: 'wrong lyrics', source: 'source' }; assert.equal(h.page.hasCurrentLyrics(), false);
-  h.view.library.lyrics.track_id = 'track-b'; assert.equal(h.page.hasCurrentLyrics(), true);
+  h.view.library.lyrics = undefined;
+  h.view.library.tracks.find(track => track.track_id === 'track-b').lyrics_byte_length = '13';
+  assert.equal(h.page.hasCurrentLyrics(), true);
 });
 function dragHarness() {
   const h = harness(); h.page.togglePlaylist(); h.page.listArea(h.area(100, 120));

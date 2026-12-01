@@ -4,6 +4,113 @@ const {fixture,ready,settle,deferred,sha,request,track,plain}=require('./music-w
 const actions=f=>f.wires.map(w=>JSON.parse(w).music.action);
 const audioUri=(f,id,bytes=Buffer.alloc(64,7))=>{const uri='content://music/'+id;f.put(uri,bytes,id+'.wav');return uri;};
 
+const lyricsResponse = (trackName, artistName, lyrics = '[00:00.00]Original fixture') => ({
+  responseCode: 200,
+  result: JSON.stringify([
+    { trackName, artistName, instrumental: true, syncedLyrics: 'discard' },
+    { trackName, artistName, albumName: 'Fixture album', duration: 21, syncedLyrics: lyrics }
+  ])
+});
+
+test('manual LRCLIB search saves only a chosen result from the current search', async () => {
+  const f = fixture({initial:[ready('A'),ready('B')], lyricHttp:(url, options) => {
+    assert.equal(options.method, 'GET');
+    assert.equal(new URL(url).origin, 'https://lrclib.net');
+    assert.equal(new URL(url).searchParams.get('track_name'), 'A & B');
+    assert.equal(new URL(url).searchParams.get('artist_name'), '歌手');
+    return lyricsResponse('A & B','歌手');
+  }});
+  await f.controller.load();
+  assert.ok(!f.trace.some(row => row[0] === 'lyric-http'));
+  await f.controller.action('lyrics_search_open');
+  assert.equal(f.controller.view().lyricsSearch.title,'A');
+  await f.controller.searchLyrics(' A & B ', ' 歌手 ');
+  const old = f.controller.view().lyricsSearch.options[0];
+  assert.equal(f.controller.view().lyricsSearch.options.length,1);
+  assert.equal(old.album,'Fixture album');
+  assert.equal(old.synced,true);
+  assert.ok(!Object.hasOwn(old,'lyrics'));
+  await f.controller.searchLyrics('A & B','歌手');
+  await f.controller.action('lyrics_search_apply',old.id);
+  assert.equal(actions(f).filter(action => action === 'set_lyrics').length,0);
+  await f.controller.action('lyrics_search_apply',f.controller.view().lyricsSearch.options[0].id);
+  assert.equal(f.lyrics.get('A').text,'[00:00.00]Original fixture');
+  assert.equal(f.lyrics.get('A').source,'LRCLIB · 歌手');
+  assert.ok(!f.lyrics.has('B'));
+  assert.equal(f.controller.view().lyricsSearch,undefined);
+});
+
+test('automatic lyrics uses Rust match decisions and preserves lyrics across restart', async () => {
+  const initial = {...ready('A'),artist:'Fixture artist',duration_ms:'21000'};
+  const f = fixture({initial:[initial], lyricHttp:() => lyricsResponse('A','Fixture artist'), match:(request) => {
+    assert.equal(request.title,'A');
+    assert.equal(request.duration,21);
+    assert.deepEqual(request.candidates,[{title:'A',artist:'Fixture artist',duration:21,synced:true,has_lyrics:true}]);
+    return 0;
+  }});
+  await f.controller.load();
+  await f.controller.action('lyrics_online','',1);
+  await settle();
+  assert.equal(f.controller.view().library.online_lyrics,true);
+  assert.equal(f.lyrics.get('A').source,'LRCLIB · Fixture artist');
+  const restored = fixture({restart:f.checkpoint()});
+  await restored.controller.load();
+  await settle();
+  assert.equal(restored.controller.view().library.online_lyrics,true);
+  assert.ok(!restored.trace.some(row => row[0] === 'lyric-http'));
+  assert.equal(restored.lyrics.get('A').text,'[00:00.00]Original fixture');
+});
+
+test('closing a search or disabling automatic lyrics invalidates the in-flight response', async () => {
+  const manual = deferred();
+  const automatic = deferred();
+  const f = fixture({initial:[ready('A')], lyricHttp:() => manual.promise});
+  await f.controller.load();
+  await f.controller.action('lyrics_search_open');
+  const search = f.controller.searchLyrics('A','');
+  await f.controller.action('lyrics_search_close');
+  manual.resolve(lyricsResponse('A','Fixture artist'));
+  await search;
+  assert.equal(f.controller.view().lyricsSearch,undefined);
+  assert.ok(!actions(f).includes('set_lyrics'));
+
+  const g = fixture({initial:[ready('A')], lyricHttp:() => automatic.promise, match:() => 0});
+  await g.controller.load();
+  await g.controller.action('lyrics_online','',1);
+  assert.ok(g.trace.some(row => row[0] === 'lyric-http'));
+  await g.controller.action('lyrics_online','',0);
+  automatic.resolve(lyricsResponse('A','Fixture artist'));
+  await settle();
+  assert.equal(g.controller.view().library.online_lyrics,false);
+  assert.ok(!actions(g).some(action => action === 'match' || action === 'set_lyrics'));
+});
+
+test('automatic lyrics can finish after a competing local lyrics read', async () => {
+  const firstSearch = deferred(), localRead = deferred();
+  let requests = 0;
+  const response = lyricsResponse('A','Fixture artist');
+  const f = fixture({initial:[ready('A')], match:() => 0,
+    lyricHttp:() => ++requests === 1 ? firstSearch.promise : response,
+    send:async (wire, receive) => {
+      if (JSON.parse(wire).music.action === 'lyrics_read') { await localRead.promise; }
+      return receive(wire);
+    }
+  });
+  await f.controller.load();
+  await f.controller.action('lyrics_online','',1);
+  const viewing = f.controller.action('lyrics_view');
+  await settle();
+  firstSearch.resolve(response);
+  await settle();
+  assert.equal(requests,1);
+  assert.ok(!actions(f).includes('set_lyrics'));
+  localRead.resolve();
+  await viewing;
+  await settle();
+  assert.equal(requests,2);
+  assert.equal(f.lyrics.get('A').source,'LRCLIB · Fixture artist');
+});
+
 test('real composed registration is gated by exact request fsync and close ACK before Native begin',async()=>{
  let f;f=fixture({send:(wire,receive)=>{const c=JSON.parse(wire).music;if(c.action==='import_begin'){
   const plan=f.controller.view().library.import_plan,path='/app/files/hmos-music-spool/'+f.controller.activeSpool.spoolId+'/request.json';

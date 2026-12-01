@@ -1,5 +1,13 @@
 import { MusicLibraryView } from './MusicLibrary';
 import { MusicPlaybackView } from './MusicPlayback';
+import { MusicLyricOption } from './MusicLyricsSearch';
+
+export class MusicLyricsSearchView {
+  title: string = '';
+  artist: string = '';
+  phase: string = 'idle';
+  options: MusicLyricOption[] = [];
+}
 
 export class MusicRecoveryChoice {
   trackId: string = '';
@@ -33,6 +41,7 @@ export class MusicUiView {
   canDiscardKnownMutation: boolean = false;
   diagnostics: string[] = [];
   lyricsOpen: boolean = false;
+  lyricsSearch: MusicLyricsSearchView | undefined = undefined;
   lyricsText: string = '';
   lyricsTitle: string = '';
   lyricsSource: string = '';

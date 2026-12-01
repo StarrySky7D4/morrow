@@ -10,6 +10,7 @@ import { MusicWorkbench } from '../model/MusicWorkbench';
 import { MusicUiCallbacks, MusicUiView } from '../model/MusicUi';
 import { MusicPanelContent } from './MusicPanel';
 import { MusicFooterContent, LyricsDialogContent } from './MusicFooter';
+import { MusicLyricsSearchDialog } from './MusicLyricsSearchDialog';
 import { AttachmentOpen, AttachmentOpenState, attachmentOpenBlocked } from '../model/AttachmentOpen';
 import { AttachmentFullscreen, FullscreenView, FullscreenWindow, createFullscreenWindow } from '../model/AttachmentFullscreen';
 import { AttachmentImportSelection, AttachmentImportBoundary, AttachmentImportIdentity, AttachmentImportReceipt,
@@ -600,6 +601,7 @@ struct Index {
   onBackPress(): boolean {
     if (this.studioClosing) { return true; }
     if (this.textureLinkOpen) { this.closeTextureLink(); return true; }
+    if (this.musicView.lyricsSearch) { this.musicAction('lyrics_search_close'); return true; }
     if (this.musicView.lyricsOpen) { this.musicAction('lyrics_close'); return true; }
     if (this.attachmentPreviewOpen && this.mediaFullscreen) { this.exitMediaFullscreen(); return true; }
     if (this.attachmentPreviewOpen) { this.closeAttachmentPreview(); return true; }
@@ -734,6 +736,10 @@ struct Index {
     if (!this.pageAlive || !this.foreground || !this.music) { return; }
     await this.music.action(action, trackId, value, spoolId);
     if (this.pageAlive) { this.musicView = this.music.view(); }
+  }
+  private async searchMusicLyrics(title: string, artist: string): Promise<void> {
+    if (!this.pageAlive || !this.foreground || !this.music) { return; }
+    await this.music.searchLyrics(title, artist);
   }
   private async musicReorder(trackIds: string[]): Promise<void> {
     if (!this.pageAlive || !this.foreground || !this.music) { return; }
@@ -6086,6 +6092,11 @@ struct Index {
             .backgroundColor(this.surface()).borderRadius(this.round(18)).clip(true)
         }.width('100%').height('100%').id('music-lyrics-dialog')
       }
+      if (this.musicView.lyricsSearch) {
+        StudioDialogLayer({ animate: this.studioDialogsAnimate(), dimColor: this.studioBarrierColor(),
+          content: (): void => { this.MusicLyricsSearchBody(); },
+          onDismiss: (): void => { this.musicAction('lyrics_search_close'); } }).id('music-lyrics-search-dialog')
+      }
       if (this.textureLinkOpen) {
         StudioDialogLayer({ animate: this.studioDialogsAnimate(), closing: this.studioClosing === 'texture',
           dimColor: this.studioBarrierColor(), content: (): void => { this.TextureLinkContents(); },
@@ -6099,5 +6110,15 @@ struct Index {
         this.viewportHeight = Number(area.height);
         if (this.textureLinkOpen && !this.textureRouteOpen()) { this.textureLinkOpen = false; }
       })
+  }
+  @Builder
+  private MusicLyricsSearchBody() {
+    MusicLyricsSearchDialog({ view: this.musicView.lyricsSearch!, fontFamily: this.fontFamily,
+      locale: this.locale, ink: this.ink(), muted: this.muted(), accent: this.accent(), line: this.line(),
+      bodyHeight: Math.max(100, Math.min(460, this.viewportHeight - 220)),
+      onSearch: (title: string, artist: string): void => { this.searchMusicLyrics(title, artist); },
+      onChoose: (id: string): void => { this.musicAction('lyrics_search_apply', id); },
+      onClose: (): void => { this.musicAction('lyrics_search_close'); } })
+      .width(Math.max(180, Math.min(508, this.viewportWidth - 32))).backgroundColor(this.surface()).borderRadius(this.round(18)).clip(true)
   }
 }

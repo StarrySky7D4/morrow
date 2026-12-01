@@ -108,7 +108,7 @@ test('mismatched cross-page revision, duplicate cursor, missing ready entry and 
 test('strict complete DTO rejects foreign source, original wire hash, unknown keys, bounds and fabricated committed read', async () => {
   for (const change of [v => v.tracks[0].source_uri = 'file:///other.wav', v => v.tracks[0].request_sha256 = '0'.repeat(64),
     v => v.tracks[0].extra = true, v => v.tracks[0].byte_length = '065', v => v.order.push(v.order[0]),
-    v => v.tracks[0].phase = 'ready-but-unverified', v => v.tracks[0].bytes_retained = false, v => v.online_lyrics = true]) {
+    v => v.tracks[0].phase = 'ready-but-unverified', v => v.tracks[0].bytes_retained = false, v => v.online_lyrics = 1]) {
     const f = fixture([track(request(), '2')], { send: (wire, receive) => { const r = JSON.parse(receive(wire)); change(r.music); return JSON.stringify(r); } });
     await f.library.load(); assert.equal(f.library.view().loaded, false); assert.equal(f.library.view().unknown, true);
   }

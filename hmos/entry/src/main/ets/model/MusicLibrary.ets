@@ -33,6 +33,13 @@ export interface MusicPlaybackPolicyRequest {
   library_revision: string; index: string; playing: boolean; blocked: boolean; position_ms: string;
   duration_ms: string; music_action: string; value: string; flag: boolean;
 }
+export interface MusicMatchCandidate {
+  title: string; artist: string; duration: number; synced: boolean; has_lyrics: boolean;
+}
+interface MusicMatchQuery {
+  action: string; title: string; artist: string; duration: number; candidates: MusicMatchCandidate[];
+}
+interface MusicMatchWire { action: string; music: MusicMatchQuery; }
 interface MusicPlaybackPolicyWire { action: string; music: MusicPlaybackPolicyAction; }
 interface MusicPlaybackPolicyAction extends MusicPlaybackPolicyRequest { action: string; }
 export interface NativeMusicSummary {
@@ -78,6 +85,7 @@ export class MusicLibraryView {
   records: NativeMusicTrack[] = [];
   selected_track_id: string = '';
   show_lyrics: boolean = false;
+  online_lyrics: boolean = false;
   loaded: boolean = false;
   busy: boolean = false;
   unknown: boolean = false;
@@ -135,7 +143,7 @@ function musicBytes(value: string): number {
   }
   return length;
 }
-function musicText(value: string, limit: number): boolean { return typeof value === 'string' && musicBytes(value) <= limit; }
+export function musicText(value: string, limit: number): boolean { return typeof value === 'string' && musicBytes(value) <= limit; }
 function musicId(value: string, limit: number = 64): boolean {
   return typeof value === 'string' && value.length > 0 && value.length <= limit && /^[A-Za-z0-9_.-]+$/.test(value) && !value.startsWith('morrow-host-');
 }
@@ -231,7 +239,7 @@ export function parseNativeMusicReply(serialized: string): NativeMusicSummary {
     !['library', 'track', 'lyrics', 'playback', 'match', 'import_policy'].includes(value.kind) || !musicDecimal(value.library_revision) || !Array.isArray(value.order) || value.order.length > MUSIC_TRACK_LIMIT ||
     !value.order.every((id: string): boolean => musicId(id)) || new Set(value.order).size !== value.order.length ||
     typeof value.selected_track_id !== 'string' || (value.order.length === 0 ? value.selected_track_id !== '' : !value.order.includes(value.selected_track_id)) ||
-    typeof value.show_lyrics !== 'boolean' || value.online_lyrics !== false || !Array.isArray(value.tracks) || value.tracks.length > MUSIC_PAGE_LIMIT ||
+    typeof value.show_lyrics !== 'boolean' || typeof value.online_lyrics !== 'boolean' || !Array.isArray(value.tracks) || value.tracks.length > MUSIC_PAGE_LIMIT ||
     !value.tracks.every((track: NativeMusicTrack): boolean => validMusicTrack(track, value.library_revision)) ||
     new Set(value.tracks.map((track: NativeMusicTrack): string => track.track_id)).size !== value.tracks.length ||
     typeof value.next_after !== 'string' || value.next_after !== '' && !musicId(value.next_after) || typeof value.repeated !== 'boolean' ||
@@ -289,6 +297,7 @@ export class MusicLibrary {
     if (this.snapshot) {
       result.library_revision = this.snapshot.library_revision; result.order = this.snapshot.order.slice();
       result.selected_track_id = this.snapshot.selected_track_id; result.show_lyrics = this.snapshot.show_lyrics;
+      result.online_lyrics = this.snapshot.online_lyrics;
       result.records = this.tracks.map((track: NativeMusicTrack): NativeMusicTrack => copyMusicTrack(track));
       result.tracks = this.snapshot.order.map((id: string): NativeMusicTrack => copyMusicTrack(this.tracks.find((track: NativeMusicTrack): boolean => track.track_id === id)!)); result.loaded = true;
     }
@@ -567,6 +576,23 @@ export class MusicLibrary {
     if (typeof flag !== 'boolean') { throw new Error('音乐歌词开关未确认。'); }
     await this.change({ action: 'show_lyrics', library_revision: this.view().library_revision, operation_id: operationId, flag: flag });
   }
+  async setOnlineLyrics(flag: boolean, operationId: string): Promise<void> {
+    if (typeof flag !== 'boolean') { throw new Error('音乐歌词开关未确认。'); }
+    await this.change({ action: 'online_lyrics', library_revision: this.view().library_revision, operation_id: operationId, flag: flag });
+  }
+  async matchLyrics(track: NativeMusicTrack, candidates: MusicMatchCandidate[]): Promise<number> {
+    const before = this.snapshot;
+    if (!before || !this.owned() || this.working || this.page || this.detail || this.policy || this.mutation || this.plan ||
+      this.unknown || track.library_revision !== before.library_revision) { return -1; }
+    const owner = this.hooks.owner?.();
+    const wire: MusicMatchWire = { action: 'music', music: { action: 'match', title: track.title || track.name,
+      artist: track.artist, duration: Number(track.duration_ms) / 1000, candidates: candidates } };
+    const result = await this.checked(await this.hooks.send(JSON.stringify(wire)), true);
+    if (!this.owned() || this.hooks.owner?.() !== owner || this.snapshot !== before || this.working ||
+      result.kind !== 'match' || result.tracks.length || result.operation_id || result.operation_revision || result.next_after ||
+      !sameMusicHeader(result, before) || result.match_index! >= candidates.length) { return -1; }
+    return result.match_index!;
+  }
   async retryMutation(): Promise<void> { if (this.mutation) { await this.mutate(); } }
   private async mutate(): Promise<void> {
     if (!this.mutation) { return; }
@@ -609,7 +635,9 @@ export class MusicLibrary {
       if (value.tracks[0].phase !== 'retired') { return false; }
     } else if (request.track_id && value.tracks[0].phase !== 'ready') { return false; }
     if (request.action === 'set_lyrics' && (value.tracks[0].lyrics_byte_length !== String(musicBytes(request.lyrics!)) || value.tracks[0].lyric_source !== request.lyric_source)) { return false; }
-    return JSON.stringify(value.order) === JSON.stringify(order) && value.selected_track_id === selected && value.show_lyrics === show;
+    const online = request.action === 'online_lyrics' ? request.flag : this.snapshot.online_lyrics;
+    return JSON.stringify(value.order) === JSON.stringify(order) && value.selected_track_id === selected &&
+      value.show_lyrics === show && value.online_lyrics === online;
   }
   discardKnownMutation(): void {
     if (!this.owned() || this.working || !this.mutation || this.mutation.effect !== 'not_committed') { throw new Error('音乐原写入结果未知，不能丢弃。'); }

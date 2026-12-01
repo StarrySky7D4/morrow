@@ -101,8 +101,8 @@ export struct MusicPanelContent {
     return current.artist ? playback + ' · ' + current.artist : playback;
   }
   private hasCurrentLyrics(): boolean {
-    const current = this.current(), lyrics = this.view.library.lyrics;
-    return !!current && !!lyrics && lyrics.track_id === current.track_id && !!lyrics.text;
+    const current = this.current();
+    return !!current && Number(current.lyrics_byte_length) > 0;
   }
   private allowed(action: string, trackId: string = '', value: number = 0, spoolId: string = ''): boolean {
     if (!this.alive) { return false; }
@@ -115,7 +115,8 @@ export struct MusicPanelContent {
     if (action === 'toggle') { return this.canPause() || this.canControl(); }
     if (['previous', 'next'].includes(action)) { return this.canControl(); }
     if (action === 'seek') { return this.canSeek() && Number.isFinite(value); }
-    if (['lyrics_toggle', 'lyrics_import'].includes(action)) { return this.canChange() && !!this.current(); }
+    if (action === 'lyrics_online') { return this.canChange(); }
+    if (['lyrics_toggle', 'lyrics_import', 'lyrics_search_open'].includes(action)) { return this.canChange() && !!this.current(); }
     if (action === 'lyrics_view') {
       return !this.view.working && !this.view.library.busy &&
         (trackId ? trackId === this.view.unsavedLyricsTrackId || this.view.library.records.some((track: NativeMusicTrack): boolean => track.track_id === trackId) : !!this.current());
@@ -279,12 +280,20 @@ export struct MusicPanelContent {
         }, (track: NativeMusicTrack): string => track.track_id + ':' + track.import_operation)
       }.width('100%').height(Math.min(240, this.view.library.tracks.length * 40)).onAreaChange((_old: Area, next: Area): void => this.listArea(next))
         .onScroll((): void => this.findTarget()).scrollBar(BarState.Off).enableScrollInteraction(!this.drag)
+      Row({ space: 6 }) {
+        Text(this.t('自动联网补全歌词')).fontFamily(this.family()).fontSize(10).fontColor(this.muted).layoutWeight(1)
+        Toggle({ type: ToggleType.Switch, isOn: this.view.library.online_lyrics }).selectedColor(this.accent)
+          .width(36).height(20).id('music-online-lyrics').enabled(this.canChange())
+          .accessibilityText(this.t('自动联网补全歌词'))
+          .onChange((checked: boolean): void => this.issue('lyrics_online', '', checked ? 1 : 0))
+      }.width('100%')
       if (this.current()) {
-        Row({ space: 4 }) {
+        Flex({ wrap: FlexWrap.Wrap }) {
           this.recoveryAction('查看歌词', 'lyrics_view')
           this.recoveryAction('导入歌词', 'lyrics_import')
+          this.recoveryAction('搜索歌词', 'lyrics_search_open')
         }.width('100%')
-        Text(this.t(this.hasCurrentLyrics() ? (this.view.library.lyrics?.source || '歌词文件') : '尚未读取到歌词'))
+        Text(this.t(this.hasCurrentLyrics() ? (this.current()?.lyric_source || '歌词文件') : '尚未读取到歌词'))
           .fontFamily(this.family()).fontSize(10).fontColor(this.muted).width('100%')
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
@@ -376,7 +385,7 @@ export struct MusicPanelContent {
       if (this.view.error || this.view.playback.error || this.view.library.error) {
         Text(this.view.error || this.view.playback.error || this.view.library.error).fontFamily(this.family()).fontSize(10).fontColor(this.accent).width('100%').margin({ top: 8 })
       }
-      if (this.view.notice) { Text(this.view.notice).fontFamily(this.family()).fontSize(9).fontColor(this.muted).width('100%').margin({ top: 4 }) }
+      if (this.view.notice) { Text(this.t(this.view.notice)).fontFamily(this.family()).fontSize(9).fontColor(this.muted).width('100%').margin({ top: 4 }) }
       if (this.view.unsavedLyricsTrackId) {
         Text((this.view.unsavedLyricsTitle || this.view.unsavedLyricsTrackId) + ' · ' + this.t('已读取完整歌词，尚未保存。请查看歌词保留的全文。'))
           .fontFamily(this.family()).fontSize(10).fontColor(this.accent).width('100%').margin({ top: 4 })

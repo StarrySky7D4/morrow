@@ -46,6 +46,7 @@ pub enum Command {
     Remove { library_revision: String, operation_id: String, track_id: String },
     Select { library_revision: String, operation_id: String, track_id: String },
     ShowLyrics { library_revision: String, operation_id: String, flag: bool },
+    OnlineLyrics { library_revision: String, operation_id: String, flag: bool },
     LyricsRead { library_revision: String, track_id: String, position_ms: String },
     Policy { library_revision: String, index: String, playing: bool, blocked: bool,
         position_ms: String, duration_ms: String, music_action: String, value: String, flag: bool },
@@ -198,7 +199,6 @@ fn validate(l: &Library) -> Result<()> {
     }
     if total > MAX_TOTAL_BYTES { return Err("MusicTotalBudget".into()); }
     let (_, p) = prefs(l)?;
-    if p.online_lyrics { return Err("MusicOnlineUnsupported".into()); }
     let mut selected = BTreeSet::new();
     for t in &p.tracks {
         let s = t.source.as_ref().ok_or("MusicTrackSource")?;
@@ -293,7 +293,7 @@ fn summary(l: &Library, kind: &str) -> Result<View> {
     let order = p.tracks.iter().map(|t| id_for_source(&t.source.as_ref().ok_or("MusicTrackSource")?.location)).collect::<Result<Vec<_>>>()?;
     let selected_track_id = order.get(p.index as usize).cloned().unwrap_or_default();
     Ok(View { schema_version: 1, kind: kind.into(), library_revision: l.generation.to_string(), order,
-        selected_track_id, show_lyrics: p.show_lyrics, online_lyrics: false, tracks: vec![], next_after: String::new(),
+        selected_track_id, show_lyrics: p.show_lyrics, online_lyrics: p.online_lyrics, tracks: vec![], next_after: String::new(),
         repeated: false, operation_id: String::new(), operation_revision: String::new(), lyrics: None, playback: None, match_index: None })
 }
 fn reply(e: &Engine, view: View) -> Result<Reply> {
@@ -481,7 +481,8 @@ fn mutate(e: &mut Engine, command: &Command) -> Result<Reply> {
         Command::Remove { library_revision, operation_id, track_id } |
         Command::Select { library_revision, operation_id, track_id } => (library_revision, operation_id, Some(track_id.as_str())),
         Command::Reorder { library_revision, operation_id, .. } |
-        Command::ShowLyrics { library_revision, operation_id, .. } => (library_revision, operation_id, None),
+        Command::ShowLyrics { library_revision, operation_id, .. } |
+        Command::OnlineLyrics { library_revision, operation_id, .. } => (library_revision, operation_id, None),
         _ => return Err("MusicMutationCommand".into()),
     };
     identity(op, 128)?; number(revision)?;
@@ -520,6 +521,7 @@ fn mutate(e: &mut Engine, command: &Command) -> Result<Reply> {
         },
         Command::Select { .. } => p.index = index.ok_or("MusicReadyTrackRequired")? as i32,
         Command::ShowLyrics { flag, .. } => p.show_lyrics = *flag,
+        Command::OnlineLyrics { flag, .. } => p.online_lyrics = *flag,
         _ => unreachable!(),
     }
     set_prefs(&mut l, &p)?;
@@ -534,7 +536,7 @@ pub(crate) fn execute(e: &mut Engine, command: Command) -> Result<Reply> {
         Command::ImportInspect { request } => return inspect(e, request),
         Command::Reconcile { request } => return ready(e, request, None),
         Command::SetLyrics { .. } | Command::Reorder { .. } | Command::Remove { .. } |
-        Command::Select { .. } | Command::ShowLyrics { .. } => return mutate(e, &command),
+        Command::Select { .. } | Command::ShowLyrics { .. } | Command::OnlineLyrics { .. } => return mutate(e, &command),
         Command::ImportFile { .. } | Command::Export { .. } => return Err("MusicFileDescriptorRequired".into()),
         _ => {},
     }

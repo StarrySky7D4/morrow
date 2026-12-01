@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-02 **v56 / dev46** 随身听可按歌名和歌手查询 LRCLIB，查看候选版本并保存歌词。开启自动补全时，Rust 为缺少歌词的曲目匹配候选。[v56 验证](reports/ui-source/v56/validation.md)
+
 2026-12-02 **v55 / dev45** 随身听导入时读取曲名、歌手和内嵌歌词。标签与曲目一起保存，仍可手动导入 LRC 替换歌词。[v55 验证](reports/ui-source/v55/validation.md)
 
 2026-12-02 **v54 / dev44** 对齐磨砂、超透与液体玻璃之间的 360 毫秒过渡。快速切回时沿用当前玻璃颜色、模糊和光边强度。[v54 验证](reports/ui-source/v54/validation.md)

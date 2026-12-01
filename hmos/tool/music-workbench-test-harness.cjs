@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const ts = require(process.env.HMOS_TYPESCRIPT_PATH || 'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
 const { track, request, summary, reply, readyOperation, plain, sha, deferred } = require('./music-library-test-harness.cjs');
 const root = path.resolve(__dirname, '../entry/src/main/ets');
-const sourceNames = ['model/MusicWorkbench.ets','model/MusicUi.ets','model/MusicLibrary.ets','model/MusicFiles.ets',
+const sourceNames = ['model/MusicWorkbench.ets','model/MusicUi.ets','model/MusicLibrary.ets','model/MusicFiles.ets','model/MusicLyricsSearch.ets',
   'model/MusicPlayback.ets','pages/PlatformMusicPlayer.ets','model/Workbench.ets','model/EditorInputHash.ets'];
 async function settle() { for (let i=0; i<12; i++) await new Promise(resolve=>setImmediate(resolve)); }
 
@@ -17,6 +17,7 @@ function fixture(options = {}) {
   const records = (restart?.records || options.initial || []).map(plain), order = restart?.order?.slice() || records.filter(t=>t.phase === 'ready').map(t=>t.track_id), lyrics = new Map();
   const audio = new Map(); for (const t of records) audio.set(t.track_id, Buffer.alloc(Number(t.byte_length), t.track_id.charCodeAt(0)));
   let selected = restart?.selected || options.selected || order[0] || '', show = restart?.show || options.show || false;
+  let online = restart?.online ?? options.online ?? false;
   const put = (name, bytes, displayName) => nodes.set(name, {kind:'file', bytes:Buffer.from(bytes), name:displayName});
   for (const p of ['/app','/app/files','/app/cache']) nodes.set(p,{kind:'directory'});
   if(restart){for(const [p,n]of restart.nodes)nodes.set(p,{...n,bytes:n.bytes?Buffer.from(n.bytes):undefined});for(const [id,b]of restart.audio)audio.set(id,Buffer.from(b));
@@ -41,7 +42,7 @@ function fixture(options = {}) {
     async unlink(p) { fail('unlink',p); assert.equal(node(p).kind,'file'); nodes.delete(p); trace.push(['unlink',p]); },
     async rmdir(p) { assert.equal((await io.listFile(p)).length,0); nodes.delete(p); trace.push(['rmdir',p]); }
   };
-  const current=(kind='library',shown=[])=>summary(shown,{kind,library_revision:revision,order:order.slice(),selected_track_id:selected,show_lyrics:show});
+  const current=(kind='library',shown=[])=>summary(shown,{kind,library_revision:revision,order:order.slice(),selected_track_id:selected,show_lyrics:show,online_lyrics:online});
   const bump=()=>{ revision=String(Number(revision)+1); for(const t of records)t.library_revision=revision; };
   const noWrite=error=>JSON.stringify({ok:false,error,effect:'not_committed',receipt_revision:''});
   function mutation(c,apply) {
@@ -70,6 +71,7 @@ function fixture(options = {}) {
       return reply({...current('library',page),next_after:all.length>c.limit?page.at(-1).track_id:''});
     }
     if(c.action==='policy')return reply({...current('playback'),playback:options.policy?options.policy(c,controlledPolicy):controlledPolicy(c)});
+    if(c.action==='match')return reply({...current('match'),match_index:options.match?.(c) ?? -1});
     if(c.action==='lyrics_read'){
       const t=records.find(t=>t.track_id===c.track_id),l=lyrics.get(c.track_id)||{text:'',source:'',lines:[],untimed:true};
       let active=-1;l.lines.forEach((line,i)=>{if(Number(line.time_ms)<=Number(c.position_ms))active=i;});
@@ -90,6 +92,7 @@ function fixture(options = {}) {
     if(c.action==='select')return mutation(c,()=>{selected=c.track_id;});
     if(c.action==='reorder')return mutation(c,()=>order.splice(0,order.length,...c.order));
     if(c.action==='show_lyrics')return mutation(c,()=>{show=c.flag;});
+    if(c.action==='online_lyrics')return mutation(c,()=>{online=c.flag;});
     if(c.action==='remove')return mutation(c,()=>{const i=order.indexOf(c.track_id);order.splice(i,1);records.find(t=>t.track_id===c.track_id).phase='retired';if(selected===c.track_id)selected=order[Math.min(i,order.length-1)]||'';});
     if(c.action==='set_lyrics')return mutation(c,()=>{const t=records.find(t=>t.track_id===c.track_id);t.lyric_source=c.lyric_source;t.lyrics_byte_length=String(Buffer.byteLength(c.lyrics));lyrics.set(c.track_id,{text:c.lyrics,source:c.lyric_source,lines:[],untimed:true});});
     throw Error('Unexpected controlled request '+c.action);
@@ -118,6 +121,14 @@ function fixture(options = {}) {
     TextDecoder:{create:(name,o)=>({decodeToString:bytes=>new TextDecoder(name,o).decode(bytes)})}};
   const mocks={
     '@kit.AbilityKit':{},'@kit.BasicServicesKit':{},'@kit.ArkTS':{util:sdkUtil},'@kit.MediaKit':{media},
+    '@kit.NetworkKit':{http:{RequestMethod:{GET:'GET'},HttpDataType:{STRING:'string'},createHttp:()=>({
+      async request(url, requestOptions) {
+        trace.push(['lyric-http', url, requestOptions.method]);
+        assert.ok(options.lyricHttp, 'unexpected lyrics network request');
+        return options.lyricHttp(url, requestOptions);
+      },
+      destroy() { trace.push(['lyric-http-destroy']); }
+    })}},
     '@kit.CoreFileKit':{fileIo:io,picker:{DocumentSelectOptions:class{},DocumentSelectMode:{FILE:1},DocumentViewPicker:class{async select(){if(options.picker)await options.picker();return uris.slice();}}}},
     '@kit.CryptoArchitectureKit':{cryptoFramework:{createMd:name=>{assert.equal(name,'SHA256');const h=crypto.createHash('sha256');return {async update(value){h.update(value.data);},async digest(){return {data:new Uint8Array(h.digest())};}};} }},
     'libmorrow.so':{default:native}
@@ -136,7 +147,7 @@ function fixture(options = {}) {
   return {controller,api,nodes,fds,trace,faults,players,wires,imports,records,order,lyrics,audio,put,views,options,receiver,current,bump,
     select:values=>{uris=values;},setAlive:value=>{alive=value;},setForeground:value=>{foreground=value;owner='page-1:'+String(Number(owner.split(':')[1])+1);},
     setSelected:value=>{selected=value;},get revision(){return revision;},get selected(){return selected;},
-    checkpoint:()=>({nodes:[...nodes].map(([p,n])=>[p,{...n,bytes:n.bytes?Buffer.from(n.bytes):undefined}]),records:plain(records),order:order.slice(),revision,selected,show,
+    checkpoint:()=>({nodes:[...nodes].map(([p,n])=>[p,{...n,bytes:n.bytes?Buffer.from(n.bytes):undefined}]),records:plain(records),order:order.slice(),revision,selected,show,online,
       lyrics:[...lyrics].map(([id,l])=>[id,plain(l)]),audio:[...audio].map(([id,b])=>[id,Buffer.from(b)]),histories:[...histories].map(([id,h])=>[id,plain(h)]),folder,uuid}),
     async spool(name='recovered.wav',bytes=Buffer.alloc(64,7),literal=''){
       const id='music-'+String(++folder).padStart(6,'0'),dir='/app/files/hmos-music-spool/'+id;
