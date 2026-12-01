@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-01 **v39 / dev29** 在空间外观的「纹理」设置中加入「网络采集」。粘贴图片、GIF 或视频直链后可选择素材类型，应用会保存链接并在重开时恢复。[v39 验证](reports/ui-source/v39/validation.md)
+
 2026-12-01 **v38 / dev28** 为纹理视频加入背景声音开关。视频默认静音，开启声音前会暂停随身听。API26 x86_64 模拟器核对了渲染、音量及播放状态，1313 项回归通过。[v38 验证](reports/ui-source/v38/validation.md)
 
 2026-12-01 **v37 / dev27** 接通本地纹理导入与恢复，并实测 PNG、GIF 和 MP4。[v37 验证](reports/ui-source/v37/validation.md)

@@ -17,9 +17,10 @@ function fixture(options = {}) {
         events,
         async open() {
           calls.push(['open', item.token, surface]);
-          await options.open?.();
+          await options.open?.(item.token);
           events.size(320, 180);
         },
+        cancelOpen() { options.cancelOpen?.(item.token); },
         hasAudio: () => options.hasAudio ?? true,
         isPlaying: () => playing,
         async setVolume(value) { calls.push(['volume', value]); await options.volume?.(value); },
@@ -129,6 +130,21 @@ test('a video without an audio track plays without owning the audio gate', async
   assert.deepEqual(calls, [['open', 1, 'surface-1'], 'play']);
   assert.equal(video.view().hasAudio, false);
   assert.equal(video.blocksAudio(), false);
+});
+
+test('replacing an opening network video cancels the old prepare and admits only the current surface', async () => {
+  const pending = deferred(), cancelled = [];
+  const { video, calls, attach } = fixture({
+    open: token => token === 1 ? pending.promise : undefined,
+    cancelOpen(token) { cancelled.push(token); pending.reject(Error('Opening cancelled')); }
+  });
+  await settle();
+  attach(2);
+  await settle();
+  assert.deepEqual(cancelled, [1]);
+  assert.deepEqual(calls, [['open', 1, 'surface-1'], 'release', ['open', 2, 'surface-2'], ['volume', 0], 'play']);
+  assert.equal(video.view().failed, false);
+  assert.equal(video.view().token, 2);
 });
 
 test('music rechecks the handoff at the actual queued play command', async () => {

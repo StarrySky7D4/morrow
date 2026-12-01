@@ -1,4 +1,4 @@
-import { TextureSource } from './TextureSource';
+import { TextureSelection } from './TextureSource';
 
 export class MaterialChoice {
   id: string = '';
@@ -24,7 +24,7 @@ export class AppearanceSnapshot {
   canvasLiquid: boolean = false;
   canvasBlur: number = 0;
   canvasOpacity: number = 0;
-  texture: TextureSource | null = null;
+  texture: TextureSelection | null = null;
   mediaPlaying: boolean = true;
   font: string = '';
   locale: string = 'zh';

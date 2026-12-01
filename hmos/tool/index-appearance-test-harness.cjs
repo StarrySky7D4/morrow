@@ -29,11 +29,12 @@ const fieldNames=['appearanceStatus','appearanceView','preferenceStore','appeara
   'appearanceInputRevision','appearanceInputError','appearanceOperation','pageAlive','dark','theme','mode','glassOpacity','radius','themeColor','toneGray','lightness',
   'canvasBackground','solid','canvasLiquid','canvasBlur','canvasOpacity','fontFamily','legacyFontFamily','fontRouteEpoch','fontPickerReturn',
   'texture','mediaPlaying','textureCanvas','textureImporting','textureImportFailed','textureUnavailable','textureFiles','textureKey','textureLoad','textureVideo','textureVideoView',
-  'textureRouteEpoch','texturePickerReturn','settingsOpen','settingsPage','viewportWidth','showAppearance',
+  'textureRouteEpoch','texturePickerReturn','textureLinkOpen','settingsOpen','settingsPage','viewportWidth','showAppearance',
   'locale','daily','materials','visualStyle','styleDepth'];
 const methodNames=['appearanceOwner','appearanceOwned','appearanceStore','appearanceModel','refreshAppearanceState','waitAppearanceForeground','applyAppearance','restoreAppearance',
   'appearanceUiValue','persistAppearance','recoverAppearance','saveAppearancePreview','revokeFontRoute',
-  'revokeTextureRoute','backgroundModeChanged','textureRouteOpen','canEditTexture','importTexture','syncTextureCanvas','texturePlaybackFailed',
+  'revokeTextureRoute','backgroundModeChanged','textureRouteOpen','canEditTexture','openTextureLink','applyTextureLink',
+  'importTexture','syncTextureCanvas','texturePlaybackFailed',
   'aboutToAppear','aboutToDisappear','foregroundChanged','t'];
 const pageCode=compile('export class ActualIndexAppearance {\n'+fieldNames.map(name=>member(name,true)).join('\n')+'\n'+
   methodNames.map(name=>member(name)).join('\n')+'\n'+builder('AppearanceState')+'\n}',sourcePath);
@@ -43,7 +44,8 @@ async function settle(){for(let i=0;i<80;i++)await Promise.resolve();}
 function harness(options={}) {
   const modules=new Map(),events=[],nodes=[],host={page:'controlled-ui-context'},backend={cache:Object.hasOwn(options,'raw')?options.raw:undefined};
   backend.disk=backend.cache;let opens=0,has=0,gets=0,puts=0,flushes=0,uuid=0,page;
-  function load(name){name=name.replace(/^\.\//,'');if(modules.has(name))return modules.get(name);assert.ok(modelSources.has(name));
+  function load(name){if(name==='@kit.ArkTS')return{url:{URL:{parseURL:address=>new URL(address)}}};
+    name=name.replace(/^\.\//,'');if(modules.has(name))return modules.get(name);assert.ok(modelSources.has(name));
     const exports={};modules.set(name,exports);vm.runInNewContext(compile(modelSources.get(name),path.join(modelRoot,name+'.ets')),
       {exports,require:load});return exports;}
   const actual={...load('Appearance'),...load('AppearancePreferences'),...load('TextureSource'),...load('TextureVideo'),...load('UiStrings')};

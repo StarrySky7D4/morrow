@@ -2,6 +2,7 @@ import { ResolvedTexture } from './TextureSource';
 
 export interface TextureVideoPlayer {
   open(): Promise<void>;
+  cancelOpen?(): void;
   hasAudio(): boolean;
   isPlaying(): boolean;
   setVolume(value: number): Promise<void>;
@@ -71,17 +72,22 @@ export class TextureVideo {
     const video = source?.kind === 'video' ? source : undefined;
     if (this.source?.token === video?.token) { return; }
     this.source = video; this.surface = ''; this.failed = false; this.soundError = false;
+    this.cancelRetiredOpen();
     this.schedule();
   }
 
   setSurface(token: number, id: string): void {
     if (this.source?.token !== token || !id || this.surface === id) { return; }
-    this.surface = id; this.schedule();
+    this.surface = id;
+    this.cancelRetiredOpen();
+    this.schedule();
   }
 
   clearSurface(token: number, id: string): void {
     if (this.source?.token !== token || this.surface !== id) { return; }
-    this.surface = ''; this.schedule();
+    this.surface = '';
+    this.cancelRetiredOpen();
+    this.schedule();
   }
 
   setPlaying(value: boolean): void {
@@ -100,6 +106,14 @@ export class TextureVideo {
 
   private current(session: TextureVideoSession): boolean {
     return session.token === this.source?.token && session.surface === this.surface;
+  }
+
+  private cancelRetiredOpen(): void {
+    const session = this.session;
+    if (session && !session.ready && !session.faulty && !this.current(session)) {
+      session.faulty = true;
+      session.player.cancelOpen?.();
+    }
   }
 
   blocksAudio(): boolean {
@@ -130,7 +144,7 @@ export class TextureVideo {
       try { await this.apply(revision); }
       catch (_) {
         const session = this.session;
-        if (!session || this.current(session)) { this.failed = true; this.sound = false; }
+        if (!session || (this.current(session) && !session.faulty)) { this.failed = true; this.sound = false; }
         if (session) { session.faulty = true; }
         await this.release();
       } finally {

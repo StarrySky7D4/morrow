@@ -1,5 +1,5 @@
 import { AppearanceSnapshot, MaterialChoice, normalizeMaterials, visualStyles } from './Appearance';
-import { checkedTextureSource } from './TextureSource';
+import { checkedTextureSelection } from './TextureSource';
 
 // HMOS-only UI preferences. This is not the Rust business Store or its schema.
 export const appearancePreferenceName: string = 'studio-appearance';
@@ -139,7 +139,7 @@ function copy(value: AppearanceSnapshot): AppearanceSnapshot {
   next.accent = value.accent; next.grayscale = value.grayscale; next.lightness = value.lightness;
   next.background = value.background; next.solid = value.solid; next.canvasLiquid = value.canvasLiquid;
   next.canvasBlur = value.canvasBlur; next.canvasOpacity = value.canvasOpacity; next.font = value.font;
-  next.texture = value.texture === null ? null : checkedTextureSource(value.texture);
+  next.texture = value.texture === null ? null : checkedTextureSelection(value.texture);
   next.mediaPlaying = value.mediaPlaying;
   next.locale = value.locale; next.daily = value.daily.slice(); next.materials = normalizeMaterials(value.materials);
   next.visualStyle = value.visualStyle; next.styleDepth = value.styleDepth; return next;

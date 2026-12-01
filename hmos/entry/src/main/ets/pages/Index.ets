@@ -32,11 +32,13 @@ import { AppearancePreferences, AppearancePreferenceView, appearancePreferenceSt
   appearancePreferenceKey, validateAppearanceCandidate } from '../model/AppearancePreferences';
 import { FontChoice, FontView } from '../model/FontWorkbench';
 import { FontFiles, applicationFontFiles } from '../model/FontFiles';
-import { ResolvedTexture, TextureSource, textureAssetName } from '../model/TextureSource';
+import { OnlineTextureSource, ResolvedTexture, TextureSelection, TextureSource, onlineTexture,
+  textureAssetName } from '../model/TextureSource';
 import { TextureFiles } from '../model/TextureFiles';
 import { TextureVideo, TextureVideoEvents, TextureVideoView } from '../model/TextureVideo';
 import { TextureBackdrop } from './TextureBackdrop';
 import { PlatformTextureVideo } from './PlatformTextureVideo';
+import { TextureLinkDialog } from './TextureLinkDialog';
 import { SurfaceRelief } from './SurfaceRelief';
 import { RecessedGlassRelief } from './RecessedGlassRelief';
 import { AmbientBackdrop, IdeaOrb, GlassRim, PaperBackdrop } from './StudioArtwork';
@@ -297,13 +299,14 @@ struct Index {
   @State canvasLiquid: boolean = false;
   @State canvasBlur: number = 0;
   @State canvasOpacity: number = 0;
-  @State texture: TextureSource | null = null;
+  @State texture: TextureSelection | null = null;
   @State mediaPlaying: boolean = true;
   @State textureCanvas: ResolvedTexture | undefined = undefined;
   @State textureImporting: boolean = false;
   @State textureImportFailed: boolean = false;
   @State textureUnavailable: boolean = false;
   @State textureVideoView: TextureVideoView = new TextureVideoView();
+  @State textureLinkOpen: boolean = false;
   private textureFiles: TextureFiles | undefined;
   private textureVideo: TextureVideo | undefined;
   private textureKey: string = '';
@@ -502,6 +505,7 @@ struct Index {
     this.start();
   }
   onBackPress(): boolean {
+    if (this.textureLinkOpen) { this.textureLinkOpen = false; return true; }
     if (this.musicView.lyricsOpen) { this.musicAction('lyrics_close'); return true; }
     if (this.attachmentPreviewOpen && this.mediaFullscreen) { this.exitMediaFullscreen(); return true; }
     if (this.attachmentPreviewOpen) { this.closeAttachmentPreview(); return true; }
@@ -2937,6 +2941,7 @@ struct Index {
 
   private revokeTextureRoute(): void {
     this.textureRouteEpoch++;
+    this.textureLinkOpen = false;
     const returned = this.texturePickerReturn;
     this.texturePickerReturn = undefined;
     returned?.(false);
@@ -2956,6 +2961,18 @@ struct Index {
   private canEditTexture(): boolean {
     return this.textureRouteOpen() && this.foreground && !this.textureImporting &&
       this.appearanceView.state === 'ready' && !this.appearanceView.busy;
+  }
+
+  private openTextureLink(): void {
+    if (this.canEditTexture()) { this.textureLinkOpen = true; }
+  }
+
+  private applyTextureLink(source: OnlineTextureSource): void {
+    if (!this.textureLinkOpen || !this.canEditTexture()) { return; }
+    this.textureLinkOpen = false;
+    this.textureImportFailed = false;
+    this.texture = source;
+    this.persistAppearance();
   }
 
   private async importTexture(): Promise<void> {
@@ -2993,7 +3010,9 @@ struct Index {
     const files = this.textureFiles;
     if (!files || !this.pageAlive) { return; }
     const source = this.canvasBackground === '纹理' ? this.appearanceView.current?.texture : null;
-    const key = source ? textureAssetName(source) + ':' + source.byteLength : '';
+    const linked = source ? onlineTexture(source) : undefined;
+    const local = source && !linked ? source as TextureSource : undefined;
+    const key = linked ? linked.kind + ':' + linked.url : local ? textureAssetName(local) + ':' + local.byteLength : '';
     if (key === this.textureKey || (source && !this.foreground)) { return; }
     this.textureKey = key;
     this.textureCanvas = undefined;
@@ -3003,10 +3022,11 @@ struct Index {
     if (!source) { return; }
     const owns = (): boolean => this.pageAlive && this.textureLoad === token;
     try {
-      const uri = await files.resolve(source, owns);
+      const uri = linked ? linked.url : await files.resolve(local as TextureSource, owns);
       if (!owns()) { return; }
       const view = new ResolvedTexture();
-      view.uri = uri; view.kind = source.kind; view.token = token; view.byteLength = source.byteLength;
+      view.uri = uri; view.kind = source.kind; view.token = token;
+      view.byteLength = local?.byteLength ?? 0; view.online = !!linked;
       this.textureVideo?.use(view);
       this.textureCanvas = view;
     } catch (_) {
@@ -4169,10 +4189,16 @@ struct Index {
   @Builder
   TextureSettings() {
     Column({ space: 8 }) {
-      Button(this.t('本地素材'), { type: ButtonType.Normal }).width('100%').height(36).fontSize(11)
-        .fontColor(this.accent()).backgroundColor(Color.Transparent).id('texture-file')
-        .border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(10) })
-        .enabled(this.canEditTexture()).onClick((): void => { this.importTexture(); })
+      Row({ space: 8 }) {
+        Button(this.t('本地素材'), { type: ButtonType.Normal }).layoutWeight(1).height(36).fontSize(11)
+          .fontColor(this.accent()).backgroundColor(Color.Transparent).id('texture-file')
+          .border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(10) })
+          .enabled(this.canEditTexture()).onClick((): void => { this.importTexture(); })
+        Button(this.t('网络采集'), { type: ButtonType.Normal }).layoutWeight(1).height(36).fontSize(11)
+          .fontColor(this.accent()).backgroundColor(Color.Transparent).id('texture-link')
+          .border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(10) })
+          .enabled(this.canEditTexture()).onClick((): void => this.openTextureLink())
+      }.width('100%')
       if (this.textureImporting) { LoadingProgress().width(22).height(22).color(this.accent()) }
       if (this.appearanceView.current?.texture) {
         Text(this.appearanceView.current?.texture?.name || '').id('texture-name').width('100%')
@@ -5137,7 +5163,24 @@ struct Index {
             .backgroundColor(this.surface()).borderRadius(this.round(18)).clip(true)
         }.width('100%').height('100%').id('music-lyrics-dialog')
       }
+      if (this.textureLinkOpen) {
+        Stack() {
+          Rect().width('100%').height('100%').fill('#80302D43').onClick(() => { this.textureLinkOpen = false; })
+          Scroll() {
+            TextureLinkDialog({ locale: this.locale, fontFamily: this.fontFamily, ink: this.ink(), muted: this.muted(),
+              accent: this.accent(), radius: this.round(12),
+              onCancel: (): void => { this.textureLinkOpen = false; },
+              onApply: (source: OnlineTextureSource): void => this.applyTextureLink(source) })
+          }.width(Math.max(180, Math.min(480, this.viewportWidth - 32))).scrollBar(BarState.Off)
+            .constraintSize({ maxHeight: Math.max(160, this.viewportHeight - 40) })
+            .backgroundColor(this.surface()).borderRadius(this.round(23, 'appearance')).clip(true)
+        }.width('100%').height('100%').id('texture-link-dialog')
+      }
     }.width('100%').height('100%').backgroundColor(this.canvasBackgroundColorValue())
-      .onAreaChange((_, area: Area) => { this.viewportWidth = Number(area.width); this.viewportHeight = Number(area.height); })
+      .onAreaChange((_, area: Area) => {
+        this.viewportWidth = Number(area.width);
+        this.viewportHeight = Number(area.height);
+        if (this.textureLinkOpen && !this.textureRouteOpen()) { this.textureLinkOpen = false; }
+      })
   }
 }

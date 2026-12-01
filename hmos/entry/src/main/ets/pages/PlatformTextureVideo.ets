@@ -23,6 +23,7 @@ export class PlatformTextureVideo implements TextureVideoPlayer {
   private reply: TextureVideoReply | undefined;
   private audio: boolean = false;
   private closing: boolean = false;
+  private openCancelled: boolean = false;
 
   constructor(source: ResolvedTexture, surface: string, events: TextureVideoEvents) {
     this.source = source;
@@ -31,13 +32,17 @@ export class PlatformTextureVideo implements TextureVideoPlayer {
   }
 
   async open(): Promise<void> {
-    const file = await fs.open(this.source.uri, fs.OpenMode.READ_ONLY | fs.OpenMode.NOFOLLOW);
-    this.file = file;
-    const info = await fs.stat(file.fd);
-    if (!info.isFile() || info.size !== this.source.byteLength) { throw new Error('Canvas video file changed'); }
+    let file: fs.File | undefined;
+    if (!this.source.online) {
+      file = await fs.open(this.source.uri, fs.OpenMode.READ_ONLY | fs.OpenMode.NOFOLLOW);
+      this.file = file;
+      const info = await fs.stat(file.fd);
+      if (!info.isFile() || info.size !== this.source.byteLength) { throw new Error('Canvas video file changed'); }
+    }
 
     const player = await media.createAVPlayer();
     this.player = player;
+    if (this.openCancelled) { throw new Error('Canvas video source changed'); }
     player.on('stateChange', (state: media.AVPlayerState): void => {
       if (this.closing) { return; }
       this.acknowledge(state);
@@ -56,12 +61,28 @@ export class PlatformTextureVideo implements TextureVideoPlayer {
       this.events.failed();
     });
     await this.waitFor('initialized', (): void => {
-      player.fdSrc = { fd: file.fd, offset: 0, length: this.source.byteLength };
-    });
+      if (file) { player.fdSrc = { fd: file.fd, offset: 0, length: this.source.byteLength }; }
+      else { player.url = this.source.uri; }
+    }, this.source.online ? 15000 : 6000);
+    if (this.openCancelled) { throw new Error('Canvas video source changed'); }
     player.surfaceId = this.surface;
-    await player.prepare();
+    if (this.source.online) {
+      await this.waitFor('prepared', (): void => {
+        player.prepare().catch((): void => {
+          if (this.reply?.expected === 'prepared') { this.reply.finish(false); }
+        });
+      }, 15000);
+    } else {
+      await player.prepare();
+    }
+    if (this.openCancelled) { throw new Error('Canvas video source changed'); }
     this.events.size(player.width, player.height);
     const tracks = await player.getTrackDescription();
+    if (this.openCancelled) { throw new Error('Canvas video source changed'); }
+    if (this.source.online && !tracks.some((track: media.MediaDescription): boolean =>
+      track[media.MediaDescriptionKey.MD_KEY_TRACK_TYPE] === media.MediaType.MEDIA_TYPE_VID)) {
+      throw new Error('Online media does not contain video');
+    }
     this.audio = tracks.some((track: media.MediaDescription): boolean =>
       track[media.MediaDescriptionKey.MD_KEY_TRACK_TYPE] === media.MediaType.MEDIA_TYPE_AUD);
     player.videoScaleType = media.VideoScaleType.VIDEO_SCALE_TYPE_FIT_CROP;
@@ -70,6 +91,13 @@ export class PlatformTextureVideo implements TextureVideoPlayer {
 
   hasAudio(): boolean { return this.audio; }
   isPlaying(): boolean { return this.player?.state === 'playing'; }
+
+  cancelOpen(): void {
+    if (this.source.online) {
+      this.openCancelled = true;
+      this.reply?.finish(false);
+    }
+  }
 
   private requirePlayer(): media.AVPlayer {
     if (!this.player || this.closing) { throw new Error('Canvas video is unavailable'); }
@@ -88,9 +116,9 @@ export class PlatformTextureVideo implements TextureVideoPlayer {
     if (this.reply?.expected === value) { this.reply.finish(true); }
   }
 
-  private waitFor(expected: string, command: () => void): Promise<void> {
+  private waitFor(expected: string, command: () => void, timeout: number = 6000): Promise<void> {
     return new Promise<void>((resolve, reject): void => {
-      const timer = setTimeout((): void => finish(false), 6000);
+      const timer = setTimeout((): void => finish(false), timeout);
       const finish = (received: boolean): void => {
         clearTimeout(timer);
         this.reply = undefined;

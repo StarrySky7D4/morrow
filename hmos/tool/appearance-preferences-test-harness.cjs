@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
 const cache = new Map();
 function load(name) {
+  if (name === '@kit.ArkTS') return { url: { URL: { parseURL: address => new URL(address) } } };
   if (cache.has(name)) return cache.get(name);
   assert.ok(['Appearance', 'AppearancePreferences', 'TextureSource'].includes(name));
   const file = path.resolve(__dirname, '../entry/src/main/ets/model/' + name + '.ets'), exports = {};
@@ -35,4 +36,4 @@ function fixture(options = {}) {
     changed() { notices.push({ owner: owner.epoch, view: plain(model.view()) }); if (options.changed) options.changed(model); } });
   return { model, port, backend, calls, notices, owner, counts: () => ({ reads, puts, flushes }) };
 }
-module.exports = { ...appearance, ...preferences, snapshot, material, plain, deferred, tick, fixture };
+module.exports = { ...appearance, ...preferences, ...load('TextureSource'), snapshot, material, plain, deferred, tick, fixture };
