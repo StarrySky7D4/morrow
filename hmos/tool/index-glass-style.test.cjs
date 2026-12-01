@@ -22,16 +22,18 @@ function builder(name) {
   const start = source.indexOf('  ' + name + '('); assert.ok(start >= 0);
   const end = source.indexOf('\n  }', start); assert.ok(end > start);
   const actual = source.slice(start, end + '\n  }'.length);
-  if (name === 'MusicPanel') return actual; // Already an expression with attributes.
+  if (name === 'MusicPanel') return actual;
+  if (name === 'Highlight') return actual.replace('Stack() {}', 'Stack()');
   assert.equal((actual.match(/Stack\(\) \{/g) || []).length, 1, 'single actual outer Stack');
   // Retain every actual guard, child call and attribute. Only ArkUI's outer
   // Stack-child syntax becomes a JS block so it can execute at a call seam.
   return actual.replace('Stack() {', 'const actualStack = Stack(); {').replace('}.width(', '}\n    actualStack.width(');
 }
 const appearance = {}; vm.runInNewContext(compile(fs.readFileSync(modelFile, 'utf8'), modelFile), { exports: appearance });
-const methods = ['surfaceShadow', 'depthFor', 'material', 'modeFor', 'round', 'surface', 'tone', 'baseColor', 'ink',
-  'muted', 'accent', 'line', 'styleEdgeWidth', 'materialBlur', 'gradient', 'materialGradient'];
-const code = compile('export class ActualGlass {\n' + methods.map(method).join('\n') + '\n' + ['Rim', 'DraftRim', 'MusicPanel'].map(builder).join('\n') + '\n}', file);
+const methods = ['surfaceShadow', 'surfaceHighlight', 'depthFor', 'material', 'modeFor', 'round', 'surface', 'tone', 'baseColor', 'ink',
+  'muted', 'accent', 'line', 'glassEdge', 'glassBorder', 'materialBlur', 'gradient', 'materialGradient'];
+const builders = ['Rim', 'DraftRim', 'Highlight', 'MusicPanel'];
+const code = compile('export class ActualGlass {\n' + methods.map(method).join('\n') + '\n' + builders.map(builder).join('\n') + '\n}', file);
 function page(density = 1) {
   const nodes = [], pxCalls = [], exports = {};
   function component(type, props) {
@@ -46,7 +48,7 @@ function page(density = 1) {
     radius: 20, theme: '白色', themeColor: '', toneGray: 0, lightness: 88.5, materials: [], glassOpacity: 76,
     fontFamily: '', locale: 'zh', musicView: {}, musicCallbacks: {}, surfaceAreas: { 'music:22': [220, 400], 'search:12': [400, 42] },
     getUIContext: () => ({ vp2px: value => { pxCalls.push(value); return value * density; } }),
-    rememberSurface() {}, previewMode: () => p.mode, previewRadius: () => p.round(20) });
+    rememberSurface() {}, previewMode: () => p.mode, previewRadius: () => p.round(20), previewDepth: () => p.styleDepth });
   return { p, nodes, pxCalls, material: (id, values) => Object.assign(new appearance.MaterialChoice(), { id, enabled: true }, values) };
 }
 
@@ -66,6 +68,49 @@ test('actual Glass primary alpha saturates at full depth without removing its de
   for (const style of ['neumorphism', 'paper', 'clay', 'fluent', 'brutalist', 'industrial']) {
     assert.equal(p.surfaceShadow('music', style, 0).color.slice(1, 3), '00');
   }
+});
+
+test('actual Glass paints the source highlight outside the panel at the same depth and density as its primary cast', () => {
+  const expected = { neumorphism: [5, -1.5, -1.5, '#42FFFFFF', '#17FFFFFF'], clay: [3, -1, -1.5, '#42FFFFFF', '#14FFFFFF'],
+    industrial: [0, 0, -1, '#94FFFFFF', '#1aFFFFFF'] };
+  const { p, nodes, material } = page(3);
+  for (const [style, [radius, x, y, day, night]] of Object.entries(expected)) {
+    p.visualStyle = style; p.dark = false;
+    assert.deepEqual(plain(p.surfaceHighlight('music')), { radius: radius * 3, offsetX: x * 3, offsetY: y * 3, color: day, fill: false });
+    p.dark = true;
+    assert.equal(p.surfaceHighlight('music').color, night);
+    assert.equal(p.surfaceHighlight('search'), undefined);
+    assert.equal(p.surfaceHighlight('footer'), undefined);
+    assert.equal(p.surfaceHighlight('music', 0), undefined);
+  }
+  p.visualStyle = 'neumorphism'; p.dark = false;
+  p.materials = [material('music', { depth: 2, radius: 10 })];
+  p.Rim('music', 22);
+  assert.deepEqual(plain(nodes[0].attributes.clip), [false]);
+  assert.deepEqual(plain(nodes[1].attributes), { width: ['100%'], height: ['100%'], borderRadius: [11],
+    shadow: [{ radius: 15, offsetX: -9, offsetY: -9, color: '#42FFFFFF', fill: false }], hitTestBehavior: ['none'] });
+  for (const style of ['flat', 'paper', 'fluent', 'brutalist']) {
+    p.visualStyle = style;
+    assert.equal(p.surfaceHighlight('music'), undefined);
+  }
+});
+
+test('actual Glass keeps style edges, palette lines and the liquid optical rim distinct', () => {
+  const { p, material } = page();
+  assert.deepEqual(plain(p.glassBorder('music')), { width: 1, color: '#3edad9dd' });
+  assert.equal(p.line(), '#13302D43');
+  p.mode = '超透';
+  assert.deepEqual(plain(p.glassBorder('music')), { width: 1, color: '#80ffffff' });
+  p.materials = [material('music', { mode: '液体玻璃' })];
+  assert.deepEqual(plain(p.glassBorder('music')), { width: 1.6, color: 'transparent' });
+  assert.equal(p.glassBorder('daily').color, '#80ffffff');
+  p.dark = true; p.visualStyle = 'clay';
+  assert.equal(p.glassBorder('music').color, '#1aFFFFFF');
+  p.visualStyle = 'neumorphism';
+  assert.equal(p.glassBorder('music').color, '#21FFFFFF');
+  p.visualStyle = 'brutalist';
+  assert.deepEqual(plain(p.glassBorder('music')), { width: 1.8, color: '#a6F0EDF8' });
+  assert.equal(p.line(), '#21F0EDF8');
 });
 
 test('actual flat frosted, clear and liquid preserve their distinct inherited Glass shadows', () => {
@@ -89,7 +134,9 @@ test('actual normal Glass has no extra relief Canvas; search retains its real sh
   for (const style of appearance.visualStyles) {
     const h = page(); h.p.visualStyle = style;
     for (const id of ['navigation', 'hero', 'appearance', 'daily', 'music', 'quick', 'summary', 'card:one', '']) {
-      h.nodes.length = 0; h.p.Rim(id); assert.deepEqual(h.nodes.map(n => n.type), ['Stack'], `${id} ${style}: ordinary Glass has no positive relief`);
+      h.nodes.length = 0; h.p.Rim(id);
+      const types = ['neumorphism', 'clay', 'industrial'].includes(style) ? ['Stack', 'Stack'] : ['Stack'];
+      assert.deepEqual(h.nodes.map(n => n.type), types, `${id} ${style}: ordinary Glass only paints its prescribed outer cast`);
     }
     h.nodes.length = 0; h.p.materials = [h.material('search', { radius: 6, depth: .4 })]; h.p.Rim('search', 12);
     assert.deepEqual(h.nodes.map(n => n.type), ['Stack', 'RecessedGlassRelief']);

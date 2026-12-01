@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-01 **v36 / dev26** 对齐玻璃边线、三个样式的亮侧阴影与弹层材质，并在 API26 x86_64 模拟器验证浅色新拟态首页和弹层布局。[v36 验证](../reports/ui-source/v36/validation.md)
+
 2026-12-01 **v34 / dev24** 已把 Flutter 的字体选择与预览接入实际 ArkUI 设置页。TTF、OTF 导入、取消、恢复默认、坏文件拒绝及 TTF 重启恢复通过 API26 x86_64 模拟器验证。全页面字体、宽屏和真实 ARM64 运行仍待验证。[v34 验证](../reports/ui-source/v34/validation.md)
 
 以下各轮摘要保留当时的验证范围。
@@ -125,7 +127,7 @@ dev.15 历史源码交付 `0.1.0-hmos-dev.15` / `1000015`：文件选择器按�
 | 歌词/媒体与格式解密 | Flutter `music_panel`、`little_tips` 和原生独立曲库 | v35 在 API26 x86_64 验证 WAV 升级恢复、播放与暂停、暂停时跳转、后台暂停和本地 LRC 全文。其他格式、上下首、中断、重启与歌词页脚仍待设备验证。第二外侧光阴影、父裁剪、在线歌词、格式解密、元数据、封面、原件 GC 和 protected 宿主仍待对齐。[v35 验证](../reports/ui-source/v35/validation.md) |
 | 语言、字体、主题、玻璃效果、稳定瀑布流 | Flutter `morrow_i18n`、`lib/fonts`、layout/shaders 和 Windows Rust `ui_preferences.rs` | v34 字体设置接系统文件选择器、20 MiB 校验、私有原件和独立 Rust 偏好。API26 x86_64 实测 TTF/OTF 导入、TTF 重启恢复、坏文件拒绝、取消和默认字体。v33 的九语固定样本和显式 Flutter 源核对继续保留。完整九语动态文案、背景原件、全页面字体和宽屏仍待验。 |
 | 外观偏好读取、完整保存与未知结果 | actual Index、AppearancePreferences、ArkData Preferences；Flutter storageReadFailed与原Rust未知字段合同 | v33实际Index接studio-appearance/appearance-v1。正向has确认缺失；坏/空/非string或读取失败禁写；完整候选与confirmed current分开，未知JSON值literal保留。原raw preflight→put→flush→exact readback，同namespace跨页live屏障；终止Unknown必须显式recover，不put/default/replay，再单独save。61模型/32真实Index及独立6交接向量限定PASS，最终全量含本项。不是跨进程CAS或崩溃journal，真实ArkData/设备重启/断电NOT_RUN |
-| 七种风格、立体深度、组件材质跟随 | Flutter `appearance.dart`, `component_material_page.dart` | v32普通Glass额外raised轮廓移除、候选自身模式与主阴影物理px/fill=false在本轮旧dev22首页/设置观察；新拟态前后图片确认额外内侧轮廓消失且搜索凹陷保留。七风格PNG/实际UI树单独记录，不能关闭全部界面框线/主题/宽度像素资格。v33没有新paint改动；第二外侧光阴影/父裁剪、完整像素/动画/shader仍OPEN。dev.5历史资格独立保留 |
+| 七种风格、立体深度、组件材质跟随 | Flutter `appearance.dart`、`liquid_glass.dart`、`component_material_page.dart` | v36 将玻璃边线与普通分隔线分开，补齐新拟态、黏土和工业风的亮侧阴影。新拟态首页外侧像素和设置、详情、草稿、编辑器在 API26 x86_64 观察通过。其他样式、宽屏、深色和全部页面框线仍待逐页验收。[v36 验证](../reports/ui-source/v36/validation.md) |
 | 工作区布局与位置 | Flutter `workspace_viewport.dart` / `stable_masonry_grid.dart` / `render_stable_masonry_grid.dart` | dev.7 改为原生 LazyVWaterFlowLayout + LazyForEach；页面/卡片身份稳定，修订内容和移动位置分别失效，保留 16 张交错记录验证。dev.8 最终包新增 440/744 vp 单/双列、四卡间距/排序/遍历与查询修订刷新；dev.6 保留 880/1488 vp 面板与五页位置恢复证据。完整主题、键盘/动画及内存/帧时资格仍未完成 |
 | 图片基础手势 | Flutter `attachment_view.dart` / 实际安装 `InteractiveViewer` | dev.18修复焦点、单指/纯双指pan、pinch接管、tight边界与cancel/旧事件身份，30/30实际ETS/组件模型PASS；有效手势缩放1–2.5，按钮/双击复位为既有HMOS补充。dev.19新增独立API26真实PointerMatrix/injectMultiPointerAction测试工具，main/test HAP编译及10工具模型PASS，未安装、未执行设备手势；不增加生产手势或图片渲染资格。惯性/fling/scale-velocity未实现，GIF/损坏格式未验。见 [生产手势审计](../reports/ui-source/v18/image-gesture-source-audit.md)与 [工具审计](../reports/ui-source/v19/image-multipointer-tester-audit.md) |
 | 编辑器文字与预览 | Flutter `main.dart::_bodyEditor` / `idea_markdown.dart` | CommonMark/准确修订pin、590vp分栏与内嵌图8个/64MiB保持；v27 Index 已接当前完整子恢复及关闭后最新 source 的 current_v2 重开，真实 CardView 分类 v2/legacy 均以当前 format2 全文编辑，LF todos 为空，保 TaskId/完成/顺序/退役身份/分类阶段收藏/未知字段；old own LF 不授新基线，active原Session接续独立。B62旧native恢复/keep不替代新保存闭环，真实新输入/IME/连续选区/富文本与设备验收仍 OPEN |
