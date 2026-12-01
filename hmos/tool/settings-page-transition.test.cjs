@@ -1,0 +1,157 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const { test } = require('node:test');
+const vm = require('node:vm');
+const { member } = require('./index-appearance-test-harness.cjs');
+const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
+
+const path = require('node:path');
+const source = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/pages/SettingsPageTransition.ets'), 'utf8');
+const start = source.indexOf('export struct SettingsPageTransition');
+const core = source.slice(start, source.indexOf('  build() {'))
+  .replace('export struct', 'export class')
+  .replace(/@Prop |@Watch\('sync'\) |@State |@BuilderParam /g, '') + '}';
+
+function compile(input, context) {
+  const output = ts.transpileModule(input, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+    reportDiagnostics: true
+  });
+  assert.deepEqual((output.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error), []);
+  vm.runInNewContext(output.outputText, context);
+  return context.exports;
+}
+
+function fixture(options = {}) {
+  const calls = [], animators = [], curves = [];
+  const context = { exports: {}, curves: { cubicBezierCurve(...points) {
+    curves.push(points);
+    return { interpolate: fraction => points[0] === .55 ? fraction ** 3 : 1 - (1 - fraction) ** 3 };
+  } } };
+  const { SettingsPageTransition } = compile(core, context);
+  const view = new SettingsPageTransition();
+  view.onSwitching = busy => calls.push(['busy', busy]);
+  view.getUIContext = () => ({
+    getFocusController: () => ({ clearFocus: () => calls.push(['clear-focus']) }),
+    createAnimator(params) {
+      if (options.fail) throw new Error('animated UI unavailable');
+      const animator = {
+        params, play() { calls.push(['play']); },
+        cancel() { calls.push(['cancel']); this.onCancel?.(); }
+      };
+      animators.push(animator);
+      return animator;
+    }
+  });
+  view.aboutToAppear();
+  return { view, calls, animators, curves };
+}
+
+test('settings fades through one transparent midpoint with the Flutter curves and offsets', () => {
+  const { view, calls, animators, curves } = fixture();
+  assert.deepEqual(curves, [[.55, .055, .675, .19], [.215, .61, .355, 1]]);
+  view.showSettings = true;
+  view.sync();
+  const [animation] = animators;
+  assert.equal(animation.params.duration, 320);
+  assert.equal(animation.params.begin, 0);
+  assert.equal(animation.params.end, 1);
+  animation.onFrame(.25);
+  assert.ok(view.paneOpacity() > 0 && view.paneOffset() < 0);
+  animation.onFrame(.5);
+  assert.equal(view.paneOpacity(), 0);
+  assert.equal(view.paneOffset(), 12);
+  animation.onFrame(.75);
+  assert.ok(view.paneOpacity() > 0 && view.paneOffset() > 0);
+  animation.onFinish();
+  assert.equal(view.progress, 1);
+  assert.equal(view.paneOpacity(), 1);
+  assert.deepEqual(calls, [['clear-focus'], ['busy', true], ['play'], ['busy', false]]);
+});
+
+test('reverse starts at the current frame and ignores superseded callbacks', () => {
+  const { view, animators } = fixture();
+  view.showSettings = true;
+  view.sync();
+  animators[0].onFrame(.625);
+  view.showSettings = false;
+  view.sync();
+  assert.equal(animators[1].params.duration, 200);
+  assert.equal(animators[1].params.begin, .625);
+  assert.equal(animators[1].params.end, 0);
+  animators[0].onFrame(1);
+  animators[0].onFinish();
+  assert.equal(view.progress, .625);
+  assert.equal(view.switching, true);
+  animators[1].onFinish();
+  assert.equal(view.progress, 0);
+  assert.equal(view.switching, false);
+});
+
+test('system motion changes immediately settle while the old animation is invalidated', () => {
+  const { view, animators } = fixture();
+  view.showSettings = true;
+  view.sync();
+  animators[0].onFrame(.4);
+  view.animate = false;
+  view.sync();
+  animators[0].onFrame(.9);
+  assert.equal(view.progress, 1);
+  assert.equal(view.switching, false);
+  view.showSettings = false;
+  view.sync();
+  assert.equal(view.progress, 0);
+  assert.equal(animators.length, 1);
+});
+
+test('renderer failure falls back to the destination and disposal rejects late frame updates', () => {
+  const broken = fixture({ fail: true });
+  broken.view.showSettings = true;
+  broken.view.sync();
+  assert.equal(broken.view.progress, 1);
+  assert.equal(broken.view.switching, false);
+  const alive = fixture();
+  alive.view.showSettings = true;
+  alive.view.sync();
+  alive.animators[0].onFrame(.4);
+  alive.view.aboutToDisappear();
+  alive.animators[0].onFrame(.9);
+  alive.animators[0].onFinish();
+  assert.equal(alive.view.progress, .4);
+});
+
+test('settings root keeps its own scroll position across subpages and foreground transitions', () => {
+  const jobs = new Map(), changes = [];
+  let nextTimer = 0, currentY = 147;
+  const context = { exports: {}, setTimeout(work) { jobs.set(++nextTimer, work); return nextTimer; },
+    clearTimeout(timer) { jobs.delete(timer); } };
+  const boundary = ['settingsRouteChanged', 'rememberSettingsScroll', 'restoreSettingsScroll'].map(name => member(name)).join('\n');
+  const { Page } = compile('export class Page {\n' + boundary + '\n}', context);
+  const page = Object.assign(new Page(), { settingsOpen: true, pageAlive: true, settingsPage: '设置',
+    settingsScrollTimer: -1, settingsRootOffset: 0, settingsTransitionBusy: false,
+    revokeFontRoute() {}, revokeTextureRoute() {},
+    settingsScroller: { currentOffset: () => ({ yOffset: currentY }), scrollTo: target => changes.push(target.yOffset) }
+  });
+  function frame() { for (const [timer, job] of jobs) { jobs.delete(timer); job(); } }
+  page.rememberSettingsScroll();
+  page.settingsPage = '字体设置';
+  page.settingsRouteChanged();
+  frame();
+  assert.deepEqual(changes, [0]);
+  page.settingsPage = '设置';
+  page.settingsRouteChanged();
+  currentY = 0;
+  page.rememberSettingsScroll();
+  frame();
+  assert.deepEqual(changes, [0, 147]);
+  page.settingsOpen = false;
+  page.rememberSettingsScroll();
+  page.settingsOpen = true;
+  page.restoreSettingsScroll();
+  page.settingsTransitionBusy = true;
+  frame();
+  page.rememberSettingsScroll();
+  assert.equal(page.settingsRootOffset, 147);
+  assert.deepEqual(changes, [0, 147, 147]);
+});

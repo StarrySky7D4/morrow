@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-02 **v44 / dev34** 补齐工作台和设置的双向画布过渡并保留滚动位置。正文保留外部面板边线，移除文本区的重复框线。[v44 验证](../reports/ui-source/v44/validation.md)
+
 2026-12-02 **v43 / dev33** 快捷记录直接保存项目、实验和收藏等分区的新卡片。保存失败时可用既有草稿和请求核对流程继续处理。收藏标记与新卡片同次提交。[v43 验证](../reports/ui-source/v43/validation.md)
 
 2026-12-02 **v42 / dev32** 为组件接入右键、Shift+F10 和菜单键。卡片长按、右键和更多按钮共用操作。菜单可打开对应组件的独立材质设置。[v42 验证](../reports/ui-source/v42/validation.md)
@@ -146,6 +148,7 @@ dev.15 历史源码交付 `0.1.0-hmos-dev.15` / `1000015`：文件选择器按�
 | 工作台快捷键 | Flutter `main.dart` 的 `CallbackShortcuts` 与新建编辑器标题焦点 | v41 在 API26 x86_64 模拟器验证 Ctrl+K 聚焦工作台搜索、Ctrl+N 打开新建编辑器并聚焦标题、Esc 从设置子页返回工作台。物理键盘、宽屏与其他键鼠操作待验。[v41 验证](../reports/ui-source/v41/validation.md) |
 | 组件和卡片菜单 | Flutter `lib/component_context_menu.dart`、`lib/pages/component_menus.dart` 和 `ComponentMaterialPage` | v42 接通已有组件和卡片的右键及键盘入口，菜单复用原导航、卡片交易和外观保存。材质编辑返回调用页面。分区摘要沿用当前共享材质，侧栏提示编辑待对齐。[v42 验证](../reports/ui-source/v42/validation.md) |
 | 快捷记录 | Flutter `quickCaptureBody`、`saveQuickNote` 和工作台创建 | v43 直接保存已提交的标题，带入默认正文、分区状态及收藏。复用完整草稿确认、原请求和已确认保存后的精确关闭。HMOS 开发库仍使用 60 字素标题规则。[v43 验证](../reports/ui-source/v43/validation.md) |
+| 画布过渡与正文边线 | Flutter `SettingsPageTransition`、`SettingsSurface`、`StudioScrollBehavior` 及 `_bodyEditor` | v44 设置与工作台在共享画布上依次淡出和淡入，各自保留滚动位置。移除正文内框并隐藏文本区、Markdown 表格、曲单和歌词的滚动条。440 vp 下完成正文同位置像素对照。[v44 验证](../reports/ui-source/v44/validation.md) |
 | 图片基础手势 | Flutter `attachment_view.dart` / 实际安装 `InteractiveViewer` | dev.18修复焦点、单指/纯双指pan、pinch接管、tight边界与cancel/旧事件身份，30/30实际ETS/组件模型PASS；有效手势缩放1–2.5，按钮/双击复位为既有HMOS补充。dev.19新增独立API26真实PointerMatrix/injectMultiPointerAction测试工具，main/test HAP编译及10工具模型PASS，未安装、未执行设备手势；不增加生产手势或图片渲染资格。惯性/fling/scale-velocity未实现，GIF/损坏格式未验。见 [生产手势审计](../reports/ui-source/v18/image-gesture-source-audit.md)与 [工具审计](../reports/ui-source/v19/image-multipointer-tester-audit.md) |
 | 编辑器文字与预览 | Flutter `main.dart::_bodyEditor` / `idea_markdown.dart` | CommonMark/准确修订pin、590vp分栏与内嵌图8个/64MiB保持；v27 Index 已接当前完整子恢复及关闭后最新 source 的 current_v2 重开，真实 CardView 分类 v2/legacy 均以当前 format2 全文编辑，LF todos 为空，保 TaskId/完成/顺序/退役身份/分类阶段收藏/未知字段；old own LF 不授新基线，active原Session接续独立。B62旧native恢复/keep不替代新保存闭环，真实新输入/IME/连续选区/富文本与设备验收仍 OPEN |
 | 平台分发 | DevEco API26 | v33/dev23/1000023，只交付codex/ArkTsUI、不并main；发布前1291/1291模型、53测试文件/171输入一致；产品/SDK/HAP未变，API26 SUCCESS36.467s/34执行任务/325复制/368仓库来源精确核对。HAP31,564,598B/39F2E8A1… unsigned/uninstalled，见[v33验证](../reports/ui-source/v33/validation.md)。283 native来源/双ABI静态库精确复用v29，无新Rust构建/测试；新Task/Preferences设备NOT_RUN。本轮实际安装旧dev22并观察首页/设置，签名/ARM64运行/HUKS/full parity OPEN |

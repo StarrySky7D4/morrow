@@ -21,6 +21,7 @@ import { editorInputHash } from '../model/EditorInputHash';
 import { EditorDirectInput, EditorDirectInputProposal } from '../model/EditorDirectInput';
 import { EditorTodos } from './EditorTodos';
 import { EditorViewLease } from './EditorViewLease';
+import { SettingsPageTransition } from './SettingsPageTransition';
 import { EditorTodosStatus } from '../model/EditorTodos';
 import { ClipboardInput, ClipboardSnapshot, ClipboardSource } from '../model/ClipboardInput';
 import { ClipboardPaste, ClipboardPasteAttachment, ClipboardPastePlan, ClipboardPasteBoundary,
@@ -173,6 +174,7 @@ struct Index {
   private shortcutTitleOwner: string = '';
   @State keyboardMenuAnchor: string = '';
   @State @Watch('fontSettingsOpenChanged') settingsOpen: boolean = false;
+  @State settingsTransitionBusy: boolean = false;
   @State dark: boolean = false;
   @State glassOpacity: number = 76;
   @State radius: number = 20;
@@ -413,6 +415,8 @@ struct Index {
       this.orderError = this.cardOrder.error; this.updateWorkspaceCards();
     });
   private settingsScroller: Scroller = new Scroller();
+  private settingsRootOffset: number = 0;
+  private settingsScrollTimer: number = -1;
   private workspaceScroller: Scroller = new Scroller();
   private detailScroller: Scroller = new Scroller();
   private detailOffset: number = 0;
@@ -461,7 +465,7 @@ struct Index {
   private workspaceRestoreTimer: number = -1;
   private restoringWorkspace: boolean = false;
   private rememberWorkspace(): void {
-    if (this.restoringWorkspace || this.settingsOpen || this.queryNeedsRestore ||
+    if (this.restoringWorkspace || this.settingsOpen || this.settingsTransitionBusy || this.queryNeedsRestore ||
       (this.queryPhase === 'loading' && !this.queryRefreshing)) { return; }
     const y = Math.max(0, this.workspaceScroller.currentOffset().yOffset);
     this.workspaceOffsets.delete(this.section);
@@ -486,7 +490,22 @@ struct Index {
   private settingsRouteChanged(): void {
     this.revokeFontRoute();
     this.revokeTextureRoute();
-    this.settingsScroller.scrollTo({ xOffset: 0, yOffset: 0 });
+    this.restoreSettingsScroll();
+  }
+  private rememberSettingsScroll(): void {
+    if (this.settingsOpen && this.settingsPage === '设置' && !this.settingsTransitionBusy && this.settingsScrollTimer === -1) {
+      this.settingsRootOffset = Math.max(0, this.settingsScroller.currentOffset().yOffset);
+    }
+  }
+  private restoreSettingsScroll(): void {
+    if (this.settingsScrollTimer !== -1) { clearTimeout(this.settingsScrollTimer); }
+    const page = this.settingsPage;
+    this.settingsScrollTimer = setTimeout(() => {
+      if (this.pageAlive && this.settingsOpen && this.settingsPage === page) {
+        this.settingsScroller.scrollTo({ xOffset: 0, yOffset: page === '设置' ? this.settingsRootOffset : 0 });
+      }
+      this.settingsScrollTimer = -1;
+    }, 16);
   }
   private preview: NodeContent = new NodeContent();
   private mounted: boolean = false;
@@ -548,10 +567,10 @@ struct Index {
     if (this.editorOpen) { this.closeEditor(); return true; }
     if (this.detailId) { this.closeDetail(); return true; }
     if (this.settingsOpen) { this.backSettings(); return true; }
-    return false;
+    return this.settingsTransitionBusy;
   }
   private foregroundSurfaceAvailable(): boolean {
-    return this.pageAlive && this.foreground && this.ready &&
+    return this.pageAlive && this.foreground && this.ready && !this.settingsTransitionBusy &&
       !this.editorOpen && !this.detailId && !this.draftsOpen && !this.attachmentPreviewOpen &&
       !this.musicView.lyricsOpen && !this.textureLinkOpen;
   }
@@ -639,6 +658,7 @@ struct Index {
     this.queries.dispose();
     this.cardOrder.dispose();
     if (this.workspaceRestoreTimer !== -1) { clearTimeout(this.workspaceRestoreTimer); }
+    if (this.settingsScrollTimer !== -1) { clearTimeout(this.settingsScrollTimer); }
     this.mounted = false; native.releasePreview(this.preview);
   }
   private foregroundChanged(): void {
@@ -4752,28 +4772,35 @@ struct Index {
   }
   @Builder
   Settings() {
-    Column({ space: 20 }) {
-      Row({ space: 12 }) {
-        Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf572, 24, () => this.ink()) }.width(38).height(38).backgroundColor(Color.Transparent).fontColor(this.muted()).accessibilityText('返回').onClick(() => this.backSettings())
-        Text(this.settingsPage.startsWith('材质 /') ? this.materialTitle(this.materialDraft.id) : this.t(this.settingsPage))
-          .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(18).fontColor(this.ink()).fontWeight(FontWeight.Medium)
-      }.width('100%')
-      Scroll(this.settingsScroller) {
-        Column({ space: 20 }) {
-          if (this.settingsPage === '设置') {
-            this.Appearance()
-            this.DailyPanel(true)
-            if (!this.textureVideoView.audible) { this.MusicPanel() }
-            this.Quote()
-          } else if (this.settingsPage === '组件与卡片') { this.MaterialList() }
-          else if (this.settingsPage.startsWith('材质 /')) { this.MaterialEditor() }
-          else if (this.settingsPage === '字体设置') { this.FontSettings() }
-          else if (this.settingsPage === '色彩罗盘') { this.ColorSettings() }
-          if (this.settingsPage !== '设置') { this.AppearanceState() }
-        }.padding({ bottom: 24 }).width('100%')
-      }.layoutWeight(1).scrollBar(BarState.Off).width('100%').align(Alignment.TopStart)
-    }.padding(this.viewportWidth >= 760 ? 24 : 12).width('100%').constraintSize({ maxWidth: 920 }).height('100%')
-      .keyboardShortcut(FunctionKey.ESC, [], () => this.escapeSettingsFromShortcut())
+    Stack({ alignContent: Alignment.Top }) {
+      Column() {
+        Row({ space: 8 }) {
+          Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf572, 24, () => this.ink()) }
+            .width(48).height(48).backgroundColor(Color.Transparent).accessibilityText('返回')
+            .id('settings-back').onClick(() => this.backSettings())
+          Text(this.settingsPage.startsWith('材质 /') ? this.materialTitle(this.materialDraft.id) : this.t(this.settingsPage))
+            .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(18).fontColor(this.ink()).fontWeight(600)
+            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+        }.width('100%').padding({ top: 12, bottom: 12 })
+        Scroll(this.settingsScroller) {
+          Column({ space: 20 }) {
+            if (this.settingsPage === '设置') {
+              this.Appearance()
+              this.DailyPanel(true)
+              if (!this.textureVideoView.audible) { this.MusicPanel() }
+              this.Quote()
+            } else if (this.settingsPage === '组件与卡片') { this.MaterialList() }
+            else if (this.settingsPage.startsWith('材质 /')) { this.MaterialEditor() }
+            else if (this.settingsPage === '字体设置') { this.FontSettings() }
+            else if (this.settingsPage === '色彩罗盘') { this.ColorSettings() }
+            if (this.settingsPage !== '设置') { this.AppearanceState() }
+          }.padding({ bottom: 24 }).width('100%')
+        }.layoutWeight(1).scrollBar(BarState.Off).width('100%').align(Alignment.TopStart).id('settings-scroll')
+          .onAppear(() => this.restoreSettingsScroll()).onDidScroll(() => this.rememberSettingsScroll())
+      }.width('100%').constraintSize({ maxWidth: 920 }).height('100%')
+        .keyboardShortcut(FunctionKey.ESC, [], () => this.escapeSettingsFromShortcut())
+    }.width('100%').height('100%')
+      .padding({ left: this.viewportWidth >= 600 ? 24 : 12, right: this.viewportWidth >= 600 ? 24 : 12 })
   }
 
   @Builder
@@ -4913,7 +4940,7 @@ struct Index {
   BodyInput(owner: string) {
     TextArea({ text: this.description, placeholder: this.t('写下思路，或粘贴一段内容…'), controller: this.descriptionController })
       .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).placeholderFont({ size: 13 }).fontColor(this.ink()).placeholderColor(this.muted())
-      .backgroundColor(Color.Transparent).border({ width: this.styleEdgeWidth(), color: this.line() }).borderRadius(this.round(12)).height(180)
+      .backgroundColor(Color.Transparent).borderWidth(0).barState(BarState.Off).height(180)
       .enabled(!this.attachmentWorking && !this.pasteWorking && !this.draftRetiring && !this.draftRetirementUnknown).id('draft-description')
       .onChange((s: string, preview?: PreviewText) => this.leaseTextChanged(owner, 'description', s, preview))
       .onTextSelectionChange((start: number, end: number) => this.leaseSelectionChanged(owner, 'description', start, end))
@@ -5162,7 +5189,7 @@ struct Index {
               }.width('100%').alignItems(VerticalAlign.Top).id('draft-body-split')
             } else if (this.previewBody) { this.BodyPreview() }
             else { this.BodyInput(owner) }
-          }.padding(16).width('100%').backgroundColor('#077662BA').borderRadius(this.round(16)).border({ width: this.styleEdgeWidth(), color: this.line() })
+          }.padding(16).width('100%').backgroundColor(alpha(this.ink(), .025)).borderRadius(this.round(16)).border({ width: 1, color: this.line() })
           if (this.editorDraft?.scope.source_kind === 1) {
           Row({ space: 12 }) {
             Text(this.t('放在哪里')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.muted())
@@ -5180,11 +5207,13 @@ struct Index {
           }
           if (this.category === '实验') {
             TextArea({ text: this.hypothesis, placeholder: this.t('假设'), controller: this.hypothesisController }).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).placeholderFont({ size: 12 }).fontColor(this.ink()).backgroundColor(this.glass()).height(96)
+              .barState(BarState.Off)
               .enabled(!this.attachmentWorking && !this.pasteWorking && !this.draftRetiring && !this.draftRetirementUnknown).id('draft-hypothesis')
               .onChange((s: string, preview?: PreviewText) => this.leaseTextChanged(owner, 'hypothesis', s, preview))
               .onTextSelectionChange((start: number, end: number) => this.leaseSelectionChanged(owner, 'hypothesis', start, end)).onFocus(() => this.leaseFocusChanged(owner, 'hypothesis', true)).onBlur(() => this.leaseFocusChanged(owner, 'hypothesis', false))
             this.FieldCounter('hypothesis')
             TextArea({ text: this.conclusion, placeholder: this.t('结论'), controller: this.conclusionController }).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).placeholderFont({ size: 12 }).fontColor(this.ink()).backgroundColor(this.glass()).height(116)
+              .barState(BarState.Off)
               .enabled(!this.attachmentWorking && !this.pasteWorking && !this.draftRetiring && !this.draftRetirementUnknown).id('draft-conclusion')
               .onChange((s: string, preview?: PreviewText) => this.leaseTextChanged(owner, 'conclusion', s, preview))
               .onTextSelectionChange((start: number, end: number) => this.leaseSelectionChanged(owner, 'conclusion', start, end)).onFocus(() => this.leaseFocusChanged(owner, 'conclusion', true)).onBlur(() => this.leaseFocusChanged(owner, 'conclusion', false))
@@ -5323,6 +5352,30 @@ struct Index {
 
   }
   @Builder
+  WorkspacePane() {
+    Row({ space: this.viewportWidth >= 1050 ? 26 : 16 }) {
+      if (this.viewportWidth >= 760 && this.sidebarExpanded) { this.Navigation() }
+      Column({ space: 22 }) {
+        this.Header()
+        if (!this.editorOpen && !this.detailId) { this.FileOpenNotice() }
+        Row({ space: 24 }) {
+          this.Workspace()
+          if (this.viewportWidth >= 1050 && this.showAppearance) {
+            Scroll() {
+              Column({ space: 20 }) {
+                this.Appearance()
+                this.DailyPanel()
+                if (!this.textureVideoView.audible) { this.MusicPanel() }
+                this.Quote()
+              }
+            }.width(252).height('100%').scrollBar(BarState.Off).align(Alignment.TopStart)
+          }
+        }.layoutWeight(1).width('100%').alignItems(VerticalAlign.Top)
+      }.layoutWeight(1).height('100%')
+    }.padding(this.viewportWidth >= 1050 ? 24 : 12).width('100%').height('100%')
+  }
+
+  @Builder
   EditorLeaseContent(owner: string) {
     // The quick-capture lease owns an immutable publication, with no native
     // editor inputs mounted. A failed attempt reveals the same draft/writer.
@@ -5348,29 +5401,10 @@ struct Index {
       }
       if (this.canvasBackground === '透明') { Rect().width('100%').height('100%').fill(alpha(this.surface(), this.canvasOpacity / 100)).backdropBlur(this.canvasBlur).hitTestBehavior(HitTestMode.None) }
       if (this.canvasLiquid) { GlassRim({ dark: this.dark, radius: this.round(20) }).hitTestBehavior(HitTestMode.None) }
-      if (this.settingsOpen) { this.Settings() }
-      else {
-        Row({ space: this.viewportWidth >= 1050 ? 26 : 16 }) {
-          if (this.viewportWidth >= 760 && this.sidebarExpanded) { this.Navigation() }
-          Column({ space: 22 }) {
-            this.Header()
-            if (!this.editorOpen && !this.detailId) { this.FileOpenNotice() }
-            Row({ space: 24 }) {
-              this.Workspace()
-              if (this.viewportWidth >= 1050 && this.showAppearance) {
-                Scroll() {
-                  Column({ space: 20 }) {
-                    this.Appearance()
-                    this.DailyPanel()
-                    if (!this.textureVideoView.audible) { this.MusicPanel() }
-                    this.Quote()
-                  }
-                }.width(252).height('100%').scrollBar(BarState.Off).align(Alignment.TopStart)
-              }
-            }.layoutWeight(1).width('100%').alignItems(VerticalAlign.Top)
-          }.layoutWeight(1).height('100%')
-        }.padding(this.viewportWidth >= 1050 ? 24 : 12).width('100%').height('100%')
-      }
+      SettingsPageTransition({ showSettings: this.settingsOpen, animate: this.foreground && !this.textureMotionReduced,
+        workspace: (): void => { this.WorkspacePane(); },
+        settings: (): void => { this.Settings(); },
+        onSwitching: (busy: boolean): void => { this.settingsTransitionBusy = busy; } })
       if (!this.ready) {
         Column({ space: 20 }) {
           Text(this.t('Morrow')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(28).fontWeight(FontWeight.Medium).fontColor(this.ink())

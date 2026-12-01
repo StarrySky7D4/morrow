@@ -276,7 +276,7 @@ export struct MusicPanelContent {
           ListItem() { this.trackRow(track, index) }
         }, (track: NativeMusicTrack): string => track.track_id + ':' + track.import_operation)
       }.width('100%').height(Math.min(240, this.view.library.tracks.length * 40)).onAreaChange((_old: Area, next: Area): void => this.listArea(next))
-        .onScroll((): void => this.findTarget()).scrollBar(BarState.Auto).enableScrollInteraction(!this.drag)
+        .onScroll((): void => this.findTarget()).scrollBar(BarState.Off).enableScrollInteraction(!this.drag)
       if (this.current()) {
         Row({ space: 4 }) {
           this.recoveryAction('查看歌词', 'lyrics_view')

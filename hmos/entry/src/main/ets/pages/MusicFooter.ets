@@ -70,7 +70,7 @@ export struct LyricsDialogContent {
       Scroll() {
         Text(this.lyricsText()).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).lineHeight(25.2).fontColor(this.ink)
           .copyOption(CopyOptions.InApp).width('100%')
-      }.width('100%').layoutWeight(1).align(Alignment.TopStart).scrollBar(BarState.Auto)
+      }.width('100%').layoutWeight(1).align(Alignment.TopStart).scrollBar(BarState.Off)
     }.width('100%').height('100%').padding(24).alignItems(HorizontalAlign.Start)
   }
 }

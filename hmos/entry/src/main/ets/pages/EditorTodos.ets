@@ -384,6 +384,7 @@ struct EditorTodoRowInput {
   @Builder
   private field(ticket: EditorTodoTicket) {
     TextArea({ text: this.text, placeholder: uiText('写下一句话…', this.locale), controller: this.controller })
+      .barState(BarState.Off)
       .id(this.elementId).enabled(this.editingEnabled).fontFamily(this.family).fontSize(14).fontColor(this.ink).placeholderColor(this.muted)
       .backgroundColor(Color.Transparent).borderRadius(0).borderWidth({ bottom: this.focused ? 1 : 0 }).borderColor(this.accent)
       .padding({ top: 8, bottom: 8 }).width('100%').lineHeight('23.1fp')

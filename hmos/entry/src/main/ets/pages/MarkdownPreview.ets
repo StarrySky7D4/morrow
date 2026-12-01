@@ -97,7 +97,7 @@ export struct MarkdownPreview {
           }.alignItems(VerticalAlign.Top).id('markdown-table-row:' + index.toString())
         })
       }.alignItems(HorizontalAlign.Start)
-    }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).width('100%').id('markdown-table')
+    }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').id('markdown-table')
   }
   private t(text: string): string { return uiText(text, this.locale); }
   build() {
