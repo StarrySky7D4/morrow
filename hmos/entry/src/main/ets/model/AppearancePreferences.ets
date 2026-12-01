@@ -1,4 +1,4 @@
-import { AppearanceSnapshot, MaterialChoice, normalizeMaterials, visualStyles } from './Appearance';
+import { AppearanceSnapshot, MaterialChoice, TipItem, TipTexts, normalizeMaterials, normalizeTipTexts, visualStyles } from './Appearance';
 import { checkedTextureSelection } from './TextureSource';
 
 // HMOS-only UI preferences. This is not the Rust business Store or its schema.
@@ -50,9 +50,11 @@ const namespaces: Map<string, AppearanceNamespace> = new Map<string, AppearanceN
 const MAX_BYTES: number = 4 * 1024 * 1024;
 const knownKeys: string[] = ['theme', 'mode', 'opacity', 'radius', 'accent', 'grayscale', 'lightness',
   'background', 'solid', 'canvasLiquid', 'canvasBlur', 'canvasOpacity', 'font', 'locale', 'daily',
-  'materials', 'visualStyle', 'styleDepth', 'texture', 'mediaPlaying'];
-const legacyOptional: string[] = ['materials', 'visualStyle', 'styleDepth', 'texture', 'mediaPlaying'];
+  'materials', 'visualStyle', 'styleDepth', 'texture', 'mediaPlaying', 'tipTexts'];
+const legacyOptional: string[] = ['materials', 'visualStyle', 'styleDepth', 'texture', 'mediaPlaying', 'tipTexts'];
 const materialKeys: string[] = ['id', 'enabled', 'mode', 'blur', 'opacity', 'radius', 'color', 'follow', 'depth'];
+const tipKeys: string[] = ['corner', 'footer', 'daily', 'caption'];
+const tipItemKeys: string[] = ['id', 'text'];
 
 class JsonField { key: string = ''; raw: string = ''; }
 function bytes(text: string): number {
@@ -142,6 +144,7 @@ function copy(value: AppearanceSnapshot): AppearanceSnapshot {
   next.texture = value.texture === null ? null : checkedTextureSelection(value.texture);
   next.mediaPlaying = value.mediaPlaying;
   next.locale = value.locale; next.daily = value.daily.slice(); next.materials = normalizeMaterials(value.materials);
+  next.tipTexts = normalizeTipTexts(value.tipTexts);
   next.visualStyle = value.visualStyle; next.styleDepth = value.styleDepth; return next;
 }
 function checked(value: AppearanceSnapshot): AppearanceSnapshot {
@@ -177,6 +180,12 @@ export function decodeAppearancePreferences(raw: string | undefined): Appearance
   if (textureRaw === undefined) { value.texture = null; }
   else if (value.texture !== null) { fields(textureRaw); }
   if (fieldValue(input, 'mediaPlaying') === undefined) { value.mediaPlaying = true; }
+  const tipRaw = fieldValue(input, 'tipTexts');
+  if (tipRaw === undefined) { value.tipTexts = new TipTexts(); }
+  else {
+    const rows = fieldValue(fields(tipRaw), 'daily');
+    if (rows !== undefined) { for (const row of values(rows)) { fields(row); } }
+  }
   // Material unknown fields are retained later by stable id. Reject duplicate
   // known/unknown keys inside each edited object before normalizeMaterials.
   if (Array.isArray(value.materials)) {
@@ -201,6 +210,10 @@ export function validateAppearanceCandidate(value: AppearanceSnapshot): Appearan
       throw new Error('Incomplete material candidate');
     }
   }
+  if (Object.keys(value.tipTexts).length !== tipKeys.length ||
+      value.tipTexts.daily.some((row: TipItem) => Object.keys(row).length !== tipItemKeys.length)) {
+    throw new Error('Incomplete tip candidate');
+  }
   return result;
 }
 function mergeFields(previous: string, next: string, allowed: string[]): string {
@@ -214,22 +227,29 @@ function mergeFields(previous: string, next: string, allowed: string[]): string 
   }
   return '{' + output.join(',') + '}';
 }
+function mergeRows(previous: string | undefined, replacement: string, keys: string[]): string {
+  const retained = new Map<string, string>();
+  for (const raw of values(previous ?? '[]')) { retained.set((JSON.parse(raw) as TipItem).id, raw); }
+  const rows: string[] = [];
+  for (const raw of values(replacement)) {
+    const id = (JSON.parse(raw) as TipItem).id;
+    rows.push(mergeFields(retained.get(id) ?? '{}', raw, keys));
+  }
+  return '[' + rows.join(',') + ']';
+}
+
 export function encodeAppearancePreferences(value: AppearanceSnapshot, previous: string | undefined): string {
   const next = validateAppearanceCandidate(value); decodeAppearancePreferences(previous);
-  const prior = previous === undefined ? '{}' : previous; const oldFields = fields(prior);
-  const oldMaterials = fieldValue(oldFields, 'materials'); const retained = new Map<string, string>();
-  if (oldMaterials !== undefined) {
-    for (const materialRaw of values(oldMaterials)) {
-      const material = JSON.parse(materialRaw) as MaterialChoice; retained.set(material.id, materialRaw);
-    }
-  }
-  const materialJson: string[] = [];
-  for (const material of next.materials) {
-    materialJson.push(mergeFields(retained.get(material.id) ?? '{}', JSON.stringify(material), materialKeys));
-  }
+  const prior = previous ?? '{}'; const oldFields = fields(prior);
   const serialized = fields(JSON.stringify(next));
   const materialField = serialized.find((field: JsonField): boolean => field.key === 'materials')!;
-  materialField.raw = '[' + materialJson.join(',') + ']';
+  materialField.raw = mergeRows(fieldValue(oldFields, 'materials'), materialField.raw, materialKeys);
+  const oldTips = fieldValue(oldFields, 'tipTexts') ?? '{}';
+  const tipsField = serialized.find((field: JsonField): boolean => field.key === 'tipTexts')!;
+  const tipFields = fields(tipsField.raw);
+  const dailyField = tipFields.find((field: JsonField): boolean => field.key === 'daily')!;
+  dailyField.raw = mergeRows(fieldValue(fields(oldTips), 'daily'), dailyField.raw, tipItemKeys);
+  tipsField.raw = mergeFields(oldTips, '{' + tipFields.map((field: JsonField) => JSON.stringify(field.key) + ':' + field.raw).join(',') + '}', tipKeys);
   const replacement = '{' + serialized.map((field: JsonField): string => JSON.stringify(field.key) + ':' + field.raw).join(',') + '}';
   const result = mergeFields(prior, replacement, knownKeys); budget(result); decodeAppearancePreferences(result); return result;
 }

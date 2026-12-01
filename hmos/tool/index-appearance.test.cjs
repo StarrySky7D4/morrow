@@ -5,6 +5,54 @@ function raw(patch={}) {const h=harness();return JSON.stringify(Object.assign(ne
 function preview(h,patch){Object.assign(h.page,patch);h.page.persistAppearance();}
 const buttons=h=>h.render().filter(n=>n.type==='Button').map(n=>n.attributes.id?.[0]);
 
+test('actual daily tips save waits for readback and preserves renamed or reordered completion keys', async () => {
+  const gate = deferred();
+  const key = '给自己倒一杯水';
+  const h = harness({ raw: raw({ daily: [key, 'unrelated-key'] }),
+    async flush(_n, backend) { await gate.promise; backend.disk = backend.cache; } });
+  await h.boot();
+  h.page.settingsOpen = true; h.page.settingsPage = '材质 / 此刻的小事'; h.page.materialDraft.id = 'daily';
+  h.page.loadTipDraft(h.page.tipTexts);
+  h.page.editTipText(key, 'unfocused widget echo', h.page.tipEpoch);
+  assert.equal(h.page.tipDraft[0].text, key);
+  assert.equal(h.page.tipChanged, false);
+  h.page.tipFocused = key;
+  h.page.editTipText(key, '喝一杯水', h.page.tipEpoch);
+  h.page.moveTip(key, 1, h.page.tipEpoch);
+  h.page.tipFocused = 'caption';
+  h.page.editTipText('caption', '今天留一点余地', h.page.tipEpoch);
+  const save = h.page.saveTipSettings([]);
+  await settle();
+  assert.equal(h.page.materialSaving, true);
+  assert.equal(h.page.tipTexts.daily.length, 0);
+  assert.equal(h.page.settingsPage, '材质 / 此刻的小事');
+  assert.equal(h.counts().puts, 1);
+  gate.resolve(); await save;
+  assert.deepEqual(JSON.parse(h.backend.disk).daily, [key, 'unrelated-key']);
+  assert.deepEqual(JSON.parse(h.backend.disk).materials, []);
+  assert.equal(h.page.tipTexts.daily[1].id, key);
+  assert.equal(h.page.tipTexts.daily[1].text, '喝一杯水');
+  assert.equal(h.page.tipTexts.caption, '今天留一点余地');
+  assert.equal(h.page.settingsPage, '组件与卡片');
+});
+
+test('actual tip save failure leaves text in the editor and the original tips visible', async () => {
+  const h = harness({ raw: raw(), async flush() { throw new Error('no flush confirmation'); } });
+  await h.boot();
+  h.page.settingsOpen = true; h.page.settingsPage = '材质 / 底部提示与歌词'; h.page.materialDraft.id = 'footer';
+  h.page.loadTipDraft(h.page.tipTexts);
+  h.page.tipFocused = 'tip-0';
+  h.page.editTipText('tip-0', '保留草稿', h.page.tipEpoch);
+  await h.page.saveTipSettings([]);
+  assert.equal(h.page.appearanceView.state, 'write-unknown');
+  assert.equal(h.page.tipTexts.footer.length, 0);
+  assert.equal(h.page.tipDraft[0].text, '保留草稿');
+  assert.equal(h.page.settingsPage, '材质 / 底部提示与歌词');
+  assert.match(h.page.tipSaveError, /保存未确认/);
+  await h.page.saveTipSettings([]);
+  assert.equal(h.counts().puts, 1);
+});
+
 test('real aboutToAppear restores complete preferences through actual namespace/has/get',async()=>{
   const h=harness({raw:raw({theme:'深色',opacity:34,radius:8,locale:'ja',font:'Stored family',visualStyle:'paper'})});await h.boot();
   assert.equal(h.page.appearanceView.state,'ready');assert.equal(h.page.theme,'深色');assert.equal(h.page.dark,true);assert.equal(h.page.glassOpacity,34);
@@ -43,7 +91,7 @@ test('actual full UI snapshot captures every preference field without shared arr
   h.page.daily.push('not captured');h.page.materials[0].opacity=12;await settle();const saved=JSON.parse(h.backend.disk);
   assert.deepEqual(saved,{theme:'自定义',mode:'超透',opacity:27,radius:9,accent:'#234567',grayscale:37,lightness:35,background:'透明',solid:'#456789',
     canvasLiquid:true,canvasBlur:11,canvasOpacity:53,texture:null,mediaPlaying:true,font:'Local family',locale:'ru',daily:['one'],materials:[{id:'music',enabled:true,mode:'跟随主题',blur:22,
-      opacity:76,radius:20,color:'',follow:'',depth:1.5}],visualStyle:'clay',styleDepth:1.6});assert.equal(h.page.dark,true);
+      opacity:76,radius:20,color:'',follow:'',depth:1.5}],tipTexts:{corner:[],footer:[],daily:[],caption:''},visualStyle:'clay',styleDepth:1.6});assert.equal(h.page.dark,true);
 });
 test('normal actual UI save reuses one Preferences instance and confirms flush/readback',async()=>{
   const h=harness();await h.boot();preview(h,{glassOpacity:26});await settle();assert.equal(h.page.appearanceView.current.opacity,26);
@@ -197,7 +245,8 @@ test('actual Index narrow edits preserve original top/material future values',as
 test('actual rendered status contains no unconditional saved fallback or technical raw data',async()=>{
   const h=harness({raw:'{'});await h.boot();const text=h.render().filter(n=>n.type==='Text').map(n=>n.args[0]).join(' ');
   assert.match(text,/不会覆盖/);assert.ok(!text.includes('自动保存在本机'));assert.ok(!text.includes('appearance-v1'));
-  assert.match(source,/if \(this\.settingsPage !== '设置'\) \{ this\.AppearanceState\(\) \}/);
+  assert.match(source,/if \(this\.settingsPage !== '设置' && !this\.tipSettingsRoute\(\)\) \{ this\.AppearanceState\(\) \}/);
+  assert.match(source,/if \(this\.appearanceView\.state !== 'ready' \|\| this\.appearanceView\.busy\) \{ this\.AppearanceState\(\) \}/);
 });
 test('busy unknown recovery button is disabled and cannot start another service operation',async()=>{
   const gate=deferred(),h=harness({raw:raw(),flush(n,b){if(n===1)throw new Error('unknown');return gate.promise.then(()=>{b.disk=b.cache;});}});await h.boot();

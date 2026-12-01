@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-02 **v46 / dev36** 补齐提示轮换、小事清单和组件文案编辑。采用 Flutter 的提示顺序和小事条目标识规则，沿用 HMOS 外观偏好确认保存流程。[v46 验证](../reports/ui-source/v46/validation.md)
+
 2026-12-02 **v45 / dev35** 为各分区摘要独立配置玻璃材质并对齐收藏记录与附件计数。旧版保存过的共享材质继续作为未配置分区的来源。[v45 验证](../reports/ui-source/v45/validation.md)
 
 2026-12-02 **v44 / dev34** 补齐工作台和设置的双向画布过渡并保留滚动位置。正文保留外部面板边线，移除文本区的重复框线。[v44 验证](../reports/ui-source/v44/validation.md)
@@ -148,7 +150,8 @@ dev.15 历史源码交付 `0.1.0-hmos-dev.15` / `1000015`：文件选择器按�
 | 七种风格、立体深度、组件材质跟随 | Flutter `appearance.dart`、`liquid_glass.dart`、`component_material_page.dart` | v36 将玻璃边线与普通分隔线分开，补齐新拟态、黏土和工业风的亮侧阴影。新拟态首页外侧像素和设置、详情、草稿、编辑器在 API26 x86_64 观察通过。其他样式、宽屏、深色和全部页面框线仍待逐页验收。[v36 验证](../reports/ui-source/v36/validation.md) |
 | 工作区布局与位置 | Flutter `workspace_viewport.dart` / `stable_masonry_grid.dart` / `render_stable_masonry_grid.dart` | dev.7 改为原生 LazyVWaterFlowLayout + LazyForEach；页面/卡片身份稳定，修订内容和移动位置分别失效，保留 16 张交错记录验证。dev.8 最终包新增 440/744 vp 单/双列、四卡间距/排序/遍历与查询修订刷新；dev.6 保留 880/1488 vp 面板与五页位置恢复证据。完整主题、键盘/动画及内存/帧时资格仍未完成 |
 | 工作台快捷键 | Flutter `main.dart` 的 `CallbackShortcuts` 与新建编辑器标题焦点 | v41 在 API26 x86_64 模拟器验证 Ctrl+K 聚焦工作台搜索、Ctrl+N 打开新建编辑器并聚焦标题、Esc 从设置子页返回工作台。物理键盘、宽屏与其他键鼠操作待验。[v41 验证](../reports/ui-source/v41/validation.md) |
-| 组件和卡片菜单 | Flutter `lib/component_context_menu.dart`、`lib/pages/component_menus.dart` 和 `ComponentMaterialPage` | v42 接通组件和卡片的右键及键盘入口。材质编辑返回调用页面。侧栏提示编辑待对齐。[v42 验证](../reports/ui-source/v42/validation.md) |
+| 组件和卡片菜单 | Flutter `lib/component_context_menu.dart`、`lib/pages/component_menus.dart` 和 `ComponentMaterialPage` | v42 接通组件和卡片的右键及键盘入口。材质编辑返回调用页面。v46 增加侧栏提示的独立设置入口。[v42 验证](../reports/ui-source/v42/validation.md) · [v46 验证](../reports/ui-source/v46/validation.md) |
+| 提示与小事清单 | Flutter `RotatingTip`、`TipListEditor`、`TipPreferences` | v46 对齐默认提示、14 秒换句、歌词优先级、编辑和恢复默认。小事改名与移动沿用同一条目 ID，确认后写入外观偏好。[v46 验证](../reports/ui-source/v46/validation.md) |
 | 分区摘要 | Flutter `WorkbenchV1.summaryComponentId` 和 `pageIntroBody` | v45 使用 Flutter 的四个持久化标识，并为 HMOS 回收站分配独立标识。材质、边缘尺寸及菜单按分区使用同一标识。收藏显示记录和附件两项计数。[v45 验证](../reports/ui-source/v45/validation.md) |
 | 快捷记录 | Flutter `quickCaptureBody`、`saveQuickNote` 和工作台创建 | v43 直接保存已提交的标题，带入默认正文、分区状态及收藏。复用完整草稿确认、原请求和已确认保存后的精确关闭。HMOS 开发库仍使用 60 字素标题规则。[v43 验证](../reports/ui-source/v43/validation.md) |
 | 画布过渡与正文边线 | Flutter `SettingsPageTransition`、`SettingsSurface`、`StudioScrollBehavior` 及 `_bodyEditor` | v44 设置与工作台在共享画布上依次淡出和淡入，各自保留滚动位置。移除正文内框并隐藏文本区、Markdown 表格、曲单和歌词的滚动条。440 vp 下完成正文同位置像素对照。[v44 验证](../reports/ui-source/v44/validation.md) |

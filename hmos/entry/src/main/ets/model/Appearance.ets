@@ -11,6 +11,55 @@ export class MaterialChoice {
   follow: string = '';
   depth: number = -1;
 }
+
+export interface TipItem { id: string; text: string; }
+
+export class TipTexts {
+  corner: string[] = [];
+  footer: string[] = [];
+  daily: TipItem[] = [];
+  caption: string = '';
+}
+
+export const tipComponentIds: string[] = ['corner-tips', 'footer', 'daily'];
+export const defaultDailyTipIds: string[] = ['给自己倒一杯水', '把一个想法写下来', '留十分钟，随便探索'];
+export const maxTipItems: number = 100;
+export const maxTipTextLength: number = 16000;
+
+function dailyTipId(id: string): boolean {
+  return defaultDailyTipIds.includes(id) || /^daily:[a-f0-9]{32}$/.test(id);
+}
+
+function normalizeTipLines(lines: string[]): string[] {
+  if (!Array.isArray(lines) || lines.length > maxTipItems ||
+    lines.some((line: string) => typeof line !== 'string' || line.length > maxTipTextLength) ||
+    lines.join('\n').length > maxTipTextLength) { throw new Error('Invalid tip text'); }
+  return lines.map((line: string) => line.trim()).filter((line: string) => line.length > 0);
+}
+
+export function normalizeTipTexts(value: TipTexts): TipTexts {
+  if (!value || !Array.isArray(value.daily) || value.daily.length > maxTipItems ||
+    typeof value.caption !== 'string' || value.caption.length > maxTipTextLength || /[\r\n]/.test(value.caption)) {
+    throw new Error('Invalid tip settings');
+  }
+  const next = new TipTexts();
+  next.corner = normalizeTipLines(value.corner); next.footer = normalizeTipLines(value.footer); next.caption = value.caption.trim();
+  const ids = new Set<string>();
+  for (const row of value.daily) {
+    if (!row || typeof row.id !== 'string' || !dailyTipId(row.id) || ids.has(row.id) ||
+      typeof row.text !== 'string' || /[\r\n]/.test(row.text)) { throw new Error('Invalid daily tip'); }
+    ids.add(row.id);
+  }
+  normalizeTipLines(value.daily.map((row: TipItem) => row.text));
+  next.daily = value.daily.map((row: TipItem): TipItem => { return { id: row.id, text: row.text.trim() }; })
+    .filter((row: TipItem) => row.text.length > 0);
+  return next;
+}
+
+export function tipCompletion(daily: string[], active: string[]): string[] {
+  return daily.filter((id: string) => !dailyTipId(id) || active.includes(id));
+}
+
 export class AppearanceSnapshot {
   theme: string = '白色';
   mode: string = '磨砂';
@@ -30,6 +79,7 @@ export class AppearanceSnapshot {
   locale: string = 'zh';
   daily: string[] = [];
   materials: MaterialChoice[] = [];
+  tipTexts: TipTexts = new TipTexts();
   visualStyle: string = 'flat';
   styleDepth: number = 1;
 }

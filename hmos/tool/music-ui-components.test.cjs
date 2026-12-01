@@ -147,10 +147,10 @@ test('actual revision-only CAS preserves fixed-row measurements; changed order d
 });
 test('actual Footer follows playing and lyrics flag, with default tips preserved', () => {
   const h = harness(); h.view.footerText = 'Native timeline line'; h.view.library.show_lyrics = true;
-  assert.equal(h.footer.footerText(), h.footer.tipText); h.view.playback.phase = 'playing'; assert.equal(h.footer.footerText(), 'Native timeline line');
+  assert.equal(h.footer.lyricOverride(), undefined); h.view.playback.phase = 'playing'; assert.equal(h.footer.lyricOverride(), 'Native timeline line');
   h.footer.toggleLyrics(); assert.deepEqual(h.calls, [['lyrics_toggle', '', 0, '']]);
-  h.view.library.show_lyrics = false; assert.equal(h.footer.footerText(), h.footer.tipText); h.footer.toggleLyrics(); assert.deepEqual(h.calls[1], ['lyrics_toggle', '', 1, '']);
-  h.view.playback.trackId = 'track-a'; h.footer.toggleLyrics(); assert.equal(h.calls.length, 2); assert.equal(h.footer.footerText(), h.footer.tipText);
+  h.view.library.show_lyrics = false; assert.equal(h.footer.lyricOverride(), undefined); h.footer.toggleLyrics(); assert.deepEqual(h.calls[1], ['lyrics_toggle', '', 1, '']);
+  h.view.playback.trackId = 'track-a'; h.footer.toggleLyrics(); assert.equal(h.calls.length, 2); assert.equal(h.footer.lyricOverride(), undefined);
 });
 test('actual Footer rejects Unknown, cleanup, disabled and background persistent toggle', () => {
   const h = harness(); h.view.playback.phase = 'playing';
@@ -172,6 +172,8 @@ test('actual component source aligns Flutter scales and retained playlist layout
   assert.doesNotMatch(h.panelSource, /backdropBlur\(|\.shadow\(/);
   const footer = h.footerSource.slice(0, h.footerSource.indexOf('export struct LyricsDialogContent'));
   assert.doesNotMatch(footer, /backdropBlur\(|\.shadow\(|\.border\(|linearGradient\(/);
-  assert.match(footer, /fontSize\(11\)\.lineHeight\(18\.7\)/); assert.match(footer, /maxLines\(3\)/);
+  assert.match(footer, /RotatingTip\(\{ lines: this\.tipLines, overrideText: this\.lyricOverride\(\)/);
+  assert.match(h.tipSource, /textSize: number = 11/); assert.match(h.tipSource, /textLineHeight: number = 18\.7/);
+  assert.match(h.tipSource, /maxLines\(3\)/);
   assert.doesNotMatch(h.panelSource, /private position\(/); assert.match(h.panelSource, /Progress\(\{ value: 0, type: ProgressType\.Linear \}\)/);
 });

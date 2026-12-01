@@ -3,7 +3,8 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const vm = require('node:vm');
 const { member, source } = require('./index-appearance-test-harness.cjs');
-const { MaterialChoice, canFollow, normalizeMaterials, resolveMaterial, summaryMaterialId, summaryMaterialIds } = require('./appearance-preferences-test-harness.cjs');
+const { MaterialChoice, TipTexts, canFollow, normalizeMaterials, resolveMaterial, summaryMaterialId, summaryMaterialIds,
+  defaultDailyTipIds: dailyTasks, tipCompletion, tipComponentIds, workspaceTipItems } = require('./appearance-preferences-test-harness.cjs');
 const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
 
 const methods = [
@@ -11,9 +12,8 @@ const methods = [
   'keyboardMenuDismissed', 'menuItem', 'canUseSurfaceAction', 'setDailyCompletion', 'dailyTaskMenu',
   'surfaceMenu', 'cardMenu', 'canCaptureIdea', 'beginMaterial', 'finishMaterial', 'backSettings', 'materialTitle',
   'escapeSettingsFromShortcut', 'material', 'materialIds', 'materialSource', 'followIds', 'previewMaterials',
-  'previewMaterial', 'applyMaterial', 'statLabel', 'statCount'
+  'previewMaterial', 'applyMaterial', 'statLabel', 'statCount', 'loadTipDraft', 'dailyTipIds'
 ];
-const dailyTasks = JSON.parse(source.match(/^const dailyTasks: string\[\] = (.*);$/m)[1].replaceAll("'", '"'));
 const KeyCode = { KEYCODE_MENU: 2067, KEYCODE_F10: 2099 };
 const KeyType = { Down: 1, Up: 2 };
 const code = ts.transpileModule('export class ActualContextMenus {\n' + methods.map(name => member(name)).join('\n') + '\n}', {
@@ -21,8 +21,8 @@ const code = ts.transpileModule('export class ActualContextMenus {\n' + methods.
   compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS }
 });
 assert.deepEqual((code.diagnostics || []).filter(diagnostic => diagnostic.category === ts.DiagnosticCategory.Error), []);
-const context = { exports: {}, dailyTasks, KeyCode, KeyType, MaterialChoice, canFollow, normalizeMaterials,
-  resolveMaterial, summaryMaterialId, summaryMaterialIds };
+const context = { exports: {}, defaultDailyTipIds: dailyTasks, KeyCode, KeyType, MaterialChoice, canFollow, normalizeMaterials,
+  resolveMaterial, summaryMaterialId, summaryMaterialIds, tipCompletion, tipComponentIds, workspaceTipItems };
 vm.runInNewContext(code.outputText, context);
 
 function page(patch = {}) {
@@ -31,7 +31,8 @@ function page(patch = {}) {
     pageAlive: true, ready: true, foreground: true, busy: false, pending: '', settingsOpen: false, settingsPage: '设置',
     editorOpen: false, detailId: '', draftsOpen: false, attachmentPreviewOpen: false, textureLinkOpen: false,
     keyboardMenuAnchor: '', businessWorking: false, section: '概览', search: '', capture: '', daily: [],
-    cards: [], materials: [], musicView: { lyricsOpen: false, canWrite: true, library: { show_lyrics: false } },
+    cards: [], materials: [], locale: 'zh', tipTexts: new TipTexts(), tipRowAreas: new Map(), tipEpoch: 0,
+    musicView: { lyricsOpen: false, canWrite: true, library: { show_lyrics: false } },
     t: name => name, label: name => name, businessPending: () => false,
     getUIContext: () => ({ getFocusController: () => ({ clearFocus: () => actions.push(['clear-focus']) }) }),
     navigate(name) { this.section = name; actions.push(['navigate', name]); },

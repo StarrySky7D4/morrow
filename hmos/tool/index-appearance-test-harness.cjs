@@ -5,7 +5,7 @@ const fs = require('node:fs'), path = require('node:path'), vm = require('node:v
 const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
 const sourcePath = path.resolve(__dirname,'../entry/src/main/ets/pages/Index.ets'), source = fs.readFileSync(sourcePath,'utf8');
 const modelRoot = path.resolve(__dirname,'../entry/src/main/ets/model');
-const modelSources = new Map(['Appearance','AppearancePreferences','TextureSource','TextureVideo','UiStrings'].map(name=>[name,fs.readFileSync(path.join(modelRoot,name+'.ets'),'utf8')]));
+const modelSources = new Map(['Appearance','AppearancePreferences','TextureSource','TextureVideo','UiStrings','WorkspaceTips'].map(name=>[name,fs.readFileSync(path.join(modelRoot,name+'.ets'),'utf8')]));
 function member(name, property=false) {
   const pattern=new RegExp('^  (?:@State\\s+|@Watch\\([^)]*\\)\\s+)*(?:private\\s+)?(?:async\\s+)?'+name+'(?=\\(|\\s*:)','m'),match=pattern.exec(source);
   assert.ok(match,'actual Index member exists: '+name);const prefix='class Actual {\n';
@@ -31,12 +31,14 @@ const fieldNames=['appearanceStatus','appearanceView','preferenceStore','appeara
   'texture','mediaPlaying','textureCanvas','textureImporting','textureImportFailed','textureUnavailable','textureFiles','textureKey','textureLoad','textureVideo','textureVideoView',
   'textureMotionReduced','textureMotionListening','textureMotionChanged',
   'textureRouteEpoch','texturePickerReturn','textureLinkOpen','settingsOpen','settingsPage','viewportWidth','showAppearance',
-  'locale','daily','materials','visualStyle','styleDepth'];
+  'locale','daily','materials','visualStyle','styleDepth','tipTexts','tipDraft','tipCaption','tipEpoch','tipSaveError','tipFocused','materialSaving',
+  'tipChanged','useDefaultTips','useDefaultCaption','materialDraft','materialReturnPage','tipRowAreas','draggedTip'];
 const methodNames=['appearanceOwner','appearanceOwned','appearanceStore','appearanceModel','refreshAppearanceState','waitAppearanceForeground','applyAppearance','restoreAppearance',
   'appearanceUiValue','persistAppearance','recoverAppearance','saveAppearancePreview','revokeFontRoute',
   'revokeTextureRoute','backgroundModeChanged','textureShouldPlay','textureRouteOpen','canEditTexture','openTextureLink','applyTextureLink',
   'importTexture','syncTextureCanvas','texturePlaybackFailed',
-  'aboutToAppear','aboutToDisappear','foregroundChanged','t'];
+  'aboutToAppear','aboutToDisappear','foregroundChanged','t','tipSettingsRoute','canEditTipDraft','canApplyTipSettings','saveTipSettings',
+  'loadTipDraft','resetTipDraft','editTipText','tipRow','updateTipDraft','moveTip','removeTip','finishMaterial'];
 const pageCode=compile('export class ActualIndexAppearance {\n'+fieldNames.map(name=>member(name,true)).join('\n')+'\n'+
   methodNames.map(name=>member(name)).join('\n')+'\n'+builder('AppearanceState')+'\n}',sourcePath);
 const plain=value=>value===undefined?undefined:JSON.parse(JSON.stringify(value));
@@ -49,7 +51,7 @@ function harness(options={}) {
     name=name.replace(/^\.\//,'');if(modules.has(name))return modules.get(name);assert.ok(modelSources.has(name));
     const exports={};modules.set(name,exports);vm.runInNewContext(compile(modelSources.get(name),path.join(modelRoot,name+'.ets')),
       {exports,require:load});return exports;}
-  const actual={...load('Appearance'),...load('AppearancePreferences'),...load('TextureSource'),...load('TextureVideo'),...load('UiStrings')};
+  const actual={...load('Appearance'),...load('AppearancePreferences'),...load('TextureSource'),...load('TextureVideo'),...load('UiStrings'),...load('WorkspaceTips')};
   const store={
     hasSync(key){const n=++has;events.push({kind:'has',key,n});assert.equal(key,actual.appearancePreferenceKey);return options.has?options.has(n,backend):backend.cache!==undefined;},
     getSync(key,fallback){const n=++gets;events.push({kind:'get',key,fallback,n});assert.equal(key,actual.appearancePreferenceKey);return options.get?options.get(n,backend):backend.cache;},

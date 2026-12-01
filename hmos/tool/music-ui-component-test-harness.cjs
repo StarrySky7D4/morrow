@@ -37,7 +37,7 @@ function harness() {
     vm.runInNewContext(compile(fs.readFileSync(filename, 'utf8'), filename), { ...globals, exports }, { filename }); return exports;
   }
   const ui = load('MusicUi'), strings = load('UiStrings');
-  const panelSource = source('MusicPanel'), footerSource = source('MusicFooter');
+  const panelSource = source('MusicPanel'), footerSource = source('MusicFooter'), tipSource = source('RotatingTip');
   const helperStart = panelSource.indexOf('class MusicDragTicket {'), helperEnd = panelSource.indexOf('@Component', helperStart);
   assert.ok(helperStart >= 0 && helperEnd > helperStart, 'actual drag helper classes');
   const components = panelSource.slice(helperStart, helperEnd) + '\n' + actualComponent('MusicPanelContent', panelSource, '\n  @Builder') + '\n' +
@@ -52,7 +52,7 @@ function harness() {
   view.library.records = [...view.library.tracks]; Object.assign(view.playback, { trackId: 'track-b', phase: 'prepared', durationMs: 120000, positionMs: 1000 });
   for (const component of [page, footer, dialog]) { component.view = view; component.callbacks = callbacks; }
   page.aboutToAppear();
-  return { page, footer, dialog, view, calls, reorders, timers, panelSource, footerSource,
+  return { page, footer, dialog, view, calls, reorders, timers, panelSource, footerSource, tipSource,
     tick: () => { for (const callback of [...timers.values()]) callback(); },
     area: (top, height = 40) => ({ globalPosition: { x: 0, y: top }, height }),
     event: y => ({ fingerList: [{ globalY: y }] }) };

@@ -1,5 +1,6 @@
 import { MusicUiCallbacks, MusicUiView } from '../model/MusicUi';
 import { uiText } from '../model/UiStrings';
+import { RotatingTip } from './RotatingTip';
 
 @Component
 export struct MusicFooterContent {
@@ -9,14 +10,15 @@ export struct MusicFooterContent {
   @Prop locale: string = 'zh';
   @Prop accent: string = '#AE85AB';
   @Prop muted: string = '#787181';
-  @Prop tipText: string = '没有紧迫的事。给好奇心一点时间。';
+  @Prop tipLines: string[] = [];
+  @Prop rotateTips: boolean = false;
   private playing(): boolean {
     return this.view.playback.phase === 'playing' && !!this.view.playback.trackId &&
       this.view.playback.trackId === this.view.library.selected_track_id &&
       this.view.library.tracks.some((track): boolean => track.track_id === this.view.playback.trackId);
   }
-  private footerText(): string {
-    return this.playing() && this.view.library.show_lyrics ? this.view.footerText : uiText(this.tipText, this.locale);
+  private lyricOverride(): string | undefined {
+    return this.playing() && this.view.library.show_lyrics ? this.view.footerText : undefined;
   }
   private canToggle(): boolean {
     return this.playing() && this.view.controlsEnabled && this.view.canWrite && !this.view.working && !this.view.library.busy &&
@@ -29,8 +31,8 @@ export struct MusicFooterContent {
     Row({ space: 8 }) {
       if (this.playing()) { Text(String.fromCodePoint(0xf8ed)).fontFamily('MorrowIcons').fontSize(15).fontColor(this.accent) }
       else { Circle().width(6).height(6).fill(this.accent) }
-      Text(this.footerText()).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).lineHeight(18.7).fontColor(this.muted)
-        .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+      RotatingTip({ lines: this.tipLines, overrideText: this.lyricOverride(), rotationEnabled: this.rotateTips,
+        family: this.fontFamily || 'HarmonyOS Sans', color: this.muted }).layoutWeight(1)
       Button({ type: ButtonType.Normal }) { Text(String.fromCodePoint(0xf06f9)).fontFamily('MorrowIcons').fontSize(17).fontColor(this.view.library.show_lyrics ? this.accent : this.muted) }
         .id('footer-lyrics-toggle').width(32).height(32).padding(0).backgroundColor(Color.Transparent).enabled(this.canToggle())
         .accessibilityText(uiText(this.view.library.show_lyrics ? '底部提示与歌词' : '底部显示歌词', this.locale)).onClick((): void => this.toggleLyrics())

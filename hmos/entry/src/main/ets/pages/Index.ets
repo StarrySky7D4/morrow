@@ -29,7 +29,11 @@ import { ClipboardPaste, ClipboardPasteAttachment, ClipboardPastePlan, Clipboard
 import { pasteboard } from '@kit.BasicServicesKit';
 import { uiText } from '../model/UiStrings';
 import { preferences } from '@kit.ArkData';
-import { AppearanceSnapshot, MaterialChoice, alpha, mix, contrast, visualStyles, visualStyleLabels, styleRadiusScale, resolveMaterial, normalizeMaterials, canFollow, summaryMaterialId, summaryMaterialIds } from '../model/Appearance';
+import { AppearanceSnapshot, MaterialChoice, TipItem, TipTexts, alpha, mix, contrast, visualStyles, visualStyleLabels,
+  styleRadiusScale, resolveMaterial, normalizeMaterials, canFollow, summaryMaterialId, summaryMaterialIds,
+  defaultDailyTipIds, maxTipItems, maxTipTextLength, tipComponentIds, tipCompletion } from '../model/Appearance';
+import { workspaceTipItems, replaceWorkspaceTips, moveTipItem } from '../model/WorkspaceTips';
+import { RotatingTip } from './RotatingTip';
 import { AppearancePreferences, AppearancePreferenceView, appearancePreferenceStatus, appearancePreferenceName,
   appearancePreferenceKey, validateAppearanceCandidate } from '../model/AppearancePreferences';
 import { FontChoice, FontView } from '../model/FontWorkbench';
@@ -104,7 +108,6 @@ interface QuickCaptureRequest {
   draftId: string;
 }
 
-const dailyTasks: string[] = ['给自己倒一杯水', '把一个想法写下来', '留十分钟，随便探索'];
 
 @Component
 struct WorkspaceCardSlot {
@@ -352,6 +355,19 @@ struct Index {
   private fontPickerReturn: ((active: boolean) => void) | undefined;
   @State locale: string = 'zh';
   @State daily: string[] = [];
+  @State tipTexts: TipTexts = new TipTexts();
+  @State tipDraft: TipItem[] = [];
+  @State tipCaption: string = '';
+  @State tipEpoch: number = 0;
+  @State tipSaveError: string = '';
+  @State tipFocused: string = '';
+  @State materialSaving: boolean = false;
+  private tipChanged: boolean = false;
+  private useDefaultTips: boolean = false;
+  private useDefaultCaption: boolean = false;
+  private materialBaseline: string = '';
+  private draggedTip: string = '';
+  private tipRowAreas: Map<string, number[]> = new Map<string, number[]>();
   @State materials: MaterialChoice[] = [];
   @State materialDraft: MaterialChoice = new MaterialChoice();
   private materialReturnPage: string = '组件与卡片';
@@ -2982,7 +2998,7 @@ struct Index {
     this.texture = v.texture; this.mediaPlaying = v.mediaPlaying;
     this.legacyFontFamily = v.font;
     if (!this.fontView || this.fontView.revision === '0') { this.fontFamily = v.font; }
-    this.locale = v.locale; this.daily = v.daily; this.materials = v.materials;
+    this.locale = v.locale; this.daily = v.daily; this.materials = v.materials; this.tipTexts = v.tipTexts;
     this.visualStyle = v.visualStyle; this.styleDepth = v.styleDepth;
     this.dark = this.theme === '深色' || (this.theme === '自定义' && this.lightness < 46);
     this.refreshPreview();
@@ -3006,7 +3022,7 @@ struct Index {
     v.background = this.canvasBackground; v.solid = this.solid; v.canvasLiquid = this.canvasLiquid;
     v.canvasBlur = this.canvasBlur; v.canvasOpacity = this.canvasOpacity;
     v.texture = this.texture; v.mediaPlaying = this.mediaPlaying;
-    v.font = this.legacyFontFamily; v.locale = this.locale; v.daily = this.daily; v.materials = this.materials;
+    v.font = this.legacyFontFamily; v.locale = this.locale; v.daily = this.daily; v.materials = this.materials; v.tipTexts = this.tipTexts;
     v.visualStyle = this.visualStyle; v.styleDepth = this.styleDepth;
     return v;
   }
@@ -3046,6 +3062,7 @@ struct Index {
     this.persistAppearance();
   }
   private backSettings(): void {
+    if (this.materialSaving) { return; }
     if (this.settingsPage.startsWith('材质 /')) { this.finishMaterial(); }
     else if (this.settingsPage === '色彩罗盘' && this.colorTarget === 'material') { this.settingsPage = '材质 / ' + this.materialTitle(this.materialDraft.id); }
     else if (this.settingsPage !== '设置') { this.settingsPage = '设置'; }
@@ -3272,8 +3289,8 @@ struct Index {
   private material(id: string): MaterialChoice | undefined { return resolveMaterial(this.materials, id); }
   private depthFor(id: string = ''): number { const depth = this.material(id)?.depth ?? -1; return depth < 0 ? this.styleDepth : depth; }
   private surfaceShadow(id: string = '', style: string = this.visualStyle, depth: number = this.depthFor(id), mode: string = this.modeFor(id)): ShadowOptions {
-    // Flutter FooterOverlay is plain content unless its material is customized.
-    if (id === 'footer' && !this.material(id)) { return { radius: 0, color: Color.Transparent }; }
+    // Flutter's footer and sidebar hint only cast shadows with an explicit material.
+    if ((id === 'footer' || id === 'corner-tips') && !this.material(id)) { return { radius: 0, color: Color.Transparent }; }
     // The search Glass is recessed; _styleGlass removes its outer casts.
     if (id === 'search' && style !== 'flat') { return { radius: 0, color: Color.Transparent }; }
     const d = depth; const opacity = Math.min(1, d);
@@ -3297,7 +3314,7 @@ struct Index {
     }
   }
   private surfaceHighlight(id: string = '', depth: number = this.depthFor(id)): ShadowOptions | undefined {
-    if (depth <= 0 || id === 'search' || (id === 'footer' && !this.material(id))) { return undefined; }
+    if (depth <= 0 || id === 'search' || ((id === 'footer' || id === 'corner-tips') && !this.material(id))) { return undefined; }
     const opacity: number = Math.min(1, depth);
     const px = (value: number): number => this.getUIContext().vp2px(value);
     switch (this.visualStyle) {
@@ -3327,6 +3344,8 @@ struct Index {
     const v = existing ? JSON.parse(JSON.stringify(existing)) as MaterialChoice : new MaterialChoice();
     if (!existing) { v.follow = this.materialSource(id); }
     v.id = id; this.materialDraft = v; this.materialReturnPage = returnPage;
+    this.materialBaseline = JSON.stringify(v);
+    if (tipComponentIds.includes(id)) { this.loadTipDraft(this.tipTexts); }
     const page = '材质 / ' + this.materialTitle(id);
     if (this.settingsOpen) { this.settingsPage = page; }
     else { this.openSettings(page); }
@@ -3338,18 +3357,137 @@ struct Index {
   private materialTitle(id: string): string {
     if (id.startsWith('card:')) { return this.cards.find((c: CardView) => 'card:' + c.id === id)?.title ?? '卡片'; }
     if (summaryMaterialIds.includes(id)) { return this.t(id.substring('summary:'.length)) + ' · ' + this.t('概览'); }
+    if (id === 'corner-tips') { return this.locale === 'zh' ? '侧栏提示' : 'Sidebar tips'; }
     const ids = ['navigation', 'search', 'hero', 'appearance', 'daily', 'music', 'footer', 'quick', 'summary', 'empty'];
-    const names = ['侧边导航', '搜索框', '首页引导', '空间外观', '此刻的小事', '随身听', '底部提示', '快捷记录', '分区摘要', '没有找到匹配的想法'];
+    const names = ['侧边导航', '搜索框', '首页引导', '空间外观', '此刻的小事', '随身听', '底部提示与歌词', '快捷记录', '分区摘要', '没有找到匹配的想法'];
     return this.t(names[ids.indexOf(id)] ?? id);
   }
   private applyMaterial(): void {
+    const tipSettings = tipComponentIds.includes(this.materialDraft.id);
+    const materialChanged = !tipSettings || this.materialBaseline !== JSON.stringify(this.materialDraft);
+    let next = this.materials;
     try {
-      const next = normalizeMaterials(this.previewMaterials());
-      if (!canFollow(next, this.materialDraft.id, this.materialDraft.follow)) { throw new Error('Component material cycle'); }
-      this.materials = next;
+      if (materialChanged) {
+        next = normalizeMaterials(this.previewMaterials());
+        if (!canFollow(next, this.materialDraft.id, this.materialDraft.follow)) { throw new Error('Component material cycle'); }
+      }
     }
     catch (_) { this.message = '材质无效或形成循环跟随，未应用。'; return; }
+    if (tipSettings) {
+      if (this.tipChanged || materialChanged) { this.saveTipSettings(next); }
+      else { this.finishMaterial(); }
+      return;
+    }
+    this.materials = next;
     this.persistAppearance(); this.finishMaterial();
+  }
+  private loadTipDraft(texts: TipTexts): void {
+    this.tipEpoch++;
+    this.tipRowAreas.clear(); this.draggedTip = '';
+    this.tipDraft = workspaceTipItems(texts, this.materialDraft.id, this.locale).slice();
+    this.tipCaption = texts.caption || this.t('慢一点，也是在向前。');
+    this.useDefaultCaption = !texts.caption;
+    this.tipChanged = false; this.useDefaultTips = false; this.tipSaveError = ''; this.tipFocused = '';
+  }
+  private resetTipDraft(): void {
+    this.loadTipDraft(new TipTexts());
+    this.tipChanged = true; this.useDefaultTips = true;
+  }
+  private tipSettingsRoute(): boolean {
+    return this.settingsPage.startsWith('材质 /') && tipComponentIds.includes(this.materialDraft.id);
+  }
+  private canEditTipDraft(epoch: number = this.tipEpoch): boolean {
+    return this.pageAlive && this.foreground && this.settingsOpen && this.tipSettingsRoute() && epoch === this.tipEpoch && !this.materialSaving;
+  }
+  private tipRow(id: string): number { return this.tipDraft.findIndex((row: TipItem) => row.id === id); }
+  private updateTipDraft(rows: TipItem[]): void {
+    this.tipDraft = rows; this.tipChanged = true; this.useDefaultTips = false; this.tipSaveError = '';
+  }
+  private editTipText(id: string, text: string, epoch: number): void {
+    if (!this.canEditTipDraft(epoch) || this.tipFocused !== id) { return; }
+    const value = text.replace(/[\r\n]+/g, ' ');
+    if (id === 'caption') {
+      if (value === this.tipCaption) { return; }
+      this.tipCaption = value; this.useDefaultCaption = false; this.tipChanged = true; this.tipSaveError = '';
+      return;
+    }
+    const index = this.tipRow(id);
+    if (index < 0 || value === this.tipDraft[index].text) { return; }
+    this.updateTipDraft(this.tipDraft.map((item: TipItem): TipItem => {
+      return item.id === id ? { id: id, text: value } : item;
+    }));
+  }
+  private addTip(): void {
+    if (!this.canEditTipDraft() || this.tipDraft.length >= maxTipItems) { return; }
+    const row: TipItem = { id: 'daily:' + util.generateRandomUUID(true).replace(/-/g, ''), text: '' };
+    this.updateTipDraft([...this.tipDraft, row]);
+  }
+  private moveTip(id: string, delta: number, epoch: number): void {
+    if (!this.canEditTipDraft(epoch)) { return; }
+    const next = moveTipItem(this.tipDraft, id, this.tipRow(id) + delta);
+    if (next !== this.tipDraft) { this.updateTipDraft(next); }
+  }
+  private removeTip(id: string, epoch: number): void {
+    if (!this.canEditTipDraft(epoch) || this.tipRow(id) < 0) { return; }
+    this.tipRowAreas.delete(id);
+    this.updateTipDraft(this.tipDraft.filter((item: TipItem) => item.id !== id));
+  }
+  private startTipDrag(id: string, epoch: number): DragItemInfo {
+    if (!this.canEditTipDraft(epoch) || this.tipRow(id) < 0) { return { extraInfo: '' }; }
+    this.draggedTip = id;
+    return { extraInfo: id };
+  }
+  private tipDragAllowed(target: string, extra: string | undefined, epoch: number): boolean {
+    return this.canEditTipDraft(epoch) && !!this.draggedTip && this.draggedTip === extra && this.draggedTip !== target &&
+      this.tipRow(this.draggedTip) >= 0 && this.tipRow(target) >= 0;
+  }
+  private dropTip(target: string, event: DragEvent, extra: string | undefined, epoch: number): void {
+    const area = this.tipRowAreas.get(target);
+    if (!area || !this.tipDragAllowed(target, extra, epoch)) { event.setResult(DragResult.DRAG_FAILED); return; }
+    const from = this.tipRow(this.draggedTip); const to = this.tipRow(target);
+    const after = event.getWindowY() >= area[0] + area[1] / 2;
+    const position = to - (from < to ? 1 : 0) + (after ? 1 : 0);
+    const next = moveTipItem(this.tipDraft, this.draggedTip, position);
+    this.draggedTip = '';
+    if (next !== this.tipDraft) { this.updateTipDraft(next); }
+    event.setResult(DragResult.DRAG_SUCCESSFUL);
+  }
+  private canApplyTipSettings(): boolean {
+    return this.canEditTipDraft() && this.appearanceView.state === 'ready' && !this.appearanceView.busy;
+  }
+  private async saveTipSettings(materials: MaterialChoice[]): Promise<void> {
+    if (!this.canApplyTipSettings()) { return; }
+    const id = this.materialDraft.id;
+    const owner = this.appearanceOwner();
+    try {
+      const proposed = this.appearanceUiValue();
+      proposed.materials = materials;
+      if (this.tipChanged) {
+        proposed.tipTexts = replaceWorkspaceTips(this.tipTexts, id, this.useDefaultTips ? [] : this.tipDraft,
+          this.useDefaultCaption ? '' : this.tipCaption);
+        if (id === 'daily') {
+          const active = workspaceTipItems(proposed.tipTexts, 'daily', this.locale).map((item: TipItem) => item.id);
+          proposed.daily = tipCompletion(this.daily, active);
+        }
+      }
+      const candidate = validateAppearanceCandidate(proposed);
+      this.materialSaving = true; this.tipSaveError = '';
+      this.appearanceInputRevision++;
+      const operation = this.appearanceModel().save(candidate);
+      this.appearanceOperation = operation.then((): void => {}, (): void => {});
+      const saved = await operation;
+      if (!saved || !this.appearanceOwned(owner)) { throw new Error('Tip save was not confirmed'); }
+      this.appearanceInputError = '';
+      this.applyAppearance(candidate);
+      this.finishMaterial();
+    } catch (_) {
+      if (this.pageAlive) {
+        this.tipSaveError = this.locale === 'zh' ? '保存未确认，编辑内容仍保留。每处最多 100 条、16000 字符。' :
+          'Save was not confirmed. Your edits are kept. Each list allows up to 100 tips and 16,000 characters.';
+      }
+    } finally {
+      if (this.pageAlive) { this.materialSaving = false; this.refreshAppearanceState(); }
+    }
   }
   private setMaterialValue(field: string, value: number): void {
     const v = JSON.parse(JSON.stringify(this.materialDraft)) as MaterialChoice;
@@ -3618,7 +3756,7 @@ struct Index {
   Rim(id: string = '', base: number = 20) {
     Stack() {
       this.Highlight(() => this.surfaceHighlight(id), () => this.round(base, id))
-      if (id !== 'footer' || this.material(id)) {
+      if ((id !== 'footer' && id !== 'corner-tips') || this.material(id)) {
         // Only the search Glass has an inset. The material highlights use the outer cast above.
         if (id === 'search') { RecessedGlassRelief({ style: this.visualStyle, depth: this.depthFor(id), depthMultiplier: -1,
           dark: this.dark, surface: this.surface(), radius: this.round(base, id) }) }
@@ -3776,15 +3914,28 @@ struct Index {
   private canUseSurfaceAction(settingsHome: boolean): boolean {
     return this.contextMenuAvailable(settingsHome) && !this.busy && !this.pending && !this.businessWorking && !this.businessPending();
   }
-  private setDailyCompletion(titles: string[], complete: boolean): void {
-    const remaining = this.daily.filter((title: string): boolean => !titles.includes(title));
-    this.daily = complete ? [...remaining, ...titles] : remaining;
+  private dailyTipIds(): string[] {
+    return this.tipTexts.daily.length ? this.tipTexts.daily.map((row: TipItem) => row.id) : defaultDailyTipIds;
+  }
+  private dailyTipText(id: string): string {
+    return this.tipTexts.daily.find((row: TipItem) => row.id === id)?.text ?? this.t(id);
+  }
+  private tipLines(id: string): string[] {
+    return workspaceTipItems(this.tipTexts, id, this.locale).map((row: TipItem) => row.text);
+  }
+  private setDailyCompletion(ids: string[], complete: boolean): void {
+    const active = this.dailyTipIds();
+    const selected = ids.filter((id: string) => active.includes(id));
+    if (selected.length === 0) { return; }
+    const retained = tipCompletion(this.daily, active).filter((id: string) => !selected.includes(id));
+    this.daily = complete ? [...retained, ...selected] : retained;
     this.persistAppearance();
   }
-  private dailyTaskMenu(title: string, settingsHome: boolean): MenuElement[] {
-    const complete = !this.daily.includes(title);
-    return [this.menuItem(complete ? '确认已完成' : '确认未完成', () => this.canUseSurfaceAction(settingsHome),
-      () => this.setDailyCompletion([title], complete))];
+  private dailyTaskMenu(id: string, settingsHome: boolean): MenuElement[] {
+    const complete = !this.daily.includes(id);
+    return [this.menuItem(complete ? '确认已完成' : '确认未完成',
+      () => this.canUseSurfaceAction(settingsHome) && this.dailyTipIds().includes(id),
+      () => this.setDailyCompletion([id], complete))];
   }
   private surfaceMenu(id: string, settingsHome: boolean = false): MenuElement[] {
     const section = this.section;
@@ -3808,8 +3959,8 @@ struct Index {
       items.push(this.menuItem('新建灵感', () => this.canCaptureIdea(), () => { this.captureIdea(); }));
     }
     if (id === 'daily') {
-      items.push(this.menuItem('确认已完成', writable, () => this.setDailyCompletion(dailyTasks, true)));
-      items.push(this.menuItem('确认未完成', writable, () => this.setDailyCompletion(dailyTasks, false)));
+      items.push(this.menuItem('确认已完成', writable, () => this.setDailyCompletion(this.dailyTipIds(), true)));
+      items.push(this.menuItem('确认未完成', writable, () => this.setDailyCompletion(this.dailyTipIds(), false)));
     }
     if (id === 'footer') {
       const show = !this.musicView.library.show_lyrics;
@@ -3845,8 +3996,7 @@ struct Index {
           .onClick(() => this.navigate(s)).accessibilityText(this.t(this.label(s)))
       })
       Blank()
-      Text(this.t('慢一点，也是在向前。\n给念头一点生长的时间。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).lineHeight(19).fontColor(this.muted())
-        .padding(14).width('100%').backgroundColor('#0D7662BA').borderRadius(this.round(13))
+      this.CornerTip()
       Row({ space: 9 }) {
         Text(this.t('D')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent()).width(28).height(28).textAlign(TextAlign.Center).backgroundColor('#147662BA').borderRadius(10)
         Text(this.t('个人工作台')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.ink())
@@ -3860,6 +4010,23 @@ struct Index {
       .bindContextMenuByResponseType(this.surfaceMenu('navigation'), ResponseType.RightClick)
       .bindMenu(this.keyboardMenuAnchor === 'navigation', this.surfaceMenu('navigation'),
         { onDisappear: () => this.keyboardMenuDismissed('navigation') })
+  }
+  @Builder
+  CornerTip() {
+    Column({ space: 9 }) {
+      this.Glyph(() => 0xf02af, 23, () => this.accent())
+      RotatingTip({ lines: this.tipLines('corner-tips'), rotationEnabled: this.workbenchShortcutAvailable() && !this.textureMotionReduced,
+        family: this.fontFamily || 'HarmonyOS Sans', textSize: 10, textLineHeight: 18, color: this.muted() })
+    }.alignItems(HorizontalAlign.Start).padding(14).width('100%').borderRadius(this.round(16, 'corner-tips'))
+      .backgroundColor(this.material('corner-tips') ? alpha(this.material('corner-tips')?.color || this.surface(),
+        (this.material('corner-tips')?.opacity ?? 0) / 100) : alpha(this.accent(), .065))
+      .backdropBlur(this.material('corner-tips')?.blur ?? 0).overlay(this.Rim('corner-tips', 16))
+      .onAreaChange((_, area: Area) => this.rememberSurface('corner-tips', 16, area)).shadow(this.surfaceShadow('corner-tips'))
+      .border(this.material('corner-tips') ? this.glassBorder('corner-tips') : { width: 0, color: Color.Transparent })
+      .id('component-menu-corner-tips').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'corner-tips'))
+      .bindContextMenuByResponseType(this.surfaceMenu('corner-tips'), ResponseType.RightClick)
+      .bindMenu(this.keyboardMenuAnchor === 'corner-tips', this.surfaceMenu('corner-tips'),
+        { onDisappear: () => this.keyboardMenuDismissed('corner-tips') })
   }
   @Builder
   Header() {
@@ -4193,11 +4360,13 @@ struct Index {
       }.scrollBar(BarState.Off).width('100%').height('100%').align(Alignment.TopStart)
         .onAppear(() => this.restoreWorkspace()).onDidScroll(() => this.rememberWorkspace())
       MusicFooterContent({ view: this.musicView, callbacks: this.musicCallbacks, fontFamily: this.fontFamily,
-        locale: this.locale, accent: this.accent(), muted: this.muted() })
+        locale: this.locale, accent: this.accent(), muted: this.muted(), tipLines: this.tipLines('footer'),
+        rotateTips: this.workbenchShortcutAvailable() && !this.textureMotionReduced })
         .width('100%').margin({ top: 8 }).borderRadius(this.round(14, 'footer'))
         .backgroundColor(this.material('footer') ? alpha(this.material('footer')?.color || this.surface(), (this.material('footer')?.opacity ?? 0) / 100) : Color.Transparent)
         .backdropBlur(this.material('footer')?.blur ?? 0).overlay(this.Rim('footer', 14))
         .onAreaChange((_, area: Area) => this.rememberSurface('footer', 14, area)).shadow(this.surfaceShadow('footer'))
+        .border(this.material('footer') ? this.glassBorder('footer') : { width: 0, color: Color.Transparent })
         .id('component-menu-footer').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'footer'))
         .bindContextMenuByResponseType(this.surfaceMenu('footer'), ResponseType.RightClick)
         .bindMenu(this.keyboardMenuAnchor === 'footer', this.surfaceMenu('footer'),
@@ -4491,7 +4660,7 @@ struct Index {
         Button(this.t('重新读取并核对'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
           .enabled(!this.appearanceView.busy).id('appearance-recover').onClick(() => this.recoverAppearance())
       }
-      if (this.appearanceView.state === 'ready' && (this.appearanceView.dirty || this.appearanceInputError.length > 0)) {
+      if (!this.tipSettingsRoute() && this.appearanceView.state === 'ready' && (this.appearanceView.dirty || this.appearanceInputError.length > 0)) {
         Button(this.t('保存当前外观'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
           .enabled(!this.appearanceView.busy).id('appearance-save-preview').onClick(() => this.saveAppearancePreview())
       }
@@ -4555,17 +4724,18 @@ struct Index {
   DailyPanel(settingsHome: boolean = false) {
     Column({ space: 12 }) {
       Row({ space: 7 }) { this.Glyph(() => 0xeedd,  17, () => this.accent()); Text(this.t('此刻的小事')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontWeight(FontWeight.Medium).fontColor(this.ink()) }.width('100%')
-      ForEach(dailyTasks, (s: string) => {
+      ForEach(this.dailyTipIds(), (s: string) => {
         Row({ space: 8 }) {
           Text(this.daily.includes(s) ? '✓' : '○').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(16).fontColor(this.accent())
-          Text(this.t(s)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.muted()).decoration({ type: this.daily.includes(s) ? TextDecorationType.LineThrough : TextDecorationType.None })
+          Text(this.dailyTipText(s)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.muted())
+            .decoration({ type: this.daily.includes(s) ? TextDecorationType.LineThrough : TextDecorationType.None }).layoutWeight(1)
         }.width('100%').padding({ top: 4, bottom: 4 }).onClick(() => this.setDailyCompletion([s], !this.daily.includes(s)))
           .id('component-menu-daily:' + s).focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'daily:' + s, settingsHome))
           .bindContextMenuByResponseType(this.dailyTaskMenu(s, settingsHome), ResponseType.RightClick)
           .bindMenu(this.keyboardMenuAnchor === 'daily:' + s, this.dailyTaskMenu(s, settingsHome),
             { onDisappear: () => this.keyboardMenuDismissed('daily:' + s) })
-      })
-      Text(this.t('慢一点，也是在向前。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).fontColor(this.muted()).width('100%')
+      }, (s: string) => s)
+      Text(this.tipTexts.caption || this.t('慢一点，也是在向前。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).fontColor(this.muted()).width('100%')
     }.padding(19).width('100%').borderRadius(this.round(22, 'daily'))
       .backdropBlur(this.materialBlur('daily')).linearGradient(this.gradient('daily'))
       .overlay(this.Rim('daily', 22))
@@ -4611,7 +4781,7 @@ struct Index {
   }
   private materialIds(): string[] {
     const legacySummary = this.materials.some((m: MaterialChoice) => m.follow === 'summary') ? ['summary'] : [];
-    return Array.from(new Set<string>(['navigation', 'search', 'hero', 'appearance', 'daily', 'music', 'footer', 'quick', ...summaryMaterialIds, ...legacySummary, 'empty',
+    return Array.from(new Set<string>(['navigation', 'search', 'hero', 'appearance', 'corner-tips', 'daily', 'music', 'footer', 'quick', ...summaryMaterialIds, ...legacySummary, 'empty',
       ...this.cards.filter((c: CardView) => !c.deleted).map((c: CardView) => 'card:' + c.id), ...this.materials.map((m: MaterialChoice) => m.id)]));
   }
   private followIds(): string[] {
@@ -4662,6 +4832,108 @@ struct Index {
     }.width('100%')
   }
   @Builder
+  TipInput(id: string, epoch: number, value: () => string) {
+    TextArea({ text: value(), placeholder: this.locale === 'zh' ? '写下一句话…' : 'Write a little thought…' })
+      .id('tip-text:' + id).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).fontColor(this.ink())
+      .width('100%').minLines(1).maxLines(3, { overflowMode: MaxLinesMode.SCROLL }).barState(BarState.Off).maxLength(maxTipTextLength)
+      .lineHeight(23.1).placeholderColor(this.muted()).padding({ top: 8, bottom: 8 }).backgroundColor(Color.Transparent)
+      .borderRadius(0).borderWidth({ bottom: this.tipFocused === id ? 1 : 0 }).borderColor(this.accent())
+      .enabled(this.canEditTipDraft(epoch)).onChange((text: string) => this.editTipText(id, text, epoch))
+      .onFocus(() => { if (this.canEditTipDraft(epoch)) { this.tipFocused = id; } })
+      .onBlur(() => { if (this.tipEpoch === epoch && this.tipFocused === id) { this.tipFocused = ''; } })
+  }
+  @Builder
+  TipRowButton(icon: string, label: string, enabled: boolean, action: () => void) {
+    Button(icon, { type: ButtonType.Normal }).width(36).height(36).padding(0).fontSize(17).fontColor(this.muted())
+      .backgroundColor(Color.Transparent).accessibilityText(label).enabled(enabled).onClick(action)
+  }
+  @Builder
+  TipEditorRow(id: string, epoch: number) {
+    Column() {
+      Row() {
+        Text((this.materialDraft.id === 'daily' ? (this.locale === 'zh' ? '小事' : 'Task') :
+          (this.locale === 'zh' ? '提示' : 'Tip')) + ' ' + (this.tipRow(id) + 1).toString().padStart(2, '0'))
+          .fontSize(11).fontWeight(600).fontColor(this.accent()).layoutWeight(1)
+        Button('⠿', { type: ButtonType.Normal }).width(36).height(36).padding(0).fontSize(18).fontColor(this.muted())
+          .backgroundColor(Color.Transparent).accessibilityText(this.t('拖拽排序')).enabled(this.canEditTipDraft(epoch))
+          .id('tip-drag:' + id).draggable(this.canEditTipDraft(epoch)).onDragStart((): DragItemInfo => this.startTipDrag(id, epoch))
+          .onDragEnd((): void => { if (epoch === this.tipEpoch) { this.draggedTip = ''; } })
+        this.TipRowButton('↑', this.locale === 'zh' ? '上移' : 'Move up', this.canEditTipDraft(epoch) && this.tipRow(id) > 0,
+          () => this.moveTip(id, -1, epoch))
+        this.TipRowButton('↓', this.locale === 'zh' ? '下移' : 'Move down', this.canEditTipDraft(epoch) && this.tipRow(id) < this.tipDraft.length - 1,
+          () => this.moveTip(id, 1, epoch))
+        this.TipRowButton('×', this.locale === 'zh' ? '删除此条' : 'Remove this tip', this.canEditTipDraft(epoch),
+          () => this.removeTip(id, epoch))
+      }.width('100%')
+      this.TipInput(id, epoch, () => this.tipDraft[this.tipRow(id)]?.text ?? '')
+    }.width('100%').padding(12).borderRadius(this.round(14)).backgroundColor(alpha(this.surface(), .44))
+      .border({ width: 1, color: this.line() }).id('tip-row:' + id)
+      .onAreaChange((_, area: Area) => {
+        if (epoch === this.tipEpoch) { this.tipRowAreas.set(id, [Number(area.globalPosition.y), Number(area.height)]); }
+      })
+      .onDragEnter((event: DragEvent, extra?: string) => {
+        event.setResult(this.tipDragAllowed(id, extra, epoch) ? DragResult.DROP_ENABLED : DragResult.DROP_DISABLED);
+      })
+      .onDragMove((event: DragEvent, extra?: string) => {
+        event.setResult(this.tipDragAllowed(id, extra, epoch) ? DragResult.DROP_ENABLED : DragResult.DROP_DISABLED);
+      })
+      .onDrop((event: DragEvent, extra?: string) => this.dropTip(id, event, extra, epoch))
+  }
+  @Builder
+  TipSettings() {
+    Column({ space: 12 }) {
+      Row({ space: 12 }) {
+        Row() {
+          this.Glyph(() => this.materialDraft.id === 'daily' ? 0xf637 : 0xf796, 23, () => this.accent())
+        }.padding(10).backgroundColor(alpha(this.accent(), .12)).borderRadius(this.round(14))
+        Text(this.materialDraft.id === 'daily' ? (this.locale === 'zh' ? '小事清单' : 'Little things') :
+          (this.locale === 'zh' ? '提示文案' : 'Your tips')).fontSize(18).fontWeight(600).fontColor(this.ink()).layoutWeight(1)
+        Text(`${this.tipDraft.length} / ${maxTipItems}`).fontSize(12).fontColor(this.muted())
+      }.width('100%')
+      Text(this.materialDraft.id === 'daily' ? (this.locale === 'zh' ? '修改或排序不会打乱已完成状态。' : 'Editing and reordering preserve completion.') :
+        (this.locale === 'zh' ? '一句一张卡片，按顺序轮换。' : 'One thought per card, shown in order.'))
+        .fontSize(12).lineHeight(19.2).fontColor(this.muted()).width('100%')
+      Row({ space: 8 }) {
+        Button(this.locale === 'zh' ? '＋ 添加一条' : '+ Add a tip', { type: ButtonType.Capsule })
+          .id('tip-add').fontSize(12).fontColor(this.accent()).backgroundColor(alpha(this.accent(), .12))
+          .enabled(this.canEditTipDraft() && this.tipDraft.length < maxTipItems).onClick(() => this.addTip())
+        Button(this.t('恢复默认'), { type: ButtonType.Normal }).id('tip-reset').fontSize(12).fontColor(this.accent())
+          .backgroundColor(Color.Transparent).enabled(this.canEditTipDraft()).onClick(() => this.resetTipDraft())
+      }.width('100%')
+      if (this.tipDraft.length === 0) {
+        Text(this.locale === 'zh' ? '添加一条，或保存空清单以恢复默认。' : 'Add a tip, or save an empty list to restore defaults.')
+          .fontSize(12).fontColor(this.muted()).padding(16)
+      }
+      ForEach(this.tipDraft.map((row: TipItem) => row.id), (id: string) => { this.TipEditorRow(id, this.tipEpoch) },
+        (id: string) => this.tipEpoch.toString() + ':' + id)
+      if (this.materialDraft.id === 'daily') {
+        Column() {
+          Text(this.locale === 'zh' ? '底部短句' : 'Closing note').fontSize(11).fontWeight(600).fontColor(this.accent()).width('100%')
+          this.TipInput('caption', this.tipEpoch, () => this.tipCaption)
+        }.padding(12).width('100%').borderRadius(this.round(14)).backgroundColor(alpha(this.surface(), .44))
+          .border({ width: 1, color: this.line() })
+      }
+      Text(this.locale === 'zh' ? '空白条目会忽略 · 保存后生效' : 'Blank cards are ignored · Changes apply on save')
+        .fontSize(11).fontColor(this.muted()).width('100%')
+    }.width('100%').padding(24).alignItems(HorizontalAlign.Start).borderRadius(this.round(20))
+      .linearGradient(this.gradient('', true)).id('tip-editor')
+  }
+  @Builder
+  TipSettingsFooter() {
+    Column({ space: 8 }) {
+      if (this.tipSaveError) { Text(this.tipSaveError).id('tip-save-error').fontSize(12).fontColor(this.ink()).width('100%') }
+      if (this.appearanceView.state !== 'ready' || this.appearanceView.busy) { this.AppearanceState() }
+      Row({ space: 8 }) {
+        Button(this.t('取消'), { type: ButtonType.Capsule }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
+          .id('tip-cancel').enabled(!this.materialSaving).onClick(() => this.backSettings())
+        Blank()
+        Button(this.t('应用'), { type: ButtonType.Capsule }).fontSize(12).fontColor(this.dark ? '#302D43' : '#FFFFFF').backgroundColor(this.accent())
+          .id('tip-apply').enabled(this.canApplyTipSettings()).onClick(() => this.applyMaterial())
+      }.width('100%')
+    }.width('100%').padding(12).margin({ top: 10, bottom: 10 }).borderRadius(this.round(18))
+      .backdropBlur(this.materialBlur()).linearGradient(this.gradient('', true))
+  }
+  @Builder
   MaterialEditor() {
     Column({ space: 18 }) {
       this.SettingLabel('材质来源')
@@ -4708,11 +4980,15 @@ struct Index {
       }.width('100%').enabled(this.editingOwnMaterial()).opacity(this.editingOwnMaterial() ? 1 : .5)
       Text(this.t('预览中的改动仅在应用后保存。关闭自定义即可重新跟随全局主题。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).lineHeight(19).fontColor(this.muted())
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End }) {
-        Button(this.t('恢复默认'), { type: ButtonType.Normal }).fontSize(12).borderRadius(this.round(11)).backgroundColor(Color.Transparent).fontColor(this.accent()).onClick(() => { const v = new MaterialChoice(); v.id = this.materialDraft.id; this.materialDraft = v; })
-        Button(this.t('取消'), { type: ButtonType.Normal }).fontSize(12).borderRadius(this.round(11)).backgroundColor(Color.Transparent).fontColor(this.accent()).onClick(() => this.backSettings())
-        Button(this.t('应用'), { type: ButtonType.Normal }).fontSize(12).borderRadius(this.round(11)).backgroundColor(this.accent()).fontColor(this.dark ? '#302D43' : '#FFFFFF').onClick(() => this.applyMaterial())
+        Button(this.tipSettingsRoute() ? (this.locale === 'zh' ? '恢复默认材质' : 'Restore default material') : this.t('恢复默认'),
+          { type: ButtonType.Normal }).fontSize(12).borderRadius(this.round(11)).backgroundColor(Color.Transparent).fontColor(this.accent())
+          .onClick(() => { const v = new MaterialChoice(); v.id = this.materialDraft.id; this.materialDraft = v; })
+        if (!this.tipSettingsRoute()) {
+          Button(this.t('取消'), { type: ButtonType.Normal }).fontSize(12).borderRadius(this.round(11)).backgroundColor(Color.Transparent).fontColor(this.accent()).onClick(() => this.backSettings())
+          Button(this.t('应用'), { type: ButtonType.Normal }).fontSize(12).borderRadius(this.round(11)).backgroundColor(this.accent()).fontColor(this.dark ? '#302D43' : '#FFFFFF').onClick(() => this.applyMaterial())
+        }
       }.width('100%')
-    }.alignItems(HorizontalAlign.Start).padding(24).width('100%').borderRadius(this.round(20)).linearGradient(this.gradient('', true))
+    }.alignItems(HorizontalAlign.Start).padding(24).width('100%').borderRadius(this.round(20)).linearGradient(this.gradient('', true)).enabled(!this.materialSaving)
   }
   @Builder
   DraftRim() {
@@ -4808,13 +5084,17 @@ struct Index {
               if (!this.textureVideoView.audible) { this.MusicPanel() }
               this.Quote()
             } else if (this.settingsPage === '组件与卡片') { this.MaterialList() }
-            else if (this.settingsPage.startsWith('材质 /')) { this.MaterialEditor() }
+            else if (this.settingsPage.startsWith('材质 /')) {
+              if (this.tipSettingsRoute()) { this.TipSettings() }
+              this.MaterialEditor()
+            }
             else if (this.settingsPage === '字体设置') { this.FontSettings() }
             else if (this.settingsPage === '色彩罗盘') { this.ColorSettings() }
-            if (this.settingsPage !== '设置') { this.AppearanceState() }
+            if (this.settingsPage !== '设置' && !this.tipSettingsRoute()) { this.AppearanceState() }
           }.padding({ bottom: 24 }).width('100%')
         }.layoutWeight(1).scrollBar(BarState.Off).width('100%').align(Alignment.TopStart).id('settings-scroll')
           .onAppear(() => this.restoreSettingsScroll()).onDidScroll(() => this.rememberSettingsScroll())
+        if (this.tipSettingsRoute()) { this.TipSettingsFooter() }
       }.width('100%').constraintSize({ maxWidth: 920 }).height('100%')
         .keyboardShortcut(FunctionKey.ESC, [], () => this.escapeSettingsFromShortcut())
     }.width('100%').height('100%')
