@@ -118,6 +118,7 @@ function harness(options = {}) {
     setTimeout: callback => { const id = ++timer; timers.set(id, callback); return id; }, clearTimeout: id => timers.delete(id) });
   vm.runInContext(indexCode, context, { filename: indexPath }); page = new context.exports.ActualIndex();
   Object.assign(page, { pageAlive: true, foreground: true, ready: true, editorOpen: true, editorDraft: parent, editorValues: api.copyValues(values),
+    studioDialogsAnimate: () => false, releaseStudioInput: () => {},
     attachmentEditorIdentity: 'initial-view-owner', editorViewOwner: 'initial-view-owner', editorViewVisible: true,
     editorInputEpoch: 0, attachmentWorking: false, pasteWorking: false, attachmentPending: '', pendingSpools: [], importRecords: [],
     busy: false, pending: '', draftWorking: false, fieldValidationWorking: false, draftRetiring: false, draftRetirementUnknown: false,

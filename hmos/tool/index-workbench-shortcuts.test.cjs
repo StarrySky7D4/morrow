@@ -6,7 +6,8 @@ const { member } = require('./index-appearance-test-harness.cjs');
 const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
 
 const methods = ['foregroundSurfaceAvailable', 'workbenchShortcutAvailable', 'focusWorkbenchSearch', 'newCardFromShortcut',
-  'focusShortcutTitle', 'escapeForegroundFromShortcut', 'onBackPress'];
+  'focusShortcutTitle', 'escapeForegroundFromShortcut', 'onBackPress', 'closeTextureLink', 'studioDialogsAnimate',
+  'beginStudioExit', 'finishStudioExit'];
 const code = ts.transpileModule('export class ActualShortcuts {\n' + methods.map(name => member(name)).join('\n') + '\n}', {
   reportDiagnostics: true,
   compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS }
@@ -20,7 +21,7 @@ function page(patch = {}) {
   const view = Object.assign(new context.exports.ActualShortcuts(), {
     pageAlive: true, foreground: true, ready: true, settingsOpen: false, settingsPage: '设置', editorOpen: false, detailId: '',
     draftsOpen: false, attachmentPreviewOpen: false, textureLinkOpen: false, musicView: { lyricsOpen: false },
-    editorViewOwner: '', shortcutTitleOwner: '', keyboardMenuAnchor: '',
+    editorViewOwner: '', shortcutTitleOwner: '', keyboardMenuAnchor: '', textureMotionReduced: true, studioClosing: '', textureRouteEpoch: 0,
     getUIContext: () => ({ getFocusController: () => ({
       requestFocus: id => actions.push(['focus', id]),
       clearFocus: () => actions.push(['clear-focus'])
@@ -29,6 +30,7 @@ function page(patch = {}) {
     ownsEditorView(owner) { return this.editorOpen && owner === this.editorViewOwner; },
     closeDetail() { actions.push(['close-detail']); this.detailId = ''; },
     closeEditor() { actions.push(['close-editor']); this.editorOpen = false; },
+    releaseStudioInput() {},
     musicAction(action) { actions.push([action]); this.musicView.lyricsOpen = false; }
   }, patch);
   return { view, actions };

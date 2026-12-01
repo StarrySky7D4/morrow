@@ -47,6 +47,11 @@ test('Index waits for the actual preference acknowledgement before projecting a 
   const link = textureFromLink('http://127.0.0.1:38439/cover.png');
   h.page.applyTextureLink(link);
   await settle();
+  assert.equal(h.page.textureLinkOpen, true);
+  assert.equal(h.page.studioClosing, 'texture');
+  assert.equal(h.counts().puts, 0);
+  h.page.finishStudioExit('texture');
+  await settle();
   assert.equal(h.page.textureLinkOpen, false);
   assert.equal(h.page.textureCanvas, undefined);
   pending.resolve();
@@ -55,6 +60,21 @@ test('Index waits for the actual preference acknowledgement before projecting a 
   assert.equal(h.page.textureCanvas.uri, link.url);
   assert.equal(h.page.textureCanvas.online, true);
   assert.equal(h.page.textureCanvas.byteLength, 0);
+});
+
+test('a texture choice waiting for the fade cannot apply after its route is replaced', async () => {
+  const h = harness({ raw: JSON.stringify(snapshot({ background: '纹理' })) });
+  await h.boot();
+  h.page.settingsOpen = true;
+  h.page.openTextureLink();
+  h.page.applyTextureLink(textureFromLink('https://sample.invalid/test.mp4'));
+  assert.equal(h.page.studioClosing, 'texture');
+  h.page.revokeTextureRoute();
+  h.page.openTextureLink();
+  h.page.finishStudioExit('texture');
+  await settle();
+  assert.equal(h.page.textureLinkOpen, true);
+  assert.equal(h.counts().puts, 0);
 });
 
 test('Index ignores a media link submitted after the settings route has gone away', async () => {

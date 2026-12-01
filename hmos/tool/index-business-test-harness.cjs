@@ -50,7 +50,7 @@ for (const name of ['taskCardComplete', 'taskContextCurrent', 'canTaskAction', '
 for (const name of ['editorInputChanged', 'draftTextChanged', 'restoreSelection', 'fieldCountIndex', 'setFieldCount', 'fieldCountLabel',
   'refreshFieldCount', 'refreshFieldCounts', 'inputReadyFor', 'taskRenameChanged', 'mutate', 'renameTask', 'canEditTasks',
   'foregroundChanged', 'refreshFont', 'editorLeaseMounted', 'editorLeaseRevoked', 'leaseTextChanged', 'leaseSelectionChanged', 'leaseFocusChanged',
-  'leaseUncaptured', 'revokeEditorView', 'remountEditorView', 'bindInputRules', 'retryInputRules', 'captureTodoRows',
+  'leaseUncaptured', 'revokeEditorView', 'remountEditorView', 'studioDialogsAnimate', 'releaseStudioInput', 'bindInputRules', 'retryInputRules', 'captureTodoRows',
   'closeSavedEditor', 'retireDraft', 'focusDraftField', 'blurDraftField', 'todoDragPosition', 'directInputChanged']) if (!names.includes(name)) names.push(name);
 names.push('captureChanged', 'canCaptureIdea', 'captureInputMatches', 'captureIdea', 'completeQuickCapture',
   'newCard', 'attachDraft', 'foregroundSurfaceAvailable', 'contextMenuAvailable', 'canUseSurfaceAction');
@@ -229,7 +229,7 @@ function harness(options = {}) {
     clearTimeout: id => timers.delete(id) }); vm.runInContext(pageCode, context, { filename: sourcePath }); page = new context.exports.ActualIndexBusiness();
   const fieldPolicy = new m.EditorFieldPolicy(async wire => { const request = JSON.parse(wire); events.push({ kind: 'field', request });
     if (options.fieldIntercept) await options.fieldIntercept(request, page, draft); return JSON.stringify(fieldReply(request.field, request.text)); });
-  Object.assign(page, { ready: true, pageAlive: true, foreground: true, editorOpen: true, editorDraft: draft, editorValues: m.copyValues(values), fieldPolicy,
+  Object.assign(page, { ready: true, pageAlive: true, foreground: true, textureMotionReduced: true, editorOpen: true, editorDraft: draft, editorValues: m.copyValues(values), fieldPolicy,
     editorInputEpoch: 0, attachmentEditorIdentity: 'index-editor-owner', editorViewOwner: 'index-editor-owner', editorViewVisible: true, editorViewRevoked: false,
     editorBoundary: '', draftCaptureIncomplete: false, draftCaptureBlocked: new Set(), draftFocusedFields: new Set(['title', 'description']),
     draftSelectionPending: new Set(), draftRestoreInput: false, draftRetiredIdentity: '', retirementInput: new Map(), inputRevisions: new Map(),

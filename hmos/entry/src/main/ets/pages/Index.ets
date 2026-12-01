@@ -1,5 +1,6 @@
 import { ColorWheel } from './ColorWheel';
 import { accessibility } from '@kit.AccessibilityKit';
+import { inputMethod } from '@kit.IMEKit';
 import { MarkdownDoc, MarkdownPreviewCoordinator, MarkdownAttachment, collectMarkdownImages, resolveMarkdownImage } from '../model/Markdown';
 import { MarkdownPreview } from './MarkdownPreview';
 import { AttachmentImagePreview } from './AttachmentImagePreview';
@@ -46,6 +47,7 @@ import { TextureVideo, TextureVideoEvents, TextureVideoView } from '../model/Tex
 import { TextureBackdrop } from './TextureBackdrop';
 import { PlatformTextureVideo } from './PlatformTextureVideo';
 import { TextureLinkDialog } from './TextureLinkDialog';
+import { StudioDialogLayer } from './StudioDialogLayer';
 import { SurfaceRelief } from './SurfaceRelief';
 import { RecessedGlassRelief } from './RecessedGlassRelief';
 import { AmbientBackdrop, IdeaOrb, GlassRim, PaperBackdrop } from './StudioArtwork';
@@ -337,6 +339,8 @@ struct Index {
   @State textureUnavailable: boolean = false;
   @State textureVideoView: TextureVideoView = new TextureVideoView();
   @State textureLinkOpen: boolean = false;
+  @State studioClosing: string = '';
+  private studioExitFinish: (() => void) | undefined;
   private textureFiles: TextureFiles | undefined;
   private textureVideo: TextureVideo | undefined;
   private textureMotionListening: boolean = false;
@@ -579,7 +583,8 @@ struct Index {
     this.start();
   }
   onBackPress(): boolean {
-    if (this.textureLinkOpen) { this.textureLinkOpen = false; return true; }
+    if (this.studioClosing) { return true; }
+    if (this.textureLinkOpen) { this.closeTextureLink(); return true; }
     if (this.musicView.lyricsOpen) { this.musicAction('lyrics_close'); return true; }
     if (this.attachmentPreviewOpen && this.mediaFullscreen) { this.exitMediaFullscreen(); return true; }
     if (this.attachmentPreviewOpen) { this.closeAttachmentPreview(); return true; }
@@ -666,6 +671,7 @@ struct Index {
     this.musicEpoch++;
     this.music?.dispose().catch((): void => {});
     this.pageAlive = false;
+    this.finishStudioExit(this.studioClosing);
     const detach = this.editorDetachResolve; this.editorDetachResolve = undefined;
     if (detach) { detach(); } // Cancels the wait; pageAlive=false rejects cleanup.
     const mount = this.editorMountResolve; this.editorMountResolve = undefined;
@@ -1449,12 +1455,18 @@ struct Index {
   private async revokeEditorView(draft: EditorDraftCoordinator): Promise<boolean> {
     const owner = this.editorViewOwner;
     if (!this.pageAlive || !this.editorOpen || this.editorDraft !== draft || !this.ownsEditorView(owner) || this.editorDetachResolve) { return false; }
+    if (this.quickCapturePhase !== 'saving' && this.studioDialogsAnimate() && !this.studioClosing) {
+      await new Promise<void>((resolve: () => void) => { this.beginStudioExit('editor', resolve); });
+      if (this.editorDraft !== draft || !this.ownsEditorView(owner) || this.editorDetachResolve) { return false; }
+    }
     this.editorBoundaryDraft = draft;
     const detached = new Promise<void>((resolve: () => void): void => { this.editorDetachResolve = resolve; });
     this.editorViewVisible = false;
     await detached;
-    return this.pageAlive && this.editorOpen && this.editorDraft === draft && this.editorViewOwner === owner &&
-      this.editorViewRevoked && !this.editorViewVisible;
+    if (!this.pageAlive || !this.editorOpen || this.editorDraft !== draft || this.editorViewOwner !== owner ||
+      !this.editorViewRevoked || this.editorViewVisible) { return false; }
+    this.releaseStudioInput();
+    return true;
   }
   private async remountEditorView(draft: EditorDraftCoordinator): Promise<boolean> {
     if (!this.pageAlive || !this.editorOpen || this.editorDraft !== draft || draft.disposed || !this.editorViewRevoked || this.editorMountResolve) { return false; }
@@ -3129,10 +3141,22 @@ struct Index {
 
   private applyTextureLink(source: OnlineTextureSource): void {
     if (!this.textureLinkOpen || !this.canEditTexture()) { return; }
-    this.textureLinkOpen = false;
-    this.textureImportFailed = false;
-    this.texture = source;
-    this.persistAppearance();
+    this.closeTextureLink(source);
+  }
+
+  private closeTextureLink(source?: OnlineTextureSource): void {
+    if (!this.textureLinkOpen) { return; }
+    const epoch = this.textureRouteEpoch;
+    this.beginStudioExit('texture', () => {
+      if (!this.pageAlive || !this.textureLinkOpen || epoch !== this.textureRouteEpoch || (source && !this.canEditTexture())) { return; }
+      this.textureLinkOpen = false;
+      this.releaseStudioInput();
+      if (source) {
+        this.textureImportFailed = false;
+        this.texture = source;
+        this.persistAppearance();
+      }
+    });
   }
 
   private async importTexture(): Promise<void> {
@@ -3525,8 +3549,12 @@ struct Index {
     this.selected = c.id; this.detailId = c.id; this.message = ''; this.updateMarkdown();
   }
   private closeDetail(): void {
-    if (this.busy) { return; }
-    this.detailId = ''; this.selected = ''; this.updateMarkdown();
+    if (this.busy || !this.detailId) { return; }
+    const card = this.detailId;
+    this.beginStudioExit('detail', () => {
+      if (!this.pageAlive || this.busy || this.detailId !== card) { return; }
+      this.detailId = ''; this.selected = ''; this.updateMarkdown();
+    });
   }
   private deleteCard(c: CardView): void {
     if (!this.canChangeCard(c)) { return; }
@@ -5174,14 +5202,28 @@ struct Index {
   private studioDialogHeight(): number { return Math.max(160, Math.min(760, this.viewportHeight - 40)); }
   private studioDialogWidth(cap: number): number { return Math.min(cap, Math.max(1, this.viewportWidth - 40)); }
   private studioBarrierColor(): string { return alpha('#000000', this.canvasBackground === '纹理' ? .12 : .20); }
+  private studioDialogsAnimate(): boolean { return this.pageAlive && this.foreground && !this.textureMotionReduced; }
+  private releaseStudioInput(): void {
+    if (!this.foreground) { return; }
+    // The editor lease has already stopped admitting events before this releases its IME session.
+    try { inputMethod.getController().stopInputSession().catch((): void => {}); } catch (_) {}
+    try { this.getUIContext().getFocusController().clearFocus(); } catch (_) {}
+  }
+  private beginStudioExit(kind: string, finish: () => void): void {
+    if (this.studioClosing) { return; }
+    if (!this.studioDialogsAnimate()) { finish(); return; }
+    this.studioExitFinish = finish;
+    this.studioClosing = kind;
+  }
+  private finishStudioExit(kind: string): void {
+    if (this.studioClosing !== kind) { return; }
+    const finish = this.studioExitFinish;
+    this.studioExitFinish = undefined;
+    this.studioClosing = '';
+    finish?.();
+  }
   private editorTitleBorder(owner: string): BorderOptions {
     return { width: 1, color: owner && this.editorTitleFocusOwner === owner ? this.accent() : this.line() };
-  }
-
-  @Builder
-  StudioBarrier(dismiss: () => void, visible: boolean = true) {
-    Rect().width('100%').height('100%').fill(visible ? this.studioBarrierColor() : Color.Transparent)
-      .accessibilityLevel('no').onClick(dismiss)
   }
 
   @Styles
@@ -5801,17 +5843,51 @@ struct Index {
     Scroll() {
       Column() {
         this.StudioHeader(0xe157, this.t('从外面带一点灵感'), 'texture-link-title', 'texture-link-close',
-          '关闭', true, () => { this.textureLinkOpen = false; })
+          '关闭', true, () => this.closeTextureLink())
         this.StudioSubtitle('粘贴图片、GIF 或视频的 HTTP / HTTPS 直链。网页分享链接需要先找到原始媒体地址。')
         TextureLinkDialog({ locale: this.locale, fontFamily: this.fontFamily, ink: this.ink(), muted: this.muted(),
           accent: this.accent(), line: this.line(), fieldFill: alpha(this.surface(), .13), radius: this.round(13),
-          onCancel: (): void => { this.textureLinkOpen = false; },
+          onCancel: (): void => this.closeTextureLink(),
           onApply: (source: OnlineTextureSource): void => this.applyTextureLink(source) })
       }.width('100%').padding(24)
     }.height('auto').width(this.studioDialogWidth(460)).scrollBar(BarState.Off)
       .constraintSize({ maxHeight: this.studioDialogHeight() })
       .studioSurface().overlay(this.Rim('', 28, 'texture-link-surface'))
       .onAreaChange((_, area: Area) => this.rememberSurface('texture-link-surface', 28, area)).id('texture-link-surface')
+  }
+
+  @Builder
+  StudioEditorBody() {
+    if (this.editorViewVisible) {
+      ForEach([this.editorViewOwner], (owner: string) => {
+        EditorViewLease({ owner: owner, content: (lease: string): void => { this.EditorLeaseContent(lease); },
+          onMounted: (lease: string): void => this.editorLeaseMounted(lease),
+          onRevoked: (lease: string): void => this.editorLeaseRevoked(lease) })
+      }, (owner: string): string => owner)
+    }
+    if (this.quickCapturePhase === 'saving') {
+      Text(this.t('正在保存…')).fontSize(12).fontColor(this.ink()).padding(14).backgroundColor(this.surface())
+        .borderRadius(this.round(12)).id('quick-capture-progress')
+    } else if (!this.editorViewVisible) {
+      Column({ space: 12 }) {
+        Text(this.draftRetirementUnknown ? '草稿清理尚未确认，原操作已保留。' : '正在确认编辑器关闭边界…').fontColor(this.ink())
+        if (this.draftRetirementUnknown) {
+          Button('核对草稿清理').enabled(!this.draftWorking && !this.busy).onClick(() => this.retryDraftRetirement())
+        }
+        if (this.businessHandoff) {
+          Text(this.businessStatus).fontSize(12).fontColor(this.muted())
+          Button('核对原保存后关闭').enabled(!this.businessWorking && !this.busy)
+            .onClick(() => this.reconcileBusinessHandoff()).id('business-detached-reconcile')
+        }
+      }.padding(24).backgroundColor(this.surface()).borderRadius(this.round(20))
+    }
+  }
+
+  @Builder
+  StudioDetailBody() {
+    ForEach(this.cards.filter((c: CardView): boolean => c.id === this.detailId), (c: CardView) => {
+      this.Detail(c)
+    }, (c: CardView): string => c.id + ':' + c.revision)
   }
 
   build() {
@@ -5853,39 +5929,17 @@ struct Index {
           this.Drafts()
         }.width('100%').height('100%')
       } else if (this.editorOpen) {
-        Stack() {
-          this.StudioBarrier(() => this.closeEditor(), this.quickCapturePhase !== 'saving')
-          if (this.editorViewVisible) {
-            ForEach([this.editorViewOwner], (owner: string) => {
-              EditorViewLease({ owner: owner, content: (lease: string): void => { this.EditorLeaseContent(lease); },
-                onMounted: (lease: string): void => this.editorLeaseMounted(lease),
-                onRevoked: (lease: string): void => this.editorLeaseRevoked(lease) })
-            }, (owner: string): string => owner)
-          }
-          if (this.quickCapturePhase === 'saving') {
-            Text(this.t('正在保存…')).fontSize(12).fontColor(this.ink()).padding(14).backgroundColor(this.surface())
-              .borderRadius(this.round(12)).id('quick-capture-progress')
-          } else if (!this.editorViewVisible) {
-            Column({ space: 12 }) {
-              Text(this.draftRetirementUnknown ? '草稿清理尚未确认，原操作已保留。' : '正在确认编辑器关闭边界…').fontColor(this.ink())
-              if (this.draftRetirementUnknown) {
-                Button('核对草稿清理').enabled(!this.draftWorking && !this.busy).onClick(() => this.retryDraftRetirement())
-              }
-              if (this.businessHandoff) {
-                Text(this.businessStatus).fontSize(12).fontColor(this.muted())
-                Button('核对原保存后关闭').enabled(!this.businessWorking && !this.busy)
-                  .onClick(() => this.reconcileBusinessHandoff()).id('business-detached-reconcile')
-              }
-            }.padding(24).backgroundColor(this.surface()).borderRadius(this.round(20))
-          }
-        }.width('100%').height('100%')
+        StudioDialogLayer({ animate: this.studioDialogsAnimate() && this.quickCapturePhase !== 'saving',
+          closing: this.studioClosing === 'editor',
+          dimColor: this.quickCapturePhase === 'saving' ? '#00000000' : this.studioBarrierColor(),
+          content: (): void => { this.StudioEditorBody(); },
+          onDismiss: (): void => { this.closeEditor(); },
+          onExitComplete: (): void => { this.finishStudioExit('editor'); } })
       } else if (this.detailId) {
-        Stack() {
-          this.StudioBarrier(() => this.closeDetail())
-          ForEach(this.cards.filter((c: CardView): boolean => c.id === this.detailId), (c: CardView) => {
-            this.Detail(c)
-          }, (c: CardView) => c.id + ':' + c.revision)
-        }.width('100%').height('100%')
+        StudioDialogLayer({ animate: this.studioDialogsAnimate(), closing: this.studioClosing === 'detail',
+          dimColor: this.studioBarrierColor(), content: (): void => { this.StudioDetailBody(); },
+          onDismiss: (): void => { this.closeDetail(); },
+          onExitComplete: (): void => { this.finishStudioExit('detail'); } })
       } else if (this.message.length > 0) {
         Row({ space: 8 }) {
           Text(this.message).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.ink()).layoutWeight(1)
@@ -5934,10 +5988,10 @@ struct Index {
         }.width('100%').height('100%').id('music-lyrics-dialog')
       }
       if (this.textureLinkOpen) {
-        Stack() {
-          this.StudioBarrier(() => { this.textureLinkOpen = false; })
-          this.TextureLinkContents()
-        }.width('100%').height('100%').id('texture-link-dialog')
+        StudioDialogLayer({ animate: this.studioDialogsAnimate(), closing: this.studioClosing === 'texture',
+          dimColor: this.studioBarrierColor(), content: (): void => { this.TextureLinkContents(); },
+          onDismiss: (): void => { this.closeTextureLink(); },
+          onExitComplete: (): void => { this.finishStudioExit('texture'); } }).id('texture-link-dialog')
       }
     }.width('100%').height('100%').backgroundColor(this.canvasBackgroundColorValue())
       .keyboardShortcut(FunctionKey.ESC, [], () => this.escapeForegroundFromShortcut())

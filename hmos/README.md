@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-02 **v51 / dev41** 详情、编辑器和网络素材弹层补齐 Windows 版的淡入淡出和缩放。编辑器完成退出时收起软键盘，返回工作台后可以继续打开已保留的草稿。[v51 验证](reports/ui-source/v51/validation.md)
+
 2026-12-02 **v50 / dev40** 详情、编辑器和网络素材弹层共用 Windows 版的玻璃样式和标题区。标题框随焦点改变颜色，三个弹层均可通过 Esc 关闭。[v50 验证](reports/ui-source/v50/validation.md)
 
 2026-12-02 **v49 / dev39** 工作台和设置共用的液体玻璃画布补齐内部色调与模糊层。默认画布的光晕跟随主题，宽屏概览的环形插图使用连续渐变。[v49 验证](reports/ui-source/v49/validation.md)
