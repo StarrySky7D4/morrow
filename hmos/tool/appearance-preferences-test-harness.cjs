@@ -5,7 +5,7 @@ const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEc
 const cache = new Map();
 function load(name) {
   if (cache.has(name)) return cache.get(name);
-  assert.ok(['Appearance', 'AppearancePreferences'].includes(name));
+  assert.ok(['Appearance', 'AppearancePreferences', 'TextureSource'].includes(name));
   const file = path.resolve(__dirname, '../entry/src/main/ets/model/' + name + '.ets'), exports = {};
   const compiled = ts.transpileModule(fs.readFileSync(file, 'utf8'), { fileName: file, reportDiagnostics: true,
     compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS } });

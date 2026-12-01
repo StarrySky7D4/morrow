@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-01 **v37 / dev27** 接通纹理画布的本地素材导入及恢复。API26 x86_64 模拟器验证 PNG 重开恢复、GIF 动画、MP4 暂停与循环，以及坏文件拒绝和取消。1307 项回归检查通过。[v37 验证](reports/ui-source/v37/validation.md)
+
 2026-12-01 **v36 / dev26** 按 Flutter 源码对齐玻璃边线和面板外部光影。API26 x86_64 模拟器对照了首页、设置、卡片详情和编辑器。1303 项回归检查通过。[v36 验证](reports/ui-source/v36/validation.md)
 
 2026-12-01 **v35 / dev25** 修复随身听播放时图标不切换的问题，跳转进度以系统播放器回报的位置为准。API26 x86_64 模拟器已验证 WAV 播放、暂停和暂停时跳转。1301 项回归检查通过。[v35 验证](reports/ui-source/v35/validation.md)

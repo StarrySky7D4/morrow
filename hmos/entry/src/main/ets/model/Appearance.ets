@@ -1,3 +1,5 @@
+import { TextureSource } from './TextureSource';
+
 export class MaterialChoice {
   id: string = '';
   enabled: boolean = false;
@@ -22,6 +24,8 @@ export class AppearanceSnapshot {
   canvasLiquid: boolean = false;
   canvasBlur: number = 0;
   canvasOpacity: number = 0;
+  texture: TextureSource | null = null;
+  mediaPlaying: boolean = true;
   font: string = '';
   locale: string = 'zh';
   daily: string[] = [];

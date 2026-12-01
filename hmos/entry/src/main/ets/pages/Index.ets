@@ -32,6 +32,9 @@ import { AppearancePreferences, AppearancePreferenceView, appearancePreferenceSt
   appearancePreferenceKey, validateAppearanceCandidate } from '../model/AppearancePreferences';
 import { FontChoice, FontView } from '../model/FontWorkbench';
 import { FontFiles, applicationFontFiles } from '../model/FontFiles';
+import { ResolvedTexture, TextureSource, textureAssetName } from '../model/TextureSource';
+import { TextureFiles } from '../model/TextureFiles';
+import { TextureBackdrop } from './TextureBackdrop';
 import { SurfaceRelief } from './SurfaceRelief';
 import { RecessedGlassRelief } from './RecessedGlassRelief';
 import { AmbientBackdrop, IdeaOrb, GlassRim, PaperBackdrop } from './StudioArtwork';
@@ -159,7 +162,7 @@ struct Index {
   @State @Watch('workspaceConditionsChanged') filter: string = '全部';
   @State @Watch('workspaceConditionsChanged') sort: string = '默认顺序';
   @State capture: string = '';
-  @State showAppearance: boolean = true;
+  @State @Watch('revokeTextureRoute') showAppearance: boolean = true;
   @State sidebarExpanded: boolean = true;
   @State pending: string = '';
   @State businessWorking: boolean = false;
@@ -287,11 +290,22 @@ struct Index {
   @State themeColor: string = '';
   @State toneGray: number = 0;
   @State lightness: number = 88.5;
-  @State canvasBackground: string = '默认';
+  @State @Watch('backgroundModeChanged') canvasBackground: string = '默认';
   @State solid: string = '';
   @State canvasLiquid: boolean = false;
   @State canvasBlur: number = 0;
   @State canvasOpacity: number = 0;
+  @State texture: TextureSource | null = null;
+  @State mediaPlaying: boolean = true;
+  @State textureCanvas: ResolvedTexture | undefined = undefined;
+  @State textureImporting: boolean = false;
+  @State textureImportFailed: boolean = false;
+  @State textureUnavailable: boolean = false;
+  private textureFiles: TextureFiles | undefined;
+  private textureKey: string = '';
+  private textureLoad: number = 0;
+  private textureRouteEpoch: number = 0;
+  private texturePickerReturn: ((active: boolean) => void) | undefined;
   @State fontFamily: string = '';
   @State fontDraft: string = '';
   @State fontView: FontView = new FontView();
@@ -436,6 +450,7 @@ struct Index {
   }
   private settingsRouteChanged(): void {
     this.revokeFontRoute();
+    this.revokeTextureRoute();
     this.settingsScroller.scrollTo({ xOffset: 0, yOffset: 0 });
   }
   private preview: NodeContent = new NodeContent();
@@ -446,6 +461,7 @@ struct Index {
     this.pageAlive = true;
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     this.fontFiles = applicationFontFiles(context);
+    this.textureFiles = new TextureFiles(context.filesDir);
     this.unsubscribeFont = this.fontFiles.settings.subscribe((): void => this.refreshFont());
     if (!this.music) {
       this.music = new MusicWorkbench(context, {
@@ -484,6 +500,8 @@ struct Index {
     this.unsubscribeFont?.();
     this.unsubscribeFont = undefined;
     this.revokeFontRoute();
+    this.revokeTextureRoute();
+    this.textureLoad++;
     this.appearanceEpoch++;
     this.appearancePreferences?.dispose();
     this.directInput.stop(); this.inputPolicy.stop(); this.todoDragPosition('', 0, false);
@@ -515,6 +533,9 @@ struct Index {
       const pickerReturn = this.fontPickerReturn;
       this.fontPickerReturn = undefined;
       pickerReturn?.(true);
+      const textureReturn = this.texturePickerReturn;
+      this.texturePickerReturn = undefined;
+      textureReturn?.(true);
       this.refreshFont();
     }
     if (this.appearancePreferences && this.pageAlive && this.foreground) {
@@ -2769,6 +2790,7 @@ struct Index {
     this.appearanceView = this.appearancePreferences.view();
     this.appearanceStatus = this.appearanceInputError && this.appearanceView.state === 'ready' ?
       '当前外观输入尚未通过校验，未保存。' : appearancePreferenceStatus(this.appearanceView);
+    this.syncTextureCanvas();
   }
   private waitAppearanceForeground(): void {
     const owner = this.appearanceOwner(), model = this.appearancePreferences, operation = this.appearanceOperation;
@@ -2783,6 +2805,7 @@ struct Index {
     this.themeColor = v.accent; this.toneGray = v.grayscale; this.lightness = v.lightness;
     this.canvasBackground = v.background; this.solid = v.solid; this.canvasLiquid = v.canvasLiquid;
     this.canvasBlur = v.canvasBlur; this.canvasOpacity = v.canvasOpacity;
+    this.texture = v.texture; this.mediaPlaying = v.mediaPlaying;
     this.legacyFontFamily = v.font;
     if (!this.fontView || this.fontView.revision === '0') { this.fontFamily = v.font; }
     this.locale = v.locale; this.daily = v.daily; this.materials = v.materials;
@@ -2808,6 +2831,7 @@ struct Index {
     v.accent = this.themeColor; v.grayscale = this.toneGray; v.lightness = this.lightness;
     v.background = this.canvasBackground; v.solid = this.solid; v.canvasLiquid = this.canvasLiquid;
     v.canvasBlur = this.canvasBlur; v.canvasOpacity = this.canvasOpacity;
+    v.texture = this.texture; v.mediaPlaying = this.mediaPlaying;
     v.font = this.legacyFontFamily; v.locale = this.locale; v.daily = this.daily; v.materials = this.materials;
     v.visualStyle = this.visualStyle; v.styleDepth = this.styleDepth;
     return v;
@@ -2868,6 +2892,90 @@ struct Index {
 
   private fontSettingsOpenChanged(): void {
     if (!this.settingsOpen) { this.revokeFontRoute(); }
+    this.revokeTextureRoute();
+  }
+
+  private revokeTextureRoute(): void {
+    this.textureRouteEpoch++;
+    const returned = this.texturePickerReturn;
+    this.texturePickerReturn = undefined;
+    returned?.(false);
+  }
+
+  private backgroundModeChanged(): void {
+    this.revokeTextureRoute();
+    this.textureImportFailed = false;
+    this.syncTextureCanvas();
+  }
+
+  private textureRouteOpen(): boolean {
+    return this.pageAlive && this.canvasBackground === '纹理' &&
+      (this.settingsOpen ? this.settingsPage === '设置' : this.viewportWidth >= 1050 && this.showAppearance);
+  }
+
+  private canEditTexture(): boolean {
+    return this.textureRouteOpen() && this.foreground && !this.textureImporting &&
+      this.appearanceView.state === 'ready' && !this.appearanceView.busy;
+  }
+
+  private async importTexture(): Promise<void> {
+    const files = this.textureFiles;
+    if (!files || !this.canEditTexture()) { return; }
+    this.textureImporting = true;
+    this.textureImportFailed = false;
+    const epoch = this.textureRouteEpoch;
+    const currentRoute = (): boolean => this.textureRouteEpoch === epoch && this.textureRouteOpen();
+    let owner = this.appearanceOwner();
+    const owns = (): boolean => currentRoute() && this.appearanceOwned(owner);
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const source = await files.pick(context, async (): Promise<boolean> => {
+        if (!currentRoute()) { return false; }
+        if (!this.foreground) {
+          const returned = await new Promise<boolean>((resolve): void => { this.texturePickerReturn = resolve; });
+          if (!returned) { return false; }
+        }
+        owner = this.appearanceOwner();
+        return owns();
+      }, owns);
+      if (source && owns()) {
+        this.texture = source;
+        this.persistAppearance();
+      }
+    } catch (_) {
+      if (owns()) { this.textureImportFailed = true; }
+    } finally {
+      if (this.pageAlive) { this.textureImporting = false; }
+    }
+  }
+
+  private async syncTextureCanvas(): Promise<void> {
+    const files = this.textureFiles;
+    if (!files || !this.pageAlive) { return; }
+    const source = this.canvasBackground === '纹理' ? this.appearanceView.current?.texture : null;
+    const key = source ? textureAssetName(source) + ':' + source.byteLength : '';
+    if (key === this.textureKey || (source && !this.foreground)) { return; }
+    this.textureKey = key;
+    this.textureCanvas = undefined;
+    this.textureUnavailable = false;
+    const token = ++this.textureLoad;
+    if (!source) { return; }
+    const owns = (): boolean => this.pageAlive && this.textureLoad === token;
+    try {
+      const uri = await files.resolve(source, owns);
+      if (!owns()) { return; }
+      const view = new ResolvedTexture();
+      view.uri = uri; view.kind = source.kind; view.token = token;
+      this.textureCanvas = view;
+    } catch (_) {
+      if (owns()) { this.textureUnavailable = true; }
+    }
+  }
+
+  private texturePlaybackFailed(token: number): void {
+    if (this.textureCanvas?.token !== token) { return; }
+    this.textureCanvas = undefined;
+    this.textureUnavailable = true;
   }
 
   private refreshFont(): void {
@@ -3978,11 +4086,12 @@ struct Index {
         this.SettingsSlider(() => this.canvasOpacity, 100, (v: number) => { this.canvasOpacity = v; this.persistAppearance(); })
       }
       if (this.canvasBackground === '纹理') {
-        Button(this.t('导入背景图片 / 视频'), { type: ButtonType.Normal }).width('100%').height(36).fontSize(11).fontColor(this.muted()).backgroundColor(Color.Transparent)
-          .border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(10) }).enabled(false)
+        this.TextureSettings()
       }
-      Text(this.canvasBackground === '默认' ? '流动的光晕，为灵感留一点色彩。' : this.canvasBackground === '纯色' ? '一张安静的纯色画布。' : this.canvasBackground === '纹理' ? '细密的纸感网点，让空间多一点触感。' : '移动端使用主题底色；透明参数作用于应用画布。').fontFamily(this.fontFamily || 'HarmonyOS Sans')
-        .fontSize(9).lineHeight(15).fontColor(this.muted()).margin({ top: 10 }).width('100%')
+      if (this.canvasBackground !== '纹理' || !this.appearanceView.current?.texture) {
+        Text(this.canvasBackground === '默认' ? '流动的光晕，为灵感留一点色彩。' : this.canvasBackground === '纯色' ? '一张安静的纯色画布。' : this.canvasBackground === '纹理' ? '细密的纸感网点，让空间多一点触感。' : '移动端使用主题底色；透明参数作用于应用画布。').fontFamily(this.fontFamily || 'HarmonyOS Sans')
+          .fontSize(9).lineHeight(15).fontColor(this.muted()).margin({ top: 10 }).width('100%')
+      }
       this.AppearanceState()
     }.alignItems(HorizontalAlign.Start).padding(19).width('100%').borderRadius(this.round(22, 'appearance'))
       .backdropBlur(this.materialBlur('appearance')).linearGradient(this.gradient('appearance'))
@@ -4003,6 +4112,45 @@ struct Index {
           .enabled(!this.appearanceView.busy).id('appearance-save-preview').onClick(() => this.saveAppearancePreview())
       }
     }.alignItems(HorizontalAlign.Start).width('100%').margin({ top: 13 }).id('appearance-state')
+  }
+  @Builder
+  TextureSettings() {
+    Column({ space: 8 }) {
+      Button(this.t('本地素材'), { type: ButtonType.Normal }).width('100%').height(36).fontSize(11)
+        .fontColor(this.accent()).backgroundColor(Color.Transparent).id('texture-file')
+        .border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(10) })
+        .enabled(this.canEditTexture()).onClick((): void => { this.importTexture(); })
+      if (this.textureImporting) { LoadingProgress().width(22).height(22).color(this.accent()) }
+      if (this.appearanceView.current?.texture) {
+        Text(this.appearanceView.current?.texture?.name || '').id('texture-name').width('100%')
+          .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.ink()).maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Row({ space: 12 }) {
+          if (this.appearanceView.current?.texture?.kind === 'video') {
+            Button(this.t(this.appearanceView.current?.mediaPlaying ? '暂停' : '播放'), { type: ButtonType.Normal })
+              .id('texture-play').fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
+              .enabled(this.canEditTexture()).onClick((): void => {
+                this.mediaPlaying = this.appearanceView.current?.mediaPlaying !== true;
+                this.persistAppearance();
+              })
+          }
+          Button(this.t('使用内置纹理'), { type: ButtonType.Normal }).id('texture-reset').fontSize(11)
+            .fontColor(this.accent()).backgroundColor(Color.Transparent).enabled(this.canEditTexture())
+            .onClick((): void => { this.texture = null; this.textureImportFailed = false; this.persistAppearance(); })
+        }.width('100%')
+      } else {
+        Text(this.t('图片 / GIF ≤ 25 MB，视频 ≤ 150 MB')).fontSize(10).fontColor(this.muted()).width('100%')
+      }
+      if (this.textureImportFailed || this.textureUnavailable) {
+        Text(this.t(this.textureImportFailed ? '素材导入失败，请检查文件与可用存储空间。' : '无法完成操作，请刷新并核对记录。'))
+          .id('texture-error').fontSize(11).fontColor(this.muted()).width('100%')
+      }
+      if (this.textureUnavailable) {
+        Button(this.t('重试'), { type: ButtonType.Normal }).id('texture-retry').fontSize(11)
+          .fontColor(this.accent()).backgroundColor(Color.Transparent).enabled(this.canEditTexture())
+          .onClick((): void => { this.textureKey = ''; this.syncTextureCanvas(); })
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
   @Builder
   DailyPanel() {
@@ -4800,7 +4948,16 @@ struct Index {
   build() {
     Stack() {
       if (this.canvasBackground === '默认') { if (this.dark) { AmbientBackdrop({ dark: true }) } else { AmbientBackdrop({ dark: false }) } }
-      if (this.canvasBackground === '纹理') { if (this.dark) { PaperBackdrop({ dark: true }) } else { PaperBackdrop({ dark: false }) } }
+      if (this.canvasBackground === '纹理') {
+        if (this.dark) { PaperBackdrop({ dark: true }) } else { PaperBackdrop({ dark: false }) }
+        if (this.textureCanvas) {
+          ForEach([this.textureCanvas], (view: ResolvedTexture) => {
+            TextureBackdrop({ uri: view.uri, kind: view.kind, active: this.foreground,
+              playing: this.foreground && this.appearanceView.current?.mediaPlaying === true,
+              onFailure: (): void => this.texturePlaybackFailed(view.token) })
+          }, (view: ResolvedTexture): string => view.token.toString())
+        }
+      }
       if (this.canvasBackground === '透明') { Rect().width('100%').height('100%').fill(alpha(this.surface(), this.canvasOpacity / 100)).backdropBlur(this.canvasBlur).hitTestBehavior(HitTestMode.None) }
       if (this.canvasLiquid) { GlassRim({ dark: this.dark, radius: this.round(20) }).hitTestBehavior(HitTestMode.None) }
       if (this.settingsOpen) { this.Settings() }

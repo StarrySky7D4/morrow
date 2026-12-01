@@ -7,6 +7,7 @@ for(const suffix of ['-inputs-before.json','-inputs-after.json','-tests.log','-r
 const tsRoot = process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript';
 const inputs = [__filename,path.join(__dirname,'appearance-preferences-test-harness.cjs'),path.join(__dirname,'appearance-preferences.test.cjs'),
   path.join(root,'entry/src/main/ets/model/Appearance.ets'),path.join(root,'entry/src/main/ets/model/AppearancePreferences.ets'),
+  path.join(root,'entry/src/main/ets/model/TextureSource.ets'),
   path.join(tsRoot,'package.json'),require.resolve(tsRoot)];
 const references = [path.join(repo,'build/win-cloud-20261005/lib/main.dart'),path.join(repo,'build/win-cloud-20261005/lib/storage.dart'),
   path.join(root,'shared/plugins/workbench/src/preferences.rs'),
@@ -28,6 +29,7 @@ const summary={qualification:'PASS_SCOPED_ACTUAL_ETS_APPEARANCE_PREFERENCES',obs
   log_sha256:crypto.createHash('sha256').update(log).digest('hex'),inputs:after.inputs,references:after.references,
   sdk_build:'NOT_RUN',device_persistence:'NOT_RUN',index_integration:'NOT_RUN',
   assertions:['typed complete snapshots and legacy-only defaults','all bounded values and material graph','unreadable original blocks all writes',
+    'bounded texture identities and exact persisted media source',
     'separate current, candidate, observed, original and issued unknown literals','literal unknown-field retention including large integers',
     'stable material-id retention across edits/reorder/removal','serialized puts and flushes with exact source preflight/readback',
     'put/flush/readback fault vectors stop all later queued writes','explicit reread and durable acknowledgement for unknown recovery',
@@ -38,5 +40,5 @@ const summary={qualification:'PASS_SCOPED_ACTUAL_ETS_APPEARANCE_PREFERENCES',obs
     'No ArkUI rendering, real preferences service durability, SDK build, device install, Rust business mutation or Windows parity acceptance is claimed.',
     'The shared same-namespace barrier enforces in-process model exclusivity; it is not cross-process CAS or a crash/restart journal.',
     'Recovery flush confirms the observed cache value after a terminal failed/unknown operation; it cannot reconcile a still-running platform call.']};
-if(run.status!==0||tests!==61||passed!==61||failed!==0||skipped!==0||cancelled!==0||!exact)summary.qualification='FAILED';
+if(run.status!==0||tests!==62||passed!==62||failed!==0||skipped!==0||cancelled!==0||!exact)summary.qualification='FAILED';
 fs.writeFileSync(base+'-result.json',JSON.stringify(summary,null,2)+'\n');console.log(JSON.stringify(summary,null,2));if(summary.qualification==='FAILED')process.exitCode=1;

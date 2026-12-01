@@ -1,4 +1,5 @@
 import { AppearanceSnapshot, MaterialChoice, normalizeMaterials, visualStyles } from './Appearance';
+import { checkedTextureSource } from './TextureSource';
 
 // HMOS-only UI preferences. This is not the Rust business Store or its schema.
 export const appearancePreferenceName: string = 'studio-appearance';
@@ -49,9 +50,8 @@ const namespaces: Map<string, AppearanceNamespace> = new Map<string, AppearanceN
 const MAX_BYTES: number = 4 * 1024 * 1024;
 const knownKeys: string[] = ['theme', 'mode', 'opacity', 'radius', 'accent', 'grayscale', 'lightness',
   'background', 'solid', 'canvasLiquid', 'canvasBlur', 'canvasOpacity', 'font', 'locale', 'daily',
-  'materials', 'visualStyle', 'styleDepth'];
-// The first HMOS snapshot did not have the three later material/style fields.
-const legacyOptional: string[] = ['materials', 'visualStyle', 'styleDepth'];
+  'materials', 'visualStyle', 'styleDepth', 'texture', 'mediaPlaying'];
+const legacyOptional: string[] = ['materials', 'visualStyle', 'styleDepth', 'texture', 'mediaPlaying'];
 const materialKeys: string[] = ['id', 'enabled', 'mode', 'blur', 'opacity', 'radius', 'color', 'follow', 'depth'];
 
 class JsonField { key: string = ''; raw: string = ''; }
@@ -139,6 +139,8 @@ function copy(value: AppearanceSnapshot): AppearanceSnapshot {
   next.accent = value.accent; next.grayscale = value.grayscale; next.lightness = value.lightness;
   next.background = value.background; next.solid = value.solid; next.canvasLiquid = value.canvasLiquid;
   next.canvasBlur = value.canvasBlur; next.canvasOpacity = value.canvasOpacity; next.font = value.font;
+  next.texture = value.texture === null ? null : checkedTextureSource(value.texture);
+  next.mediaPlaying = value.mediaPlaying;
   next.locale = value.locale; next.daily = value.daily.slice(); next.materials = normalizeMaterials(value.materials);
   next.visualStyle = value.visualStyle; next.styleDepth = value.styleDepth; return next;
 }
@@ -149,6 +151,7 @@ function checked(value: AppearanceSnapshot): AppearanceSnapshot {
     !finite(value.grayscale, 0, 100) || !finite(value.lightness, 0, 100) ||
     !['默认', '纯色', '纹理', '透明'].includes(value.background) || !color(value.solid) ||
     typeof value.canvasLiquid !== 'boolean' || !finite(value.canvasBlur, 0, 40) || !finite(value.canvasOpacity, 0, 100) ||
+    typeof value.mediaPlaying !== 'boolean' ||
     !scalar(value.font, 512) || !['zh', 'en', 'ja', 'ko', 'de', 'fr', 'es', 'pt', 'ru'].includes(value.locale) ||
     !Array.isArray(value.daily) || value.daily.length > 4096 ||
     !visualStyles.includes(value.visualStyle) || !finite(value.styleDepth, 0, 2)) { throw new Error('Invalid appearance preferences'); }
@@ -170,6 +173,10 @@ export function decodeAppearancePreferences(raw: string | undefined): Appearance
   if (fieldValue(input, 'materials') === undefined) { value.materials = []; }
   if (fieldValue(input, 'visualStyle') === undefined) { value.visualStyle = 'flat'; }
   if (fieldValue(input, 'styleDepth') === undefined) { value.styleDepth = 1; }
+  const textureRaw = fieldValue(input, 'texture');
+  if (textureRaw === undefined) { value.texture = null; }
+  else if (value.texture !== null) { fields(textureRaw); }
+  if (fieldValue(input, 'mediaPlaying') === undefined) { value.mediaPlaying = true; }
   // Material unknown fields are retained later by stable id. Reject duplicate
   // known/unknown keys inside each edited object before normalizeMaterials.
   if (Array.isArray(value.materials)) {

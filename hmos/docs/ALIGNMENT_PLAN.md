@@ -1,5 +1,7 @@
 # 持续追平 Windows 工作台
 
+2026-12-01 **v37 / dev27** 将 Windows 的本地背景素材接入 HMOS 纹理画布。复用 Rust 原件复制，应用重开后验证私有副本并恢复。API26 x86_64 模拟器验证 PNG、GIF 和 MP4。[v37 验证](../reports/ui-source/v37/validation.md)
+
 2026-12-01 **v36 / dev26** 对齐玻璃边线与相反方向的外部光影。模拟器像素对照确认浅色新拟态亮侧阴影落在面板外，卡片详情和编辑器保留原输入布局。[v36 验证](../reports/ui-source/v36/validation.md)
 
 2026-12-01 **v35 / dev25** 补齐随身听播放按钮与播放器的状态同步。API26 x86_64 模拟器验证本地 WAV 播放、暂停时跳转、后台暂停和本地 LRC 导入。[v35 验证](../reports/ui-source/v35/validation.md)
@@ -124,7 +126,7 @@ dev.8 已接入原 `query_plan_v2` 的分页过滤、稳定排序和归并，复
 |---|---|---|
 | 首页、导航、分类卡片、收藏、编辑器、响应布局 | dev.8 新包已验 440 vp 单列、744 vp 两列的查询、四卡间距/遍历/重排；dev.7 保留 16 张交错高度设备回归，dev.6 保留 880/1488 vp 面板与位置恢复。完整响应矩阵仍未追平 | 真实 Flutter 源码与 HMOS 在手机/平板宽度、浅/深主题逐页对照；列表、弹窗、键盘、返回流程实际可用；大库内存/帧时与隐藏节点资源资格不能用可访问性节点数替代 |
 | 七种风格、玻璃模式、深度、色盘、组件材质跟随 | v36 对齐玻璃边线与三个样式的亮侧外部阴影，并将引导卡与编辑器的内容裁剪移入内层。API26 x86_64 验证新拟态首页、设置和弹层。[v36 验证](../reports/ui-source/v36/validation.md) | 对照黏土、工业风和其他材质、主题与宽度的逐页画面，复测动画、光学效果及材质跟随。 |
-| 字体、语言、背景、窗口行为 | v34 实现字体描述符、系统选择、20 MiB 完整字节与 SFNT 校验、私有原件、注册预算及 Rust 保存。API26 x86_64 实测 TTF/OTF 导入、TTF 重启恢复和多语言预览。v33 九语固定样本与显式 live 核对继续保留。 | 验证全页面字体、宽屏与可访问性。接入背景原件并补完整动态文案。 |
+| 字体、语言、背景、窗口行为 | v37 接通本地背景原件，API26 x86_64 实测 PNG 恢复、GIF 动画和 MP4 绘制。v34 实测 TTF/OTF 导入、TTF 重启恢复和多语言预览。[v37 验证](../reports/ui-source/v37/validation.md) | 验证全页面字体、宽屏与可访问性。补在线背景、GIF 暂停、背景声音与随身听互斥、其他编解码器和完整动态文案。 |
 | 外观偏好读取、完整保存与未知结果 | v33实际Index接独立AppearancePreferences，同原namespace/key；坏/未读原值禁写、未知JSON值literal保留，preflight/put/flush/accurate readback，同namespace跨页live屏障；明确状态、显式恢复和另行保存预览。61模型/32Index及独立6交接向量限定PASS，最终全量已含 | 真实ArkData顺序/持久性、设备重启/断电NOT_RUN；进程内屏障不等于跨进程CAS或崩溃journal；不能用构建成功称数据保护已全面验收 |
 | 卡片、TaskId、分类/阶段、回收站 | v33详情/编辑器对pending TaskId显示help_outline和两向明确确认；正常Checkbox保bool，原source/CAS/owner/wire及严格receipt/current DTO核对，迟到owner不装入。新18项+既有回归126项限定PASS，最终1291另验；dev.4/dev.11历史功能保留 | 新Task实际点击/窄屏/图标/前后台/真实业务和重启持久intentNOT_RUN/OPEN；任务迁移、拖动边缘自动滚动与鼠标/键盘矩阵仍补，保持未知字段和删除时间规则 |
 | 字段字数、待办输入、完整未来粘贴 | Unicode16/formatter原对照保持，Index新卡多行1000/100行及create TaskId已接；v24 AFF普通字段恢复焦点门禁、83B一次性Todo初建能力已冻，B62旧native候选准确恢复公开D/13/1000与keep关闭限定PASS | 补新文字/IME/多行编辑和业务保存重启的设备闭环；SDK未交付事件/实时formatter/任意候选恢复/连续选择仍OPEN，恢复和保留关闭不代替保存验收 |
@@ -135,7 +137,7 @@ dev.8 已接入原 `query_plan_v2` 的分页过滤、稳定排序和归并，复
 | 附件、剪贴板、Markdown/富文本、导入导出 | dev.19在dev.17/18快照/原件/富转换基础上将完整输出改为Unicode16 grapheme≤20000，回执绑定完整UTF-16/UTF-8长度和版本；完整未来选区粘贴异步preflight及pin后重检。原source限制、SHA、64MiB/20槽/sidecar保持。独立API26双指tester编译main/test HAP与10工具模型通过，未安装/执行设备手势 | 本轮Rust106和三项条件Flutter对照fresh通过；完整ETS/HAP/native身份见v19最终验证。系统富内容/Office持久闭环、dev19字段/IME与图片手势设备NOT_RUN。RTF插件仍2Mi+64KiB，无异常fallback；严格坏编码/RTF U+FFFD、直接输入formatter行为、更严格字节预算、200MiB容量、完整格式/惯性/GIF仍有差距 |
 | 音乐、歌词、解密 | dev24 通过系统选择器导入 WAV。dev25 升级后恢复曲目，验证扬声器输出链路、播放与暂停、暂停时位置跳转、后台暂停及本地 LRC 全文。[v35 验证](../reports/ui-source/v35/validation.md) | 验证其他格式、上下首、中断、重启、歌词页脚和全部样式。补齐元数据、封面、在线歌词和格式解密。 |
 | 插件包、动态 UI、HTTP/服务/文件任务 | 未接运行期宿主 | 跟进 Windows 实现与合约，接 Wasm 执行/权限/资源预算/服务与任务控制；区分 Windows 平台实现和共享业务块 |
-| 分发与资格 | v36/dev26/1000026，API26 调试包已安装于 x86_64 模拟器。1303 项回归通过，复用 v34 验证的双 ABI Rust 静态库。分支 `codex/ArkTsUI`。[v36 验证](../reports/ui-source/v36/validation.md) | 正式签名、ARM64 运行、Task 与外观偏好的设备验收、全页面像素和边框仍待验证。 |
+| 分发与资格 | v37/dev27/1000027，API26 调试包已安装于 x86_64 模拟器。1307 项回归通过，复用 v34 验证的双 ABI Rust 静态库。分支 `codex/ArkTsUI`。[v37 验证](../reports/ui-source/v37/validation.md) | 正式签名、ARM64 运行、任务与外观偏好的其他设备场景、全页面像素和边框仍待验证。 |
 
 每一轮更新源码观察与实际功能证据，保护 `shared/reference.json` 的冻结来源。上游在途代码不得未经审查直接覆盖。新版本截图、测试日志和构建输入哈希分别记录，旧图不能被当成新包验收。
 

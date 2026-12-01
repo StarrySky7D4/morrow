@@ -42,13 +42,50 @@ test('actual full UI snapshot captures every preference field without shared arr
     daily:['one'],materials:[m],visualStyle:'clay',styleDepth:1.6});
   h.page.daily.push('not captured');h.page.materials[0].opacity=12;await settle();const saved=JSON.parse(h.backend.disk);
   assert.deepEqual(saved,{theme:'自定义',mode:'超透',opacity:27,radius:9,accent:'#234567',grayscale:37,lightness:35,background:'透明',solid:'#456789',
-    canvasLiquid:true,canvasBlur:11,canvasOpacity:53,font:'Local family',locale:'ru',daily:['one'],materials:[{id:'music',enabled:true,mode:'跟随主题',blur:22,
+    canvasLiquid:true,canvasBlur:11,canvasOpacity:53,texture:null,mediaPlaying:true,font:'Local family',locale:'ru',daily:['one'],materials:[{id:'music',enabled:true,mode:'跟随主题',blur:22,
       opacity:76,radius:20,color:'',follow:'',depth:1.5}],visualStyle:'clay',styleDepth:1.6});assert.equal(h.page.dark,true);
 });
 test('normal actual UI save reuses one Preferences instance and confirms flush/readback',async()=>{
   const h=harness();await h.boot();preview(h,{glassOpacity:26});await settle();assert.equal(h.page.appearanceView.current.opacity,26);
   assert.equal(h.counts().opens,1);assert.equal(h.counts().puts,1);assert.equal(h.counts().flushes,1);assert.equal(h.page.appearanceView.dirty,false);
   assert.match(h.page.appearanceStatus,/已在本机确认/);assert.deepEqual(buttons(h),[]);
+});
+const imageTexture = { name: 'example.png', kind: 'image', asset: 'b'.repeat(64), byteLength: 512 };
+
+test('texture selection appears on the actual canvas only after confirmed preference save', async () => {
+  const gate = deferred();
+  const h = harness({ raw: raw({ background: '纹理' }),
+    async pickTexture(_context, returned, owns) { assert.equal(await returned(), true); assert.equal(owns(), true); return imageTexture; },
+    async flush(_n, backend) { await gate.promise; backend.disk = backend.cache; } });
+  await h.boot(); h.page.settingsOpen = true;
+  await h.page.importTexture(); await settle();
+  assert.equal(h.page.appearanceView.current.texture, null); assert.equal(h.page.textureCanvas, undefined);
+  gate.resolve(); await settle();
+  assert.deepEqual(plain(JSON.parse(h.backend.disk).texture), imageTexture);
+  assert.equal(h.page.textureCanvas.uri, 'file://test/' + imageTexture.asset);
+});
+
+test('closing the settings route invalidates a late background selection', async () => {
+  const gate = deferred();
+  const h = harness({ raw: raw({ background: '纹理' }), pickTexture: () => gate.promise });
+  await h.boot(); h.page.settingsOpen = true;
+  const pending = h.page.importTexture();
+  h.page.settingsOpen = false; h.page.revokeTextureRoute();
+  gate.resolve(imageTexture); await pending; await settle();
+  assert.equal(h.counts().puts, 0); assert.equal(h.page.textureCanvas, undefined);
+});
+
+test('the current backdrop survives stale file verification and decoder errors from a previous source', async () => {
+  const first = deferred();
+  const second = { ...imageTexture, name: 'replacement.png', asset: 'c'.repeat(64) };
+  const h = harness({ raw: raw({ background: '纹理', texture: imageTexture }),
+    resolveTexture: source => source.asset === imageTexture.asset ? first.promise : Promise.resolve('file://test/replacement') });
+  await h.boot();
+  preview(h, { texture: second }); await settle();
+  assert.equal(h.page.textureCanvas.uri, 'file://test/replacement');
+  const token = h.page.textureCanvas.token;
+  first.resolve('file://test/stale'); await settle(); h.page.texturePlaybackFailed(token - 1);
+  assert.equal(h.page.textureCanvas.uri, 'file://test/replacement'); assert.equal(h.page.textureUnavailable, false);
 });
 test('actual preview never reports saved while put/flush is pending',async()=>{
   const gate=deferred(),h=harness({async flush(n,b){await gate.promise;b.disk=b.cache;}});await h.boot();preview(h,{glassOpacity:25});await settle();
