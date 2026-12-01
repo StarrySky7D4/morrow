@@ -52,6 +52,8 @@ for (const name of ['editorInputChanged', 'draftTextChanged', 'restoreSelection'
   'foregroundChanged', 'refreshFont', 'editorLeaseMounted', 'editorLeaseRevoked', 'leaseTextChanged', 'leaseSelectionChanged', 'leaseFocusChanged',
   'leaseUncaptured', 'revokeEditorView', 'remountEditorView', 'bindInputRules', 'retryInputRules', 'captureTodoRows',
   'closeSavedEditor', 'retireDraft', 'focusDraftField', 'blurDraftField', 'todoDragPosition', 'directInputChanged']) if (!names.includes(name)) names.push(name);
+names.push('captureChanged', 'canCaptureIdea', 'captureInputMatches', 'captureIdea', 'completeQuickCapture',
+  'newCard', 'attachDraft', 'foregroundSurfaceAvailable', 'contextMenuAvailable', 'canUseSurfaceAction');
 // Root may introduce another business predicate while wiring Index. Include
 // its actual method rather than substituting a hand-written truthy helper.
 for (const match of source.matchAll(/^  private (?:async )?(business\w+)\(/gm)) {
@@ -129,7 +131,7 @@ function harness(options = {}) {
         command_sha256: 'd'.repeat(64), content_sha256: sha(Buffer.from(source, 'hex')), request_sha256: sha(state.submission),
         publication_sha256: publicationHash(b.id, p.publication), publication: plain(p.publication), live_matches: true, live_revision: revision,
         historical_card: { id: b.id, revision, source, title: b.title, description: b.description, hypothesis: b.hypothesis,
-          conclusion: b.conclusion, category: b.category, stage: b.stage, favorite: false, deleted: false, deleted_at: '0',
+          conclusion: b.conclusion, category: b.category, stage: b.stage, favorite: b.favorite ?? false, deleted: false, deleted_at: '0',
           tasks: b.todos ? [...new Set(b.todos.split('\n').map(x => x.trim()).filter(Boolean))].map((text, n) => ({ id: 'task-' + n, text, completion: 0 })) : [],
           assets: state.publication.assets.map(pin => ({ id: pin.selection.asset_id, name: pin.display_name, kind: 'image',
             media_type: pin.media_type, byte_length: pin.byte_length, sha256: pin.sha256 })) } } };
@@ -152,7 +154,9 @@ function harness(options = {}) {
     if (p.action === 'draft_save') {
       const request = p.draft, next = m.nextGeneration(request.expected_generation);
       const child = state.current && state.current.scope.draft_id === request.draft_id;
-      const raw = Object.assign(child ? m.copyRecord(state.current) : new m.DraftRecord(), { scope: child ? plain(state.current.scope) : plain(scope), values: Object.assign(new m.Values(), plain(request.values),
+      const rawScope = child ? plain(state.current.scope) : { ...plain(scope), card_id: request.card_id, draft_id: request.draft_id,
+        source_kind: request.source_kind, source_revision: request.source_revision };
+      const raw = Object.assign(child ? m.copyRecord(state.current) : new m.DraftRecord(), { scope: rawScope, values: Object.assign(new m.Values(), plain(request.values),
         { assets: plain(request.assets) }), assets: request.assets.map(selection => {
           const old = (child ? state.current.assets : (latestRaw || record)?.assets || []).find(pin => pin.selection.asset_id === selection.asset_id);
           assert.ok(old, 'controlled raw receiver requires original confirmed pin'); return { ...plain(old), selection: plain(selection) };

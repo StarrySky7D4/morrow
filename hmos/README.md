@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-02 **v43 / dev33** 快捷记录支持发送按钮、回车和右键菜单直接建卡。保存确认后清空当次输入与查询，项目、实验及收藏沿用 Flutter 的新建规则。[v43 验证](reports/ui-source/v43/validation.md)
+
 2026-12-02 **v42 / dev32** 补齐组件与卡片的右键和键盘菜单。组件可直接打开独立材质设置，返回时回到原工作台分区或设置首页。[v42 验证](reports/ui-source/v42/validation.md)
 
 2026-12-01 **v41 / dev31** 接通工作台快捷键。Ctrl+K 聚焦搜索，Ctrl+N 新建想法并聚焦标题，Esc 从设置子页返回工作台。三个入口均在 API26 x86_64 模拟器验证。[v41 验证](reports/ui-source/v41/validation.md)

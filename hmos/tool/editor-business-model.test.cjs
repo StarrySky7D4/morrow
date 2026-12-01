@@ -110,6 +110,21 @@ test('prepare freezes all raw strings, full editing publication and exact origin
   h.ack(c, 0); await issued; assert.equal(c.qualified, true); assert.equal(c.mayConsume(c.publication.values), true);
 });
 
+test('create receipts must acknowledge the initial favorite and edits cannot provide it', async () => {
+  const h = harness();
+  h.business.favorite = true;
+  const session = await h.prepare();
+  assert.equal(JSON.parse(session.originalRequest).business.favorite, true);
+  const issued = session.save();
+  h.ack(session, 0);
+  await assert.rejects(issued, /Card projection differs/);
+  assert.equal(session.unknown, true);
+  assert.equal(session.qualified, false);
+  const edit = harness({ mode: 'edit', revision: '1' });
+  edit.business.favorite = true;
+  await assert.rejects(edit.prepare(), /only for a new card/);
+});
+
 test('native field policy, composition, exact raw and active publication are separate mandatory admission gates', async () => {
   for (const mutate of [h => h.record.values.title.composing_start = 0, h => h.business.title += 'changed',
     h => h.record.current_generation = '9007199254740994', h => h.record.current_active = false, h => h.record.request_sha256 = '',

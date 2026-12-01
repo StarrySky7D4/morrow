@@ -83,6 +83,8 @@ struct Business {
     todos: String,
     category: String,
     stage: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    favorite: Option<bool>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -200,7 +202,8 @@ fn validate_submission(value: &Submission) -> Result<()> {
         || r.operation.is_empty()
         || (value.mode == Mode::Create
             && (r.action != "create" || !r.source.is_empty() || value.continuation.is_some()))
-        || (value.mode != Mode::Create && (r.action != "edit" || r.source.is_empty()))
+        || (value.mode != Mode::Create
+            && (r.action != "edit" || r.source.is_empty() || r.favorite.is_some()))
         || (matches!(value.mode, Mode::Edit | Mode::CurrentV2)
             && (!r.todos.is_empty() || value.continuation.is_some()))
         || (value.mode == Mode::ContinuedTodos && value.continuation.is_none())
@@ -743,6 +746,7 @@ fn prepare_using(
             hypothesis: r.hypothesis.clone(),
             conclusion: r.conclusion.clone(),
             tasks: todos.tasks.clone(),
+            favorite: r.favorite.unwrap_or(false),
             ..Default::default()
         };
         let mut body = cards_v2::apply(

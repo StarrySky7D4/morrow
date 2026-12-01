@@ -93,6 +93,16 @@ interface CardDragExtra { extraInfo?: string; }
 interface RawForkRetirementIdentity { operation_id: string; }
 interface RawForkRetirementCommand { fork_retirement: RawForkRetirementIdentity; }
 
+interface QuickCaptureRequest {
+  input: string;
+  title: string;
+  epoch: number;
+  section: string;
+  filter: string;
+  search: string;
+  draftId: string;
+}
+
 const dailyTasks: string[] = ['给自己倒一杯水', '把一个想法写下来', '留十分钟，随便探索'];
 
 @Component
@@ -172,6 +182,10 @@ struct Index {
   @State @Watch('workspaceConditionsChanged') filter: string = '全部';
   @State @Watch('workspaceConditionsChanged') sort: string = '默认顺序';
   @State capture: string = '';
+  @State captureComposing: boolean = false;
+  @State quickCapturePhase: string = '';
+  private captureEpoch: number = 0;
+  private captureRequest: QuickCaptureRequest | undefined = undefined;
   @State @Watch('revokeTextureRoute') showAppearance: boolean = true;
   @State sidebarExpanded: boolean = true;
   @State pending: string = '';
@@ -894,11 +908,13 @@ struct Index {
     }
     this.refreshFieldCount(key); return revision;
   }
-  private inputReadyFor(action: string): boolean {
+  private inputReadyFor(action: string, passiveCapture: boolean = false): boolean {
     if (this.draftRetiredIdentity && this.draftRetiredIdentity === this.editorDraft?.scope.draft_id) { return false; }
     if (action === 'create' || action === 'edit') {
+      const emptyCaptureTodos = passiveCapture && this.editorValues.todos.text === '' &&
+        this.editorValues.todos.composing_start === -1 && this.editorValues.todos.composing_end === -1;
       return ['title', 'description', 'hypothesis', 'conclusion'].every((key: string): boolean => this.directInput.canConfirm(key)) &&
-        (!this.newCardTodos() || this.todoBusinessReady);
+        (!this.newCardTodos() || this.todoBusinessReady || emptyCaptureTodos);
     }
     return action === 'task_add' ? this.directInput.canConfirm('todos') : action === 'task_rename' ? this.directInput.canConfirm('taskRename') : true;
   }
@@ -1591,7 +1607,10 @@ struct Index {
     // record. No implicit rebase or overwrite is permitted.
     this.draftConflict = scope.source_kind === 0 ? card?.revision !== scope.source_revision : !!card;
     this.draftChanged(); this.updateMarkdown(); this.refreshFieldCounts();
-    this.importRecords = []; this.pendingSpools = []; this.attachmentDiagnostics = []; this.loadImports();
+    this.importRecords = []; this.pendingSpools = []; this.attachmentDiagnostics = [];
+    // A passive quick capture owns a fresh, attachment-free draft. Discover
+    // import state when that draft is exposed for editing after a failed save.
+    if (this.quickCapturePhase !== 'saving') { this.loadImports(); }
   }
   private restoreDraft(record: DraftRecord): void {
     if (this.businessWorking || this.businessPending()) { this.message = '请先核对原保存请求，当前编辑器仍保留。'; return; }
@@ -2110,7 +2129,10 @@ struct Index {
       }
       draft.resumeWrites();
       if (!(await this.flushDraft())) { this.editorBoundary = ''; this.remountEditorView(draft); return; }
-      if (await this.retireDraft()) { this.dirty = false; this.taskText = ''; this.editorOpen = false; this.editorBoundary = ''; }
+      if (await this.retireDraft()) {
+        if (this.captureRequest?.draftId === draft.scope.draft_id) { this.captureRequest = undefined; }
+        this.dirty = false; this.taskText = ''; this.editorOpen = false; this.editorBoundary = '';
+      }
       else if (!this.draftRetirementUnknown && this.editorDraft === draft) { this.editorBoundary = ''; this.remountEditorView(draft); }
     } catch (_) { this.message = '草稿放弃未确认，记录仍保留，请重新读取后核对。'; }
     finally { this.draftWorking = false; this.draftRetiring = false; }
@@ -2202,14 +2224,18 @@ struct Index {
       !this.businessPending() && !this.rawFork && !this.rawForkWorking && !this.editorBoundary && !this.pasteWorking &&
       !this.draftWorking && !this.attachmentWorking && !this.draftRetiring && !this.draftRetirementUnknown && !this.draftRestoreInput;
   }
-  private newCard(): boolean {
+  private newCard(quick?: QuickCaptureRequest): boolean {
     if (this.businessWorking || this.businessPending()) { this.message = '请先核对原保存请求，当前编辑器仍保留。'; return false; }
     if (this.editorOpen || this.busy || this.draftWorking || this.draftRetiring || this.draftRetirementUnknown || this.pending.length > 0) { return false; }
     if (this.dirty) { this.message = '请先保存当前编辑，输入已保留。'; return false; }
     this.taskEditId = ''; this.taskText = ''; this.taskRenameText = '';
-    this.selected = ''; this.title = ''; this.description = ''; this.hypothesis = ''; this.conclusion = '';
+    this.selected = ''; this.title = quick?.title ?? ''; this.description = quick ? '从一个小小的念头开始。' : '';
+    this.hypothesis = ''; this.conclusion = '';
     this.category = ['灵感', '进行中', '实验'].includes(this.section) ? this.section : '灵感'; this.previewBody = false; this.editorOpen = true; this.message = ''; this.refreshPreview();
     this.attachDraft();
+    if (quick && this.category === '进行中') {
+      this.editorValues.stage = '推进中'; this.editorDraft?.update(copyValues(this.editorValues));
+    }
     return true;
   }
   private command(action: string): Command {
@@ -2362,7 +2388,10 @@ struct Index {
     if (mode !== 'create' && mode !== 'continued_todos' && mode !== 'current_v2' && mode !== 'edit') {
       this.message = '当前完整版本来源尚未确认，请保留草稿并重新读取卡片。'; return;
     }
-    if (!this.inputReadyFor(mode === 'create' ? 'create' : 'edit')) { this.message = '请先完成文字输入或规则检查，草稿仍保留。'; return; }
+    const quick = mode === 'create' && this.captureRequest?.draftId === draft.scope.draft_id ? this.captureRequest : undefined;
+    if (!this.inputReadyFor(mode === 'create' ? 'create' : 'edit', !!quick && this.quickCapturePhase === 'saving')) {
+      this.message = '请先完成文字输入或规则检查，草稿仍保留。'; return;
+    }
     if ((mode === 'edit' || mode === 'current_v2') && values.todos.text.length > 0) { this.message = '待办文字属于原草稿接续，请恢复其保存上下文后再继续，完整文字未清除。'; return; }
     this.businessWorking = true; this.fieldValidationWorking = true;
     let binding: BusinessEditorBinding | undefined = undefined;
@@ -2382,6 +2411,7 @@ struct Index {
       business.id = draft.scope.card_id; business.operation = util.generateRandomUUID(true); business.source = draft.scope.source;
       business.title = values.title.text; business.description = values.description.text; business.hypothesis = values.hypothesis.text;
       business.conclusion = values.conclusion.text; business.todos = values.todos.text; business.category = values.category; business.stage = values.stage;
+      if (quick?.section === '收藏') { business.favorite = true; }
       const hooks = this.businessHooks(binding), prepareOperation = util.generateRandomUUID(true);
       const session = mode === 'continued_todos' && this.ownedTodosBaseline ?
         await this.ownedTodosBaseline.continueTodos(business, publication, prepareOperation, hooks) :
@@ -2757,6 +2787,7 @@ struct Index {
     if (!this.businessHandoffCloseOperation) { this.businessHandoffCloseOperation = util.generateRandomUUID(true); }
     if (!handoff.closed) { await handoff.closeRetired(this.businessHandoffCloseOperation); }
     parent?.dispose(); this.businessHandoff = undefined; this.businessHandoffCloseOperation = '';
+    this.completeQuickCapture(binding.publication.scope.draft_id);
     this.message = '卡片已保存，较新的完整输入已接续为草稿，可继续编辑和保存。';
     await this.refreshAfterBusiness();
   }
@@ -2766,8 +2797,10 @@ struct Index {
     if (this.businessUnchanged(binding) && this.editorViewRevoked && !this.editorViewVisible && this.editorBoundaryDraft === binding.parent) {
       binding.parent.dispose(); this.editorDraft = undefined; this.editorOpen = false; this.editorBoundary = '';
       this.dirty = false; this.taskText = ''; this.taskEditId = ''; this.taskRenameText = '';
-      this.businessHandoff = undefined; this.businessCloseExact = false; this.message = '卡片已保存，原草稿已确认关闭。';
+      this.businessHandoff = undefined; this.businessCloseExact = false;
+      this.message = this.completeQuickCapture(binding.parent.scope.draft_id) ? this.t('灵感已收好。') : '卡片已保存，原草稿已确认关闭。';
     } else {
+      if (this.businessCurrent(binding)) { this.completeQuickCapture(binding.parent.scope.draft_id); }
       this.draftRetiredIdentity = binding.parent.scope.draft_id; this.draftConflict = true;
       this.message = '原草稿关闭已确认，但界面出现了较新的输入，完整输入保留，尚未确认接续。';
     }
@@ -3632,6 +3665,7 @@ struct Index {
     this.restoreWorkspace();
   }
   private closeEditor(): void {
+    if (this.quickCapturePhase === 'saving') { return; }
     if (this.businessWorking || this.businessPending()) { this.message = '请先核对原保存请求，完整编辑器仍保留。'; return; }
     if (this.attachmentWorking || this.pasteWorking) { this.message = '文件或粘贴操作尚未完成，请稍候。'; return; }
     if (this.busy || this.pending.length > 0 || this.draftWorking || this.draftRetirementUnknown || this.rawFork || this.rawForkWorking || this.editorBoundary) { this.message = '操作尚未确认，当前输入已保留。'; return; }
@@ -3644,10 +3678,62 @@ struct Index {
     cmd.operation = util.generateRandomUUID(true); cmd.now_ms = Date.now().toString(); cmd.flag = !c.favorite;
     this.submit(cmd);
   }
-  private captureIdea(): void {
-    if (this.capture.trim().length > 0 && this.newCard()) {
-      this.editorInputChanged('title', this.capture); this.capture = '';
+  private captureChanged(text: string, preview?: PreviewText): void {
+    const composing = !!preview?.value.length;
+    if (text !== this.capture || composing !== this.captureComposing) { this.captureEpoch++; }
+    this.capture = text; this.captureComposing = composing;
+  }
+  private canCaptureIdea(): boolean {
+    return !this.quickCapturePhase && !this.captureComposing && this.capture.trim().length > 0 &&
+      this.canUseSurfaceAction(false) && !this.dirty && !this.draftWorking && !this.draftRetiring && !this.draftRetirementUnknown;
+  }
+  private captureInputMatches(request: QuickCaptureRequest): boolean {
+    return !this.captureComposing && this.captureEpoch === request.epoch && this.capture === request.input;
+  }
+  private async captureIdea(): Promise<void> {
+    if (!this.canCaptureIdea()) { return; }
+    const previous = this.captureRequest;
+    if (previous && this.captureInputMatches(previous) &&
+      this.draftRecords.some((record: DraftRecord): boolean => record.scope.draft_id === previous.draftId)) {
+      this.message = '这条快捷记录已保留在草稿中，请从草稿继续。'; return;
     }
+    const quick: QuickCaptureRequest = { input: this.capture, title: this.capture.trim(), epoch: this.captureEpoch,
+      section: this.section, filter: this.filter, search: this.search, draftId: '' };
+    const current = (): boolean => this.canUseSurfaceAction(false) && this.section === quick.section && this.captureInputMatches(quick);
+    this.quickCapturePhase = 'checking'; this.message = '';
+    try {
+      // Check before allocating a new draft. The normal save path still
+      // validates the entire publication and retains its exact request.
+      await this.fieldPolicy.requireField('title', quick.title, current);
+      if (!current()) { return; }
+      this.quickCapturePhase = 'saving';
+      if (!this.newCard(quick)) { return; }
+      const draft = this.editorDraft!;
+      quick.draftId = draft.scope.draft_id; this.captureRequest = quick;
+      const owner = this.editorViewOwner;
+      const mounted = this.ownsEditorView(owner) || await new Promise<boolean>((resolve: (ready: boolean) => void): void => {
+        this.editorMountResolve = resolve;
+      });
+      if (mounted && this.foreground && this.editorDraft === draft && this.ownsEditorView(owner)) { await this.save(); }
+    } catch (error) {
+      if (current() || this.pageAlive && this.captureRequest === quick) { this.message = String(error); }
+    } finally {
+      this.quickCapturePhase = '';
+      if (this.pageAlive && this.editorOpen && this.captureRequest === quick) {
+        if (!this.message) { this.message = '快捷记录尚未保存，输入仍在编辑器中。'; }
+        this.loadImports();
+      }
+    }
+  }
+  private completeQuickCapture(draftId: string): boolean {
+    const quick = this.captureRequest;
+    if (!quick || quick.draftId !== draftId) { return false; }
+    this.captureRequest = undefined;
+    if (this.captureInputMatches(quick)) { this.captureChanged(''); }
+    if (this.section === quick.section && this.search === quick.search && this.filter === quick.filter) {
+      this.filter = '全部'; this.search = '';
+    }
+    return true;
   }
   private menuItem(label: string, allowed: () => boolean, action: () => void): MenuElement {
     return {
@@ -3692,7 +3778,7 @@ struct Index {
       items.push(this.menuItem('清空搜索', () => current() && this.search.length > 0, () => { this.search = ''; }));
     }
     if (id === 'quick') {
-      items.push(this.menuItem('新建灵感', () => writable() && this.capture.trim().length > 0, () => this.captureIdea()));
+      items.push(this.menuItem('新建灵感', () => this.canCaptureIdea(), () => { this.captureIdea(); }));
     }
     if (id === 'daily') {
       items.push(this.menuItem('确认已完成', writable, () => this.setDailyCompletion(dailyTasks, true)));
@@ -4017,14 +4103,15 @@ struct Index {
         TextInput({ text: this.capture, placeholder: this.t('脑海中闪过了什么？') }).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).placeholderFont({ size: 11 }).fontColor(this.ink()).placeholderColor(this.muted())
           .padding(0).height(46).backgroundColor(Color.Transparent).layoutWeight(1).id('quick-capture-input')
           .onKeyPreIme((event: KeyEvent) => this.showKeyboardMenu(event, 'quick'))
-          .onChange((s: string) => { this.capture = s; }).onSubmit(() => this.captureIdea())
+          .onChange((s: string, preview?: PreviewText) => this.captureChanged(s, preview)).onSubmit(() => { this.captureIdea(); })
         Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf57e,  17, () => this.accent()) }
-          .width(30).height(30).borderRadius(this.round(10)).backgroundColor('#147662BA').accessibilityText('记录想法').onClick(() => this.captureIdea())
-      }.padding({ left: 16, right: 12 }).width('100%').backgroundColor(this.glass())
+          .width(30).height(30).borderRadius(this.round(10)).backgroundColor('#147662BA').accessibilityText('记录想法')
+          .id('quick-capture-save').enabled(this.canCaptureIdea()).onClick(() => { this.captureIdea(); })
+      }.padding({ left: 16, right: 9, top: 8, bottom: 8 }).width('100%').backgroundColor(this.glass())
         .backdropBlur(this.materialBlur('quick')).linearGradient(this.gradient('quick'))
-        .overlay(this.Rim('quick', 15))
-        .onAreaChange((_, area: Area) => this.rememberSurface('quick', 15, area))
-        .shadow(this.surfaceShadow('quick')).borderRadius(this.round(15, 'quick')).border(this.glassBorder('quick'))
+        .overlay(this.Rim('quick', 17))
+        .onAreaChange((_, area: Area) => this.rememberSurface('quick', 17, area))
+        .shadow(this.surfaceShadow('quick')).borderRadius(this.round(17, 'quick')).border(this.glassBorder('quick'))
         .margin({ top: 22, bottom: 94 })
         .id('component-menu-quick').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'quick'))
         .bindContextMenuByResponseType(this.surfaceMenu('quick'), ResponseType.RightClick)
@@ -5235,6 +5322,13 @@ struct Index {
     }.width('100%').height('100%').borderRadius(this.round(28)).clip(true)
 
   }
+  @Builder
+  EditorLeaseContent(owner: string) {
+    // The quick-capture lease owns an immutable publication, with no native
+    // editor inputs mounted. A failed attempt reveals the same draft/writer.
+    if (this.quickCapturePhase !== 'saving') { this.Editor(owner) }
+  }
+
   build() {
     Stack() {
       if (this.canvasBackground === '默认') { if (this.dark) { AmbientBackdrop({ dark: true }) } else { AmbientBackdrop({ dark: false }) } }
@@ -5291,14 +5385,19 @@ struct Index {
         }.width('100%').height('100%')
       } else if (this.editorOpen) {
         Stack() {
-          Rect().width('100%').height('100%').fill('#40302D43').onClick(() => this.closeEditor())
+          Rect().width('100%').height('100%').fill(this.quickCapturePhase === 'saving' ? Color.Transparent : '#40302D43')
+            .onClick(() => this.closeEditor())
           if (this.editorViewVisible) {
             ForEach([this.editorViewOwner], (owner: string) => {
-              EditorViewLease({ owner: owner, content: (lease: string): void => { this.Editor(lease); },
+              EditorViewLease({ owner: owner, content: (lease: string): void => { this.EditorLeaseContent(lease); },
                 onMounted: (lease: string): void => this.editorLeaseMounted(lease),
                 onRevoked: (lease: string): void => this.editorLeaseRevoked(lease) })
             }, (owner: string): string => owner)
-          } else {
+          }
+          if (this.quickCapturePhase === 'saving') {
+            Text(this.t('正在保存…')).fontSize(12).fontColor(this.ink()).padding(14).backgroundColor(this.surface())
+              .borderRadius(this.round(12)).id('quick-capture-progress')
+          } else if (!this.editorViewVisible) {
             Column({ space: 12 }) {
               Text(this.draftRetirementUnknown ? '草稿清理尚未确认，原操作已保留。' : '正在确认编辑器关闭边界…').fontColor(this.ink())
               if (this.draftRetirementUnknown) {

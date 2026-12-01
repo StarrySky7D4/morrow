@@ -1,0 +1,127 @@
+'use strict';
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { harness, deferred, settle } = require('./index-business-test-harness.cjs');
+
+function workbench(t, section, options = {}) {
+  const h = harness(options);
+  t.after(() => h.dispose());
+  h.draft.dispose();
+  h.enableActualLifecycle();
+  Object.assign(h.page, {
+    editorOpen: false, editorDraft: undefined, editorViewVisible: false, editorViewRevoked: true,
+    section, filter: '有待办', search: 'old query', capture: '', captureComposing: false,
+    captureEpoch: 0, quickCapturePhase: '', settingsOpen: false, musicView: { lyricsOpen: false },
+    loadImports: async () => true
+  });
+  delete h.page.inputReadyFor;
+  return h;
+}
+
+function requests(h, action) {
+  return h.nativeCalls.map(wire => JSON.parse(wire)).filter(request => request.action === action);
+}
+
+async function mountedCapture(h, input) {
+  h.page.captureChanged(input);
+  const running = h.page.captureIdea();
+  await settle();
+  assert.equal(h.page.quickCapturePhase, 'saving');
+  assert.equal(h.page.editorViewRevoked, true);
+  assert.equal(requests(h, 'editor_intent_prepare').length, 0);
+  h.page.editorLeaseMounted(h.page.editorViewOwner);
+  return { running };
+}
+
+test('quick capture validates committed input before allocating a draft', async t => {
+  const h = workbench(t, '概览');
+  h.page.captureChanged('   ');
+  await h.page.captureIdea();
+  h.page.captureChanged('候选', { value: '未上屏', offset: 0 });
+  await h.page.captureIdea();
+  assert.equal(h.events.filter(e => e.kind === 'field').length, 0);
+  h.page.captureChanged('字'.repeat(61));
+  await h.page.captureIdea();
+  assert.equal(h.page.capture.length, 61);
+  assert.match(h.page.message, /60/);
+  assert.equal(h.page.editorOpen, false);
+  assert.equal(requests(h, 'draft_save').length, 0);
+});
+
+test('late validation does not consume an edited-away-and-back input', async t => {
+  const pendingCheck = deferred();
+  const h = workbench(t, '概览', { fieldIntercept: () => pendingCheck.promise });
+  h.page.captureChanged('同一段文字');
+  const original = h.page.captureIdea();
+  h.page.captureChanged('重新输入');
+  h.page.captureChanged('同一段文字');
+  pendingCheck.resolve();
+  await original;
+  assert.equal(h.page.editorOpen, false);
+  assert.equal(h.page.capture, '同一段文字');
+  assert.equal(requests(h, 'draft_save').length, 0);
+});
+
+test('quick capture directly saves a project through the original draft and intent close', async t => {
+  const h = workbench(t, '进行中');
+  const { running } = await mountedCapture(h, '  项目 🧪  ');
+  await h.page.captureIdea();
+  await running;
+  const publication = requests(h, 'draft_save');
+  assert.equal(publication.length, 1);
+  assert.equal(publication[0].draft.values.title.text, '项目 🧪');
+  assert.equal(publication[0].draft.values.description.text, '从一个小小的念头开始。');
+  assert.equal(publication[0].draft.values.category, '进行中');
+  assert.equal(publication[0].draft.values.stage, '推进中');
+  assert.equal(publication[0].draft.values.todos.text, '');
+  assert.equal(requests(h, 'editor_save').length, 1);
+  assert.equal(requests(h, 'editor_intent_close').length, 1);
+  assert.equal(h.page.editorOpen, false);
+  assert.equal(h.page.capture, '');
+  assert.equal(h.page.search, '');
+  assert.equal(h.page.filter, '全部');
+  assert.equal(h.page.message, '灵感已收好。');
+});
+
+test('uncertain favorite save retains its original request and opens its existing draft for review', async t => {
+  const h = workbench(t, '收藏');
+  h.setIntercept((wire, request, route) => request.action === 'editor_save'
+    ? { ok: false, error: 'simulated missing result', effect: 'unknown', receipt_revision: '' }
+    : route());
+  const { running } = await mountedCapture(h, '保留这条记录');
+  await running;
+  const submitted = JSON.parse(requests(h, 'editor_save')[0].editor_save.request_json);
+  assert.equal(submitted.business.favorite, true);
+  assert.equal(submitted.business.category, '灵感');
+  assert.equal(h.page.quickCapturePhase, '');
+  assert.equal(h.page.editorOpen, true);
+  assert.equal(h.page.editorDraft.confirmed.values.title.text, '保留这条记录');
+  assert.equal(h.page.capture, '保留这条记录');
+  assert.equal(h.page.search, 'old query');
+  assert.equal(h.page.businessSession.businessUnknown, true);
+  await h.page.captureIdea();
+  assert.equal(requests(h, 'editor_save').length, 1);
+  assert.equal(requests(h, 'editor_intent_close').length, 0);
+});
+
+test('a confirmed favorite save preserves newer quick-input and search edits', async t => {
+  const h = workbench(t, '收藏');
+  const issued = deferred();
+  const receipt = deferred();
+  h.setIntercept(async (wire, request, route) => {
+    if (request.action === 'editor_save') { issued.resolve(); await receipt.promise; }
+    return route();
+  });
+  const { running } = await mountedCapture(h, '原始内容');
+  await issued.promise;
+  h.page.captureChanged('下一条内容');
+  h.page.search = 'new query';
+  receipt.resolve();
+  await running;
+  assert.equal(h.page.editorOpen, false);
+  assert.equal(h.page.businessSession.confirmed.historical_card.favorite, true);
+  assert.equal(h.page.businessSession.confirmed.revision, '1');
+  assert.equal(h.page.capture, '下一条内容');
+  assert.equal(h.page.search, 'new query');
+  assert.equal(h.page.filter, '有待办');
+});

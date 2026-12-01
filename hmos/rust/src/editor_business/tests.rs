@@ -138,6 +138,34 @@ fn strict_create_marker_and_full_historical_receipt_are_one_actual_store_commit(
 }
 
 #[test]
+fn initial_favorite_is_part_of_the_create_receipt_and_exact_replay() {
+    let (_directory, path, mut engine) = fixture();
+    let mut fields = business(ROOT_OP, "", "");
+    fields["favorite"] = json!(true);
+    let publication = publish(&mut engine, &fields, "quick-draft", "quick-publication");
+    let wire = submission("create", fields.clone(), publication.clone(), Value::Null);
+    let receipt = serde_json::to_value(save(&mut engine, &wire).unwrap()).unwrap();
+    let committed = &receipt["editor_commit"];
+    assert_eq!(committed["historical_card"]["favorite"], true);
+    assert_eq!(committed["revision"], "1");
+    let card = actual(&engine);
+    assert!(tasks_v2::decode(CARD, &card.summary().title, &card.body()).unwrap().favorite);
+    let before = usage(&engine);
+    fields["favorite"] = json!(false);
+    let changed = submission("create", fields, publication.clone(), Value::Null);
+    assert!(save(&mut engine, &changed).is_err());
+    let mut edit = business("not-an-initial-favorite", committed["historical_card"]["source"].as_str().unwrap(), "");
+    edit["favorite"] = json!(true);
+    assert!(save(&mut engine, &submission("current_v2", edit, publication, Value::Null)).is_err());
+    assert_eq!(usage(&engine), before);
+    drop(engine);
+    let mut engine = Engine::open(&path).unwrap();
+    let replay = serde_json::to_value(inspect(&mut engine, &wire, "1").unwrap()).unwrap();
+    assert_eq!(&replay["editor_commit"], committed);
+    assert_eq!(usage(&engine), before);
+}
+
+#[test]
 fn historical_inspect_and_exact_retry_never_mix_current_advanced_or_retired_raw_values() {
     let (_directory, path, mut engine) = fixture();
     let (wire, view) = strict_root(&mut engine, "one\ntwo");

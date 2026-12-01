@@ -13,6 +13,7 @@ export class EditorBusinessFields {
   action: string = ''; id: string = ''; operation: string = ''; source: string = '';
   title: string = ''; description: string = ''; hypothesis: string = ''; conclusion: string = '';
   todos: string = ''; category: string = ''; stage: string = '';
+  favorite?: boolean;
 }
 export class EditorPublicationProof {
   draft_id: string = ''; generation: string = ''; save_operation: string = ''; request_sha256: string = '';
@@ -139,6 +140,9 @@ function validateSubmission(value: EditorBusinessSubmission): void {
   validateProof(value.publication);
   if (value.mode === 'create' ? field.action !== 'create' || field.source !== '' || value.continuation !== null :
     field.action !== 'edit' || !source(field.source)) { throw new Error('Editor mode/source differs'); }
+  if (field.favorite !== undefined && (value.mode !== 'create' || typeof field.favorite !== 'boolean')) {
+    throw new Error('Initial favorite is valid only for a new card');
+  }
   if ((value.mode === 'edit' || value.mode === 'current_v2') && (field.todos !== '' || value.continuation !== null)) {
     throw new Error('Existing V2 editor does not accept legacy todos');
   }
@@ -184,7 +188,8 @@ function validateCard(card: CardView, field: EditorBusinessFields, revision: str
   if (!card || card.id !== field.id || card.revision !== revision || !source(card.source) ||
     card.title !== field.title || card.description !== field.description || card.hypothesis !== field.hypothesis ||
     card.conclusion !== field.conclusion || strict && (card.category !== field.category || card.stage !== field.stage) ||
-    typeof card.favorite !== 'boolean' || typeof card.deleted !== 'boolean' || card.deleted || !validGeneration(card.deleted_at) ||
+    typeof card.favorite !== 'boolean' || (field.action === 'create' && card.favorite !== (field.favorite ?? false)) ||
+    typeof card.deleted !== 'boolean' || card.deleted || !validGeneration(card.deleted_at) ||
     !Array.isArray(card.tasks) || card.tasks.length > 128 || !Array.isArray(card.assets) || card.assets.length !== publication.assets.length) {
     throw new Error('Editor historical Card projection differs');
   }

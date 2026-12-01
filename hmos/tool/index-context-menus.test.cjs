@@ -8,7 +8,7 @@ const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEc
 const methods = [
   'foregroundSurfaceAvailable', 'workbenchShortcutAvailable', 'contextMenuAvailable', 'showKeyboardMenu',
   'keyboardMenuDismissed', 'menuItem', 'canUseSurfaceAction', 'setDailyCompletion', 'dailyTaskMenu',
-  'surfaceMenu', 'cardMenu', 'captureIdea', 'beginMaterial', 'finishMaterial', 'backSettings', 'materialTitle',
+  'surfaceMenu', 'cardMenu', 'canCaptureIdea', 'beginMaterial', 'finishMaterial', 'backSettings', 'materialTitle',
   'escapeSettingsFromShortcut'
 ];
 const dailyTasks = JSON.parse(source.match(/^const dailyTasks: string\[\] = (.*);$/m)[1].replaceAll("'", '"'));
@@ -33,7 +33,7 @@ function page(patch = {}) {
     getUIContext: () => ({ getFocusController: () => ({ clearFocus: () => actions.push(['clear-focus']) }) }),
     navigate(name) { this.section = name; actions.push(['navigate', name]); },
     newCard() { this.editorOpen = true; actions.push(['new']); return true; },
-    editorInputChanged(field, text) { actions.push(['input', field, text]); },
+    captureIdea() { actions.push(['capture', this.capture]); },
     openSettings(name) { this.settingsPage = name; this.settingsOpen = true; actions.push(['settings', name]); },
     persistAppearance() { actions.push(['persist']); },
     musicAction(action, track, value) { actions.push([action, track, value]); },
@@ -129,9 +129,8 @@ test('daily menus update one item or the current group and retain other completi
   assert.deepEqual(actions, [['persist'], ['persist']]);
 });
 
-test('quick capture rejects whitespace and the footer delegates to the existing lyrics setting', () => {
+test('quick capture menu delegates only with input and the footer uses the existing lyrics setting', () => {
   const { view, actions } = page({ capture: '  ' });
-  view.captureIdea();
   assert.equal(item(view.surfaceMenu('quick'), '新建灵感').enabled, false);
   item(view.surfaceMenu('footer'), '底部显示歌词').action();
   const toggle = item(view.surfaceMenu('footer'), '底部显示歌词');
@@ -139,8 +138,7 @@ test('quick capture rejects whitespace and the footer delegates to the existing 
   toggle.action();
   view.capture = 'draft input';
   item(view.surfaceMenu('quick'), '新建灵感').action();
-  assert.equal(view.capture, '');
-  assert.deepEqual(actions, [['lyrics_toggle', '', 1], ['new'], ['input', 'title', 'draft input']]);
+  assert.deepEqual(actions, [['lyrics_toggle', '', 1], ['capture', 'draft input']]);
 });
 
 test('a card menu keeps revision and delete-state checks when the commands are reused', () => {
