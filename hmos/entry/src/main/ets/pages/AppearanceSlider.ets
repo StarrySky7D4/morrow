@@ -17,15 +17,15 @@ interface SliderFrame {
 }
 
 // Geometry from Flutter's SliderStyleFrame. The native Slider below owns input.
-function sliderFrame(style: string, compact: boolean): SliderFrame {
+function sliderFrame(style: string, compact: boolean, transport: boolean = false): SliderFrame {
   const flat = style === 'flat', recessed = style === 'neumorphism', clay = style === 'clay';
   const brutalist = style === 'brutalist', industrial = style === 'industrial';
   const square = brutalist || industrial;
-  const thumb = flat && compact ? 12 : clay ? 22 : 20;
+  const thumb = flat ? (transport ? 8 : compact ? 12 : 20) : clay ? 22 : 20;
   return {
     thumb, radius: square ? 1 : style === 'paper' ? 3 : thumb / 2,
     outline: flat ? 0 : brutalist ? 2 : 1, outlineInset: recessed ? .6 : .7,
-    track: flat ? (compact ? 3 : 4) : brutalist ? 6 : (recessed || clay || industrial) ? 7 : 5,
+    track: flat ? (transport ? 2 : compact ? 3 : 4) : recessed && transport ? 6 : brutalist ? 6 : (recessed || clay || industrial) ? 7 : 5,
     roundness: square ? 0 : 1, activeGrowth: recessed || square ? 0 : 2,
     flat: flat ? 1 : 0, recessed: recessed ? 1 : 0, clay: clay ? 1 : 0,
     brutalist: brutalist ? 1 : 0, industrial: industrial ? 1 : 0
@@ -63,6 +63,8 @@ export struct AppearanceSlider {
   @Prop min: number = 0;
   @Prop max: number = 100;
   @Prop step: number = 1;
+  @Prop @Watch('styleChanged') transport: boolean = false;
+  @Prop @Watch('inputChanged') acceptInput: boolean = true;
   @Prop @Watch('styleChanged') compact: boolean = false;
   @Prop @Watch('draw') tight: boolean = false;
   @Prop @Watch('styleChanged') visualStyle: string = 'flat';
@@ -73,7 +75,7 @@ export struct AppearanceSlider {
   @Prop @Watch('draw') ink: string = '#302D43';
   @Prop @Watch('draw') accent: string = '#7662BA';
   onPreview: (value: number) => void = (_: number): void => {};
-  onCommit: () => void = (): void => {};
+  onCommit: (value: number) => void = (_: number): void => {};
 
   private readonly context = new CanvasRenderingContext2D(new RenderingContextSettings(true));
   private frame: SliderFrame = sliderFrame('flat', false);
@@ -85,14 +87,14 @@ export struct AppearanceSlider {
   private animationRevision: number = 0;
 
   aboutToAppear(): void {
-    this.frame = sliderFrame(this.visualStyle, this.compact);
+    this.frame = sliderFrame(this.visualStyle, this.compact, this.transport);
     this.displayedValue = this.value;
   }
 
   aboutToDisappear(): void {
     this.ready = false;
     this.cancelAnimation();
-    this.endChange();
+    this.cancelOrFinishChange();
   }
 
   private cancelAnimation(): void {
@@ -105,7 +107,7 @@ export struct AppearanceSlider {
   }
 
   private styleChanged(): void {
-    const from = this.frame, target = sliderFrame(this.visualStyle, this.compact);
+    const from = this.frame, target = sliderFrame(this.visualStyle, this.compact, this.transport);
     this.cancelAnimation();
     if (!this.ready || !this.motion) { this.frame = target; this.draw(); return; }
     const revision = this.animationRevision;
@@ -136,16 +138,18 @@ export struct AppearanceSlider {
   }
 
   private valueChanged(): void {
+    if (this.transport && this.pointer) { return; }
     this.displayedValue = this.value;
     this.draw();
   }
 
   private change(value: number, mode: SliderChangeMode): void {
+    if (!this.acceptInput || (this.transport && (!this.ready || mode === SliderChangeMode.End && !this.pointer))) { return; }
     if (mode === SliderChangeMode.Begin) { this.pointer = true; }
     if (Number.isFinite(value) && Math.abs(value - this.displayedValue) > 1e-8) {
       this.displayedValue = value;
       this.onPreview(value);
-      if (this.pointer) { this.edited = true; } else { this.onCommit(); }
+      if (this.pointer) { this.edited = true; } else { this.commitChange(); }
     }
     if (mode === SliderChangeMode.End) { this.endChange(); }
     this.draw();
@@ -155,10 +159,26 @@ export struct AppearanceSlider {
     const save = this.edited;
     this.pointer = false;
     this.edited = false;
-    if (save) { this.onCommit(); }
+    if (save) { this.commitChange(); }
   }
 
-  private inset(): number { return this.tight ? 12 : 24; }
+  private commitChange(): void {
+    this.onCommit(this.displayedValue);
+    if (this.transport) { this.displayedValue = this.value; }
+  }
+
+  private cancelOrFinishChange(): void {
+    if (!this.transport) { this.endChange(); return; }
+    this.pointer = false;
+    this.edited = false;
+    this.valueChanged();
+  }
+
+  private inputChanged(): void {
+    if (!this.acceptInput) { this.cancelOrFinishChange(); }
+  }
+
+  private inset(): number { return this.transport ? 10 : this.tight ? 12 : 24; }
 
   private draw(): void {
     if (!this.ready) { return; }
@@ -234,16 +254,17 @@ export struct AppearanceSlider {
   build() {
     Stack() {
       Canvas(this.context).width('100%').height('100%').hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
+        .opacity(this.acceptInput ? 1 : .45)
         .onReady((): void => { this.ready = true; this.draw(); })
         .onAreaChange((): void => this.draw())
       Slider({ value: this.value, min: this.min, max: this.max, step: this.step, style: SliderStyle.NONE })
-        .id(this.sliderId).accessibilityText(this.label).focusOnTouch(true).width('100%').height('100%')
+        .id(this.sliderId).accessibilityText(this.label).focusOnTouch(true).width('100%').height('100%').enabled(this.acceptInput)
         .padding({ left: this.inset(), right: this.inset() })
         .trackColor(Color.Transparent).selectedColor(Color.Transparent)
         .onChange((value: number, mode: SliderChangeMode): void => this.change(value, mode))
         .onTouch((event: TouchEvent): void => {
-          if (event.type === TouchType.Cancel) { this.endChange(); this.draw(); }
+          if (event.type === TouchType.Cancel) { this.cancelOrFinishChange(); this.draw(); }
         })
-    }.width('100%').height(this.tight ? 32 : 48)
+    }.width('100%').height(this.transport ? 40 : this.tight ? 32 : 48)
   }
 }

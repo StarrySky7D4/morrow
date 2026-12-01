@@ -4,10 +4,12 @@ import { AnimatorResult, curves } from '@kit.ArkUI';
 export struct CollapsiblePanel {
   @Prop @Watch('sync') expanded: boolean = true;
   @Prop @Watch('sync') animate: boolean = true;
+  @Prop vertical: boolean = false;
   @Prop extent: number = 0;
   @Prop panelId: string = '';
   @BuilderParam content: () => void;
   @State private progress: number = 1;
+  @State private contentHeight: number = 0;
   private mounted: boolean = false;
   private generation: number = 0;
   private animator: AnimatorResult | undefined = undefined;
@@ -68,18 +70,27 @@ export struct CollapsiblePanel {
 
   private widthFraction(): number { return this.extentCurve.interpolate(this.progress); }
 
+  private measureContent(area: Area): void {
+    if (this.vertical && typeof area.height === 'number' && Number.isFinite(area.height) && area.height >= 0 && this.contentHeight !== area.height) {
+      this.contentHeight = area.height;
+    }
+  }
+
   build() {
-    // The non-interactive horizontal viewport measures the child at full width.
-    // Its changing clip never reflows or replaces the controls inside the panel.
+    // Measure the child at full extent so the animated clip retains its controls.
     Scroll() {
       Row() {
         this.content()
-      }.width(this.extent).height('100%').alignItems(VerticalAlign.Top)
+      }.width(this.vertical ? '100%' : this.extent).height(this.vertical ? undefined : '100%').alignItems(VerticalAlign.Top)
+        .onAreaChange((_previous: Area, current: Area): void => this.measureContent(current))
         .opacity(this.opacityCurve.interpolate(Math.min(1, this.widthFraction() * 1.4)))
-        .translate({ x: -.045 * this.extent * (1 - this.widthFraction()) })
+        .translate({ x: this.vertical ? 0 : -.045 * this.extent * (1 - this.widthFraction()),
+          y: this.vertical ? -.065 * this.contentHeight * (1 - this.widthFraction()) : 0 })
         .enabled(this.expanded)
-    }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).edgeEffect(EdgeEffect.None)
-      .enableScrollInteraction(false).align(Alignment.TopStart).clip(true).width(this.extent * this.widthFraction()).height('100%')
+    }.scrollable(this.vertical ? ScrollDirection.Vertical : ScrollDirection.Horizontal).scrollBar(BarState.Off).edgeEffect(EdgeEffect.None)
+      .enableScrollInteraction(false).align(Alignment.TopStart).clip(true)
+      .width(this.vertical ? '100%' : this.extent * this.widthFraction())
+      .height(this.vertical ? this.contentHeight * this.widthFraction() : '100%')
       .hitTestBehavior(this.expanded ? HitTestMode.Default : HitTestMode.None)
       .accessibilityLevel(this.expanded ? 'auto' : 'no-hide-descendants').id(this.panelId)
   }

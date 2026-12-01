@@ -1,5 +1,7 @@
 # 持续追平 Windows 工作台
 
+2026-12-02 **v59 / dev49** 随身听对齐面板和曲目菜单、播放列表折叠和七种风格的进度条。曲目选择、排序和歌词继续使用现有 Rust 曲库。[v59 验证](../reports/ui-source/v59/validation.md)
+
 2026-12-02 **v58 / dev48** 对齐随身听导入时的同名 LRC 匹配与优先级。沿用 Rust 曲库的导入和恢复事务。单选系统选择器可依次选音频和歌词。[v58 验证](../reports/ui-source/v58/validation.md)
 
 2026-12-02 **v57 / dev47** 对齐随身听封面选择、原件保存和 48 vp 显示。Rust 曲库保存每首歌的封面引用。[v57 验证](../reports/ui-source/v57/validation.md)
@@ -186,9 +188,9 @@ dev.8 已接入原 `query_plan_v2` 的分页过滤、稳定排序和归并，复
 | 持久草稿、S1/S2、未知结果核对 | v25 原请求保存、S1 close、S2/S3 source0 business handoff 保留；v27 Index 已接实际父历史/当前完整子 writer 重启恢复，读取不提交业务或生成新操作，原 Session 已知结果及各项 Unknown/wire 保留 | 新 native 保存/关闭/重启设备闭环、protected 捕获、SDK 未交付事件及跨进程全局配额资格仍 OPEN；显式核对固定退役/close，不能复活 inactive parent |
 | 严格业务、当前 V2 正文与 own 接续 | v27 ordinary CardView 已据真实 decode/Origin 分类，详情重新编辑读最新完整 source/revision 并接 current_v2，保 TaskId/元数据 bytes；active原Session仍按continued_todos接续。191库+3附件和实际两类来源/迁移/新修订Store检查通过 | 不投影 old own LF，不自动重基，不把独立 plan/child/retire/close 事务称为多对象原子；本轮事务实现未改、未重跑旧fault vectors；完整设备/任务编辑/产品资格 OPEN |
 | 附件、剪贴板、Markdown/富文本、导入导出 | dev.19在dev.17/18快照/原件/富转换基础上将完整输出改为Unicode16 grapheme≤20000，回执绑定完整UTF-16/UTF-8长度和版本；完整未来选区粘贴异步preflight及pin后重检。原source限制、SHA、64MiB/20槽/sidecar保持。独立API26双指tester编译main/test HAP与10工具模型通过，未安装/执行设备手势 | 本轮Rust106和三项条件Flutter对照fresh通过；完整ETS/HAP/native身份见v19最终验证。系统富内容/Office持久闭环、dev19字段/IME与图片手势设备NOT_RUN。RTF插件仍2Mi+64KiB，无异常fallback；严格坏编码/RTF U+FFFD、直接输入formatter行为、更严格字节预算、200MiB容量、完整格式/惯性/GIF仍有差距 |
-| 音乐、歌词、解密 | v58 支持导入时匹配用户选取的同名 LRC。v57 保存歌曲封面。v56 支持 LRCLIB 搜索、手动选择和自动补全。v55 读取曲名、歌手、可读时长和内嵌歌词。dev25 验证 WAV 升级恢复、播放、暂停时位置跳转、后台暂停及本地 LRC 全文。[v58 验证](../reports/ui-source/v58/validation.md) · [v57 验证](../reports/ui-source/v57/validation.md) · [v56 验证](../reports/ui-source/v56/validation.md) · [v35 验证](../reports/ui-source/v35/validation.md) | 验证其他格式的设备播放、上下首、中断、歌词页脚和全部样式。补齐按目录授权自动查找同名 LRC 和格式解密。 |
+| 音乐、歌词、解密 | v59 补齐随身听菜单、曲单展开过渡和进度条样式。模拟器验证 MP3 点按播放、切至 FLAC、暂停后跳转和页脚定时歌词。v58 支持导入时匹配用户选取的同名 LRC。v57 保存歌曲封面。v56 支持 LRCLIB 搜索及自动补全。dev25 验证 WAV 播放和后台暂停。[v59 验证](../reports/ui-source/v59/validation.md) · [v58 验证](../reports/ui-source/v58/validation.md) · [v57 验证](../reports/ui-source/v57/validation.md) · [v56 验证](../reports/ui-source/v56/validation.md) · [v35 验证](../reports/ui-source/v35/validation.md) | 补真实键鼠、其他音频格式和中断场景。按目录授权查找同名 LRC 和格式解密待实现。 |
 | 插件包、动态 UI、HTTP/服务/文件任务 | 未接运行期宿主 | 跟进 Windows 实现与合约，接 Wasm 执行/权限/资源预算/服务与任务控制；区分 Windows 平台实现和共享业务块 |
-| 分发与资格 | v58/dev48/1000048，双 ABI API26 调试包已安装于两个 x86_64 模拟器。209 项 Rust 测试和 1394 项界面及工具回归通过。分支 `codex/ArkTsUI`。[v58 验证](../reports/ui-source/v58/validation.md) | 正式签名、ARM64 运行、任务与外观偏好的其他设备场景、全页面像素和边框仍待验证。 |
+| 分发与资格 | v59/dev49/1000049，双 ABI API26 调试包已安装于两个 x86_64 模拟器。209 项 Rust 测试和 1399 项界面及工具回归通过。分支 `codex/ArkTsUI`。[v59 验证](../reports/ui-source/v59/validation.md) | 正式签名、ARM64 运行、任务与外观偏好的其他设备场景、全页面像素和边框仍待验证。 |
 
 每一轮更新源码观察与实际功能证据，保护 `shared/reference.json` 的冻结来源。上游在途代码不得未经审查直接覆盖。新版本截图、测试日志和构建输入哈希分别记录，旧图不能被当成新包验收。
 

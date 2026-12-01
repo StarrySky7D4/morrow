@@ -111,6 +111,20 @@ test('reduced motion settles an active workspace panel and disposal retires its 
   assert.equal(view.progress, .5);
 });
 
+test('a vertical panel measures its retained child even while collapsed', () => {
+  const {view,animations}=panelFixture(false);
+  view.vertical=true;
+  view.measureContent({height:180});
+  assert.equal(view.contentHeight,180);
+  assert.equal(view.widthFraction(),0);
+  view.expanded=true;
+  view.sync();
+  animations[0].onFrame(.6);
+  view.measureContent({height:220});
+  view.measureContent({height:NaN});
+  assert.equal(view.contentHeight * view.widthFraction(),132);
+});
+
 test('settings fades through one transparent midpoint with the Flutter curves and offsets', () => {
   const { view, calls, animators, curves } = fixture();
   assert.deepEqual(curves, [[.55, .055, .675, .19], [.215, .61, .355, 1]]);

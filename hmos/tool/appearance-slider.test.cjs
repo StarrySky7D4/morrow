@@ -70,6 +70,30 @@ test('style retargets from the displayed frame and settles when motion is reduce
   assert.equal(animations.length, 2);
 });
 
+test('the player slider previews across playback ticks, commits once on release and discards cancellation', () => {
+  const committed=[];
+  const { view } = slider({transport:true,value:1000,max:30000,onCommit:value=>committed.push(value)});
+  assert.deepEqual([view.frame.thumb,view.frame.track,view.inset()],[8,2,10]);
+  assert.equal(exportsFromSource.sliderFrame('neumorphism',false,true).track,6);
+  view.change(1000,Begin);
+  view.change(5000,Moving);
+  view.value=1500;
+  view.valueChanged();
+  assert.equal(view.displayedValue,5000);
+  view.change(5000,End);
+  view.change(5000,End);
+  assert.equal(view.displayedValue,1500);
+  assert.deepEqual(committed,[5000]);
+  view.change(1500,Begin);
+  view.change(6000,Moving);
+  view.cancelOrFinishChange();
+  view.change(6000,End);
+  view.change(1500,Begin);
+  view.change(7000,Moving);
+  view.aboutToDisappear();
+  assert.deepEqual(committed,[5000]);
+});
+
 test('global slider previews each move, then saves once at release or for a standalone key event', async () => {
   const h = harness();
   await h.boot();

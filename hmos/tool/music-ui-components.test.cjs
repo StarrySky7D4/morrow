@@ -136,6 +136,45 @@ test('actual collapse, cancellation and disappearance stop held reorder timers',
   assert.equal(h.timers.size, 0); assert.deepEqual(h.reorders, []); assert.equal(h.page.playlistVisited, true);
   h.page.togglePlaylist(); h.page.beginDrag(h.page.ticket(h.view.library.tracks[0])); h.page.aboutToDisappear(); assert.equal(h.timers.size, 0); assert.deepEqual(h.reorders, []);
 });
+test('context actions use the menu track and refuse callbacks after an order or import change', () => {
+  const h = dragHarness();
+  const [first,second] = h.view.library.tracks;
+  assert.deepEqual(Array.from(h.page.trackMenu(first), item=>[item.value,item.enabled]),
+    [['上移',false],['下移',true],['播放音乐',true],['移出播放列表',true]]);
+  const items = h.page.trackMenu(second);
+  items[0].action();
+  items[2].action();
+  assert.deepEqual(h.calls,[['move','track-b',-1,''],['select','track-b',0,'']]);
+  h.view.library.order.reverse();
+  items[3].action();
+  const replacement = h.page.trackMenu(second);
+  second.import_operation = 'replacement';
+  replacement[3].action();
+  assert.equal(h.calls.length,2);
+});
+test('menu key and Shift+F10 open only the available player or expanded track anchor', () => {
+  const h = harness();
+  const key = (keyCode, modifiers = []) => ({ type: 0, keyCode, getModifierKeyState: keys => keys.every(k=>modifiers.includes(k)) });
+  assert.equal(h.page.openKeyboardMenu(key(2099),'player'),false);
+  assert.equal(h.page.openKeyboardMenu(key(2067),'track-b'),false);
+  assert.equal(h.page.openKeyboardMenu(key(2067),'player'),true);
+  h.page.panelMenu().find(item=>item.value==='展开播放列表').action();
+  assert.equal(h.page.expanded,true);
+  assert.equal(h.page.keyboardMenuAnchor,'');
+  assert.equal(h.page.openKeyboardMenu(key(2099,['Shift','Ctrl']),'track-b'),false);
+  assert.equal(h.page.openKeyboardMenu(key(2099,['Shift']),'track-b'),true);
+  h.page.togglePlaylist();
+  assert.equal(h.page.keyboardMenuAnchor,'');
+});
+test('seek commit stays bound to the native playback token', () => {
+  const h = harness();
+  h.view.playback.token = 'active';
+  h.page.commitSeek('retired',4000);
+  h.page.commitSeek('active',5000);
+  h.view.playback.background = true;
+  h.page.commitSeek('active',6000);
+  assert.deepEqual(h.calls,[['seek','',5000,'']]);
+});
 test('actual drag refuses multiple fingers and unmeasured or corrupt geometry', () => {
   const h = dragHarness(); h.page.rowArea('track-c', h.area(NaN)); h.page.beginDrag(h.page.ticket(h.view.library.tracks[0]));
   h.page.dragMoved(h.event(215)); h.page.finishDrag(true); assert.deepEqual(h.reorders, []);
@@ -170,7 +209,8 @@ test('actual component source aligns Flutter scales and retained playlist layout
   assert.match(h.panelSource, /width\(48\)\.height\(48\)/); assert.match(h.panelSource, /Math\.min\(240,/);
   assert.match(h.panelSource, /fontSize\(12\)\.fontWeight\(600\)/); assert.match(h.panelSource, /if \(this\.playlistVisited\) \{ this\.playlist\(\) \}/);
   assert.doesNotMatch(h.panelSource, /if \(this\.expanded\) \{ this\.playlist\(\) \}/);
-  assert.match(h.panelSource, /height\(this\.expanded \? undefined : 0\)/);
+  assert.match(h.panelSource, /CollapsiblePanel\(\{ expanded: this\.expanded, animate: this\.motion, vertical: true/);
+  assert.match(h.panelSource, /bindContextMenuWithResponse\(this\.trackMenu\(track\)\)/);
   assert.doesNotMatch(h.panelSource, /backdropBlur\(|\.shadow\(/);
   const footer = h.footerSource.slice(0, h.footerSource.indexOf('export struct LyricsDialogContent'));
   assert.doesNotMatch(footer, /backdropBlur\(|\.shadow\(|\.border\(|linearGradient\(/);

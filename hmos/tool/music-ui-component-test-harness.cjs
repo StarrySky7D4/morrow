@@ -28,6 +28,7 @@ function harness() {
   const cache = new Map(), calls = [], reorders = [], timers = new Map(); let timer = 0;
   const globals = { exports: {}, require: load, setInterval: callback => { const id = ++timer; timers.set(id, callback); return id; },
     clearInterval: id => timers.delete(id), setTimeout, clearTimeout, encodeURIComponent,
+    KeyType: {Down: 0, Up: 1}, KeyCode: {KEYCODE_MENU: 2067, KEYCODE_F10: 2099},
     Scroller: class { constructor() { this.moves = []; this.fail = false; } scrollBy(x, y) { if (this.fail) throw new Error('ScrollerUnavailable'); this.moves.push([x, y]); } } };
   function load(request) {
     if (request === '@kit.ArkTS') { return { url: { URL: { parseURL: address => new URL(address) } } }; }

@@ -4938,10 +4938,11 @@ struct Index {
         { onDisappear: () => this.keyboardMenuDismissed('daily') })
   }
   @Builder
-  MusicPanel() {
+  MusicPanel(settingsHome: boolean = false) {
     MusicPanelContent({ view: this.musicView, callbacks: this.musicCallbacks, fontFamily: this.fontFamily,
       locale: this.locale, ink: this.ink(), muted: this.muted(), accent: this.accent(), line: this.line(), dark: this.dark, surface: this.surface(),
-      style: this.visualStyle, depth: this.styleDepth, radiusScale: this.round(20) / 20 })
+      style: this.visualStyle, depth: this.styleDepth, radiusScale: this.round(20) / 20,
+      motion: this.liquidMotionEnabled(), extraMenu: (): MenuElement[] => this.surfaceMenu('music', settingsHome) })
       .padding(16).width('100%').borderRadius(this.round(22, 'music')).backdropBlur(this.glassPaint('panel:music').blur)
       .linearGradient(this.glassPaint('panel:music').gradient).overlay(this.Rim('music', 22))
       .onAreaChange((_, area: Area) => this.rememberSurface('music', 22, area))
@@ -5285,7 +5286,7 @@ struct Index {
             if (this.settingsPage === '设置') {
               this.Appearance()
               this.DailyPanel(true)
-              if (!this.textureVideoView.audible) { this.MusicPanel() }
+              if (!this.textureVideoView.audible) { this.MusicPanel(true) }
               this.Quote()
             } else if (this.settingsPage === '组件与卡片') { this.MaterialList() }
             else if (this.settingsPage.startsWith('材质 /')) {
