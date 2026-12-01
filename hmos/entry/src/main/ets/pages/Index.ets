@@ -176,6 +176,7 @@ struct Index {
   @State message: string = '';
   @State @Watch('updateMarkdown') editorOpen: boolean = false;
   private shortcutTitleOwner: string = '';
+  @State editorTitleFocusOwner: string = '';
   @State keyboardMenuAnchor: string = '';
   @State @Watch('fontSettingsOpenChanged') settingsOpen: boolean = false;
   @State settingsTransitionBusy: boolean = false;
@@ -626,13 +627,14 @@ struct Index {
     try { this.getUIContext().getFocusController().requestFocus('draft-title'); }
     catch (_) { /* The editor can close before the field receives focus. */ }
   }
-  private escapeSettingsFromShortcut(): void {
-    if (!this.pageAlive || !this.foreground || !this.settingsOpen) { return; }
+  private escapeForegroundFromShortcut(): void {
+    if (!this.pageAlive || !this.foreground || this.keyboardMenuAnchor) { return; }
     if (this.textureLinkOpen || this.musicView.lyricsOpen || this.attachmentPreviewOpen ||
       this.editorOpen || this.detailId || this.draftsOpen) {
       this.onBackPress();
       return;
     }
+    if (!this.settingsOpen) { return; }
     this.getUIContext().getFocusController().clearFocus();
     if (this.settingsPage.startsWith('材质 /') || (this.settingsPage === '色彩罗盘' && this.colorTarget === 'material')) {
       this.backSettings();
@@ -1428,6 +1430,7 @@ struct Index {
   }
   private leaseFocusChanged(owner: string, name: string, focused: boolean): void {
     if (!this.ownsEditorView(owner)) { return; }
+    if (name === 'title') { this.editorTitleFocusOwner = focused ? owner : ''; }
     if (focused) { this.editorFocusIntent++; this.focusDraftField(name); } else { this.blurDraftField(name); }
   }
   private leaseTaskRenameChanged(owner: string, task: string, incarnation: string, value: string, preview?: PreviewText): void {
@@ -3758,7 +3761,7 @@ struct Index {
     cmd.operation = util.generateRandomUUID(true); cmd.now_ms = Date.now().toString(); this.submit(cmd);
   }
   @Builder
-  Rim(id: string = '', base: number = 20) {
+  Rim(id: string = '', base: number = 20, layoutId: string = id) {
     Stack() {
       this.Highlight(() => this.surfaceHighlight(id), () => this.round(base, id))
       // Only the search Glass has an inset. The material highlights use the outer cast above.
@@ -3767,7 +3770,7 @@ struct Index {
       if (this.hasLiquidRim(id)) {
         GlassRim({ dark: this.dark, radius: this.round(base, id), interactive: this.liquidMotionEnabled() })
       }
-    }.width(this.surfaceAreas[id + ':' + base]?.[0] ?? 0).height(this.surfaceAreas[id + ':' + base]?.[1] ?? 0)
+    }.width(this.surfaceAreas[layoutId + ':' + base]?.[0] ?? 0).height(this.surfaceAreas[layoutId + ':' + base]?.[1] ?? 0)
       .clip(false).hitTestBehavior(this.hasLiquidRim(id) && this.liquidMotionEnabled() ? HitTestMode.Transparent : HitTestMode.None)
   }
   private hasLiquidRim(id: string): boolean {
@@ -5164,24 +5167,57 @@ struct Index {
           .onAppear(() => this.restoreSettingsScroll()).onDidScroll(() => this.rememberSettingsScroll())
         if (this.tipSettingsRoute()) { this.TipSettingsFooter() }
       }.width('100%').constraintSize({ maxWidth: 920 }).height('100%')
-        .keyboardShortcut(FunctionKey.ESC, [], () => this.escapeSettingsFromShortcut())
     }.width('100%').height('100%')
       .padding({ left: this.viewportWidth >= 600 ? 24 : 12, right: this.viewportWidth >= 600 ? 24 : 12 })
   }
 
+  private studioDialogHeight(): number { return Math.max(160, Math.min(760, this.viewportHeight - 40)); }
+  private studioDialogWidth(cap: number): number { return Math.min(cap, Math.max(1, this.viewportWidth - 40)); }
+  private studioBarrierColor(): string { return alpha('#000000', this.canvasBackground === '纹理' ? .12 : .20); }
+  private editorTitleBorder(owner: string): BorderOptions {
+    return { width: 1, color: owner && this.editorTitleFocusOwner === owner ? this.accent() : this.line() };
+  }
+
+  @Builder
+  StudioBarrier(dismiss: () => void, visible: boolean = true) {
+    Rect().width('100%').height('100%').fill(visible ? this.studioBarrierColor() : Color.Transparent)
+      .accessibilityLevel('no').onClick(dismiss)
+  }
+
+  @Styles
+  studioSurface() {
+    .backdropBlur(this.materialBlur()).linearGradient(this.dialogGradient()).borderRadius(this.round(28))
+    .shadow(this.surfaceShadow()).border(this.glassBorder())
+  }
+
+  @Builder
+  StudioHeader(icon: number, title: string, titleId: string, closeId: string, closeText: string, canClose: boolean, close: () => void) {
+    Row({ space: 12 }) {
+      Row() { this.Glyph(() => icon, 21, () => this.accent()) }.width(38).height(38).justifyContent(FlexAlign.Center)
+        .backgroundColor(alpha(this.accent(), .15)).borderRadius(this.round(13))
+      Column({ space: 5 }) {
+        Text(this.t('MORROW / A LITTLE POSSIBILITY')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(8).letterSpacing(1).fontColor(this.muted())
+        Text(title).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(20).fontWeight(600).fontColor(this.ink())
+          .maxLines(3).width('100%').textOverflow({ overflow: TextOverflow.Ellipsis }).id(titleId)
+      }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+      Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf647, 18, () => this.muted()) }
+        .width(48).height(48).padding(0).backgroundColor(Color.Transparent).accessibilityText(this.t(closeText))
+        .id(closeId).enabled(canClose).onClick(close)
+    }.width('100%')
+  }
+
+  @Builder
+  StudioSubtitle(text: string) {
+    Text(this.t(text)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).lineHeight(18.7).fontColor(this.muted())
+      .width('100%').margin({ top: 12, bottom: 22 })
+  }
+
   @Builder
   Detail(c: CardView) {
-    Column({ space: 16 }) {
-      Row({ space: 12 }) {
-        this.Glyph(() => this.icon(c.category), 24, () => this.accent())
-        Column({ space: 5 }) {
-          Text(c.title).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(22).fontWeight(FontWeight.Medium).fontColor(this.ink())
-            .maxLines(3).width('100%').textOverflow({ overflow: TextOverflow.Ellipsis }).id('detail-title')
-          Text('想法详情').fontSize(11).fontColor(this.muted())
-        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-        Button('×', { type: ButtonType.Normal }).fontSize(22).fontColor(this.muted()).width(36).height(36).padding(0).backgroundColor(Color.Transparent)
-          .accessibilityText('关闭详情').id('detail-close').enabled(!this.busy).onClick(() => this.closeDetail())
-      }.width('100%')
+    Column() {
+      this.StudioHeader(this.icon(c.category), c.title || this.t('还没起名字的想法'), 'detail-title',
+        'detail-close', '关闭详情', !this.busy, () => this.closeDetail())
+      this.StudioSubtitle('想法详情')
       Scroll(this.detailScroller) {
         Column({ space: 18 }) {
           Text(this.t(c.category)).fontSize(12).fontColor(this.accent()).width('100%')
@@ -5258,12 +5294,14 @@ struct Index {
           if (this.message) { Text(this.message).fontSize(12).lineHeight(20).fontColor(this.muted()).width('100%').id('detail-message') }
           if (this.pending && !this.busy) { Button(this.t('核对')).fontSize(12).backgroundColor(this.accent()).onClick(() => this.retry()) }
         }.alignItems(HorizontalAlign.Start).width('100%')
-      }.height('auto').constraintSize({ maxHeight: Math.max(150, this.viewportHeight - 270) }).width('100%').scrollBar(BarState.Off).align(Alignment.TopStart).id('detail-scroll')
+      }.height('auto').constraintSize({ maxHeight: Math.max(48, this.studioDialogHeight() - 270) }).width('100%').scrollBar(BarState.Off)
+        .align(Alignment.TopStart).id('detail-scroll')
         .onDidScroll(() => { this.detailOffset = this.detailScroller.currentOffset().yOffset; })
         .onAppear(() => {
           const offset = this.detailOffset;
           setTimeout(() => { if (this.pageAlive && this.detailId === c.id) { this.detailScroller.scrollTo({ xOffset: 0, yOffset: offset }); } }, 16);
         })
+      Divider().color(this.line()).margin({ top: 20, bottom: 16 })
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End }) {
         Button(this.t('复制'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40).onClick(() => this.copyCard(c)).id('detail-copy')
         if (c.deleted) {
@@ -5276,11 +5314,9 @@ struct Index {
         }
         Button('完成', { type: ButtonType.Normal }).fontSize(12).fontColor(this.ink()).backgroundColor(alpha(this.accent(), .12)).height(40).enabled(!this.busy).onClick(() => this.closeDetail())
       }.width('100%')
-    }.padding(24).width(Math.min(470, this.viewportWidth - 24)).constraintSize({ maxHeight: this.viewportHeight - 40 })
-      .backdropBlur(this.materialBlur()).linearGradient(this.dialogGradient()).borderRadius(this.round(23))
-      .overlay(this.Rim('', 23))
-      .onAreaChange((_, area: Area) => this.rememberSurface('', 23, area))
-      .shadow(this.surfaceShadow()).border(this.glassBorder()).id('card-detail')
+    }.padding(24).width(this.studioDialogWidth(460)).constraintSize({ maxHeight: this.studioDialogHeight() })
+      .studioSurface().overlay(this.Rim('', 28, 'card-detail'))
+      .onAreaChange((_, area: Area) => this.rememberSurface('card-detail', 28, area)).id('card-detail')
   }
   @Builder
   BodyPreview() {
@@ -5492,33 +5528,23 @@ struct Index {
   @Builder
   Editor(owner: string) {
     Stack() { this.EditorContents(owner) }
-      .width(Math.min(820, this.viewportWidth - 40)).height(Math.max(160, Math.min(760, this.viewportHeight - 40)))
-      .backdropBlur(this.materialBlur()).linearGradient(this.dialogGradient()).borderRadius(this.round(28))
-      .overlay(this.Rim('', 28))
-      .onAreaChange((_, area: Area) => this.rememberSurface('', 28, area))
-      .shadow(this.surfaceShadow()).border(this.glassBorder())
+      .width(this.studioDialogWidth(820)).height(this.studioDialogHeight())
+      .studioSurface().overlay(this.Rim('', 28, 'studio-editor'))
+      .onAreaChange((_, area: Area) => this.rememberSurface('studio-editor', 28, area)).id('studio-editor')
   }
   @Builder
   EditorContents(owner: string) {
     Column() {
-      Row({ space: 12 }) {
-        Row() { this.Glyph(() => 0xeea9,  21, () => this.accent()) }.width(38).height(38).justifyContent(FlexAlign.Center)
-          .backgroundColor('#267662BA').borderRadius(this.round(13))
-        Column({ space: 5 }) {
-          Text(this.t('MORROW / A LITTLE POSSIBILITY')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(8).letterSpacing(1).fontColor(this.muted())
-          Text(this.selected.length > 0 ? '让想法更清晰' : '接住一个新想法').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(20).fontWeight(FontWeight.Medium).fontColor(this.ink())
-        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-        Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf647,  18, () => this.muted()) }
-          .width(32).height(36).backgroundColor(Color.Transparent).accessibilityText('关闭编辑器')
-          .enabled(!this.pasteWorking && !this.attachmentWorking).onClick(() => this.closeEditor())
+      Column() {
+        this.StudioHeader(0xeea9, this.t(this.selected.length > 0 ? '让想法更清晰' : '接住一个新想法'), 'editor-title',
+          'editor-close', '关闭编辑器', !this.pasteWorking && !this.attachmentWorking, () => this.closeEditor())
+        this.StudioSubtitle('文字、表格、图片，先放在这里。让一个念头慢慢成形。')
       }.width('100%').padding({ left: 24, right: 24, top: 24 })
-      Text(this.t('文字、表格、图片，先放在这里。让一个念头慢慢成形。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).lineHeight(18.7).fontColor(this.muted())
-        .width('100%').padding({ left: 24, right: 24 }).margin({ top: 12, bottom: 22 })
       Scroll(this.editorScroller) {
         Column({ space: 16 }) {
           TextInput({ text: this.title, placeholder: this.t('给它起个名字'), controller: this.titleController }).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(23).placeholderFont({ size: 23 }).fontWeight(FontWeight.Medium)
-            .fontColor(this.ink()).placeholderColor(this.muted()).backgroundColor(Color.Transparent).padding(16).height(64)
-            .border({ width: 1, color: this.accent() }).borderRadius(this.round(12))
+            .fontColor(this.ink()).placeholderColor(this.muted()).backgroundColor(alpha(this.surface(), .13)).padding(16).height(64)
+            .border(this.editorTitleBorder(owner)).borderRadius(this.round(13))
             .enabled(!this.attachmentWorking && !this.pasteWorking && !this.draftRetiring && !this.draftRetirementUnknown).id('draft-title')
             .onAppear(() => this.focusShortcutTitle(owner))
             .onChange((s: string, preview?: PreviewText) => this.leaseTextChanged(owner, 'title', s, preview))
@@ -5770,6 +5796,24 @@ struct Index {
     }.width('100%').height('100%').borderRadius(20).clip(true).hitTestBehavior(HitTestMode.None)
   }
 
+  @Builder
+  TextureLinkContents() {
+    Scroll() {
+      Column() {
+        this.StudioHeader(0xe157, this.t('从外面带一点灵感'), 'texture-link-title', 'texture-link-close',
+          '关闭', true, () => { this.textureLinkOpen = false; })
+        this.StudioSubtitle('粘贴图片、GIF 或视频的 HTTP / HTTPS 直链。网页分享链接需要先找到原始媒体地址。')
+        TextureLinkDialog({ locale: this.locale, fontFamily: this.fontFamily, ink: this.ink(), muted: this.muted(),
+          accent: this.accent(), line: this.line(), fieldFill: alpha(this.surface(), .13), radius: this.round(13),
+          onCancel: (): void => { this.textureLinkOpen = false; },
+          onApply: (source: OnlineTextureSource): void => this.applyTextureLink(source) })
+      }.width('100%').padding(24)
+    }.height('auto').width(this.studioDialogWidth(460)).scrollBar(BarState.Off)
+      .constraintSize({ maxHeight: this.studioDialogHeight() })
+      .studioSurface().overlay(this.Rim('', 28, 'texture-link-surface'))
+      .onAreaChange((_, area: Area) => this.rememberSurface('texture-link-surface', 28, area)).id('texture-link-surface')
+  }
+
   build() {
     Stack() {
       if (this.canvasBackground === '默认') {
@@ -5810,8 +5854,7 @@ struct Index {
         }.width('100%').height('100%')
       } else if (this.editorOpen) {
         Stack() {
-          Rect().width('100%').height('100%').fill(this.quickCapturePhase === 'saving' ? Color.Transparent : '#40302D43')
-            .onClick(() => this.closeEditor())
+          this.StudioBarrier(() => this.closeEditor(), this.quickCapturePhase !== 'saving')
           if (this.editorViewVisible) {
             ForEach([this.editorViewOwner], (owner: string) => {
               EditorViewLease({ owner: owner, content: (lease: string): void => { this.EditorLeaseContent(lease); },
@@ -5838,7 +5881,7 @@ struct Index {
         }.width('100%').height('100%')
       } else if (this.detailId) {
         Stack() {
-          Rect().width('100%').height('100%').fill('#40302D43').onClick(() => this.closeDetail())
+          this.StudioBarrier(() => this.closeDetail())
           ForEach(this.cards.filter((c: CardView): boolean => c.id === this.detailId), (c: CardView) => {
             this.Detail(c)
           }, (c: CardView) => c.id + ':' + c.revision)
@@ -5892,18 +5935,12 @@ struct Index {
       }
       if (this.textureLinkOpen) {
         Stack() {
-          Rect().width('100%').height('100%').fill('#80302D43').onClick(() => { this.textureLinkOpen = false; })
-          Scroll() {
-            TextureLinkDialog({ locale: this.locale, fontFamily: this.fontFamily, ink: this.ink(), muted: this.muted(),
-              accent: this.accent(), radius: this.round(12),
-              onCancel: (): void => { this.textureLinkOpen = false; },
-              onApply: (source: OnlineTextureSource): void => this.applyTextureLink(source) })
-          }.width(Math.max(180, Math.min(480, this.viewportWidth - 32))).scrollBar(BarState.Off)
-            .constraintSize({ maxHeight: Math.max(160, this.viewportHeight - 40) })
-            .backgroundColor(this.surface()).borderRadius(this.round(23, 'appearance')).clip(true)
+          this.StudioBarrier(() => { this.textureLinkOpen = false; })
+          this.TextureLinkContents()
         }.width('100%').height('100%').id('texture-link-dialog')
       }
     }.width('100%').height('100%').backgroundColor(this.canvasBackgroundColorValue())
+      .keyboardShortcut(FunctionKey.ESC, [], () => this.escapeForegroundFromShortcut())
       .onAreaChange((_, area: Area) => {
         this.viewportWidth = Number(area.width);
         this.viewportHeight = Number(area.height);

@@ -11,7 +11,7 @@ const methods = [
   'foregroundSurfaceAvailable', 'workbenchShortcutAvailable', 'contextMenuAvailable', 'showKeyboardMenu',
   'keyboardMenuDismissed', 'menuItem', 'canUseSurfaceAction', 'setDailyCompletion', 'dailyTaskMenu',
   'surfaceMenu', 'cardMenu', 'canCaptureIdea', 'beginMaterial', 'finishMaterial', 'backSettings', 'materialTitle',
-  'escapeSettingsFromShortcut', 'material', 'materialIds', 'materialSource', 'followIds', 'previewMaterials',
+  'escapeForegroundFromShortcut', 'material', 'materialIds', 'materialSource', 'followIds', 'previewMaterials',
   'previewMaterial', 'applyMaterial', 'statLabel', 'statCount', 'loadTipDraft', 'dailyTipIds'
 ];
 const KeyCode = { KEYCODE_MENU: 2067, KEYCODE_F10: 2099 };
@@ -114,7 +114,7 @@ test('direct material settings return to the invoking surface and clone the reta
   view.settingsOpen = true;
   view.settingsPage = '设置';
   item(view.surfaceMenu('daily', true), '组件与卡片 · 独立设置').action();
-  view.escapeSettingsFromShortcut();
+  view.escapeForegroundFromShortcut();
   assert.equal(view.settingsPage, '设置');
   view.beginMaterial('hero');
   view.backSettings();

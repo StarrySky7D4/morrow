@@ -32,7 +32,8 @@ function builder(name) {
 const appearance = {}; vm.runInNewContext(compile(fs.readFileSync(modelFile, 'utf8'), modelFile), { exports: appearance });
 const methods = ['surfaceShadow', 'surfaceHighlight', 'depthFor', 'material', 'modeFor', 'round', 'surface', 'tone', 'baseColor', 'ink',
   'muted', 'accent', 'line', 'glassEdge', 'glassBorder', 'materialBlur', 'gradient', 'materialGradient', 'hasLiquidRim',
-  'liquidMotionEnabled', 'dialogGradient', 'canvasBackgroundColorValue'];
+  'liquidMotionEnabled', 'dialogGradient', 'canvasBackgroundColorValue', 'studioDialogHeight', 'studioDialogWidth',
+  'studioBarrierColor', 'editorTitleBorder', 'leaseFocusChanged'];
 const builders = ['Rim', 'DraftRim', 'Highlight', 'MusicPanel', 'CanvasGlass'];
 const code = compile('export class ActualGlass {\n' + methods.map(method).join('\n') + '\n' + builders.map(builder).join('\n') + '\n}', file);
 function page(density = 1) {
@@ -188,6 +189,44 @@ test('readable dialogs inherit the solid canvas color and preserve per-mode opac
   const local = material('sample', { opacity: 15, color: '#123456' });
   assert.deepEqual(plain(p.materialGradient(local, '超透', true).colors), [['#cc123456', 0], ['#cc123456', 1]]);
   assert.deepEqual(plain(p.materialGradient(local, '超透').colors), [['#26123456', 0], ['#26123456', 1]]);
+});
+
+test('studio dialogs use the reference viewport insets and dim texture backgrounds less', () => {
+  const { p } = page();
+  p.viewportWidth = 440; p.viewportHeight = 674;
+  assert.equal(p.studioDialogWidth(460), 400);
+  assert.equal(p.studioDialogWidth(820), 400);
+  assert.equal(p.studioDialogHeight(), 634);
+  assert.equal(p.studioBarrierColor(), '#33000000');
+  p.viewportWidth = 1107; p.viewportHeight = 1000; p.canvasBackground = '纹理';
+  assert.equal(p.studioDialogWidth(460), 460);
+  assert.equal(p.studioDialogWidth(820), 820);
+  assert.equal(p.studioDialogHeight(), 760);
+  assert.equal(p.studioBarrierColor(), '#1f000000');
+  for (const id of ['card-detail', 'studio-editor', 'texture-link-surface']) {
+    assert.ok(source.includes(`.studioSurface().overlay(this.Rim('', 28, '${id}'))`));
+  }
+});
+
+test('only the focused title of the current editor gets the accented border', () => {
+  const { p } = page();
+  p.editorFocusIntent = 0;
+  p.editorTitleFocusOwner = '';
+  p.ownsEditorView = owner => owner === 'new';
+  const focus = [];
+  p.focusDraftField = name => focus.push(['focus', name]);
+  p.blurDraftField = name => focus.push(['blur', name]);
+  assert.equal(p.editorTitleBorder('new').color, p.line());
+  p.leaseFocusChanged('old', 'title', true);
+  assert.equal(p.editorTitleBorder('new').color, p.line());
+  p.leaseFocusChanged('new', 'title', true);
+  assert.equal(p.editorTitleBorder('new').color, p.accent());
+  assert.equal(p.editorTitleBorder('old').color, p.line());
+  p.leaseFocusChanged('old', 'title', false);
+  assert.equal(p.editorTitleBorder('new').color, p.accent());
+  p.leaseFocusChanged('new', 'title', false);
+  assert.equal(p.editorTitleBorder('new').color, p.line());
+  assert.deepEqual(focus, [['focus', 'title'], ['blur', 'title']]);
 });
 
 test('shared liquid canvas has a tint and blur behind content only on opaque backgrounds', () => {

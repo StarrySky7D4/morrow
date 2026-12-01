@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-02 **v50 / dev40** 详情、编辑器和网络素材弹层共用 Windows 版的玻璃样式和标题区。标题框随焦点改变颜色，三个弹层均可通过 Esc 关闭。[v50 验证](reports/ui-source/v50/validation.md)
+
 2026-12-02 **v49 / dev39** 工作台和设置共用的液体玻璃画布补齐内部色调与模糊层。默认画布的光晕跟随主题，宽屏概览的环形插图使用连续渐变。[v49 验证](reports/ui-source/v49/validation.md)
 
 2026-12-02 **v48 / dev38** 液体玻璃的亮边随指针移动，按下时短暂增强。使用纯色画布时，草稿、详情和编辑器弹层沿用画布底色。[v48 验证](reports/ui-source/v48/validation.md)

@@ -6,7 +6,7 @@ const { member } = require('./index-appearance-test-harness.cjs');
 const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
 
 const methods = ['foregroundSurfaceAvailable', 'workbenchShortcutAvailable', 'focusWorkbenchSearch', 'newCardFromShortcut',
-  'focusShortcutTitle', 'escapeSettingsFromShortcut', 'onBackPress'];
+  'focusShortcutTitle', 'escapeForegroundFromShortcut', 'onBackPress'];
 const code = ts.transpileModule('export class ActualShortcuts {\n' + methods.map(name => member(name)).join('\n') + '\n}', {
   reportDiagnostics: true,
   compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS }
@@ -20,13 +20,15 @@ function page(patch = {}) {
   const view = Object.assign(new context.exports.ActualShortcuts(), {
     pageAlive: true, foreground: true, ready: true, settingsOpen: false, settingsPage: '设置', editorOpen: false, detailId: '',
     draftsOpen: false, attachmentPreviewOpen: false, textureLinkOpen: false, musicView: { lyricsOpen: false },
-    editorViewOwner: '', shortcutTitleOwner: '',
+    editorViewOwner: '', shortcutTitleOwner: '', keyboardMenuAnchor: '',
     getUIContext: () => ({ getFocusController: () => ({
       requestFocus: id => actions.push(['focus', id]),
       clearFocus: () => actions.push(['clear-focus'])
     }) }),
     newCard() { actions.push(['new-card']); this.editorOpen = true; this.editorViewOwner = 'editor-1'; return true; },
     ownsEditorView(owner) { return this.editorOpen && owner === this.editorViewOwner; },
+    closeDetail() { actions.push(['close-detail']); this.detailId = ''; },
+    closeEditor() { actions.push(['close-editor']); this.editorOpen = false; },
     musicAction(action) { actions.push([action]); this.musicView.lyricsOpen = false; }
   }, patch);
   return { view, actions };
@@ -58,28 +60,48 @@ test('Ctrl+K and Ctrl+N leave the actual foreground modal or inactive page in co
 
 test('Esc exits the settings surface from a nested route and clears its focus', () => {
   const { view, actions } = page({ settingsOpen: true, settingsPage: '字体设置' });
-  view.escapeSettingsFromShortcut();
-  view.escapeSettingsFromShortcut();
+  view.escapeForegroundFromShortcut();
+  view.escapeForegroundFromShortcut();
   assert.equal(view.settingsOpen, false);
   assert.deepEqual(actions, [['clear-focus']]);
 });
 
 test('Esc still closes the top overlay first when settings is underneath', () => {
   const { view, actions } = page({ settingsOpen: true, textureLinkOpen: true, musicView: { lyricsOpen: true } });
-  view.escapeSettingsFromShortcut();
+  view.escapeForegroundFromShortcut();
   assert.equal(view.settingsOpen, true);
   assert.equal(view.textureLinkOpen, false);
-  view.escapeSettingsFromShortcut();
+  view.escapeForegroundFromShortcut();
   assert.equal(view.settingsOpen, true);
   assert.deepEqual(actions, [['lyrics_close']]);
-  view.escapeSettingsFromShortcut();
+  view.escapeForegroundFromShortcut();
   assert.equal(view.settingsOpen, false);
   assert.deepEqual(actions, [['lyrics_close'], ['clear-focus']]);
 });
 
 test('settings retains its route if the page has left the foreground', () => {
   const { view, actions } = page({ settingsOpen: true, foreground: false });
-  view.escapeSettingsFromShortcut();
+  view.escapeForegroundFromShortcut();
+  assert.equal(view.settingsOpen, true);
+  assert.deepEqual(actions, []);
+});
+
+test('Esc reaches the normal dialog close routes while the workbench is underneath', () => {
+  const { view, actions } = page({ detailId: 'existing', editorOpen: true, textureLinkOpen: true });
+  view.escapeForegroundFromShortcut();
+  assert.equal(view.textureLinkOpen, false);
+  assert.equal(view.editorOpen, true);
+  view.escapeForegroundFromShortcut();
+  assert.equal(view.editorOpen, false);
+  assert.equal(view.detailId, 'existing');
+  view.escapeForegroundFromShortcut();
+  assert.equal(view.detailId, '');
+  assert.deepEqual(actions, [['close-editor'], ['close-detail']]);
+});
+
+test('Esc leaves the component menu to handle its own dismissal', () => {
+  const { view, actions } = page({ settingsOpen: true, keyboardMenuAnchor: 'daily' });
+  view.escapeForegroundFromShortcut();
   assert.equal(view.settingsOpen, true);
   assert.deepEqual(actions, []);
 });

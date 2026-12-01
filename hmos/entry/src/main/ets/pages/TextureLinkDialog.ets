@@ -12,10 +12,13 @@ export struct TextureLinkDialog {
   @Prop ink: string = '#272332';
   @Prop muted: string = '#615B70';
   @Prop accent: string = '#7662BA';
+  @Prop line: string = '#13302D43';
+  @Prop fieldFill: string = '#21FFFFFF';
   @Prop radius: number = 12;
   @State address: string = '';
   @State kind: TextureKind = 'image';
   @State invalid: boolean = false;
+  @State addressFocused: boolean = false;
   onCancel: () => void = (): void => {};
   onApply: (source: OnlineTextureSource) => void = (_source: OnlineTextureSource): void => {};
   private previousKeyboardMode: PageKeyboardAvoidMode = PageKeyboardAvoidMode.OFFSET;
@@ -47,17 +50,15 @@ export struct TextureLinkDialog {
   }
 
   build() {
-    Column({ space: 13 }) {
-      Text(this.text('从外面带一点灵感')).width('100%').fontFamily(this.family())
-        .fontSize(18).fontWeight(FontWeight.Medium).fontColor(this.ink)
-      Text(this.text('粘贴图片、GIF 或视频的 HTTP / HTTPS 直链。网页分享链接需要先找到原始媒体地址。'))
-        .width('100%').fontFamily(this.family()).fontSize(12).fontColor(this.muted).lineHeight(19)
+    Column({ space: 16 }) {
       Column({ space: 6 }) {
         Text(this.text('媒体地址')).width('100%').fontFamily(this.family()).fontSize(11).fontColor(this.muted)
         TextInput({ text: this.address, placeholder: 'https://…/background.mp4' }).id('texture-url')
           .width('100%').height(44).fontFamily(this.family()).fontSize(13).fontColor(this.ink)
           .type(InputType.URL).enterKeyType(EnterKeyType.Done).maxLength(2048).borderRadius(this.radius)
+          .backgroundColor(this.fieldFill).border({ width: 1, color: this.addressFocused ? this.accent : this.line })
           .accessibilityText(this.text('媒体地址'))
+          .onFocus(() => { this.addressFocused = true; }).onBlur(() => { this.addressFocused = false; })
           .onChange((value: string): void => this.updateAddress(value))
           .onSubmit((): void => this.confirm())
         if (this.invalid) {
@@ -72,12 +73,13 @@ export struct TextureLinkDialog {
           .value(this.text(labels[kinds.indexOf(this.kind)])).fontColor(this.ink).font({ size: 13 })
           .onSelect((index: number): void => { this.kind = kinds[index] ?? 'image'; })
       }.width('100%').alignItems(HorizontalAlign.Start)
+      Divider().color(this.line).margin({ top: 4 })
       Row({ space: 10 }) {
         Button(this.text('取消'), { type: ButtonType.Normal }).id('texture-link-cancel')
           .fontSize(12).fontColor(this.accent).backgroundColor(Color.Transparent).onClick((): void => this.onCancel())
         Button(this.text('应用素材'), { type: ButtonType.Normal }).id('texture-link-apply')
           .fontSize(12).backgroundColor(this.accent).borderRadius(this.radius).onClick((): void => this.confirm())
       }.width('100%').justifyContent(FlexAlign.End)
-    }.width('100%').padding(20).alignItems(HorizontalAlign.Start)
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
 }
