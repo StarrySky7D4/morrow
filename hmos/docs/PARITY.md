@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-01 **v41 / dev31** 接通工作台搜索、新建想法和退出设置的快捷键。键盘新建复用现有草稿路径，标题获得输入焦点。[v41 验证](../reports/ui-source/v41/validation.md)
+
 2026-12-01 **v40 / dev30** 纹理 GIF 共用视频的播放控制。播放偏好经确认保存后生效，并在应用重开时恢复。[v40 验证](../reports/ui-source/v40/validation.md)
 
 2026-12-01 **v39 / dev29** 加入「网络采集」入口、媒体地址与类型选择，应用确认保存后恢复当前直链素材。[v39 验证](../reports/ui-source/v39/validation.md)
@@ -137,6 +139,7 @@ dev.15 历史源码交付 `0.1.0-hmos-dev.15` / `1000015`：文件选择器按�
 | 外观偏好读取、完整保存与未知结果 | actual Index、AppearancePreferences、ArkData Preferences；Flutter storageReadFailed与原Rust未知字段合同 | v33实际Index接studio-appearance/appearance-v1。正向has确认缺失；坏/空/非string或读取失败禁写；完整候选与confirmed current分开，未知JSON值literal保留。原raw preflight→put→flush→exact readback，同namespace跨页live屏障；终止Unknown必须显式recover，不put/default/replay，再单独save。61模型/32真实Index及独立6交接向量限定PASS，最终全量含本项。不是跨进程CAS或崩溃journal，真实ArkData/设备重启/断电NOT_RUN |
 | 七种风格、立体深度、组件材质跟随 | Flutter `appearance.dart`、`liquid_glass.dart`、`component_material_page.dart` | v36 将玻璃边线与普通分隔线分开，补齐新拟态、黏土和工业风的亮侧阴影。新拟态首页外侧像素和设置、详情、草稿、编辑器在 API26 x86_64 观察通过。其他样式、宽屏、深色和全部页面框线仍待逐页验收。[v36 验证](../reports/ui-source/v36/validation.md) |
 | 工作区布局与位置 | Flutter `workspace_viewport.dart` / `stable_masonry_grid.dart` / `render_stable_masonry_grid.dart` | dev.7 改为原生 LazyVWaterFlowLayout + LazyForEach；页面/卡片身份稳定，修订内容和移动位置分别失效，保留 16 张交错记录验证。dev.8 最终包新增 440/744 vp 单/双列、四卡间距/排序/遍历与查询修订刷新；dev.6 保留 880/1488 vp 面板与五页位置恢复证据。完整主题、键盘/动画及内存/帧时资格仍未完成 |
+| 工作台快捷键 | Flutter `main.dart` 的 `CallbackShortcuts` 与新建编辑器标题焦点 | v41 在 API26 x86_64 模拟器验证 Ctrl+K 聚焦工作台搜索、Ctrl+N 打开新建编辑器并聚焦标题、Esc 从设置子页返回工作台。物理键盘、宽屏与其他键鼠操作待验。[v41 验证](../reports/ui-source/v41/validation.md) |
 | 图片基础手势 | Flutter `attachment_view.dart` / 实际安装 `InteractiveViewer` | dev.18修复焦点、单指/纯双指pan、pinch接管、tight边界与cancel/旧事件身份，30/30实际ETS/组件模型PASS；有效手势缩放1–2.5，按钮/双击复位为既有HMOS补充。dev.19新增独立API26真实PointerMatrix/injectMultiPointerAction测试工具，main/test HAP编译及10工具模型PASS，未安装、未执行设备手势；不增加生产手势或图片渲染资格。惯性/fling/scale-velocity未实现，GIF/损坏格式未验。见 [生产手势审计](../reports/ui-source/v18/image-gesture-source-audit.md)与 [工具审计](../reports/ui-source/v19/image-multipointer-tester-audit.md) |
 | 编辑器文字与预览 | Flutter `main.dart::_bodyEditor` / `idea_markdown.dart` | CommonMark/准确修订pin、590vp分栏与内嵌图8个/64MiB保持；v27 Index 已接当前完整子恢复及关闭后最新 source 的 current_v2 重开，真实 CardView 分类 v2/legacy 均以当前 format2 全文编辑，LF todos 为空，保 TaskId/完成/顺序/退役身份/分类阶段收藏/未知字段；old own LF 不授新基线，active原Session接续独立。B62旧native恢复/keep不替代新保存闭环，真实新输入/IME/连续选区/富文本与设备验收仍 OPEN |
 | 平台分发 | DevEco API26 | v33/dev23/1000023，只交付codex/ArkTsUI、不并main；发布前1291/1291模型、53测试文件/171输入一致；产品/SDK/HAP未变，API26 SUCCESS36.467s/34执行任务/325复制/368仓库来源精确核对。HAP31,564,598B/39F2E8A1… unsigned/uninstalled，见[v33验证](../reports/ui-source/v33/validation.md)。283 native来源/双ABI静态库精确复用v29，无新Rust构建/测试；新Task/Preferences设备NOT_RUN。本轮实际安装旧dev22并观察首页/设置，签名/ARM64运行/HUKS/full parity OPEN |

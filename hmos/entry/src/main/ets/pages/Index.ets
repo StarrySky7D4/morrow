@@ -157,6 +157,7 @@ struct Index {
   @State ready: boolean = false;
   @State message: string = '';
   @State @Watch('updateMarkdown') editorOpen: boolean = false;
+  private shortcutTitleOwner: string = '';
   @State @Watch('fontSettingsOpenChanged') settingsOpen: boolean = false;
   @State dark: boolean = false;
   @State glassOpacity: number = 76;
@@ -529,6 +530,36 @@ struct Index {
     if (this.detailId) { this.closeDetail(); return true; }
     if (this.settingsOpen) { this.backSettings(); return true; }
     return false;
+  }
+  private workbenchShortcutAvailable(): boolean {
+    return this.pageAlive && this.foreground && this.ready && !this.settingsOpen &&
+      !this.editorOpen && !this.detailId && !this.draftsOpen && !this.attachmentPreviewOpen &&
+      !this.musicView.lyricsOpen && !this.textureLinkOpen;
+  }
+  private focusWorkbenchSearch(): void {
+    if (!this.workbenchShortcutAvailable()) { return; }
+    try { this.getUIContext().getFocusController().requestFocus('workbench-search'); }
+    catch (_) { /* The header can be unmounted while focus transfers. */ }
+  }
+  private newCardFromShortcut(): void {
+    if (this.workbenchShortcutAvailable() && this.newCard()) { this.shortcutTitleOwner = this.editorViewOwner; }
+  }
+  private focusShortcutTitle(owner: string): void {
+    if (!owner || owner !== this.shortcutTitleOwner) { return; }
+    this.shortcutTitleOwner = '';
+    if (!this.foreground || !this.ownsEditorView(owner)) { return; }
+    try { this.getUIContext().getFocusController().requestFocus('draft-title'); }
+    catch (_) { /* The editor can close before the field receives focus. */ }
+  }
+  private escapeSettingsFromShortcut(): void {
+    if (!this.pageAlive || !this.foreground || !this.settingsOpen) { return; }
+    if (this.textureLinkOpen || this.musicView.lyricsOpen || this.attachmentPreviewOpen ||
+      this.editorOpen || this.detailId || this.draftsOpen) {
+      this.onBackPress();
+      return;
+    }
+    this.getUIContext().getFocusController().clearFocus();
+    this.settingsOpen = false;
   }
   aboutToDisappear(): void {
     this.unsubscribeFont?.();
@@ -3650,6 +3681,7 @@ struct Index {
         this.Glyph(() => 0xe567,  17, () => this.muted())
         TextInput({ text: this.search, placeholder: this.t('搜索你的奇思妙想…') }).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).placeholderFont({ size: 11 }).fontColor(this.ink())
           .placeholderColor(this.muted()).backgroundColor(Color.Transparent).padding(0).height(38).layoutWeight(1)
+          .id('workbench-search')
           .onChange((s: string) => { this.search = s; })
         if (this.search.length === 0) { Text(this.t('Ctrl K')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).fontColor(this.muted()) }
         else { Text(this.t('×')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(18).fontColor(this.muted()).onClick(() => { this.search = ''; }) }
@@ -3666,6 +3698,8 @@ struct Index {
         .height(38).padding({ left: 8, right: 8 }).accessibilityText('打开草稿')
         .enabled(this.ready && !this.busy && this.pending.length === 0).onClick(() => { this.draftsOpen = true; this.loadBusinessIntents(); })
     }.width('100%').height(40)
+      .keyboardShortcut('k', [ModifierKey.CTRL], () => this.focusWorkbenchSearch())
+      .keyboardShortcut('n', [ModifierKey.CTRL], () => this.newCardFromShortcut())
   }
   @Builder
   Greeting() {
@@ -4510,6 +4544,7 @@ struct Index {
         }.padding({ bottom: 24 }).width('100%')
       }.layoutWeight(1).scrollBar(BarState.Off).width('100%').align(Alignment.TopStart)
     }.padding(this.viewportWidth >= 760 ? 24 : 12).width('100%').constraintSize({ maxWidth: 920 }).height('100%')
+      .keyboardShortcut(FunctionKey.ESC, [], () => this.escapeSettingsFromShortcut())
   }
 
   @Builder
@@ -4863,6 +4898,7 @@ struct Index {
             .fontColor(this.ink()).placeholderColor(this.muted()).backgroundColor(Color.Transparent).padding(16).height(64)
             .border({ width: 1, color: this.accent() }).borderRadius(this.round(12))
             .enabled(!this.attachmentWorking && !this.pasteWorking && !this.draftRetiring && !this.draftRetirementUnknown).id('draft-title')
+            .onAppear(() => this.focusShortcutTitle(owner))
             .onChange((s: string, preview?: PreviewText) => this.leaseTextChanged(owner, 'title', s, preview))
             .onTextSelectionChange((start: number, end: number) => this.leaseSelectionChanged(owner, 'title', start, end))
             .onFocus(() => this.leaseFocusChanged(owner, 'title', true)).onBlur(() => this.leaseFocusChanged(owner, 'title', false))

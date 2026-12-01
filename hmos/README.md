@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-01 **v41 / dev31** 接通工作台快捷键。Ctrl+K 聚焦搜索，Ctrl+N 新建想法并聚焦标题，Esc 从设置子页返回工作台。三个入口均在 API26 x86_64 模拟器验证。[v41 验证](reports/ui-source/v41/validation.md)
+
 2026-12-01 **v40 / dev30** 为本地与网络 GIF 加入暂停和继续。暂停保留当前帧，重开后恢复已保存的播放状态。纹理播放接入系统减弱动效接口，模拟器开关联动仍待解决。[v40 验证](reports/ui-source/v40/validation.md)
 
 2026-12-01 **v39 / dev29** 在空间外观的「纹理」设置中加入「网络采集」。粘贴图片、GIF 或视频直链后可选择素材类型，应用会保存链接并在重开时恢复。[v39 验证](reports/ui-source/v39/validation.md)
