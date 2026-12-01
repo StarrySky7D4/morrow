@@ -45,6 +45,11 @@ for (const name of ['editorIdleForRead', 'currentEditorCardComplete', 'recoverLi
   'prepareCurrentBusinessRecovery', 'installRecoveredBusinessChild']) if (!names.includes(name)) names.push(name);
 for (const name of ['taskCardComplete', 'taskContextCurrent', 'canTaskAction', 'taskAction', 'taskNoCommit', 'taskReplyCurrent', 'taskReceipt', 'taskRevisionLess',
   'taskMenu', 'detailTask', 'canChangeCard', 'moveTask', 'confirmTaskChange', 't']) if (!names.includes(name)) names.push(name);
+names.push('sameTaskRows', 'taskCardCurrent', 'taskWriteReady', 'canSubmitTask', 'taskStages', 'taskExpectedRows',
+  'bindDetailTasks', 'detailTaskReady', 'beginDetailTaskRename', 'detailTaskTextChanged', 'detailTaskInputCurrent',
+  'finishDetailTaskInput', 'taskCommandForCard', 'submitDetailTaskText', 'detailTaskStageValue', 'chooseDetailTaskStage',
+  'saveDetailTaskStage', 'confirmDetailTask', 'moveDetailTask', 'submitTaskOrder', 'copyTask', 'openTaskRename', 'moveSelectedTask',
+  'removeSelectedTask', 'startSavedTaskDrag', 'finishSavedTaskDrag', 'moveSavedTaskDrag', 'savedTaskRowId', 'dropSavedTask');
 // Shared current Save entrypoint for the existing field/todo integration
 // suites. Every helper here is extracted verbatim from the same freeze.
 for (const name of ['editorInputChanged', 'draftTextChanged', 'restoreSelection', 'fieldCountIndex', 'setFieldCount', 'fieldCountLabel',

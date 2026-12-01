@@ -54,14 +54,15 @@ test('actual ordinary checkbox callbacks preserve 0/1 explicit directions withou
   const callbacks=actualCallback('checkbox',h.p,s.card,s.card.tasks[0],s.owner,s.epoch);await callbacks[0](completion===0);assert.equal(JSON.parse(h.mutationWires[0]).flag,completion===0);assert.equal(h.p.cards[0].tasks[0].completion,1-completion);
  }
 });
-test('pending menus provide both real directions and retain editor rename/reorder/remove actions',async t=>{
+test('pending menus provide both real directions and the same editing actions in both views',async t=>{
  for(const editor of [false,true])for(const flag of [true,false]){const h=fixture(t,{editor}),s=h.snapshot(),menu=h.p.taskMenu(s.card,s.card.tasks[0],s.owner,s.epoch);
-  assert.deepEqual(plain(menu).slice(0,2).map(x=>x.value),['确认已完成','确认未完成']);assert.equal(menu.length,editor?6:2);assert.equal(menu.every(x=>typeof x.action==='function'),true);
-  if(editor)assert.deepEqual(plain(menu).slice(2).map(x=>x.value),['重命名','上移','下移','移除待办']);menu[flag?0:1].action();await settle();assert.equal(JSON.parse(h.mutationWires[0]).flag,flag);
+  assert.deepEqual(plain(menu).map(x=>x.value),['确认已完成','确认未完成','重命名','上移','下移','复制','移除待办']);
+  assert.equal(menu.every(x=>typeof x.action==='function'),true);menu[flag?0:1].action();await settle();assert.equal(JSON.parse(h.mutationWires[0]).flag,flag);
  }
 });
 test('ordinary menu offers only opposite completion while pending menu has two choices',t=>{
- for(const completion of [0,1]){const h=fixture(t,{tasks:[{id:'a',text:'ordinary',completion}]}),s=h.snapshot(),menu=h.p.taskMenu(s.card,s.card.tasks[0],s.owner,s.epoch);assert.equal(menu.length,1);assert.equal(menu[0].value,completion===0?'确认已完成':'确认未完成');}
+  for(const completion of [0,1]){const h=fixture(t,{tasks:[{id:'a',text:'ordinary',completion}]}),s=h.snapshot(),menu=h.p.taskMenu(s.card,s.card.tasks[0],s.owner,s.epoch);
+   assert.deepEqual(plain(menu).filter(item=>item.value.startsWith('确认')).map(item=>item.value),[completion===0?'确认已完成':'确认未完成']);}
 });
 test('stale rendered source/task/epoch/editor owner/menu cannot mint a new decision',async t=>{
  for(const editor of [false,true])for(const change of ['source','revision','removed','completion','text','epoch','page','foreground','selected','route']){
@@ -129,11 +130,97 @@ test('actual menu rename/reorder/remove retain their original TaskIds and confir
  {const h=fixture(t,{editor:true}),s=h.snapshot();h.p.taskMenu(s.card,s.card.tasks[0],s.owner,s.epoch)[4].action();await settle();const command=h.calls.map(JSON.parse).find(c=>c.action==='task_reorder');assert.deepEqual(command.order,['task-b','task-a']);assert.equal(command.source,s.card.source);}
  for(const change of ['none','epoch','source','owner','foreground']){
   const h=fixture(t,{editor:true}),s=h.snapshot();let dialog;h.p.getUIContext=()=>({showAlertDialog:value=>{dialog=value;}});
-  h.p.taskMenu(s.card,s.card.tasks[0],s.owner,s.epoch)[5].action();assert.ok(dialog);
+  h.p.taskMenu(s.card,s.card.tasks[0],s.owner,s.epoch).find(item=>item.value==='移除待办').action();assert.ok(dialog);
   if(change==='epoch')h.p.editorInputEpoch++;if(change==='source')h.p.cards[0].source='aabb';if(change==='owner')h.p.editorViewOwner='different-owner';if(change==='foreground')h.p.foreground=false;
   dialog.secondaryButton.action();await settle();const commands=h.calls.map(JSON.parse).filter(c=>c.action==='task_remove');assert.equal(commands.length,change==='none'?1:0,change);
   if(commands.length){assert.equal(commands[0].task_id,'task-a');assert.equal(commands[0].source,s.card.source);}
  }
+});
+
+function detailFixture(t, transformReply) {
+ const h=fixture(t);const {p}=h;
+ p.detailTaskIncarnation=0;p.bindDetailTasks(p.detailId);
+ let stored=plain(p.cards[0]);const wires=[],history=new Map();
+ h.setIntercept(async(wire,cmd,route)=>{
+  if(!cmd.action.startsWith('task_')&&cmd.action!=='stage')return route();
+  wires.push(wire);
+  const prior=history.get(cmd.operation);
+  if(prior){assert.equal(prior.wire,wire);return plain(prior.reply);}
+  assert.equal(cmd.id,stored.id);assert.equal(cmd.source,stored.source);
+  const next=plain(stored);
+  if(cmd.action==='task_add')next.tasks.push({id:cmd.task_id,text:cmd.text,completion:0});
+  else if(cmd.action==='task_rename')next.tasks.find(task=>task.id===cmd.task_id).text=cmd.text;
+  else if(cmd.action==='task_remove')next.tasks=next.tasks.filter(task=>task.id!==cmd.task_id);
+  else if(cmd.action==='task_reorder')next.tasks=cmd.order.map(id=>next.tasks.find(task=>task.id===id));
+  else if(cmd.action==='task_complete_all'){next.tasks.forEach(task=>task.completion=1);next.stage=cmd.stage;}
+  else if(cmd.action==='stage')next.stage=cmd.stage;
+  else assert.fail(cmd.action);
+  next.revision=String(BigInt(stored.revision)+1n);next.source=Buffer.from('accepted:'+cmd.operation+':'+next.revision).toString('hex');
+  stored=plain(next);
+  const reply={ok:true,error:'',effect:'committed',receipt_revision:next.revision,cards:[next]};
+  history.set(cmd.operation,{wire,reply:plain(reply)});
+  return transformReply ? transformReply(plain(reply),cmd) : reply;
+ });
+ return {...h,wires};
+}
+
+test('adding from the detail view waits for committed IME text and leaves later input intact',async t=>{
+ const inbound=deferred(), release=deferred();
+ const h=detailFixture(t,async reply=>{inbound.resolve();await release.promise;return reply;});
+ const {p}=h,s=h.snapshot(),input=p.detailTaskAdd;
+ p.detailTaskTextChanged(s.card.id,input,'第一项',{value:'候选',offset:1});
+ await p.submitDetailTaskText(s.card,input,s.epoch);
+ assert.deepEqual(h.wires,[]);
+ p.detailTaskTextChanged(s.card.id,input,' 第一项 ');
+ const writing=p.submitDetailTaskText(s.card,input,s.epoch);await inbound.promise;
+ assert.equal(JSON.parse(h.wires[0]).text,'第一项');
+ p.detailTaskTextChanged(s.card.id,input,'稍后还要添加');
+ release.resolve();await writing;
+ assert.equal(p.cards[0].tasks[2].text,'第一项');assert.equal(p.cards[0].tasks[2].completion,0);
+ assert.equal(p.detailTaskAdd.text,'稍后还要添加');assert.equal(p.pending,'');
+ assert.equal(h.draft.current.todos.text,'independent raw todo');
+});
+
+test('detail rename checks the original TaskId and retries the exact request after a bad receipt',async t=>{
+ const h=detailFixture(t,reply=>{reply.cards[0].tasks[1].text='错误修改另一个同名任务';return reply;});
+ const {p}=h,s=h.snapshot();
+ p.taskMenu(s.card,s.card.tasks[0],'',s.epoch).find(item=>item.value==='重命名').action();
+ const input=p.detailTaskRename;assert.equal(input.taskId,'task-a');
+ p.detailTaskTextChanged(s.card.id,input,'第一个同名待办');
+ await p.submitDetailTaskText(s.card,input,s.epoch);
+ assert.equal(p.pending,h.wires[0]);assert.equal(JSON.parse(p.pending).task_id,'task-a');
+ assert.equal(p.detailTaskRename.text,'第一个同名待办');assert.equal(p.cards[0].tasks[0].text,'same');
+ await p.retry();assert.equal(h.wires[1],h.wires[0]);
+ assert.equal(p.pending,'');assert.equal(p.detailTaskRename,undefined);
+ assert.deepEqual(plain(p.cards[0].tasks.map(task=>[task.id,task.text])),[['task-a','第一个同名待办'],['task-b','same']]);
+});
+
+test('details reorder, confirm removal and apply a chosen stage with all tasks completed',async t=>{
+ const h=detailFixture(t),{p}=h;let dialog;
+ p.getUIContext=()=>({showAlertDialog:value=>{dialog=value;}});
+ let s=h.snapshot();
+ p.taskMenu(s.card,s.card.tasks[1],'',s.epoch).find(item=>item.value==='上移').action();await settle();
+ assert.deepEqual(plain(p.cards[0].tasks.map(task=>task.id)),['task-b','task-a']);
+ s=h.snapshot();p.chooseDetailTaskStage(s.card,s.epoch,'已整理');p.confirmDetailTask(s.card,s.epoch);
+ assert.equal(dialog.message,'已整理');dialog.secondaryButton.action();await settle();
+ assert.equal(p.cards[0].stage,'已整理');assert.ok(p.cards[0].tasks.every(task=>task.completion===1));
+ s=h.snapshot();p.confirmDetailTask(s.card,s.epoch,s.card.tasks[0]);
+ p.editorInputEpoch++;dialog.secondaryButton.action();await settle();assert.equal(h.wires.length,2);
+ s=h.snapshot();p.confirmDetailTask(s.card,s.epoch,s.card.tasks[0]);dialog.secondaryButton.action();await settle();
+ assert.equal(JSON.parse(h.wires[2]).task_id,'task-b');assert.deepEqual(plain(p.cards[0].tasks.map(task=>task.id)),['task-a']);
+});
+
+test('a saved task drag is confined to its original card revision, owner and target row',async t=>{
+ const h=detailFixture(t),{p}=h;const s=h.snapshot(),[first,second]=s.card.tasks;
+ p.verticalBounds=()=>[20,50];
+ p.startSavedTaskDrag(s.card,first,'',s.epoch);
+ p.dropSavedTask(s.card,second,'',s.epoch,{getWindowY:()=>55});
+ assert.equal(h.wires.length,0);
+ p.startSavedTaskDrag(s.card,first,'',s.epoch);
+ p.dropSavedTask(s.card,second,'',s.epoch,{getWindowY:()=>45});await settle();
+ assert.deepEqual(JSON.parse(h.wires[0]).order,['task-b','task-a']);
+ p.startSavedTaskDrag(s.card,first,'',s.epoch);assert.equal(p.savedTaskDrag,undefined);
+ assert.equal(h.wires.length,1);
 });
 test('Unknown outcome before/after commit blocks replacement direction and retry reuses original wire/CAS/operation/flag',async t=>{
  for(const committed of [false,true]){let fail=true;const h=fixture(t,{reply:(wire,c,receive,base)=>{if(fail){fail=false;if(committed){const r=receive();base.page.cards=plain(r.cards);}throw Error('Lost task response');}return receive();}}),s=h.snapshot();
@@ -158,7 +245,7 @@ test('historical receipt accepts Native latest state or removed/deleted task wit
 });
 test('receipt comparisons retain full canonical u64 precision beyond JS safe integers',t=>{
  const h=fixture(t),original=plain(h.p.cards[0]);original.revision='9007199254740993';h.p.submittedTaskCard=original;
- const cmd={id:original.id,source:original.source,task_id:'task-a',flag:true},current=plain(original);current.source='aabb';current.revision='9007199254740994';current.tasks[0].completion=1;
+ const cmd={action:'task_toggle',id:original.id,source:original.source,task_id:'task-a',flag:true},current=plain(original);current.source='aabb';current.revision='9007199254740994';current.tasks[0].completion=1;
  const r={ok:true,error:'',effect:'committed',receipt_revision:'9007199254740994',cards:[current]};assert.equal(h.p.taskReceipt(cmd,r),true);r.receipt_revision='9007199254740995';assert.equal(h.p.taskReceipt(cmd,r),false);
  original.revision='18446744073709551613';current.revision='18446744073709551615';r.receipt_revision='18446744073709551614';assert.equal(h.p.taskReceipt(cmd,r),true);r.receipt_revision='18446744073709551616';assert.equal(h.p.taskReceipt(cmd,r),false);
 });
