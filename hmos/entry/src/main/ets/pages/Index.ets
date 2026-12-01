@@ -582,7 +582,7 @@ struct Index {
         changed: (): void => { if (this.pageAlive && this.music) { this.musicView = this.music.view(); } },
         beforePlay: (): Promise<void> => this.beforeMusicPlay(),
         canStartAudio: (): boolean => !this.textureVideo?.blocksAudio()
-      });
+      }, this.textureFiles);
     }
     if (!this.attachmentFiles) { this.attachmentFiles = new AttachmentFiles(context); }
     const files = this.attachmentFiles;

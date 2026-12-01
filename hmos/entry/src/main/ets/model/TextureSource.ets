@@ -41,6 +41,10 @@ export function textureKind(name: string): TextureKind | undefined {
   return undefined;
 }
 
+export function isTrackCoverName(name: string): boolean {
+  return ['png', 'jpg', 'jpeg', 'webp'].includes(textureExtension(name));
+}
+
 export function textureLimit(kind: TextureKind): number { return (kind === 'video' ? 150 : 25) * 1024 * 1024; }
 
 export function checkedTextureSource(value: TextureSource): TextureSource {

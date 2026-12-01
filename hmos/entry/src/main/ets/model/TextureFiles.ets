@@ -5,7 +5,7 @@ import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { image } from '@kit.ImageKit';
 import { media } from '@kit.MediaKit';
 import native from 'libmorrow.so';
-import { TextureSource, checkedTextureSource, textureAssetName, textureKind, textureLimit } from './TextureSource';
+import { TextureSource, checkedTextureSource, isTrackCoverName, textureAssetName, textureKind, textureLimit } from './TextureSource';
 
 interface CaptureReply {
   ok: boolean;
@@ -38,12 +38,13 @@ export class TextureFiles {
   }
 
   async pick(context: common.UIAbilityContext, waitForForeground: () => Promise<boolean>,
-    owns: () => boolean): Promise<TextureSource | undefined> {
+    owns: () => boolean, trackCover: boolean = false): Promise<TextureSource | undefined> {
     if (context.filesDir !== this.filesDir || !owns()) { return undefined; }
     const options = new picker.DocumentSelectOptions();
     options.maxSelectNumber = 1;
     options.selectMode = picker.DocumentSelectMode.FILE;
-    options.fileSuffixFilters = ['图片 / GIF / 视频|.png,.jpg,.jpeg,.webp,.gif,.bmp,.mp4,.webm,.mov,.mkv,.m4v'];
+    options.fileSuffixFilters = trackCover ? ['图片|.png,.jpg,.jpeg,.webp'] :
+      ['图片 / GIF / 视频|.png,.jpg,.jpeg,.webp,.gif,.bmp,.mp4,.webm,.mov,.mkv,.m4v'];
     const selected = await new picker.DocumentViewPicker(context).select(options);
     if (!Array.isArray(selected) || selected.length > 1) { throw new Error('Invalid texture selection'); }
     if (!selected.length) { return undefined; }
@@ -52,7 +53,7 @@ export class TextureFiles {
       throw new Error('Invalid texture document URI');
     }
     if (!await waitForForeground() || !owns()) { return undefined; }
-    return this.capture(uri, owns);
+    return this.capture(uri, owns, trackCover);
   }
 
   async resolve(source: TextureSource, owns: () => boolean): Promise<string> {
@@ -74,7 +75,7 @@ export class TextureFiles {
     if (!stat || !stat.isDirectory() || stat.isSymbolicLink()) { throw new Error('Texture directory unavailable'); }
   }
 
-  private async capture(uri: string, owns: () => boolean): Promise<TextureSource | undefined> {
+  private async capture(uri: string, owns: () => boolean, trackCover: boolean): Promise<TextureSource | undefined> {
     await this.directory(true);
     if (!owns()) { return undefined; }
     const stage = await fs.mkdtemp(this.root + '/incoming-XXXXXX');
@@ -92,6 +93,7 @@ export class TextureFiles {
         input = await fs.open(uri, fs.OpenMode.READ_ONLY);
         const name = input.name.split(/[\\/]/).pop() || '';
         const kind = textureKind(name);
+        if (trackCover && !isTrackCoverName(name)) { throw new Error('请选择 PNG、JPEG 或 WebP 封面。'); }
         if (!kind) { throw new Error('Unsupported texture format'); }
         const limit = textureLimit(kind);
         const stat = await fs.stat(input.fd);

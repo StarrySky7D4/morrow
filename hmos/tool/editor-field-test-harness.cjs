@@ -10,7 +10,8 @@ function load(name) {
   const compiled = ts.transpileModule(fs.readFileSync(source, 'utf8'), { fileName: source, reportDiagnostics: true,
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } });
   assert.equal((compiled.diagnostics || []).filter(x => x.category === ts.DiagnosticCategory.Error).length, 0);
-  vm.runInNewContext(compiled.outputText, { exports, require: name => load(name.replace(/^\.\//, '')),
+  vm.runInNewContext(compiled.outputText, { exports, require: name => name === '@kit.ArkTS' ?
+    { url: { URL: { parseURL: address => new URL(address) } } } : load(name.replace(/^\.\//, '')),
     setTimeout, clearTimeout, encodeURIComponent });
   return exports;
 }

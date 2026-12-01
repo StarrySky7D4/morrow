@@ -19,6 +19,31 @@ fn import(e: &mut Engine, r: &ImportRequest, mut data: &[u8]) -> Value {
 fn revision(v: &Value) -> String { v["music"]["library_revision"].as_str().unwrap().into() }
 
 #[test]
+fn cover_reference_is_bound_to_its_track_and_survives_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = engine(&dir);
+    let a = request("cover-track-a", "cover-import-a", 0, b"first");
+    let b = request("cover-track-b", "cover-import-b", 2, b"second");
+    import(&mut e, &a, b"first");
+    import(&mut e, &b, b"second");
+    let artwork = CoverAsset { name:"封面.PNG".into(), kind:"image".into(), asset:"cc".repeat(32), byte_length:312 };
+    let change = Command::SetCover { library_revision:"4".into(), operation_id:"cover-choose-a".into(),
+        track_id:a.track_id.clone(), cover:artwork.clone() };
+    let saved = call(&mut e, change.clone()).unwrap();
+    assert_eq!(saved["music"]["tracks"][0]["cover"], serde_json::to_value(&artwork).unwrap());
+    drop(e);
+    let mut e = engine(&dir);
+    let restored = read(&mut e);
+    assert_eq!(restored["music"]["tracks"][0]["cover"]["asset"], artwork.asset);
+    assert!(restored["music"]["tracks"][1].get("cover").is_none());
+    assert_eq!(call(&mut e, change).unwrap()["music"]["repeated"], true);
+    let invalid = CoverAsset { name:"../escape.png".into(), ..artwork };
+    assert!(call(&mut e, Command::SetCover { library_revision:"5".into(), operation_id:"invalid-cover".into(),
+        track_id:b.track_id, cover:invalid }).is_err());
+    assert_eq!(revision(&read(&mut e)), "5");
+}
+
+#[test]
 fn online_lyrics_opt_in_is_persisted_and_replayed_by_operation() {
     let dir = tempfile::tempdir().unwrap();
     let mut e = engine(&dir);

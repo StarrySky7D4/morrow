@@ -30,6 +30,7 @@ function harness() {
     clearInterval: id => timers.delete(id), setTimeout, clearTimeout, encodeURIComponent,
     Scroller: class { constructor() { this.moves = []; this.fail = false; } scrollBy(x, y) { if (this.fail) throw new Error('ScrollerUnavailable'); this.moves.push([x, y]); } } };
   function load(request) {
+    if (request === '@kit.ArkTS') { return { url: { URL: { parseURL: address => new URL(address) } } }; }
     const name = request.replace(/^\.\//, '').replace(/^\.\.\/model\//, '');
     if (cache.has(name)) return cache.get(name);
     const filename = path.join(modelRoot, name + '.ets'); usedInputs.add(filename);

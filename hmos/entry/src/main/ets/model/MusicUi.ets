@@ -30,6 +30,7 @@ export class MusicUiView {
   error: string = '';
   notice: string = '';
   controlsEnabled: boolean = false;
+  coverUri: string = '';
   canWrite: boolean = false;
   canInspectImport: boolean = false;
   canContinueImport: boolean = false;

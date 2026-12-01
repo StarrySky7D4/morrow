@@ -34,6 +34,7 @@ export struct MusicPanelContent {
   @Prop depth: number = 1;
   @Prop radiusScale: number = 1;
   @State private expanded: boolean = false;
+  @State private failedCover: string = '';
   @State private playlistVisited: boolean = false;
   @State private dragTarget: string = '';
   @State private dragAfter: boolean = false;
@@ -116,7 +117,9 @@ export struct MusicPanelContent {
     if (['previous', 'next'].includes(action)) { return this.canControl(); }
     if (action === 'seek') { return this.canSeek() && Number.isFinite(value); }
     if (action === 'lyrics_online') { return this.canChange(); }
-    if (['lyrics_toggle', 'lyrics_import', 'lyrics_search_open'].includes(action)) { return this.canChange() && !!this.current(); }
+    if (['lyrics_toggle', 'lyrics_import', 'lyrics_search_open', 'cover_choose'].includes(action)) {
+      return this.canChange() && !!this.current();
+    }
     if (action === 'lyrics_view') {
       return !this.view.working && !this.view.library.busy &&
         (trackId ? trackId === this.view.unsavedLyricsTrackId || this.view.library.records.some((track: NativeMusicTrack): boolean => track.track_id === trackId) : !!this.current());
@@ -229,6 +232,24 @@ export struct MusicPanelContent {
       .onClick((): void => this.issue(action, trackId, value))
   }
   @Builder
+  private trackCover() {
+    Button({ type: ButtonType.Normal }) {
+      Stack() {
+        if (this.view.coverUri && this.failedCover !== this.view.coverUri) {
+          ForEach([this.view.coverUri], (uri: string): void => {
+            Image(uri).id('music-cover-image').width('100%').height('100%').objectFit(ImageFit.Cover)
+              .onError((): void => { if (this.view.coverUri === uri) { this.failedCover = uri; } })
+          }, (uri: string): string => uri)
+        } else {
+          Row() { this.glyph(0xf554, 30, this.accent) }.width('100%').height('100%').justifyContent(FlexAlign.Center)
+            .linearGradient({ colors: [[alpha(this.accent, .4), 0], [alpha(this.ink, .025), 1]], angle: 135 })
+        }
+      }.width('100%').height('100%')
+    }.id('music-cover').width(48).height(48).padding(0).borderRadius(this.round(12)).clip(true)
+      .backgroundColor(Color.Transparent).accessibilityText(this.t('更换歌曲封面'))
+      .enabled(this.allowed('cover_choose')).onClick((): void => this.issue('cover_choose'))
+  }
+  @Builder
   private recoveryAction(label: string, action: string, trackId: string = '', spoolId: string = '') {
     Button(this.t(label), { type: ButtonType.Normal }).fontFamily(this.family()).fontSize(10).fontColor(this.accent)
       .padding({ left: 8, right: 8, top: 8, bottom: 8 }).backgroundColor(Color.Transparent).borderRadius(this.round(10))
@@ -292,6 +313,7 @@ export struct MusicPanelContent {
           this.recoveryAction('查看歌词', 'lyrics_view')
           this.recoveryAction('导入歌词', 'lyrics_import')
           this.recoveryAction('搜索歌词', 'lyrics_search_open')
+          this.recoveryAction('封面', 'cover_choose')
         }.width('100%')
         Text(this.t(this.hasCurrentLyrics() ? (this.current()?.lyric_source || '歌词文件') : '尚未读取到歌词'))
           .fontFamily(this.family()).fontSize(10).fontColor(this.muted).width('100%')
@@ -338,8 +360,7 @@ export struct MusicPanelContent {
       }.width('100%')
       Stack() {
         Row({ space: 10 }) {
-          Row() { this.glyph(0xf554, 30, this.accent) }.width(48).height(48).justifyContent(FlexAlign.Center).borderRadius(this.round(12))
-            .linearGradient({ colors: [[alpha(this.accent, .4), 0], [alpha(this.ink, .025), 1]], angle: 135 })
+          this.trackCover()
           Column({ space: 4 }) {
             Text(this.current()?.title || this.t('留一点空间给音乐')).fontFamily(this.family()).fontSize(11).lineHeight(15.4).fontColor(this.ink)
               .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')

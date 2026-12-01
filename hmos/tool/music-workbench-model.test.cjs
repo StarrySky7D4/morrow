@@ -4,6 +4,82 @@ const {fixture,ready,settle,deferred,sha,request,track,plain}=require('./music-w
 const actions=f=>f.wires.map(w=>JSON.parse(w).music.action);
 const audioUri=(f,id,bytes=Buffer.alloc(64,7))=>{const uri='content://music/'+id;f.put(uri,bytes,id+'.wav');return uri;};
 
+test('cover selection copies the original and restores only the selected track artwork', async () => {
+  const picture = Buffer.from('cover fixture bytes');
+  const f = fixture({initial:[ready('A'),ready('B')], picker:config => {
+    assert.deepEqual(Array.from(config.fileSuffixFilters),['图片|.png,.jpg,.jpeg,.webp']);
+  }});
+  const uri = 'content://music/artwork';
+  f.put(uri,picture,'Artwork.PNG');
+  f.select([uri]);
+  await f.controller.load();
+  await f.controller.action('cover_choose');
+  await settle();
+  const asset = sha(picture);
+  const imagePath = '/app/files/hmos-texture-assets/' + asset + '.png';
+  assert.equal(f.controller.view().coverUri,'file://morrow' + imagePath);
+  assert.deepEqual(f.nodes.get(imagePath).bytes,picture);
+  assert.equal(f.records[0].cover.asset,asset);
+  assert.equal(f.records[1].cover,undefined);
+  const operation = f.wires.map(wire=>JSON.parse(wire).music).find(command=>command.action==='set_cover');
+  assert.equal(operation.track_id,'A');
+  assert.ok(!JSON.stringify(operation).includes(uri));
+  const restart = f.checkpoint();
+
+  f.options.send = (wire,receive) => JSON.parse(wire).music.action === 'set_cover' ?
+    JSON.stringify({ ok:false, error:'CoverWriteRejected', effect:'not_committed', receipt_revision:'' }) : receive(wire);
+  f.put('content://music/rejected-artwork','replacement','replacement.png');
+  f.select(['content://music/rejected-artwork']);
+  await f.controller.action('cover_choose');
+  await settle();
+  assert.ok(f.controller.view().library.original_mutation);
+  assert.equal(f.controller.view().coverUri,'file://morrow' + imagePath);
+
+  const reopened = fixture({restart});
+  reopened.nodes.delete(uri);
+  await reopened.controller.load();
+  await settle();
+  assert.equal(reopened.controller.view().coverUri,'file://morrow' + imagePath);
+  await reopened.controller.action('select','B');
+  await settle();
+  assert.equal(reopened.controller.view().coverUri,'');
+  await reopened.controller.action('select','A');
+  await settle();
+  assert.equal(reopened.controller.view().coverUri,'file://morrow' + imagePath);
+
+  const damaged = fixture({restart});
+  damaged.nodes.get(imagePath).bytes[0] ^= 1;
+  await damaged.controller.load();
+  await settle();
+  assert.equal(damaged.controller.view().coverUri,'');
+  assert.equal(damaged.records[0].cover.asset,asset);
+});
+
+test('cover picker resume keeps the original track even after selection changed', async () => {
+  const picker = deferred();
+  const f = fixture({initial:[ready('A'),ready('B')], picker:() => picker.promise});
+  const uri = 'content://music/cover-original';
+  f.put(uri,'cover from the original picker','original.png');
+  f.select([uri]);
+  await f.controller.load();
+  const pending = f.controller.action('cover_choose');
+  await settle();
+  f.setForeground(false);
+  await f.controller.background();
+  picker.resolve();
+  await settle();
+  f.setSelected('B');
+  f.bump();
+  f.setForeground(true);
+  f.controller.foreground();
+  await pending;
+  await settle();
+  assert.equal(f.records[0].cover.name,'original.png');
+  assert.equal(f.records[1].cover,undefined);
+  assert.equal(f.controller.view().library.selected_track_id,'B');
+  assert.equal(f.controller.view().coverUri,'');
+});
+
 const lyricsResponse = (trackName, artistName, lyrics = '[00:00.00]Original fixture') => ({
   responseCode: 200,
   result: JSON.stringify([

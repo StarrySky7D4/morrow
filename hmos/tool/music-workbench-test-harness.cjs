@@ -7,7 +7,8 @@ const ts = require(process.env.HMOS_TYPESCRIPT_PATH || 'C:/Program Files/Huawei/
 const { track, request, summary, reply, readyOperation, plain, sha, deferred } = require('./music-library-test-harness.cjs');
 const root = path.resolve(__dirname, '../entry/src/main/ets');
 const sourceNames = ['model/MusicWorkbench.ets','model/MusicUi.ets','model/MusicLibrary.ets','model/MusicFiles.ets','model/MusicLyricsSearch.ets',
-  'model/MusicPlayback.ets','pages/PlatformMusicPlayer.ets','model/Workbench.ets','model/EditorInputHash.ets'];
+  'model/MusicPlayback.ets','pages/PlatformMusicPlayer.ets','model/Workbench.ets','model/EditorInputHash.ets',
+  'model/TextureFiles.ets','model/TextureSource.ets'];
 async function settle() { for (let i=0; i<12; i++) await new Promise(resolve=>setImmediate(resolve)); }
 
 function fixture(options = {}) {
@@ -25,14 +26,15 @@ function fixture(options = {}) {
   const fail = (op,p) => { if (faults.has(op+':'+p)) throw faults.get(op+':'+p); };
   const node = p => { if (!nodes.has(p)) throw Object.assign(Error('missing controlled file'),{code:13900002}); return nodes.get(p); };
   const stat = n => ({size:n.bytes?.length||0,isFile:()=>n.kind==='file',isDirectory:()=>n.kind==='directory',isSymbolicLink:()=>n.kind==='symlink'});
-  const OpenMode = {READ_ONLY:0,WRITE_ONLY:1,READ_WRITE:2,CREATE:64,TRUNC:512,NOFOLLOW:131072};
+  const OpenMode = {READ_ONLY:0,WRITE_ONLY:1,READ_WRITE:2,CREATE:64,TRUNC:512,DIR:1024,NOFOLLOW:131072};
   const io = { OpenMode,
     async lstat(p) { fail('lstat',p); return stat(node(p)); },
     async stat(id) { const p = fds.get(id).path; fail('stat',p); return stat(node(p)); },
     async mkdir(p) { nodes.set(p,{kind:'directory'}); },
     async mkdtemp(template) { const p=template.replace('XXXXXX',String(++folder).padStart(6,'0')); nodes.set(p,{kind:'directory'}); return p; },
     async listFile(p) { node(p); return [...nodes.keys()].filter(x=>path.posix.dirname(x)===p).map(x=>path.posix.basename(x)); },
-    async open(p,flags) { fail('open',p); if ((flags&OpenMode.CREATE)&&!nodes.has(p)) put(p,''); const n=node(p); assert.equal(n.kind,'file');
+    async open(p,flags) { fail('open',p); if ((flags&OpenMode.CREATE)&&!nodes.has(p)) put(p,''); const n=node(p);
+      assert.equal(n.kind, flags & OpenMode.DIR ? 'directory' : 'file');
       if (flags&OpenMode.TRUNC) n.bytes=Buffer.alloc(0); const f={fd:fd++,path:p,name:n.name||path.posix.basename(p)}; fds.set(f.fd,f); trace.push(['open',p,f.fd]); return f; },
     async close(f) { fail('close',f.path); assert.ok(fds.has(f.fd)); fds.delete(f.fd); trace.push(['close',f.path]); },
     async write(id,b) { const p=fds.get(id).path;fail('write',p);const n=node(p),bytes=Buffer.from(b);n.bytes=Buffer.concat([n.bytes,bytes]);return bytes.length; },
@@ -40,6 +42,7 @@ function fixture(options = {}) {
     async readText(p) { return node(p).bytes.toString(); },
     async read(id,b,o) { const bytes=node(fds.get(id).path).bytes.subarray(o.offset,o.offset+o.length); new Uint8Array(b).set(bytes); return bytes.length; },
     async unlink(p) { fail('unlink',p); assert.equal(node(p).kind,'file'); nodes.delete(p); trace.push(['unlink',p]); },
+    async rename(from,to) { assert.ok(!nodes.has(to)); nodes.set(to,node(from)); nodes.delete(from); trace.push(['rename',from,to]); },
     async rmdir(p) { assert.equal((await io.listFile(p)).length,0); nodes.delete(p); trace.push(['rmdir',p]); }
   };
   const current=(kind='library',shown=[])=>summary(shown,{kind,library_revision:revision,order:order.slice(),selected_track_id:selected,show_lyrics:show,online_lyrics:online});
@@ -93,8 +96,9 @@ function fixture(options = {}) {
     if(c.action==='reorder')return mutation(c,()=>order.splice(0,order.length,...c.order));
     if(c.action==='show_lyrics')return mutation(c,()=>{show=c.flag;});
     if(c.action==='online_lyrics')return mutation(c,()=>{online=c.flag;});
-    if(c.action==='remove')return mutation(c,()=>{const i=order.indexOf(c.track_id);order.splice(i,1);records.find(t=>t.track_id===c.track_id).phase='retired';if(selected===c.track_id)selected=order[Math.min(i,order.length-1)]||'';});
+    if(c.action==='remove')return mutation(c,()=>{const i=order.indexOf(c.track_id);order.splice(i,1);const t=records.find(t=>t.track_id===c.track_id);t.phase='retired';delete t.cover;if(selected===c.track_id)selected=order[Math.min(i,order.length-1)]||'';});
     if(c.action==='set_lyrics')return mutation(c,()=>{const t=records.find(t=>t.track_id===c.track_id);t.lyric_source=c.lyric_source;t.lyrics_byte_length=String(Buffer.byteLength(c.lyrics));lyrics.set(c.track_id,{text:c.lyrics,source:c.lyric_source,lines:[],untimed:true});});
+    if(c.action==='set_cover')return mutation(c,()=>{records.find(t=>t.track_id===c.track_id).cover=plain(c.cover);});
     throw Error('Unexpected controlled request '+c.action);
   }
   const streamReply=bytes=>JSON.stringify({ok:true,error:'',byte_length:String(bytes.length),sha256:sha(bytes)});
@@ -129,7 +133,15 @@ function fixture(options = {}) {
       },
       destroy() { trace.push(['lyric-http-destroy']); }
     })}},
-    '@kit.CoreFileKit':{fileIo:io,picker:{DocumentSelectOptions:class{},DocumentSelectMode:{FILE:1},DocumentViewPicker:class{async select(){if(options.picker)await options.picker();return uris.slice();}}}},
+    '@kit.CoreFileKit':{fileIo:io,fileUri:{getUriFromPath:value=>'file://morrow' + value},
+      picker:{DocumentSelectOptions:class{},DocumentSelectMode:{FILE:1},DocumentViewPicker:class{
+        async select(config){if(options.picker)await options.picker(config);return uris.slice();}
+      }}},
+    '@kit.ImageKit':{image:{createImageSource(id) {
+      assert.ok(fds.has(id));
+      return {async getImageInfo(){return {mimeType:'image/png',size:{width:24,height:12}};},
+        async createPixelMap(){return {async release(){}};},async release(){}};
+    }}},
     '@kit.CryptoArchitectureKit':{cryptoFramework:{createMd:name=>{assert.equal(name,'SHA256');const h=crypto.createHash('sha256');return {async update(value){h.update(value.data);},async digest(){return {data:new Uint8Array(h.digest())};}};} }},
     'libmorrow.so':{default:native}
   };

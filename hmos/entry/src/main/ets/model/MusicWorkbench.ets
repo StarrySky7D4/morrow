@@ -2,13 +2,15 @@ import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { MusicFiles, PreparedMusicFile, SelectedMusicLyrics } from './MusicFiles';
 import { MusicLibrary, MusicImportRequest, MusicLibraryTrackIdentity, NativeMusicTrack,
-  NativeMusicLyrics, NativeMusicPlayback, MusicPlaybackPolicyRequest, MusicMatchCandidate } from './MusicLibrary';
+  NativeMusicLyrics, NativeMusicPlayback, MusicPlaybackPolicyRequest, MusicMatchCandidate, sameMusicCover } from './MusicLibrary';
 import { MusicPlayback, MusicPlaybackIdentity, MusicPlaybackSource, MusicPlayer, musicPlaybackSameTrack } from './MusicPlayback';
 import { MusicUiView, MusicSpoolView, MusicRecoveryChoice, MusicLyricsSearchView } from './MusicUi';
 import { MusicLyricsSearch, MusicLyricMatch, MusicLyricOption } from './MusicLyricsSearch';
 import { createMusicPlayer } from '../pages/PlatformMusicPlayer';
 import { workbench } from './Workbench';
 import { editorInputHash } from './EditorInputHash';
+import { TextureFiles } from './TextureFiles';
+import { TextureSource } from './TextureSource';
 
 export interface MusicWorkbenchHooks {
   owned: () => boolean;
@@ -31,6 +33,12 @@ class MusicPickerTicket {
   resume: ((owner: string) => void) | undefined = undefined;
   cancel: ((error: Error) => void) | undefined = undefined;
 }
+class MusicCoverImage {
+  readonly trackId: string;
+  readonly source: TextureSource;
+  uri: string = '';
+  constructor(trackId: string, source: TextureSource) { this.trackId = trackId; this.source = source; }
+}
 class MusicLyricsSelection {
   readonly track: NativeMusicTrack;
   readonly owner: string;
@@ -43,6 +51,9 @@ class MusicLyricsSelection {
 // leases. A Rust transport proposal is never used as an AVPlayer acknowledgement.
 export class MusicWorkbench {
   private hooks: MusicWorkbenchHooks;
+  private context: common.UIAbilityContext;
+  private textureFiles: TextureFiles;
+  private coverImage: MusicCoverImage | undefined = undefined;
   private files: MusicFiles;
   private library: MusicLibrary;
   private playback: MusicPlayback;
@@ -68,8 +79,9 @@ export class MusicWorkbench {
   private pickerTicket: MusicPickerTicket | undefined = undefined;
   private runOwner: string = '';
 
-  constructor(context: common.UIAbilityContext, hooks: MusicWorkbenchHooks) {
-    this.hooks = hooks; this.files = new MusicFiles(context);
+  constructor(context: common.UIAbilityContext, hooks: MusicWorkbenchHooks, textureFiles?: TextureFiles) {
+    this.hooks = hooks; this.context = context; this.files = new MusicFiles(context);
+    this.textureFiles = textureFiles ?? new TextureFiles(context.filesDir);
     this.library = new MusicLibrary({
       send: (wire: string): Promise<string> => workbench.sendRaw(wire),
       hash: (wire: string): Promise<string> => editorInputHash(wire),
@@ -145,6 +157,7 @@ export class MusicWorkbench {
     const confirmed = this.library.identity(identity.trackId);
     if (!confirmed || !musicPlaybackSameTrack(actual, confirmed)) { throw new Error('选曲后的完整来源尚未确认。'); }
     this.admitted.set(confirmed.trackId, confirmed);
+    this.refreshCover();
     this.findAutomaticLyrics();
     return confirmed;
   }
@@ -195,6 +208,10 @@ export class MusicWorkbench {
     result.canFinishImport = canImport && !plan!.unknown && plan!.qualified_ready;
     result.canRetryBegin = canImport && plan!.phase === 'unissued' && !!plan!.original_begin;
     result.diagnostics = this.files.diagnostics(); result.lyricsOpen = this.lyricsOpen;
+    const cover = this.coverImage;
+    if (cover?.uri && cover.trackId === result.library.selected_track_id &&
+      result.library.tracks.some((item: NativeMusicTrack): boolean =>
+        item.track_id === cover.trackId && sameMusicCover(item.cover, cover.source))) { result.coverUri = cover.uri; }
     const search = this.lyricsSelection;
     if (search) {
       const view = new MusicLyricsSearchView();
@@ -230,7 +247,10 @@ export class MusicWorkbench {
     const owner = this.hooks.owner(); this.runOwner = owner; this.working = true; this.error = ''; this.notice = ''; this.notify();
     try { await action(owner); }
     catch (error) { if (this.available() && this.runOwner === this.hooks.owner()) { this.error = String(error); } }
-    finally { this.runOwner = ''; this.working = false; this.notify(); this.findAutomaticLyrics(); }
+    finally {
+      this.runOwner = ''; this.working = false; this.notify();
+      this.refreshCover(); this.findAutomaticLyrics();
+    }
   }
   private async recover(owner: string): Promise<void> {
     const spools = await this.files.recover(); this.guard(owner); this.spools = spools;
@@ -276,6 +296,55 @@ export class MusicWorkbench {
     const identity = this.library.identity(trackId); if (!identity) { return; }
     await this.library.readLyrics(trackId); this.guard(owner);
     this.captureLyrics(trackId, identity);
+  }
+  private async refreshCover(): Promise<void> {
+    if (!this.available()) { return; }
+    const state = this.library.view();
+    if (!state.loaded || state.busy || state.unknown || state.original_read || state.original_mutation) { return; }
+    const track = state.tracks.find((item: NativeMusicTrack): boolean => item.track_id === state.selected_track_id);
+    if (!track?.cover) { this.coverImage = undefined; return; }
+    if (this.coverImage?.trackId === track.track_id && sameMusicCover(this.coverImage.source, track.cover)) { return; }
+    const image = new MusicCoverImage(track.track_id, track.cover), owner = this.hooks.owner();
+    this.coverImage = image;
+    const owns = (): boolean => this.coverImage === image && this.available() && this.hooks.owner() === owner;
+    try {
+      const uri = await this.textureFiles.resolve(image.source, owns);
+      if (owns()) { image.uri = uri; this.notify(); }
+    } catch (_) {
+      // Use the record icon while the saved artwork cannot be verified.
+    } finally {
+      if (this.coverImage === image && !owns()) {
+        this.coverImage = undefined;
+        this.refreshCover();
+      }
+    }
+  }
+  private async chooseCover(owner: string): Promise<void> {
+    this.requireWrite();
+    const state = this.library.view(), id = state.selected_track_id;
+    const track = state.tracks.find((item: NativeMusicTrack): boolean => item.track_id === id);
+    const original = this.library.identity(id);
+    if (!track || !original) { throw new Error('请选择封面所属曲目。'); }
+    const ticket = this.beginPicker();
+    let activeOwner = owner;
+    let selected: TextureSource | undefined;
+    try {
+      selected = await this.textureFiles.pick(this.context, async (): Promise<boolean> => {
+        activeOwner = await this.returnPicker(ticket);
+        return true;
+      }, (): boolean => this.available() && this.hooks.owner() === activeOwner, true);
+    } finally { this.endPicker(ticket); }
+    if (!selected) { return; }
+    this.guard(activeOwner);
+    await this.library.load(); this.guard(activeOwner); this.requireWrite();
+    const actual = this.library.identity(id);
+    const current = this.library.view().tracks.find((item: NativeMusicTrack): boolean => item.track_id === id);
+    if (!actual || !musicPlaybackSameTrack(actual, original) || !current || !sameMusicCover(current.cover, track.cover)) {
+      throw new Error('原曲目或封面已变化，请重新选择。');
+    }
+    await this.library.setCover(id, selected, this.operation());
+    this.guard(activeOwner);
+    if (this.coverImage?.trackId === id && !this.coverImage.uri) { this.coverImage = undefined; }
   }
   private captureLyrics(trackId: string, identity: MusicLibraryTrackIdentity): void {
     const lyrics = this.library.view().lyrics, actual = this.library.identity(trackId);
@@ -449,6 +518,7 @@ export class MusicWorkbench {
   action(action: string, trackId: string = '', value: number = 0, spoolId: string = ''): Promise<void> {
     return this.run(async (owner: string): Promise<void> => {
       if (action === 'add') { owner = await this.add(owner); }
+      else if (action === 'cover_choose') { await this.chooseCover(owner); return; }
       else if (action === 'select' || action === 'next' || action === 'previous') {
         const order = this.library.view().order;
         if (action === 'select' && !order.includes(trackId)) { throw new Error('所选曲目不在实际播放列表。'); }
@@ -565,6 +635,7 @@ export class MusicWorkbench {
   }
   background(): Promise<void> {
     this.closeLyricsSearch(); this.stopAutomaticLyrics();
+    if (!this.coverImage?.uri) { this.coverImage = undefined; }
     return this.playback.pauseForBackground();
   }
   async pauseForMedia(): Promise<void> {
@@ -580,11 +651,13 @@ export class MusicWorkbench {
       const ticket = this.pickerTicket;
       if (ticket?.resume) { const resume = ticket.resume; ticket.resume = undefined; ticket.cancel = undefined; resume(this.hooks.owner()); }
       this.notify();
+      this.refreshCover();
       this.findAutomaticLyrics();
     }
   }
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.coverImage = undefined;
     this.closeLyricsSearch(); this.stopAutomaticLyrics();
     if (this.pickerTicket?.cancel) { this.pickerTicket.cancel(new Error('原文件选择页面已关闭，未派发音乐写入。')); }
     this.pickerTicket = undefined; this.library.dispose(); this.files.discardSelection(); await this.playback.dispose();

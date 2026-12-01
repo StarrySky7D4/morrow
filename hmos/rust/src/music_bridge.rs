@@ -17,6 +17,7 @@ pub const MAX_AUDIO_BYTES: u64 = 150 * 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_ENTRIES: usize = 512;
 const MAX_BODY: usize = morrow_core::content::MAX_RECORD_BYTES;
+const COVER_ASSET_PREFIX: &str = "file:///morrow-texture-assets/";
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -28,6 +29,11 @@ pub struct ImportRequest {
 #[serde(deny_unknown_fields)]
 pub struct MatchCandidate {
     pub title: String, pub artist: String, pub duration: f64, pub synced: bool, pub has_lyrics: bool,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct CoverAsset {
+    pub name: String, pub kind: String, pub asset: String, pub byte_length: u64,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
@@ -42,6 +48,7 @@ pub enum Command {
         byte_length: String, sha256: String },
     SetLyrics { library_revision: String, operation_id: String, track_id: String,
         lyrics: String, lyric_source: String },
+    SetCover { library_revision: String, operation_id: String, track_id: String, cover: CoverAsset },
     Reorder { library_revision: String, operation_id: String, order: Vec<String> },
     Remove { library_revision: String, operation_id: String, track_id: String },
     Select { library_revision: String, operation_id: String, track_id: String },
@@ -59,6 +66,7 @@ pub struct TrackView {
     pub name: String, pub byte_length: String, pub sha256: String, pub phase: String,
     pub source_uri: String, pub title: String, pub artist: String, pub duration_ms: String,
     pub lyric_source: String, pub lyrics_byte_length: String, pub bytes_retained: bool,
+    #[serde(skip_serializing_if = "Option::is_none")] pub cover: Option<CoverAsset>,
     pub request: ImportRequest, pub request_json: String, pub request_sha256: String,
 }
 #[derive(Debug, Serialize)]
@@ -115,6 +123,31 @@ fn hash(value: &str) -> Result<[u8; 32]> {
         return Err("MusicHash".into());
     }
     unhex(value)?.try_into().map_err(|_| "MusicHash".into())
+}
+fn validate_cover(cover: &CoverAsset) -> Result<()> {
+    let Some((stem, extension)) = cover.name.rsplit_once('.') else { return Err("MusicCoverName".into()); };
+    if stem.is_empty() || cover.name.encode_utf16().count() > 255 ||
+        cover.name.bytes().any(|b| b.is_ascii_control() || matches!(b, b'/' | b'\\')) ||
+        !matches!(extension.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp") {
+        return Err("MusicCoverName".into());
+    }
+    if cover.kind != "image" || cover.byte_length == 0 { return Err("MusicCoverSource".into()); }
+    hash(&cover.asset)?;
+    services::import_policy("image", cover.byte_length, "", false).map_err(err)
+}
+fn cover_source(cover: &CoverAsset) -> Result<preferences::Source> {
+    validate_cover(cover)?;
+    Ok(preferences::Source { location: format!("{COVER_ASSET_PREFIX}{}/{}", cover.asset, cover.byte_length),
+        name: cover.name.clone(), kind: cover.kind.clone(), local: true })
+}
+fn cover_asset(source: &preferences::Source) -> Result<CoverAsset> {
+    if !source.local { return Err("MusicCoverSource".into()); }
+    let (asset, length) = source.location.strip_prefix(COVER_ASSET_PREFIX)
+        .and_then(|path| path.split_once('/')).ok_or("MusicCoverSource")?;
+    let cover = CoverAsset { name: source.name.clone(), kind: source.kind.clone(),
+        asset: asset.to_owned(), byte_length: number(length)? };
+    validate_cover(&cover)?;
+    Ok(cover)
 }
 fn validate_import(r: &ImportRequest) -> Result<()> {
     if r.schema_version != 1 { return Err("MusicVersion".into()); }
@@ -203,10 +236,11 @@ fn validate(l: &Library) -> Result<()> {
     for t in &p.tracks {
         let s = t.source.as_ref().ok_or("MusicTrackSource")?;
         let id = id_for_source(&s.location)?;
-        if !selected.insert(id.clone()) || s.kind != "audio" || !s.local || t.cover.is_some() ||
+        if !selected.insert(id.clone()) || s.kind != "audio" || !s.local ||
             t.duration > (1_u64 << 40) as f64 / 1000. { return Err("MusicTrackShape".into()); }
         let e = l.entries.iter().find(|e| e.request.track_id == id && e.phase == "ready").ok_or("MusicTrackOrigin")?;
         if s.name != e.request.name { return Err("MusicTrackName".into()); }
+        if let Some(source) = &t.cover { cover_asset(source)?; }
         parsed_lyrics(&t.lyrics)?;
     }
     if l.entries.iter().filter(|e| e.phase == "ready").count() != p.tracks.len() { return Err("MusicReadyOrder".into()); }
@@ -285,7 +319,8 @@ fn entry_view(e: &Engine, l: &Library, entry: &Entry) -> Result<TrackView> {
         source_uri: source(&entry.request.track_id), title: t.map_or(fallback, |t| t.title.clone()),
         artist: t.map_or(String::new(), |t| t.artist.clone()), duration_ms: t.map_or(0, |t| (t.duration * 1000.).round() as u64).to_string(),
         lyric_source: t.map_or(String::new(), |t| t.lyric_source.clone()), lyrics_byte_length: t.map_or(0, |t| t.lyrics.len()).to_string(),
-        bytes_retained, request: entry.request.clone(), request_json: entry.request_json.clone(),
+        bytes_retained, cover: t.and_then(|t| t.cover.as_ref()).map(cover_asset).transpose()?,
+        request: entry.request.clone(), request_json: entry.request_json.clone(),
         request_sha256: hex(&Sha256::digest(entry.request_json.as_bytes())) })
 }
 fn summary(l: &Library, kind: &str) -> Result<View> {
@@ -478,6 +513,7 @@ fn order(l: &Library) -> Result<Vec<String>> { Ok(summary(l, "library")?.order) 
 fn mutate(e: &mut Engine, command: &Command) -> Result<Reply> {
     let (revision, op, track) = match command {
         Command::SetLyrics { library_revision, operation_id, track_id, .. } |
+        Command::SetCover { library_revision, operation_id, track_id, .. } |
         Command::Remove { library_revision, operation_id, track_id } |
         Command::Select { library_revision, operation_id, track_id } => (library_revision, operation_id, Some(track_id.as_str())),
         Command::Reorder { library_revision, operation_id, .. } |
@@ -499,6 +535,9 @@ fn mutate(e: &mut Engine, command: &Command) -> Result<Reply> {
             parsed_lyrics(lyrics)?;
             let t = &mut p.tracks[index.ok_or("MusicReadyTrackRequired")?];
             t.lyrics = lyrics.clone(); t.lyric_source = lyric_source.clone();
+        },
+        Command::SetCover { cover, .. } => {
+            p.tracks[index.ok_or("MusicReadyTrackRequired")?].cover = Some(cover_source(cover)?);
         },
         Command::Reorder { order, .. } => {
             if order.len() != prior_order.len() || order.iter().collect::<BTreeSet<_>>().len() != order.len() ||
@@ -535,7 +574,7 @@ pub(crate) fn execute(e: &mut Engine, command: Command) -> Result<Reply> {
         Command::ImportBegin { request } => return begin(e, request),
         Command::ImportInspect { request } => return inspect(e, request),
         Command::Reconcile { request } => return ready(e, request, None),
-        Command::SetLyrics { .. } | Command::Reorder { .. } | Command::Remove { .. } |
+        Command::SetLyrics { .. } | Command::SetCover { .. } | Command::Reorder { .. } | Command::Remove { .. } |
         Command::Select { .. } | Command::ShowLyrics { .. } | Command::OnlineLyrics { .. } => return mutate(e, &command),
         Command::ImportFile { .. } | Command::Export { .. } => return Err("MusicFileDescriptorRequired".into()),
         _ => {},

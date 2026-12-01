@@ -1,6 +1,7 @@
 // Durable music metadata and operation coordination. Native owns the library,
 // complete blobs and import receipts; platform files/player leases stay outside.
 import { MusicPlaybackIdentity } from './MusicPlayback';
+import { TextureSource, checkedTextureSource, isTrackCoverName } from './TextureSource';
 export const MUSIC_TRACK_LIMIT: number = 512;
 export const MUSIC_AUDIO_LIMIT: number = 150 * 1024 * 1024;
 export const MUSIC_LYRICS_LIMIT: number = 49152;
@@ -19,6 +20,7 @@ export interface NativeMusicTrack {
   track_id: string; library_revision: string; import_operation: string; name: string;
   byte_length: string; sha256: string; phase: string; source_uri: string; title: string; artist: string;
   duration_ms: string; lyric_source: string; lyrics_byte_length: string; bytes_retained: boolean;
+  cover?: TextureSource;
   request: MusicImportRequest; request_json: string; request_sha256: string;
 }
 export interface NativeMusicLyricLine { time_ms: string; text: string; }
@@ -58,7 +60,7 @@ interface MusicImportAction { action: string; request: MusicImportRequest; }
 interface MusicMutationCommand { action: string; music: MusicMutationRequest; }
 interface MusicMutationRequest {
   action: string; library_revision: string; operation_id: string; track_id?: string;
-  order?: string[]; flag?: boolean; lyrics?: string; lyric_source?: string;
+  order?: string[]; flag?: boolean; lyrics?: string; lyric_source?: string; cover?: TextureSource;
 }
 export class MusicLibraryTrackIdentity extends MusicPlaybackIdentity {
   trackId: string = '';
@@ -187,16 +189,25 @@ function musicImportLiteral(value: string): MusicImportRequest {
   }
   return musicCopyRequest(command.music.request);
 }
+function checkedMusicCover(value: TextureSource): TextureSource {
+  const source = checkedTextureSource(value);
+  if (source.kind !== 'image' || !isTrackCoverName(source.name)) { throw new Error('音乐封面格式无效。'); }
+  return source;
+}
+export function sameMusicCover(a: TextureSource | undefined, b: TextureSource | undefined): boolean {
+  return a === b || !!a && !!b && a.name === b.name && a.kind === b.kind && a.asset === b.asset && a.byteLength === b.byteLength;
+}
 function validMusicTrack(value: NativeMusicTrack, revision: string): boolean {
   return musicKeys(value, ['track_id', 'library_revision', 'import_operation', 'name', 'byte_length', 'sha256', 'phase', 'source_uri',
-    'title', 'artist', 'duration_ms', 'lyric_source', 'lyrics_byte_length', 'bytes_retained', 'request', 'request_json', 'request_sha256']) &&
+    'title', 'artist', 'duration_ms', 'lyric_source', 'lyrics_byte_length', 'bytes_retained', 'request', 'request_json', 'request_sha256'], ['cover']) &&
     musicId(value.track_id) && value.library_revision === revision && musicId(value.import_operation, 128) &&
     validMusicImportRequest(value.request) && value.track_id === value.request.track_id && value.import_operation === value.request.operation_id &&
     value.name === value.request.name && value.byte_length === value.request.byte_length && value.sha256 === value.request.sha256 &&
     ['pending', 'ready', 'retired'].includes(value.phase) && typeof value.bytes_retained === 'boolean' && (value.phase === 'pending' || value.bytes_retained) &&
     value.source_uri === 'file:///morrow-music/' + value.track_id && musicText(value.title, 16384) && musicText(value.artist, 16384) &&
     musicBound(value.duration_ms, Number.MAX_SAFE_INTEGER) && musicText(value.lyric_source, 4096) && musicBound(value.lyrics_byte_length, MUSIC_LYRICS_LIMIT) &&
-    /^[0-9a-f]{64}$/.test(value.request_sha256) && sameMusicRequest(musicImportLiteral(value.request_json), value.request);
+    /^[0-9a-f]{64}$/.test(value.request_sha256) && sameMusicRequest(musicImportLiteral(value.request_json), value.request) &&
+    (value.cover === undefined || value.phase === 'ready' && !!checkedMusicCover(value.cover));
 }
 function copyMusicTrack(value: NativeMusicTrack): NativeMusicTrack { return JSON.parse(JSON.stringify(value)) as NativeMusicTrack; }
 function sameMusicTrack(a: NativeMusicTrack, b: NativeMusicTrack): boolean {
@@ -204,7 +215,7 @@ function sameMusicTrack(a: NativeMusicTrack, b: NativeMusicTrack): boolean {
     a.name === b.name && a.byte_length === b.byte_length && a.sha256 === b.sha256 && a.phase === b.phase && a.source_uri === b.source_uri &&
     a.title === b.title && a.artist === b.artist && a.duration_ms === b.duration_ms && a.lyric_source === b.lyric_source &&
     a.lyrics_byte_length === b.lyrics_byte_length && a.bytes_retained === b.bytes_retained && sameMusicRequest(a.request, b.request) &&
-    a.request_json === b.request_json && a.request_sha256 === b.request_sha256;
+    a.request_json === b.request_json && a.request_sha256 === b.request_sha256 && sameMusicCover(a.cover, b.cover);
 }
 function musicNextRevision(value: string): string {
   if (!musicDecimal(value) || value === '18446744073709551615') { return ''; }
@@ -572,6 +583,11 @@ export class MusicLibrary {
     if (!this.identity(trackId) || !musicText(text, MUSIC_LYRICS_LIMIT) || !text.trim() || !musicText(source, 4096)) { throw new Error('音乐完整歌词或目标未确认。'); }
     await this.change({ action: 'set_lyrics', library_revision: this.view().library_revision, operation_id: operationId, track_id: trackId, lyrics: text, lyric_source: source });
   }
+  async setCover(trackId: string, cover: TextureSource, operationId: string): Promise<void> {
+    if (!this.identity(trackId)) { throw new Error('请选择封面所属曲目。'); }
+    await this.change({ action: 'set_cover', library_revision: this.view().library_revision,
+      operation_id: operationId, track_id: trackId, cover: checkedMusicCover(cover) });
+  }
   async setShowLyrics(flag: boolean, operationId: string): Promise<void> {
     if (typeof flag !== 'boolean') { throw new Error('音乐歌词开关未确认。'); }
     await this.change({ action: 'show_lyrics', library_revision: this.view().library_revision, operation_id: operationId, flag: flag });
@@ -635,6 +651,7 @@ export class MusicLibrary {
       if (value.tracks[0].phase !== 'retired') { return false; }
     } else if (request.track_id && value.tracks[0].phase !== 'ready') { return false; }
     if (request.action === 'set_lyrics' && (value.tracks[0].lyrics_byte_length !== String(musicBytes(request.lyrics!)) || value.tracks[0].lyric_source !== request.lyric_source)) { return false; }
+    if (request.action === 'set_cover' && !sameMusicCover(value.tracks[0].cover, request.cover)) { return false; }
     const online = request.action === 'online_lyrics' ? request.flag : this.snapshot.online_lyrics;
     return JSON.stringify(value.order) === JSON.stringify(order) && value.selected_track_id === selected &&
       value.show_lyrics === show && value.online_lyrics === online;
