@@ -12,7 +12,7 @@ function load(file, mocks = {}) {
   assert.deepEqual((output.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error), []);
   const api = {}; vm.runInNewContext(output.outputText, {exports:api,require:key=>{
     assert.ok(Object.hasOwn(mocks,key), `actual module dependency ${key}`); return mocks[key];
-  },Error,Number,Promise}, {filename:file}); return api;
+  },Error,Number,Promise,setTimeout,clearTimeout}, {filename:file}); return api;
 }
 const api = load(MODEL);
 const settle = async () => { for (let i=0;i<100;i++) await Promise.resolve(); };

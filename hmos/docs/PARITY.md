@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-01 **v40 / dev30** 纹理 GIF 共用视频的播放控制。播放偏好经确认保存后生效，并在应用重开时恢复。[v40 验证](../reports/ui-source/v40/validation.md)
+
 2026-12-01 **v39 / dev29** 加入「网络采集」入口、媒体地址与类型选择，应用确认保存后恢复当前直链素材。[v39 验证](../reports/ui-source/v39/validation.md)
 
 2026-12-01 **v38 / dev28** 接通纹理视频的背景声音开关。打开声音后视频接管音频，关闭声音或暂停视频后，随身听可手动继续。API26 x86_64 模拟器实测。[v38 验证](../reports/ui-source/v38/validation.md)
@@ -131,7 +133,7 @@ dev.15 历史源码交付 `0.1.0-hmos-dev.15` / `1000015`：文件选择器按�
 | HTTP/服务/TLS/凭据 | `network_node`, `workbench_host/*control`, `io_tasks` | 审查依赖与平台边界；本次未连接外部服务，未编译/运行完整网络节点；后台任务、权限、HUKS/TLS 适配待实现 |
 | 捕获/转换、富文本、表格/RTF | 原 capture 转换块，Flutter `clipboard_import.dart` / `office_clipboard.dart` / `rich_content.dart` | 保留dev.17授权快照/原件/内嵌图与dev.18来源分档、完整SHA和RTF string UTF8+BOM serialization。dev.19完整输出改为Unicode16 grapheme≤20000，回执绑定完整UTF-16/UTF-8长度和版本，无旧回执fallback；converter/output JSON各512KiB仍独立生效。正式Flutter插件RTF仍2Mi+64KiB且无异常fallback，严格坏编码/RTF U+FFFD、DOCX/XLSX/OLE包转换与捕获票据资格未等价；64MiB/20槽/sidecar不放宽。旧dev.18条件对照本轮在final Rust fresh重跑，真实系统富格式/Office提供者/原件图片持久闭环NOT_RUN，见 [dev.19字段审计](../reports/ui-source/v19/editor-field-policy-source-audit.md)与 [dev.18来源审计](../reports/ui-source/v18/clipboard-capacity-audit.md) |
 | 歌词/媒体与格式解密 | Flutter `music_panel`、`little_tips` 和原生独立曲库 | v35 在 API26 x86_64 验证 WAV 升级恢复、播放与暂停、暂停时跳转、后台暂停和本地 LRC 全文。其他格式、上下首、中断、重启与歌词页脚仍待设备验证。第二外侧光阴影、父裁剪、在线歌词、格式解密、元数据、封面、原件 GC 和 protected 宿主仍待对齐。[v35 验证](../reports/ui-source/v35/validation.md) |
-| 语言、字体、主题、玻璃效果、稳定瀑布流 | Flutter `morrow_i18n`、`lib/fonts`、`lib/media/texture_*`、layout/shaders 和 Windows Rust `ui_preferences.rs` | v39 接通网络背景。v38 实测背景视频声音、随身听交接和居中裁切。v37 实测本地 PNG、GIF、MP4。v34 实测 TTF/OTF 导入和 TTF 重启恢复。GIF 暂停、完整九语动态文案、全页面字体和宽屏仍待对齐。[v39 验证](../reports/ui-source/v39/validation.md) |
+| 语言、字体、主题、玻璃效果、稳定瀑布流 | Flutter `morrow_i18n`、`lib/fonts`、`lib/media/texture_*`、layout/shaders 和 Windows Rust `ui_preferences.rs` | v40 接通本地与网络 GIF 播放控制。v39 接通网络背景，v38 实测背景视频声音和随身听交接，v34 实测字体导入与恢复。完整九语动态文案、全页面字体和宽屏仍待对齐。[v40 验证](../reports/ui-source/v40/validation.md) |
 | 外观偏好读取、完整保存与未知结果 | actual Index、AppearancePreferences、ArkData Preferences；Flutter storageReadFailed与原Rust未知字段合同 | v33实际Index接studio-appearance/appearance-v1。正向has确认缺失；坏/空/非string或读取失败禁写；完整候选与confirmed current分开，未知JSON值literal保留。原raw preflight→put→flush→exact readback，同namespace跨页live屏障；终止Unknown必须显式recover，不put/default/replay，再单独save。61模型/32真实Index及独立6交接向量限定PASS，最终全量含本项。不是跨进程CAS或崩溃journal，真实ArkData/设备重启/断电NOT_RUN |
 | 七种风格、立体深度、组件材质跟随 | Flutter `appearance.dart`、`liquid_glass.dart`、`component_material_page.dart` | v36 将玻璃边线与普通分隔线分开，补齐新拟态、黏土和工业风的亮侧阴影。新拟态首页外侧像素和设置、详情、草稿、编辑器在 API26 x86_64 观察通过。其他样式、宽屏、深色和全部页面框线仍待逐页验收。[v36 验证](../reports/ui-source/v36/validation.md) |
 | 工作区布局与位置 | Flutter `workspace_viewport.dart` / `stable_masonry_grid.dart` / `render_stable_masonry_grid.dart` | dev.7 改为原生 LazyVWaterFlowLayout + LazyForEach；页面/卡片身份稳定，修订内容和移动位置分别失效，保留 16 张交错记录验证。dev.8 最终包新增 440/744 vp 单/双列、四卡间距/排序/遍历与查询修订刷新；dev.6 保留 880/1488 vp 面板与五页位置恢复证据。完整主题、键盘/动画及内存/帧时资格仍未完成 |

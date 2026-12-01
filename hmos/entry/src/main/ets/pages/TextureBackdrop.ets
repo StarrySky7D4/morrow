@@ -1,4 +1,5 @@
 import { TextureKind } from '../model/TextureSource';
+import { TextureGif } from './TextureGif';
 
 class TextureSurfaceController extends XComponentController {
   private created: (id: string) => void;
@@ -19,7 +20,8 @@ export struct TextureBackdrop {
   @Prop token: number = 0;
   @Prop uri: string = '';
   @Prop kind: TextureKind = 'image';
-  @Prop active: boolean = false;
+  @Prop online: boolean = false;
+  @Prop playing: boolean = false;
   @Prop frame: boolean = false;
   @Prop @Watch('fitSurface') videoRatio: number = 0;
   onSurface: (id: string) => void = (_id: string): void => {};
@@ -58,7 +60,10 @@ export struct TextureBackdrop {
             this.heightPx = this.getUIContext().vp2px(Number(size.height));
             this.fitSurface();
           })
-      } else if (this.kind === 'image' || this.active) {
+      } else if (this.kind === 'gif') {
+        TextureGif({ uri: this.uri, online: this.online, playing: this.playing,
+          onFailure: (): void => { if (this.alive) { this.onFailure(); } } })
+      } else {
         Image(this.uri).width('100%').height('100%').objectFit(ImageFit.Cover).autoResize(true)
           .onError((): void => { if (this.alive) { this.onFailure(); } })
       }

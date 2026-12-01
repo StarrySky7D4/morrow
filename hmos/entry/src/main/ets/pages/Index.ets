@@ -1,4 +1,5 @@
 import { ColorWheel } from './ColorWheel';
+import { accessibility } from '@kit.AccessibilityKit';
 import { MarkdownDoc, MarkdownPreviewCoordinator, MarkdownAttachment, collectMarkdownImages, resolveMarkdownImage } from '../model/Markdown';
 import { MarkdownPreview } from './MarkdownPreview';
 import { AttachmentImagePreview } from './AttachmentImagePreview';
@@ -301,6 +302,7 @@ struct Index {
   @State canvasOpacity: number = 0;
   @State texture: TextureSelection | null = null;
   @State mediaPlaying: boolean = true;
+  @State textureMotionReduced: boolean = false;
   @State textureCanvas: ResolvedTexture | undefined = undefined;
   @State textureImporting: boolean = false;
   @State textureImportFailed: boolean = false;
@@ -309,6 +311,12 @@ struct Index {
   @State textureLinkOpen: boolean = false;
   private textureFiles: TextureFiles | undefined;
   private textureVideo: TextureVideo | undefined;
+  private textureMotionListening: boolean = false;
+  private textureMotionChanged: (reduced: boolean) => void = (reduced: boolean): void => {
+    if (!this.pageAlive) { return; }
+    this.textureMotionReduced = reduced;
+    this.textureVideo?.setPlaying(this.textureShouldPlay());
+  };
   private textureKey: string = '';
   private textureLoad: number = 0;
   private textureRouteEpoch: number = 0;
@@ -469,6 +477,13 @@ struct Index {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     this.fontFiles = applicationFontFiles(context);
     this.textureFiles = new TextureFiles(context.filesDir);
+    try {
+      this.textureMotionReduced = accessibility.isAnimationReduceEnabledSync();
+      if (!this.textureMotionListening) {
+        accessibility.onAnimationReduceStateChange(this.textureMotionChanged);
+        this.textureMotionListening = true;
+      }
+    } catch (_) { /* This setting is unavailable on some devices. */ }
     if (!this.textureVideo) {
       this.textureVideo = new TextureVideo({
         create: (source: ResolvedTexture, surface: string, events: TextureVideoEvents): PlatformTextureVideo =>
@@ -521,6 +536,10 @@ struct Index {
     this.revokeFontRoute();
     this.revokeTextureRoute();
     this.textureLoad++;
+    if (this.textureMotionListening) {
+      this.textureMotionListening = false;
+      try { accessibility.offAnimationReduceStateChange(this.textureMotionChanged); } catch (_) {}
+    }
     this.textureVideo?.setSound(false);
     this.textureVideo?.use(undefined);
     this.textureCanvas = undefined;
@@ -2833,7 +2852,7 @@ struct Index {
     this.appearanceView = this.appearancePreferences.view();
     this.appearanceStatus = this.appearanceInputError && this.appearanceView.state === 'ready' ?
       '当前外观输入尚未通过校验，未保存。' : appearancePreferenceStatus(this.appearanceView);
-    this.textureVideo?.setPlaying(this.canvasBackground === '纹理' && this.appearanceView.current?.mediaPlaying === true);
+    this.textureVideo?.setPlaying(this.textureShouldPlay());
     this.syncTextureCanvas();
   }
   private waitAppearanceForeground(): void {
@@ -2951,6 +2970,11 @@ struct Index {
     this.revokeTextureRoute();
     this.textureImportFailed = false;
     this.syncTextureCanvas();
+  }
+
+  private textureShouldPlay(): boolean {
+    return this.foreground && !this.textureMotionReduced && this.canvasBackground === '纹理' &&
+      this.appearanceView.current?.mediaPlaying === true;
   }
 
   private textureRouteOpen(): boolean {
@@ -4205,7 +4229,7 @@ struct Index {
           .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.ink()).maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
         Row({ space: 12 }) {
-          if (this.appearanceView.current?.texture?.kind === 'video') {
+          if (this.appearanceView.current?.texture?.kind !== 'image') {
             Button(this.t(this.appearanceView.current?.mediaPlaying ? '暂停' : '播放'), { type: ButtonType.Normal })
               .id('texture-play').fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
               .enabled(this.canEditTexture()).onClick((): void => {
@@ -5040,7 +5064,8 @@ struct Index {
         if (this.dark) { PaperBackdrop({ dark: true }) } else { PaperBackdrop({ dark: false }) }
         if (this.textureCanvas) {
           ForEach([this.textureCanvas], (view: ResolvedTexture) => {
-            TextureBackdrop({ uri: view.uri, kind: view.kind, active: this.foreground, token: view.token,
+            TextureBackdrop({ uri: view.uri, kind: view.kind, online: view.online, token: view.token,
+              playing: this.textureShouldPlay(),
               frame: this.textureVideoView.token === view.token && this.textureVideoView.frame,
               videoRatio: this.textureVideoView.token === view.token ? this.textureVideoView.aspectRatio : 0,
               onSurface: (id: string): void => this.textureVideo?.setSurface(view.token, id),

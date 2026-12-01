@@ -29,11 +29,12 @@ const fieldNames=['appearanceStatus','appearanceView','preferenceStore','appeara
   'appearanceInputRevision','appearanceInputError','appearanceOperation','pageAlive','dark','theme','mode','glassOpacity','radius','themeColor','toneGray','lightness',
   'canvasBackground','solid','canvasLiquid','canvasBlur','canvasOpacity','fontFamily','legacyFontFamily','fontRouteEpoch','fontPickerReturn',
   'texture','mediaPlaying','textureCanvas','textureImporting','textureImportFailed','textureUnavailable','textureFiles','textureKey','textureLoad','textureVideo','textureVideoView',
+  'textureMotionReduced','textureMotionListening','textureMotionChanged',
   'textureRouteEpoch','texturePickerReturn','textureLinkOpen','settingsOpen','settingsPage','viewportWidth','showAppearance',
   'locale','daily','materials','visualStyle','styleDepth'];
 const methodNames=['appearanceOwner','appearanceOwned','appearanceStore','appearanceModel','refreshAppearanceState','waitAppearanceForeground','applyAppearance','restoreAppearance',
   'appearanceUiValue','persistAppearance','recoverAppearance','saveAppearancePreview','revokeFontRoute',
-  'revokeTextureRoute','backgroundModeChanged','textureRouteOpen','canEditTexture','openTextureLink','applyTextureLink',
+  'revokeTextureRoute','backgroundModeChanged','textureShouldPlay','textureRouteOpen','canEditTexture','openTextureLink','applyTextureLink',
   'importTexture','syncTextureCanvas','texturePlaybackFailed',
   'aboutToAppear','aboutToDisappear','foregroundChanged','t'];
 const pageCode=compile('export class ActualIndexAppearance {\n'+fieldNames.map(name=>member(name,true)).join('\n')+'\n'+
@@ -61,6 +62,12 @@ function harness(options={}) {
   function component(type,...args){const node={type,args,attributes:{}};nodes.push(node);let proxy;
     proxy=new Proxy({},{get(_,key){return(...values)=>{node.attributes[key]=values;return proxy;};}});return proxy;}
   const stop=()=>events.push({kind:'sibling-stop'}),controller={stop,dispose:stop};
+  const motion=new Set();
+  const accessibility={
+    isAnimationReduceEnabledSync:()=>options.reduceMotion ?? false,
+    onAnimationReduceStateChange:callback=>motion.add(callback),
+    offAnimationReduceStateChange:callback=>assert.equal(motion.delete(callback),true)
+  };
   class MusicWorkbench{constructor(){events.push({kind:'sibling-music-create'});}dispose(){events.push({kind:'sibling-music-dispose'});return Promise.resolve();}
     background(){return Promise.resolve();}foreground(){} }
   class AttachmentFiles{previewCleanupPending(){return false;}}
@@ -69,7 +76,7 @@ function harness(options={}) {
     async pick(context,wait,owns) { return options.pickTexture?.(context,wait,owns); }
     async resolve(source,owns) { return options.resolveTexture?.(source,owns) ?? 'file://test/' + source.asset; }
   }
-  const globals={exports:{},...actual,preferences,util:{generateRandomUUID(){return'appearance-page-'+(++uuid);}},MusicWorkbench,AttachmentFiles,AttachmentOpen,TextureFiles,
+  const globals={exports:{},...actual,preferences,accessibility,util:{generateRandomUUID(){return'appearance-page-'+(++uuid);}},MusicWorkbench,AttachmentFiles,AttachmentOpen,TextureFiles,
     applicationFontFiles:()=>({settings:{subscribe:()=>()=>{}}}),
     $rawfile:value=>value,native:{releasePreview(){events.push({kind:'sibling-preview-release'});}},clearTimeout(){},
     Color:{Transparent:'transparent'},ButtonType:{Normal:'normal'},HorizontalAlign:{Start:'start'},
@@ -85,6 +92,7 @@ function harness(options={}) {
     muted:()=> '#777777',accent:()=> '#7662BA'}); return result; }
   page=newPage();
   return{page,newPage,store,backend,events,nodes,actual,counts:()=>({opens,has,gets,puts,flushes}),
+    reduceMotion(reduced){for(const callback of motion)callback(reduced);},
     async boot(){page.aboutToAppear();await settle();},
     render(){nodes.length=0;page.AppearanceState();return nodes;},
     click(id){const node=nodes.find(x=>x.attributes.id?.[0]===id);assert.ok(node,'actual rendered button '+id);
