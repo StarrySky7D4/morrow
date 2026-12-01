@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-02 **v49 / dev39** 工作台和设置共用的液体玻璃画布补齐内部色调与模糊层。默认画布的光晕跟随主题，宽屏概览的环形插图使用连续渐变。[v49 验证](reports/ui-source/v49/validation.md)
+
 2026-12-02 **v48 / dev38** 液体玻璃的亮边随指针移动，按下时短暂增强。使用纯色画布时，草稿、详情和编辑器弹层沿用画布底色。[v48 验证](reports/ui-source/v48/validation.md)
 
 2026-12-02 **v47 / dev37** 宽屏侧栏和外观面板按 Windows 工作台的方式收放，保留面板滚动位置，并在应用重启后恢复展开状态。[v47 验证](reports/ui-source/v47/validation.md)

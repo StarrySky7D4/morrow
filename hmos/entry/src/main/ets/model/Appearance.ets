@@ -176,6 +176,13 @@ export function mix(a: string, b: string, t: number): string {
   }
   return result;
 }
+export function themeTint(color: string, themeColor: string, grayscale: number | undefined, amount: number = .08): string {
+  const tint = themeColor.length > 0 ? mix(color, themeColor, amount) : color;
+  if (grayscale === undefined) { return tint; }
+  const n = parseInt(tint.substring(1), 16);
+  const gray = Math.round(((n >> 16) & 255) * .2126 + ((n >> 8) & 255) * .7152 + (n & 255) * .0722).toString(16).padStart(2, '0');
+  return mix(tint, '#' + gray + gray + gray, grayscale / 100);
+}
 export function alpha(color: string, value: number): string {
   return '#' + Math.round(Math.max(0, Math.min(1, value)) * 255).toString(16).padStart(2, '0') + color.substring(1);
 }

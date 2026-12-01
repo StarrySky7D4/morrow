@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-02 **v49 / dev39** 非透明画布开启液体玻璃时绘制整层玻璃，透明画布保留外缘光效。概览插图和默认画布沿用主题色与灰度。[v49 验证](../reports/ui-source/v49/validation.md)
+
 2026-12-02 **v48 / dev38** 液体玻璃边缘采用 Flutter 的光源坐标和按下动画。草稿、详情和编辑器弹层在纯色画布下使用同一底色。[v48 验证](../reports/ui-source/v48/validation.md)
 
 2026-12-02 **v47 / dev37** 侧栏和外观面板收放时保留各自视图。宽屏导航使用分组、可滚动侧栏和可截断的面包屑。收放状态保存到既有外观偏好。[v47 验证](../reports/ui-source/v47/validation.md)
@@ -151,7 +153,7 @@ dev.15 历史源码交付 `0.1.0-hmos-dev.15` / `1000015`：文件选择器按�
 | 歌词/媒体与格式解密 | Flutter `music_panel`、`little_tips` 和原生独立曲库 | v35 在 API26 x86_64 验证 WAV 升级恢复、播放与暂停、暂停时跳转、后台暂停和本地 LRC 全文。其他格式、上下首、中断、重启与歌词页脚仍待设备验证。第二外侧光阴影、父裁剪、在线歌词、格式解密、元数据、封面、原件 GC 和 protected 宿主仍待对齐。[v35 验证](../reports/ui-source/v35/validation.md) |
 | 语言、字体、主题、玻璃效果、稳定瀑布流 | Flutter `morrow_i18n`、`lib/fonts`、`lib/media/texture_*`、layout/shaders 和 Windows Rust `ui_preferences.rs` | v40 接通本地与网络 GIF 播放控制。v39 接通网络背景，v38 实测背景视频声音和随身听交接，v34 实测字体导入与恢复。完整九语动态文案、全页面字体和宽屏仍待对齐。[v40 验证](../reports/ui-source/v40/validation.md) |
 | 外观偏好读取、完整保存与未知结果 | actual Index、AppearancePreferences、ArkData Preferences；Flutter storageReadFailed与原Rust未知字段合同 | v33实际Index接studio-appearance/appearance-v1。正向has确认缺失；坏/空/非string或读取失败禁写；完整候选与confirmed current分开，未知JSON值literal保留。原raw preflight→put→flush→exact readback，同namespace跨页live屏障；终止Unknown必须显式recover，不put/default/replay，再单独save。61模型/32真实Index及独立6交接向量限定PASS，最终全量含本项。不是跨进程CAS或崩溃journal，真实ArkData/设备重启/断电NOT_RUN |
-| 七种风格、立体深度、组件材质跟随 | Flutter `appearance.dart`、`liquid_glass.dart`、`component_material_page.dart` | v48 验证宽屏液体玻璃的指针边光和窄屏草稿弹层的纯色底色。v36 补齐三个样式的亮侧阴影。其他样式、深色、背景折射和全部页面框线仍待逐页验收。[v48 验证](../reports/ui-source/v48/validation.md) · [v36 验证](../reports/ui-source/v36/validation.md) |
+| 七种风格、立体深度、组件材质跟随 | Flutter `appearance.dart`、`liquid_glass.dart`、`component_material_page.dart` | v49 验证默认、纯色和透明画布的液体玻璃表现及宽屏概览环形插图。v48 验证指针边光和草稿弹层底色。v36 补齐三个样式的亮侧阴影。其他样式、深色、背景折射和全部页面框线仍待逐页验收。[v49 验证](../reports/ui-source/v49/validation.md) · [v48 验证](../reports/ui-source/v48/validation.md) · [v36 验证](../reports/ui-source/v36/validation.md) |
 | 工作区布局与位置 | Flutter `workspace_viewport.dart` / `stable_masonry_grid.dart` / `render_stable_masonry_grid.dart` | dev.7 改为原生 LazyVWaterFlowLayout + LazyForEach；页面/卡片身份稳定，修订内容和移动位置分别失效，保留 16 张交错记录验证。dev.8 最终包新增 440/744 vp 单/双列、四卡间距/排序/遍历与查询修订刷新；dev.6 保留 880/1488 vp 面板与五页位置恢复证据。完整主题、键盘/动画及内存/帧时资格仍未完成 |
 | 工作台双侧面板 | Flutter `CollapsiblePanel` 和 `navigationBody` | v47 复用 760/1050 vp 分界、192/234 vp 侧栏占位、276 vp 外观栏占位。收放后恢复外观栏滚动，重启保留两个开关。1107 vp 验证实际布局。[v47 验证](../reports/ui-source/v47/validation.md) |
 | 工作台快捷键 | Flutter `main.dart` 的 `CallbackShortcuts` 与新建编辑器标题焦点 | v41 在 API26 x86_64 模拟器验证 Ctrl+K 聚焦工作台搜索、Ctrl+N 打开新建编辑器并聚焦标题、Esc 从设置子页返回工作台。物理键盘、宽屏与其他键鼠操作待验。[v41 验证](../reports/ui-source/v41/validation.md) |

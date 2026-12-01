@@ -33,7 +33,7 @@ const appearance = {}; vm.runInNewContext(compile(fs.readFileSync(modelFile, 'ut
 const methods = ['surfaceShadow', 'surfaceHighlight', 'depthFor', 'material', 'modeFor', 'round', 'surface', 'tone', 'baseColor', 'ink',
   'muted', 'accent', 'line', 'glassEdge', 'glassBorder', 'materialBlur', 'gradient', 'materialGradient', 'hasLiquidRim',
   'liquidMotionEnabled', 'dialogGradient', 'canvasBackgroundColorValue'];
-const builders = ['Rim', 'DraftRim', 'Highlight', 'MusicPanel'];
+const builders = ['Rim', 'DraftRim', 'Highlight', 'MusicPanel', 'CanvasGlass'];
 const code = compile('export class ActualGlass {\n' + methods.map(method).join('\n') + '\n' + builders.map(builder).join('\n') + '\n}', file);
 function page(density = 1) {
   const nodes = [], pxCalls = [], exports = {};
@@ -43,7 +43,7 @@ function page(density = 1) {
   }
   function handler(node) { return { get: (_, name) => (...args) => { node.attributes[name] = args; return new Proxy({}, handler(node)); } }; }
   vm.runInNewContext(code, { exports, ...appearance, Color: { Transparent: 'transparent' }, HitTestMode: { None: 'none', Transparent: 'transparent' }, GradientDirection: { RightBottom: 'right-bottom' },
-    Stack: () => component('Stack'), RecessedGlassRelief: props => component('RecessedGlassRelief', props),
+    Stack: () => component('Stack'), Rect: () => component('Rect'), RecessedGlassRelief: props => component('RecessedGlassRelief', props),
     GlassRim: props => component('GlassRim', props), MusicPanelContent: props => component('MusicPanelContent', props) }, { filename: file });
   const p = new exports.ActualGlass(); Object.assign(p, { visualStyle: 'flat', styleDepth: 1, mode: '磨砂', dark: false,
     radius: 20, theme: '白色', themeColor: '', toneGray: 0, lightness: 88.5, materials: [], glassOpacity: 76,
@@ -188,6 +188,116 @@ test('readable dialogs inherit the solid canvas color and preserve per-mode opac
   const local = material('sample', { opacity: 15, color: '#123456' });
   assert.deepEqual(plain(p.materialGradient(local, '超透', true).colors), [['#cc123456', 0], ['#cc123456', 1]]);
   assert.deepEqual(plain(p.materialGradient(local, '超透').colors), [['#26123456', 0], ['#26123456', 1]]);
+});
+
+test('shared liquid canvas has a tint and blur behind content only on opaque backgrounds', () => {
+  const h = page();
+  assert.match(source, /if \(this\.canvasLiquid\) \{ this\.CanvasGlass\(\) \}[\s\S]*?SettingsPageTransition\(/);
+  h.p.visualStyle = 'brutalist'; h.p.radius = 2; h.p.mode = '超透';
+  for (const background of ['默认', '纯色', '纹理', '透明']) {
+    h.nodes.length = 0;
+    h.p.canvasBackground = background;
+    h.p.CanvasGlass();
+    const transparent = background === '透明';
+    assert.deepEqual(h.nodes.map(n => n.type), transparent ? ['Stack', 'GlassRim'] : ['Stack', 'Rect', 'GlassRim']);
+    assert.deepEqual(plain(h.nodes[0].attributes), {
+      width: ['100%'], height: ['100%'], borderRadius: [20], clip: [true], hitTestBehavior: ['none']
+    });
+    assert.deepEqual(plain(h.nodes.at(-1).props), { dark: false, radius: 20 });
+    if (!transparent) {
+      assert.deepEqual(plain(h.nodes[1].attributes.backdropBlur), [5]);
+      assert.deepEqual(plain(h.nodes[1].attributes.linearGradient[0].colors), [['#40FFFFFF', 0], ['#17FFFFFF', .5], ['#2eFFFFFF', 1]]);
+      assert.deepEqual(plain(h.nodes[1].attributes.hitTestBehavior), ['none']);
+    }
+  }
+});
+
+test('frosted outline uses the same default and chosen solid canvas colors as the backdrop', () => {
+  const { p } = page();
+  p.canvasBackground = '纯色';
+  assert.equal(p.glassBorder().color, '#3ed5d3db');
+  p.solid = '#E5DEF0';
+  assert.equal(p.glassBorder().color, '#3ec4bed1');
+});
+
+function canvasArtwork() {
+  const file = path.resolve(__dirname, '../entry/src/main/ets/pages/StudioArtwork.ets');
+  const art = fs.readFileSync(file, 'utf8');
+  const colors = art.slice(art.indexOf('function canvasColor'), art.indexOf('// Design geometry'));
+  const logic = ['AmbientBackdrop', 'IdeaOrb'].map(name => {
+    const start = art.indexOf('export struct ' + name);
+    return art.slice(start, art.indexOf('  build() {', start)).replace('export struct', 'export class')
+      .replace(/@Prop |@Watch\('[^']+'\) /g, '') + '}';
+  }).join('\n');
+  class Drawing {
+    width = 400;
+    height = 600;
+    fills = [];
+    strokes = [];
+    gradients = [];
+    filter = 'none';
+    saved = [];
+    clearRect() { this.fills.length = 0; this.strokes.length = 0; this.gradients.length = 0; }
+    gradient(kind, coordinates) {
+      const stops = [];
+      this.gradients.push({ kind, coordinates, stops });
+      return { addColorStop: (offset, color) => stops.push([offset, color]), stops };
+    }
+    createRadialGradient(...args) { return this.gradient('radial', args); }
+    createConicGradient(...args) { return this.gradient('conic', args); }
+    save() { this.saved.push(this.filter); }
+    restore() { this.filter = this.saved.pop(); }
+    translate() {}
+    rotate() {}
+    beginPath() {}
+    moveTo() {}
+    lineTo() {}
+    bezierCurveTo() {}
+    arc() {}
+    ellipse() {}
+    fill() { this.fills.push({ style: this.fillStyle, filter: this.filter }); }
+    stroke() { this.strokes.push({ style: this.strokeStyle, width: this.lineWidth }); }
+  }
+  const exports = {};
+  vm.runInNewContext(compile(colors + logic, file), {
+    exports, ...appearance, CanvasRenderingContext2D: Drawing, RenderingContextSettings: class {}
+  });
+  return exports;
+}
+
+test('ambient canvas repaints palette glows and uses the Flutter line alpha for clear glass', () => {
+  const { AmbientBackdrop } = canvasArtwork();
+  const canvas = new AmbientBackdrop();
+  canvas.paint();
+  assert.equal(canvas.ctx.gradients[0].stops[0][1], 'rgba(196,172,238,0.42)');
+  assert.equal(canvas.ctx.gradients[0].stops[1][1], 'rgba(196,172,238,0)');
+  assert.deepEqual(canvas.ctx.strokes, Array.from({ length: 5 }, () => ({ width: 1, style: 'rgba(118,98,186,0.045)' })));
+  Object.assign(canvas, { dark: true, clear: true, themeColor: '#005532', toneGray: 0, accent: '#A3E7C2' });
+  canvas.paint();
+  assert.equal(canvas.ctx.gradients[0].stops[0][1], 'rgba(78,120,125,0.25)');
+  assert.equal(canvas.ctx.strokes[0].style, 'rgba(163,231,194,0.1)');
+  canvas.toneGray = 100;
+  canvas.paint();
+  assert.equal(canvas.ctx.gradients[0].stops[0][1], 'rgba(111,111,111,0.25)');
+});
+
+test('overview artwork uses one closed sweep per ring and a blurred filled shadow', () => {
+  const { IdeaOrb } = canvasArtwork();
+  const orb = new IdeaOrb();
+  orb.paint();
+  assert.equal(orb.ctx.strokes.length, 50);
+  assert.deepEqual(orb.ctx.fills, [{ style: 'rgba(112,98,131,0.15)', filter: 'blur(21px)' }]);
+  assert.equal(orb.ctx.filter, 'none');
+  const gradients = orb.ctx.gradients;
+  assert.equal(gradients.length, 48);
+  assert.deepEqual(gradients[0].coordinates, [0, 0, -10]);
+  assert.deepEqual(gradients[47].coordinates, [.7, 0, 13]);
+  assert.deepEqual(gradients[0].stops, [[0, 'rgba(229,219,240,0.65)'], [.2, 'rgba(150,124,175,0.48)'],
+    [.4, 'rgba(216,228,220,0.83)'], [.6, 'rgba(255,255,255,0.94)'], [.8, 'rgba(177,161,202,0.6)'], [1, 'rgba(229,219,240,0.65)']]);
+  orb.themeColor = '#005532'; orb.accent = '#005532';
+  orb.paint();
+  assert.equal(gradients[0].stops[0][1], 'rgba(92,139,126,0.65)');
+  assert.equal(orb.ctx.strokes.at(-1).style, 'rgba(0,85,50,0.5)');
 });
 
 function opticalRim() {

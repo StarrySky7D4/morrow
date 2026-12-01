@@ -30,7 +30,7 @@ import { ClipboardPaste, ClipboardPasteAttachment, ClipboardPastePlan, Clipboard
 import { pasteboard } from '@kit.BasicServicesKit';
 import { uiText } from '../model/UiStrings';
 import { preferences } from '@kit.ArkData';
-import { AppearanceSnapshot, MaterialChoice, TipItem, TipTexts, alpha, mix, contrast, visualStyles, visualStyleLabels,
+import { AppearanceSnapshot, MaterialChoice, TipItem, TipTexts, alpha, mix, contrast, themeTint, visualStyles, visualStyleLabels,
   styleRadiusScale, resolveMaterial, normalizeMaterials, canFollow, summaryMaterialId, summaryMaterialIds,
   defaultDailyTipIds, maxTipItems, maxTipTextLength, tipComponentIds, tipCompletion } from '../model/Appearance';
 import { workspaceTipItems, replaceWorkspaceTips, moveTipItem } from '../model/WorkspaceTips';
@@ -3279,11 +3279,7 @@ struct Index {
     return ['全部', '有待办', '含附件', '仅收藏'];
   }
   private tone(color: string, amount: number = .08): string {
-    const tint = this.themeColor.length > 0 ? mix(color, this.themeColor, amount) : color;
-    if (this.theme !== '自定义') { return tint; }
-    const n = parseInt(tint.substring(1), 16);
-    const gray = Math.round(((n >> 16) & 255) * .2126 + ((n >> 8) & 255) * .7152 + (n & 255) * .0722).toString(16).padStart(2, '0');
-    return mix(tint, '#' + gray + gray + gray, this.toneGray / 100);
+    return themeTint(color, this.themeColor, this.theme === '自定义' ? this.toneGray : undefined, amount);
   }
   private baseColor(): string {
     if (this.theme === '自定义') { const c = Math.round(this.lightness * 2.55).toString(16).padStart(2, '0'); return this.tone('#' + c + c + c, .04); }
@@ -3813,7 +3809,7 @@ struct Index {
   private line(): string { return alpha(this.ink(), this.dark ? .13 : .075); }
   private glassEdge(): string {
     if (this.mode === '超透') { return alpha(mix(this.surface(), '#FFFFFF', .75), this.dark ? .28 : .50); }
-    const tint: string = this.canvasBackground === '纯色' && this.solid ? this.solid : this.surface();
+    const tint: string = this.canvasBackground === '纯色' ? this.canvasBackgroundColorValue() : this.surface();
     return alpha(mix(tint, this.ink(), .18), .32 * Math.max(.2, Math.min(1, this.glassOpacity / 100)));
   }
   private glassBorder(id: string = '', mode: string = this.modeFor(id)): BorderOptions {
@@ -4168,7 +4164,8 @@ struct Index {
   Hero() {
     Stack({ alignContent: Alignment.TopStart }) {
       Stack({ alignContent: Alignment.TopStart }) {
-        IdeaOrb().position({ right: this.contentWidth < 520 ? -145 : -20, top: -70 }).opacity(this.contentWidth < 520 ? .24 : 1)
+        IdeaOrb({ themeColor: this.themeColor, toneGray: this.theme === '自定义' ? this.toneGray : undefined,
+          accent: this.accent() }).position({ right: this.contentWidth < 520 ? -145 : -20, top: -70 }).opacity(this.contentWidth < 520 ? .24 : 1)
       }.width('100%').height('100%').borderRadius(this.round(23, 'hero')).clip(true).hitTestBehavior(HitTestMode.None)
       Column() {
         Row({ space: 7 }) {
@@ -4679,7 +4676,8 @@ struct Index {
       }.width('100%').margin({ top: 2 })
       Row() {
         Column({ space: 4 }) { Text(this.t('液体玻璃效果')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.ink()); Text(this.t('独立于背景类型，四种画布均可开启')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()) }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-        Toggle({ type: ToggleType.Switch, isOn: this.canvasLiquid }).selectedColor(this.accent()).onChange((v: boolean) => { this.canvasLiquid = v; this.persistAppearance(); })
+        Toggle({ type: ToggleType.Switch, isOn: this.canvasLiquid }).selectedColor(this.accent()).id('canvas-liquid-toggle')
+          .accessibilityText(this.t('液体玻璃效果')).onChange((v: boolean) => { this.canvasLiquid = v; this.persistAppearance(); })
       }.width('100%').margin({ top: 16, bottom: 12 })
       if (this.canvasBackground === '纯色') {
         Row() {
@@ -5760,9 +5758,24 @@ struct Index {
     if (this.quickCapturePhase !== 'saving') { this.Editor(owner) }
   }
 
+  @Builder
+  CanvasGlass() {
+    // The canvas uses the source's default window radius, independent of card style and radius.
+    Stack() {
+      if (this.canvasBackground !== '透明') {
+        Rect().width('100%').height('100%').fill(Color.Transparent).backdropBlur(5)
+          .linearGradient(this.materialGradient(undefined, '液体玻璃')).hitTestBehavior(HitTestMode.None)
+      }
+      GlassRim({ dark: this.dark, radius: 20 })
+    }.width('100%').height('100%').borderRadius(20).clip(true).hitTestBehavior(HitTestMode.None)
+  }
+
   build() {
     Stack() {
-      if (this.canvasBackground === '默认') { if (this.dark) { AmbientBackdrop({ dark: true }) } else { AmbientBackdrop({ dark: false }) } }
+      if (this.canvasBackground === '默认') {
+        AmbientBackdrop({ dark: this.dark, clear: this.mode === '超透', themeColor: this.themeColor,
+          toneGray: this.theme === '自定义' ? this.toneGray : undefined, accent: this.accent() })
+      }
       if (this.canvasBackground === '纹理') {
         if (this.dark) { PaperBackdrop({ dark: true }) } else { PaperBackdrop({ dark: false }) }
         if (this.textureCanvas) {
@@ -5778,7 +5791,7 @@ struct Index {
         }
       }
       if (this.canvasBackground === '透明') { Rect().width('100%').height('100%').fill(alpha(this.surface(), this.canvasOpacity / 100)).backdropBlur(this.canvasBlur).hitTestBehavior(HitTestMode.None) }
-      if (this.canvasLiquid) { GlassRim({ dark: this.dark, radius: this.round(20) }).hitTestBehavior(HitTestMode.None) }
+      if (this.canvasLiquid) { this.CanvasGlass() }
       SettingsPageTransition({ showSettings: this.settingsOpen, animate: this.foreground && !this.textureMotionReduced,
         workspace: (): void => { this.WorkspacePane(); },
         settings: (): void => { this.Settings(); },

@@ -1,28 +1,44 @@
 import { AnimatorResult } from '@kit.ArkUI';
+import { themeTint } from '../model/Appearance';
+
+function canvasColor(color: string, opacity: number): string {
+  const rgb = parseInt(color.substring(1), 16);
+  return `rgba(${(rgb >> 16) & 255},${(rgb >> 8) & 255},${rgb & 255},${opacity})`;
+}
 
 // Design geometry ported from lib/main.dart AmbientPainter and OrbPainter.
 // Keep these procedural: the Flutter source is the reference, not a screenshot asset.
 @Component
 export struct AmbientBackdrop {
-  @Prop dark: boolean = false;
+  @Prop @Watch('paint') dark: boolean = false;
+  @Prop @Watch('paint') clear: boolean = false;
+  @Prop @Watch('paint') themeColor: string = '';
+  @Prop @Watch('paint') toneGray: number | undefined = undefined;
+  @Prop @Watch('paint') accent: string = '#7662BA';
   private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
   private paint(): void {
     const c = this.ctx; const w = c.width; const h = c.height;
+    if (w <= 0 || h <= 0) { return; }
     c.clearRect(0, 0, w, h);
-    const alpha = this.dark ? 0.25 : 0.42;
-    this.glow(w * .53, h * .27, w * .44, `rgba(196,172,238,${alpha})`);
-    this.glow(w * .95, h * .82, w * .37, `rgba(144,180,177,${alpha})`);
-    this.glow(w * .35, h * 1.03, w * .37, `rgba(230,195,171,${alpha})`);
-    c.strokeStyle = this.dark ? 'rgba(192,175,250,0.045)' : 'rgba(118,98,186,0.045)'; c.lineWidth = 1;
+    this.glow(w * .53, h * .27, w * .44, '#C4ACEE');
+    this.glow(w * .95, h * .82, w * .37, '#90B4B1');
+    this.glow(w * .35, h * 1.03, w * .37, '#E6C3AB');
+    c.strokeStyle = canvasColor(this.accent, this.clear ? .10 : .045);
+    c.lineWidth = 1;
     for (let i = 0; i < 5; i++) {
       c.beginPath(); c.moveTo(w * .1, h * .88 + i * 22);
       c.bezierCurveTo(w * .48, h * .36 + i * 25, w * .72, h * 1.2 + i * 30, w * 1.1, h * .25 + i * 40); c.stroke();
     }
   }
   private glow(x: number, y: number, radius: number, color: string): void {
-    const g = this.ctx.createRadialGradient(x, y, 0, x, y, radius);
-    g.addColorStop(0, color); g.addColorStop(1, 'rgba(255,255,255,0)');
-    this.ctx.fillStyle = g; this.ctx.fillRect(0, 0, this.ctx.width, this.ctx.height);
+    const c = this.ctx;
+    const g = c.createRadialGradient(x, y, 0, x, y, radius);
+    g.addColorStop(0, canvasColor(themeTint(color, this.themeColor, this.toneGray, .6), this.dark ? .25 : .42));
+    g.addColorStop(1, canvasColor(color, 0));
+    c.fillStyle = g;
+    c.beginPath();
+    c.arc(x, y, radius, 0, Math.PI * 2);
+    c.fill();
   }
   build() {
     Canvas(this.ctx).width('100%').height('100%').onReady(() => this.paint())
@@ -32,29 +48,42 @@ export struct AmbientBackdrop {
 
 @Component
 export struct IdeaOrb {
+  @Prop @Watch('paint') themeColor: string = '';
+  @Prop @Watch('paint') toneGray: number | undefined = undefined;
+  @Prop @Watch('paint') accent: string = '#7662BA';
   private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
+  private tint(color: string, opacity: number): string {
+    return canvasColor(themeTint(color, this.themeColor, this.toneGray, .6), opacity);
+  }
   private paint(): void {
-    const c = this.ctx; const x = c.width * .57; const y = c.height * .52;
+    const c = this.ctx;
+    if (c.width <= 0 || c.height <= 0) { return; }
+    const x = c.width * .57; const y = c.height * .52;
     c.clearRect(0, 0, c.width, c.height); c.save(); c.translate(x, y); c.rotate(-.47);
-    c.shadowColor = 'rgba(112,98,131,0.15)'; c.shadowBlur = 21; c.shadowOffsetY = 19;
-    c.strokeStyle = 'rgba(112,98,131,0.15)'; c.lineWidth = 3;
-    c.beginPath(); c.ellipse(0, 19, 98, 68, 0, 0, Math.PI * 2); c.stroke();
-    c.shadowBlur = 0; c.shadowOffsetY = 0;
+    c.save();
+    c.filter = 'blur(21px)';
+    c.fillStyle = this.tint('#706283', .15);
+    c.beginPath(); c.ellipse(0, 19, 98, 68, 0, 0, Math.PI * 2); c.fill();
+    c.restore();
+    const lilac = this.tint('#E5DBF0', .65);
+    const stops = [lilac, this.tint('#967CAF', .48), this.tint('#D8E4DC', .83), 'rgba(255,255,255,0.94)',
+      this.tint('#B1A1CA', .60), lilac];
+    c.lineWidth = 2.3;
     for (let i = 0; i < 48; i++) {
-      const t = i / 47; const rx = (202 - Math.sin(t * Math.PI) * 21) / 2;
+      const t = i / 47;
+      const rx = (202 - Math.sin(t * Math.PI) * 21) / 2;
       const ry = (133 - Math.sin(t * Math.PI) * 14) / 2;
-      // Canvas has no sweep gradient: a continuous segmented gradient follows the same 48 ellipses.
-      for (let j = 0; j < 96; j++) {
-        const angle = j / 96 * Math.PI * 2;
-        const light = (Math.sin(angle - t * .7) + 1) / 2;
-        c.strokeStyle = `rgba(${150 + Math.round(light * 100)},${124 + Math.round(light * 129)},${175 + Math.round(light * 79)},${.48 + light * .4})`;
-        c.lineWidth = 2.3; c.beginPath();
-        c.ellipse(0, -10 + t * 23, rx, ry, 0, angle, angle + Math.PI * 2 / 96 + .007); c.stroke();
-      }
+      const cy = -10 + t * 23;
+      const g = c.createConicGradient(t * .7, 0, cy);
+      stops.forEach((color: string, index: number) => g.addColorStop(index / (stops.length - 1), color));
+      c.strokeStyle = g;
+      c.beginPath(); c.ellipse(0, cy, rx, ry, 0, 0, Math.PI * 2); c.stroke();
     }
     c.strokeStyle = 'rgba(255,255,255,0.85)'; c.lineWidth = 1;
     c.beginPath(); c.ellipse(0, -8, 98, 64, 0, 0, Math.PI * 2); c.stroke(); c.restore();
-    c.strokeStyle = 'rgba(118,98,186,0.5)'; c.beginPath();
+    c.strokeStyle = canvasColor(this.accent, .5);
+    c.lineWidth = 1;
+    c.beginPath();
     c.moveTo(x + 88, y - 91); c.lineTo(x + 88, y - 79);
     c.moveTo(x + 82, y - 85); c.lineTo(x + 94, y - 85); c.stroke();
   }
