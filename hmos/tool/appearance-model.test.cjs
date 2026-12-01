@@ -7,7 +7,8 @@ const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEc
 const source = fs.readFileSync(path.resolve(__dirname, '../entry/src/main/ets/model/Appearance.ets'), 'utf8');
 const exportsObject = {};
 vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText, { exports: exportsObject });
-const { MaterialChoice, normalizeMaterials, resolveMaterial, canFollow, styleRadiusScale, visualStyles } = exportsObject;
+const { MaterialChoice, normalizeMaterials, resolveMaterial, canFollow, styleRadiusScale, visualStyles,
+  summaryMaterialId, summaryMaterialIds } = exportsObject;
 const material = (id, values = {}) => Object.assign(new MaterialChoice(), { id }, values);
 test('old material preferences retain values and inherit depth', () => {
   const old = { id:'hero', enabled:true, mode:'超透', blur:7, opacity:39, radius:13, color:'#AABBCC' };
@@ -33,6 +34,41 @@ test('all cycles rejected including disabled components, missing targets allowed
   assert.equal(canFollow(chain,'c','a'),false); assert.equal(canFollow(chain,'a','a'),false);
   assert.equal(canFollow(chain,'c','missing'),true); assert.equal(canFollow(chain,'a',''),true);
   assert.doesNotThrow(()=>normalizeMaterials(chain));
+});
+test('per-section material IDs match Flutter and keep the trash summary independent', () => {
+  const sections = ['灵感', '进行中', '实验', '收藏', '回收站'];
+  const ids = ['summary:灵感收件箱', 'summary:小项目', 'summary:实验室', 'summary:已收藏', 'summary:回收站'];
+  assert.deepEqual(sections.map(summaryMaterialId), ids);
+  assert.deepEqual(Array.from(summaryMaterialIds), ids);
+  assert.equal(summaryMaterialId('概览'), '');
+});
+test('legacy summary material is inherited until a section saves an explicit choice', () => {
+  const inbox = summaryMaterialId('灵感');
+  const projects = summaryMaterialId('进行中');
+  const legacy = material('summary', { follow: 'hero' });
+  const hero = material('hero', { enabled: true, opacity: 48, radius: 17 });
+  const follower = material('card:a', { follow: projects });
+  const before = normalizeMaterials([legacy, hero, follower]);
+  for (const id of summaryMaterialIds) { assert.equal(resolveMaterial(before, id).id, 'hero'); }
+  assert.equal(resolveMaterial(before, follower.id).id, 'hero');
+  const after = normalizeMaterials(JSON.parse(JSON.stringify([
+    ...before, material(inbox), material(projects, { enabled: true, opacity: 80, radius: 4 })
+  ])));
+  assert.equal(resolveMaterial(after, inbox), undefined);
+  assert.equal(resolveMaterial(after, projects).radius, 4);
+  assert.equal(resolveMaterial(after, follower.id).opacity, 80);
+  assert.equal(resolveMaterial(after, summaryMaterialId('收藏')).opacity, 48);
+  assert.equal(resolveMaterial(after, 'summary:unknown'), undefined);
+});
+test('legacy dangling follows remain loadable and new follows avoid implicit cycles', () => {
+  const lab = summaryMaterialId('实验');
+  const values = normalizeMaterials([material('summary', { follow: 'hero' }), material('hero', { follow: lab })]);
+  for (const id of [...summaryMaterialIds, 'hero', 'summary']) { assert.equal(resolveMaterial(values, id), undefined); }
+  assert.equal(canFollow(values, lab, 'summary'), false);
+  assert.equal(canFollow([material('summary', { enabled: true })], 'summary', lab), false);
+  assert.equal(canFollow([material('summary', { enabled: true }), material(lab)], 'summary', lab), true);
+  const repaired = normalizeMaterials([...values, material(lab, { enabled: true, radius: 8 })]);
+  assert.equal(resolveMaterial(repaired, summaryMaterialId('收藏')).radius, 8);
 });
 test('invalid material data fails before replacing accepted values', () => {
   for(const field of ['blur','opacity','radius','depth']) for(const value of [NaN, Infinity, -2, 300])

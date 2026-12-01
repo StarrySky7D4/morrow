@@ -3,13 +3,15 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const vm = require('node:vm');
 const { member, source } = require('./index-appearance-test-harness.cjs');
+const { MaterialChoice, canFollow, normalizeMaterials, resolveMaterial, summaryMaterialId, summaryMaterialIds } = require('./appearance-preferences-test-harness.cjs');
 const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
 
 const methods = [
   'foregroundSurfaceAvailable', 'workbenchShortcutAvailable', 'contextMenuAvailable', 'showKeyboardMenu',
   'keyboardMenuDismissed', 'menuItem', 'canUseSurfaceAction', 'setDailyCompletion', 'dailyTaskMenu',
   'surfaceMenu', 'cardMenu', 'canCaptureIdea', 'beginMaterial', 'finishMaterial', 'backSettings', 'materialTitle',
-  'escapeSettingsFromShortcut'
+  'escapeSettingsFromShortcut', 'material', 'materialIds', 'materialSource', 'followIds', 'previewMaterials',
+  'previewMaterial', 'applyMaterial', 'statLabel', 'statCount'
 ];
 const dailyTasks = JSON.parse(source.match(/^const dailyTasks: string\[\] = (.*);$/m)[1].replaceAll("'", '"'));
 const KeyCode = { KEYCODE_MENU: 2067, KEYCODE_F10: 2099 };
@@ -19,7 +21,8 @@ const code = ts.transpileModule('export class ActualContextMenus {\n' + methods.
   compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS }
 });
 assert.deepEqual((code.diagnostics || []).filter(diagnostic => diagnostic.category === ts.DiagnosticCategory.Error), []);
-const context = { exports: {}, dailyTasks, KeyCode, KeyType, MaterialChoice: class MaterialChoice {} };
+const context = { exports: {}, dailyTasks, KeyCode, KeyType, MaterialChoice, canFollow, normalizeMaterials,
+  resolveMaterial, summaryMaterialId, summaryMaterialIds };
 vm.runInNewContext(code.outputText, context);
 
 function page(patch = {}) {
@@ -61,9 +64,10 @@ test('surface menus route to existing actions and recheck the active section and
   assert.equal(item(view.surfaceMenu('search'), '清空搜索').enabled, false);
   item(navigation, '实验').action();
   assert.equal(view.section, '实验');
-  const section = view.surfaceMenu('summary');
+  const section = view.surfaceMenu(summaryMaterialId('实验'));
   view.section = '收藏';
   item(section, '新建灵感').action();
+  item(section, '组件与卡片 · 独立设置').action();
   view.draftsOpen = true;
   item(hero, '新建灵感').action();
   assert.deepEqual(actions, [['navigate', '实验']]);
@@ -114,6 +118,65 @@ test('direct material settings return to the invoking surface and clone the reta
   view.beginMaterial('hero');
   view.backSettings();
   assert.equal(view.settingsPage, '组件与卡片');
+});
+
+test('section menu edits its own material and starts with the inherited legacy preview', () => {
+  const legacy = Object.assign(new MaterialChoice(), { id: 'summary', enabled: true, radius: 13 });
+  const { view, actions } = page({ section: '灵感', materials: [legacy] });
+  const inbox = summaryMaterialId('灵感');
+  const projects = summaryMaterialId('进行中');
+  item(view.surfaceMenu(inbox), '组件与卡片 · 独立设置').action();
+  assert.equal(view.settingsPage, '材质 / 灵感收件箱 · 概览');
+  assert.equal(view.materialDraft.id, inbox);
+  assert.equal(view.materialDraft.follow, legacy.id);
+  assert.equal(view.previewMaterial().radius, 13);
+  assert.deepEqual(view.materials, [legacy]);
+  assert.ok(summaryMaterialIds.every(id => view.materialIds().includes(id)));
+
+  view.materialDraft.follow = '';
+  view.materialDraft.enabled = true;
+  view.materialDraft.radius = 0;
+  view.applyMaterial();
+  assert.equal(view.settingsOpen, false);
+  assert.equal(view.material(inbox).radius, 0);
+  assert.equal(view.material(projects).radius, 13);
+  assert.deepEqual(actions, [['settings', '材质 / 灵感收件箱 · 概览'], ['persist']]);
+});
+
+test('legacy material editor rejects a follow back through an inherited section', () => {
+  const materials = [Object.assign(new MaterialChoice(), { id: 'summary', enabled: true })];
+  const { view, actions } = page({ materials });
+  view.beginMaterial('summary');
+  const projects = summaryMaterialId('进行中');
+  assert.equal(view.followIds().includes(projects), false);
+  view.materialDraft.follow = projects;
+  view.applyMaterial();
+  assert.equal(view.settingsOpen, true);
+  assert.equal(view.materials, materials);
+  assert.match(view.message, /循环跟随/);
+  assert.deepEqual(actions, [['settings', '材质 / 分区摘要']]);
+});
+
+test('a previously selected shared summary source stays editable without a saved definition', () => {
+  const { view } = page();
+  assert.equal(view.materialIds().includes('summary'), false);
+  view.materials = [Object.assign(new MaterialChoice(), { id: 'hero', follow: 'summary' })];
+  assert.equal(view.materialIds().includes('summary'), true);
+  view.beginMaterial('hero');
+  assert.ok(view.followIds().includes('summary'));
+});
+
+test('favorites summary counts records and attachments while excluding deleted cards', () => {
+  const { view } = page({ section: '收藏', cards: [
+    { favorite: true, deleted: false, assets: ['image', 'file'] },
+    { favorite: true, deleted: false, assets: ['audio'] },
+    { favorite: true, deleted: true, assets: ['deleted image'] },
+    { favorite: false, deleted: false, assets: ['other file'] }
+  ] });
+  assert.equal(view.statLabel(false), '收藏记录');
+  assert.equal(view.statCount(false), 2);
+  assert.equal(view.statLabel(true), '收藏附件');
+  assert.equal(view.statCount(true), 3);
 });
 
 test('daily menus update one item or the current group and retain other completion keys', () => {

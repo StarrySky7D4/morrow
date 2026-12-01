@@ -29,7 +29,7 @@ import { ClipboardPaste, ClipboardPasteAttachment, ClipboardPastePlan, Clipboard
 import { pasteboard } from '@kit.BasicServicesKit';
 import { uiText } from '../model/UiStrings';
 import { preferences } from '@kit.ArkData';
-import { AppearanceSnapshot, MaterialChoice, alpha, mix, contrast, visualStyles, visualStyleLabels, styleRadiusScale, resolveMaterial, normalizeMaterials, canFollow } from '../model/Appearance';
+import { AppearanceSnapshot, MaterialChoice, alpha, mix, contrast, visualStyles, visualStyleLabels, styleRadiusScale, resolveMaterial, normalizeMaterials, canFollow, summaryMaterialId, summaryMaterialIds } from '../model/Appearance';
 import { AppearancePreferences, AppearancePreferenceView, appearancePreferenceStatus, appearancePreferenceName,
   appearancePreferenceKey, validateAppearanceCandidate } from '../model/AppearancePreferences';
 import { FontChoice, FontView } from '../model/FontWorkbench';
@@ -3325,6 +3325,7 @@ struct Index {
   private beginMaterial(id: string, returnPage: string = '组件与卡片'): void {
     const existing = this.materials.find((m: MaterialChoice) => m.id === id);
     const v = existing ? JSON.parse(JSON.stringify(existing)) as MaterialChoice : new MaterialChoice();
+    if (!existing) { v.follow = this.materialSource(id); }
     v.id = id; this.materialDraft = v; this.materialReturnPage = returnPage;
     const page = '材质 / ' + this.materialTitle(id);
     if (this.settingsOpen) { this.settingsPage = page; }
@@ -3336,12 +3337,17 @@ struct Index {
   }
   private materialTitle(id: string): string {
     if (id.startsWith('card:')) { return this.cards.find((c: CardView) => 'card:' + c.id === id)?.title ?? '卡片'; }
+    if (summaryMaterialIds.includes(id)) { return this.t(id.substring('summary:'.length)) + ' · ' + this.t('概览'); }
     const ids = ['navigation', 'search', 'hero', 'appearance', 'daily', 'music', 'footer', 'quick', 'summary', 'empty'];
     const names = ['侧边导航', '搜索框', '首页引导', '空间外观', '此刻的小事', '随身听', '底部提示', '快捷记录', '分区摘要', '没有找到匹配的想法'];
     return this.t(names[ids.indexOf(id)] ?? id);
   }
   private applyMaterial(): void {
-    try { this.materials = normalizeMaterials(this.previewMaterials()); }
+    try {
+      const next = normalizeMaterials(this.previewMaterials());
+      if (!canFollow(next, this.materialDraft.id, this.materialDraft.follow)) { throw new Error('Component material cycle'); }
+      this.materials = next;
+    }
     catch (_) { this.message = '材质无效或形成循环跟随，未应用。'; return; }
     this.persistAppearance(); this.finishMaterial();
   }
@@ -3782,7 +3788,8 @@ struct Index {
   }
   private surfaceMenu(id: string, settingsHome: boolean = false): MenuElement[] {
     const section = this.section;
-    const sameSection = (): boolean => (id !== 'summary' && id !== 'empty') || this.section === section;
+    const summary = summaryMaterialIds.includes(id);
+    const sameSection = (): boolean => summary ? summaryMaterialId(this.section) === id : id !== 'empty' || this.section === section;
     const current = (): boolean => sameSection() && this.contextMenuAvailable(settingsHome);
     const writable = (): boolean => sameSection() && this.canUseSurfaceAction(settingsHome);
     const items: MenuElement[] = [];
@@ -3791,10 +3798,10 @@ struct Index {
         items.push(this.menuItem(this.label(page), current, () => this.navigate(page)));
       }
     }
-    if (id === 'hero' || id === 'empty' || id === 'summary') {
+    if (id === 'hero' || id === 'empty' || summary) {
       items.push(this.menuItem('新建灵感', writable, () => { this.newCard(); }));
     }
-    if (id === 'search' || id === 'summary') {
+    if (id === 'search' || summary) {
       items.push(this.menuItem('清空搜索', () => current() && this.search.length > 0, () => { this.search = ''; }));
     }
     if (id === 'quick') {
@@ -3958,9 +3965,12 @@ struct Index {
     if (this.section === '灵感') { return completed ? '已经整理' : '等待整理'; }
     if (this.section === '进行中') { return completed ? '已经完成' : '正在推进'; }
     if (this.section === '实验') { return completed ? '已有记录' : '等待验证'; }
-    return '收藏记录';
+    return completed ? '收藏附件' : '收藏记录';
   }
   private statCount(completed: boolean): number {
+    if (this.section === '收藏' && completed) {
+      return this.cards.reduce((total: number, c: CardView) => !c.deleted && c.favorite ? total + c.assets.length : total, 0);
+    }
     return this.cards.filter((c: CardView) => {
       if (c.deleted) { return false; }
       if (this.section === '收藏') { return c.favorite; }
@@ -3971,27 +3981,27 @@ struct Index {
     }).length;
   }
   @Builder
-  PageIntro() {
+  PageIntro(id: string) {
     Column({ space: 18 }) {
       Row({ space: 16 }) {
         this.Glyph(() => this.icon(this.section),  28, () => this.accent())
         Text(this.t(this.introText())).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).lineHeight(21.6).fontColor(this.muted()).layoutWeight(1)
       }.width('100%')
       if (this.section !== '回收站') {
-        Row({ space: 24 }) {
-          Text(`${this.statLabel(false)}  ${this.statCount(false)}`).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.ink())
-          if (this.section !== '收藏') { Text(`${this.statLabel(true)}  ${this.statCount(true)}`).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.ink()) }
+        Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(24), cross: LengthMetrics.vp(10) } }) {
+          Text(`${this.t(this.statLabel(false))}  ${this.statCount(false)}`).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.ink())
+          Text(`${this.t(this.statLabel(true))}  ${this.statCount(true)}`).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.ink())
         }.width('100%')
       }
     }.alignItems(HorizontalAlign.Start).padding(22).width('100%').backgroundColor(this.glass())
-      .backdropBlur(this.materialBlur('summary')).linearGradient(this.gradient('summary'))
-      .overlay(this.Rim('summary'))
-      .onAreaChange((_, area: Area) => this.rememberSurface('summary', 20, area))
-      .shadow(this.surfaceShadow('summary')).borderRadius(this.round(20, 'summary')).border(this.glassBorder('summary'))
-      .id('component-menu-summary').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'summary'))
-      .bindContextMenuByResponseType(this.surfaceMenu('summary'), ResponseType.RightClick)
-      .bindMenu(this.keyboardMenuAnchor === 'summary', this.surfaceMenu('summary'),
-        { onDisappear: () => this.keyboardMenuDismissed('summary') })
+      .backdropBlur(this.materialBlur(id)).linearGradient(this.gradient(id))
+      .overlay(this.Rim(id))
+      .onAreaChange((_, area: Area) => this.rememberSurface(id, 20, area))
+      .shadow(this.surfaceShadow(id)).borderRadius(this.round(20, id)).border(this.glassBorder(id))
+      .id('component-menu-summary').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, id))
+      .bindContextMenuByResponseType(this.surfaceMenu(id), ResponseType.RightClick)
+      .bindMenu(this.keyboardMenuAnchor === id, this.surfaceMenu(id),
+        { onDisappear: () => this.keyboardMenuDismissed(id) })
   }
   @Builder
   CollectionHeader() {
@@ -4089,7 +4099,10 @@ struct Index {
   WorkspaceHeader() {
     Column() {
       this.Greeting()
-      Column() { if (this.section === '概览') { this.Hero() } else { this.PageIntro() } }.width('100%').margin({ top: 24, bottom: 28 })
+      Column() {
+        if (this.section === '概览') { this.Hero() }
+        else { ForEach([summaryMaterialId(this.section)], (id: string) => { this.PageIntro(id) }, (id: string) => id) }
+      }.width('100%').margin({ top: 24, bottom: 28 })
       this.CollectionHeader()
     }.width('100%').padding({ bottom: 16 })
   }
@@ -4597,7 +4610,8 @@ struct Index {
     this.materialDraft = v;
   }
   private materialIds(): string[] {
-    return Array.from(new Set<string>(['navigation', 'search', 'hero', 'appearance', 'daily', 'music', 'footer', 'quick', 'summary', 'empty',
+    const legacySummary = this.materials.some((m: MaterialChoice) => m.follow === 'summary') ? ['summary'] : [];
+    return Array.from(new Set<string>(['navigation', 'search', 'hero', 'appearance', 'daily', 'music', 'footer', 'quick', ...summaryMaterialIds, ...legacySummary, 'empty',
       ...this.cards.filter((c: CardView) => !c.deleted).map((c: CardView) => 'card:' + c.id), ...this.materials.map((m: MaterialChoice) => m.id)]));
   }
   private followIds(): string[] {
@@ -4612,9 +4626,13 @@ struct Index {
   private previewRadius(): number { return this.previewMaterial()?.radius ?? this.radius * styleRadiusScale(this.visualStyle); }
   private previewDepth(): number { const depth = this.previewMaterial()?.depth ?? -1; return depth < 0 ? this.styleDepth : depth; }
   private previewMode(): string { const m = this.previewMaterial(); return m && m.mode !== '跟随主题' ? m.mode : this.mode; }
+  private materialSource(id: string): string {
+    const saved = this.materials.find((m: MaterialChoice) => m.id === id);
+    return saved?.follow ?? (summaryMaterialIds.includes(id) && this.material(id) ? 'summary' : '');
+  }
   private followDescription(id: string): string {
-    const m = this.materials.find((v: MaterialChoice) => v.id === id);
-    if (m?.follow) { return '跟随 · ' + this.materialTitle(m.follow); }
+    const follow = this.materialSource(id);
+    if (follow) { return '跟随 · ' + this.materialTitle(follow); }
     return this.material(id) ? this.modeFor(id) + ' · ' + Math.round(this.material(id)?.opacity ?? 76) + '%' : '跟随主题';
   }
   private colorBrightness(): number {

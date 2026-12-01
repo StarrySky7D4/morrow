@@ -35,27 +35,52 @@ export class AppearanceSnapshot {
 }
 export const visualStyles: string[] = ['flat', 'neumorphism', 'paper', 'clay', 'fluent', 'brutalist', 'industrial'];
 export const visualStyleLabels: string[] = ['扁平 · 默认', 'Neumorphism · 新拟态', '纸感', '黏土', 'Fluent 流畅', '粗野主义', '工业风'];
+// The first four IDs match persisted Flutter component IDs.
+const summaryMaterials: Record<string, string> = {
+  '灵感': 'summary:灵感收件箱',
+  '进行中': 'summary:小项目',
+  '实验': 'summary:实验室',
+  '收藏': 'summary:已收藏',
+  '回收站': 'summary:回收站'
+};
+export const summaryMaterialIds: string[] = Object.values(summaryMaterials);
+export function summaryMaterialId(section: string): string {
+  return summaryMaterials[section] ?? '';
+}
 export function styleRadiusScale(style: string): number {
   return [1, 1, .24, 1.3, .55, .18, .4][visualStyles.indexOf(style)] ?? 1;
 }
-export function resolveMaterial(materials: MaterialChoice[], id: string): MaterialChoice | undefined {
+function materialIndex(materials: MaterialChoice[]): Map<string, MaterialChoice> {
   const entries = new Map<string, MaterialChoice>(); for (const m of materials) { entries.set(m.id, m); }
-  const visited = new Set<string>(); let current = id;
+  return entries;
+}
+function materialFollow(entries: Map<string, MaterialChoice>, id: string): string {
+  return entries.get(id)?.follow ?? (entries.has('summary') && summaryMaterialIds.includes(id) ? 'summary' : '');
+}
+export function resolveMaterial(materials: MaterialChoice[], id: string): MaterialChoice | undefined {
+  const entries = materialIndex(materials);
+  const visited = new Set<string>(); let current = id; let inherited = false;
   while (current.length > 0) {
-    if (visited.has(current)) { throw new Error('Component material cycle'); }
+    if (visited.has(current)) {
+      // A legacy preference could follow an ID that did not exist at the time.
+      if (inherited) { return undefined; }
+      throw new Error('Component material cycle');
+    }
     visited.add(current);
     const material = entries.get(current);
-    if (!material) { return undefined; }
-    if (!material.follow) { return material.enabled ? material : undefined; }
-    current = material.follow;
+    const follow = materialFollow(entries, current);
+    if (!follow) { return material?.enabled ? material : undefined; }
+    if (!material) { inherited = true; }
+    current = follow;
   }
   return undefined;
 }
 export function canFollow(materials: MaterialChoice[], id: string, target: string): boolean {
+  const entries = materialIndex(materials);
   const visited = new Set<string>([id]); let current = target;
   while (current.length > 0) {
     if (visited.has(current)) { return false; }
-    visited.add(current); current = materials.find((m: MaterialChoice) => m.id === current)?.follow ?? '';
+    visited.add(current); current = materialFollow(entries, current);
   }
   return true;
 }
