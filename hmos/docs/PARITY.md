@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-02 **v52 / dev42** 设置滑块使用七种风格的轨道和滑块形状。拖动全局设置时实时预览，松手后保存。[v52 验证](../reports/ui-source/v52/validation.md)
+
 2026-12-02 **v51 / dev41** 详情、编辑器和网络素材共用淡入淡出与缩放动画。动画可以从当前进度退出，编辑器在原视图卸载后释放输入焦点和键盘。[v51 验证](../reports/ui-source/v51/validation.md)
 
 2026-12-02 **v50 / dev40** 详情、编辑器和网络素材采用共用弹层样式。编辑器标题的强调色边线只在当前标题字段获得焦点时显示。Esc 调用现有关闭流程。[v50 验证](../reports/ui-source/v50/validation.md)
@@ -166,6 +168,7 @@ dev.15 历史源码交付 `0.1.0-hmos-dev.15` / `1000015`：文件选择器按�
 | 分区摘要 | Flutter `WorkbenchV1.summaryComponentId` 和 `pageIntroBody` | v45 使用 Flutter 的四个持久化标识，并为 HMOS 回收站分配独立标识。材质、边缘尺寸及菜单按分区使用同一标识。收藏显示记录和附件两项计数。[v45 验证](../reports/ui-source/v45/validation.md) |
 | 快捷记录 | Flutter `quickCaptureBody`、`saveQuickNote` 和工作台创建 | v43 直接保存已提交的标题，带入默认正文、分区状态及收藏。复用完整草稿确认、原请求和已确认保存后的精确关闭。HMOS 开发库仍使用 60 字素标题规则。[v43 验证](../reports/ui-source/v43/validation.md) |
 | 画布过渡与正文边线 | Flutter `SettingsPageTransition`、`SettingsSurface`、`StudioScrollBehavior` 及 `_bodyEditor` | v44 设置与工作台在共享画布上依次淡出和淡入，各自保留滚动位置。移除正文内框并隐藏文本区、Markdown 表格、曲单和歌词的滚动条。440 vp 下完成正文同位置像素对照。[v44 验证](../reports/ui-source/v44/validation.md) |
+| 外观及材质滑块 | Flutter `AnimatedSliderStyle`、`StyleDepthSlider`、`ComponentMaterialPage` 和 `ColorCompassDialog` | v52 共用七种轨道及滑块形状。立体深度每次调整 2 个百分点，画布和组件模糊以 100 步覆盖完整范围。全局设置在手势结束后保存，组件材质在应用后保存。[v52 验证](../reports/ui-source/v52/validation.md) |
 | 详情、编辑器和网络素材弹层 | Flutter `StudioDialog` 和 `showStudioDialog` | v51 使用 260 毫秒淡入淡出、从 96% 到 100% 的面板缩放，以及单独的遮罩曲线。v50 使用共用标题区、20 vp 外侧留白和跟随背景类型的遮罩。[v51 验证](../reports/ui-source/v51/validation.md) · [v50 验证](../reports/ui-source/v50/validation.md) |
 | 图片基础手势 | Flutter `attachment_view.dart` / 实际安装 `InteractiveViewer` | dev.18修复焦点、单指/纯双指pan、pinch接管、tight边界与cancel/旧事件身份，30/30实际ETS/组件模型PASS；有效手势缩放1–2.5，按钮/双击复位为既有HMOS补充。dev.19新增独立API26真实PointerMatrix/injectMultiPointerAction测试工具，main/test HAP编译及10工具模型PASS，未安装、未执行设备手势；不增加生产手势或图片渲染资格。惯性/fling/scale-velocity未实现，GIF/损坏格式未验。见 [生产手势审计](../reports/ui-source/v18/image-gesture-source-audit.md)与 [工具审计](../reports/ui-source/v19/image-multipointer-tester-audit.md) |
 | 编辑器文字与预览 | Flutter `main.dart::_bodyEditor` / `idea_markdown.dart` | CommonMark/准确修订pin、590vp分栏与内嵌图8个/64MiB保持；v27 Index 已接当前完整子恢复及关闭后最新 source 的 current_v2 重开，真实 CardView 分类 v2/legacy 均以当前 format2 全文编辑，LF todos 为空，保 TaskId/完成/顺序/退役身份/分类阶段收藏/未知字段；old own LF 不授新基线，active原Session接续独立。B62旧native恢复/keep不替代新保存闭环，真实新输入/IME/连续选区/富文本与设备验收仍 OPEN |

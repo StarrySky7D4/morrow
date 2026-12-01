@@ -35,13 +35,13 @@ const fieldNames=['appearanceStatus','appearanceView','preferenceStore','appeara
   'locale','daily','materials','visualStyle','styleDepth','tipTexts','tipDraft','tipCaption','tipEpoch','tipSaveError','tipFocused','materialSaving',
   'tipChanged','useDefaultTips','useDefaultCaption','materialDraft','materialReturnPage','tipRowAreas','draggedTip'];
 const methodNames=['appearanceOwner','appearanceOwned','appearanceStore','appearanceModel','refreshAppearanceState','waitAppearanceForeground','applyAppearance','restoreAppearance',
-  'appearanceUiValue','persistAppearance','recoverAppearance','saveAppearancePreview','revokeFontRoute',
+  'appearanceUiValue','previewAppearanceInput','persistAppearance','recoverAppearance','saveAppearancePreview','revokeFontRoute',
   'revokeTextureRoute','backgroundModeChanged','textureShouldPlay','textureRouteOpen','canEditTexture','openTextureLink','applyTextureLink',
   'closeTextureLink','studioDialogsAnimate','beginStudioExit','finishStudioExit','releaseStudioInput',
   'importTexture','syncTextureCanvas','texturePlaybackFailed',
   'aboutToAppear','aboutToDisappear','foregroundChanged','t','tipSettingsRoute','canEditTipDraft','canApplyTipSettings','saveTipSettings',
   'loadTipDraft','resetTipDraft','editTipText','tipRow','updateTipDraft','moveTip','removeTip','finishMaterial',
-  'animateWorkspacePanels','toggleSidebar','toggleAppearancePanel'];
+  'animateWorkspacePanels','toggleSidebar','toggleAppearancePanel','liquidMotionEnabled','SettingsSlider'];
 const pageCode=compile('export class ActualIndexAppearance {\n'+fieldNames.map(name=>member(name,true)).join('\n')+'\n'+
   methodNames.map(name=>member(name)).join('\n')+'\n'+builder('AppearanceState')+'\n}',sourcePath);
 const plain=value=>value===undefined?undefined:JSON.parse(JSON.stringify(value));
@@ -85,7 +85,8 @@ function harness(options={}) {
     applicationFontFiles:()=>({settings:{subscribe:()=>()=>{}}}),
     $rawfile:value=>value,native:{releasePreview(){events.push({kind:'sibling-preview-release'});}},clearTimeout(){},
     Color:{Transparent:'transparent'},ButtonType:{Normal:'normal'},HorizontalAlign:{Start:'start'},
-    Column:(...args)=>component('Column',...args),Text:(...args)=>component('Text',...args),Button:(...args)=>component('Button',...args)};
+    Column:(...args)=>component('Column',...args),Text:(...args)=>component('Text',...args),Button:(...args)=>component('Button',...args),
+    AppearanceSlider:(...args)=>component('AppearanceSlider',...args)};
   vm.runInNewContext(pageCode,globals,{filename:sourcePath});
   function newPage() { const result=new globals.exports.ActualIndexAppearance();
   Object.assign(result,{foreground:true,musicEpoch:0,editorInputEpoch:0,editorOpen:false,workspaceRestoreTimer:-1,
@@ -94,7 +95,8 @@ function harness(options={}) {
     directInput:controller,inputPolicy:controller,fieldPolicy:controller,todoDragPosition(){},closeAttachmentPreview(){},
     mediaPlayback:{pauseForBackground(){}},exitMediaFullscreen(){},bindInputRules(){},refreshFieldCounts(){},
     markdown:controller,inlineImages:controller,queries:controller,cardOrder:controller,
-    muted:()=> '#777777',accent:()=> '#7662BA',openSettings(name){ this.settingsPage=name; this.settingsOpen=true; }}); return result; }
+    muted:()=> '#777777',accent:()=> '#7662BA',surface:()=> '#FFFFFF',ink:()=> '#302D43',
+    openSettings(name){ this.settingsPage=name; this.settingsOpen=true; }}); return result; }
   page=newPage();
   return{page,newPage,store,backend,events,nodes,actual,counts:()=>({opens,has,gets,puts,flushes}),
     reduceMotion(reduced){for(const callback of motion)callback(reduced);},

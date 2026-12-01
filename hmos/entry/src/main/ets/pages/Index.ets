@@ -23,6 +23,7 @@ import { EditorDirectInput, EditorDirectInputProposal } from '../model/EditorDir
 import { EditorTodos } from './EditorTodos';
 import { EditorViewLease } from './EditorViewLease';
 import { SettingsPageTransition } from './SettingsPageTransition';
+import { AppearanceSlider } from './AppearanceSlider';
 import { CollapsiblePanel } from './CollapsiblePanel';
 import { EditorTodosStatus } from '../model/EditorTodos';
 import { ClipboardInput, ClipboardSnapshot, ClipboardSource } from '../model/ClipboardInput';
@@ -98,6 +99,13 @@ class CardDrag {
   }
 }
 interface CardDragExtra { extraInfo?: string; }
+interface SettingsSliderOptions {
+  min?: number;
+  step?: number;
+  compact?: boolean;
+  tight?: boolean;
+  save?: boolean;
+}
 interface RawForkRetirementIdentity { operation_id: string; }
 interface RawForkRetirementCommand { fork_retirement: RawForkRetirementIdentity; }
 
@@ -3046,6 +3054,11 @@ struct Index {
     v.sidebarExpanded = this.sidebarExpanded; v.appearanceExpanded = this.showAppearance;
     return v;
   }
+  private previewAppearanceInput(): void {
+    this.appearanceInputRevision++;
+    const dark = this.theme === '深色' || (this.theme === '自定义' && this.lightness < 46);
+    if (dark !== this.dark) { this.dark = dark; this.refreshPreview(); }
+  }
   private persistAppearance(): void {
     if (!this.pageAlive || !this.foreground) { return; }
     const owner = this.appearanceOwner(), input = ++this.appearanceInputRevision;
@@ -4560,9 +4573,14 @@ struct Index {
     Row() { Text(this.t(text)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()); Blank(); Text(value()).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent()) }.width('100%')
   }
   @Builder
-  SettingsSlider(value: () => number, max: number, change: (v: number) => void, min: number = 0) {
-    Slider({ value: value(), min: min, max: max, step: 1 }).selectedColor(this.accent()).trackColor(this.line()).blockColor(this.accent())
-      .trackThickness(3).blockSize({ width: 12, height: 12 }).height(32).onChange((v: number) => change(v))
+  SettingsSlider(id: string, label: string, value: () => number, max: number, change: (v: number) => void,
+    options: SettingsSliderOptions = {}) {
+    AppearanceSlider({ sliderId: id, label: this.t(label), value: value(), min: options.min ?? 0, max: max,
+      step: options.step ?? 1, compact: options.compact ?? false, tight: options.tight ?? false,
+      visualStyle: this.visualStyle, depth: this.styleDepth, dark: this.dark, surface: this.surface(), ink: this.ink(),
+      accent: this.accent(), motion: this.liquidMotionEnabled(),
+      onPreview: (v: number): void => { change(v); if (options.save) { this.previewAppearanceInput(); } },
+      onCommit: (): void => { if (options.save) { this.persistAppearance(); } } })
   }
   @Builder
   SettingLink(icon: number, title: string, page: string) {
@@ -4619,7 +4637,8 @@ struct Index {
       }
       if (this.visualStyle !== 'flat') {
         this.SettingLabel('立体深度', () => Math.round(this.styleDepth * 100) + '%')
-        this.SettingsSlider(() => this.styleDepth * 100, 200, (v: number) => { this.styleDepth = v / 100; this.persistAppearance(); })
+        this.SettingsSlider('style-depth', '立体深度', () => this.styleDepth * 100, 200,
+          (v: number) => { this.styleDepth = v / 100; }, { step: 2, save: true })
         Text(this.t('调整浮起与下沉的强度，不改变玻璃透明度。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()).width('100%')
         Button(this.t('恢复 100%'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
           .onClick(() => { this.styleDepth = 1; this.persistAppearance(); })
@@ -4647,7 +4666,8 @@ struct Index {
       if (this.mode === '磨砂') {
         Column() {
           this.SettingLabel('磨砂不透明度', () => `${Math.round(this.glassOpacity)}%`)
-          this.SettingsSlider(() => this.glassOpacity, 100, (v: number) => { this.glassOpacity = v; this.persistAppearance(); }, 20)
+          this.SettingsSlider('frosted-opacity', '磨砂不透明度', () => this.glassOpacity, 100,
+            (v: number) => { this.glassOpacity = v; }, { min: 20, compact: true, tight: true, save: true })
           Row() { Text(this.t('20% · 轻盈')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).fontColor(this.muted()); Blank(); Text(this.t('100% · 纯粹')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).fontColor(this.muted()) }.width('100%')
         }.width('100%').margin({ top: 16 })
       }
@@ -4684,14 +4704,16 @@ struct Index {
         Text(this.showTone ? '收起自定义色调  ⌃' : '调整自定义色调  ⌄').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.accent()).padding({ top: 16, bottom: 12 }).width('100%').onClick(() => { this.showTone = !this.showTone; })
         if (this.showTone) {
           this.SettingLabel('主题灰度', () => `${Math.round(this.toneGray)}%`)
-          this.SettingsSlider(() => this.toneGray, 100, (v: number) => { this.toneGray = v; this.persistAppearance(); })
+          this.SettingsSlider('theme-grayscale', '主题灰度', () => this.toneGray, 100,
+            (v: number) => { this.toneGray = v; }, { save: true })
           this.SettingLabel('自定义明暗', () => `${Math.round(this.lightness)}%`)
-          this.SettingsSlider(() => this.lightness, 100, (v: number) => { this.lightness = v; this.persistAppearance(); })
+          this.SettingsSlider('theme-lightness', '自定义明暗', () => this.lightness, 100,
+            (v: number) => { this.lightness = v; }, { save: true })
         }
       }
       Divider().color(this.line()).margin({ top: 14, bottom: 14 })
       this.SettingLabel('圆角', () => `${Math.round(this.radius)} / 32`)
-      this.SettingsSlider(() => this.radius, 32, (v: number) => { this.radius = v; this.persistAppearance(); })
+      this.SettingsSlider('corner-radius', '圆角', () => this.radius, 32, (v: number) => { this.radius = v; }, { save: true })
       Text(this.t('拖至 0 即为方角')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).fontColor(this.muted()).width('100%')
       Divider().color(this.line()).margin({ top: 12, bottom: 12 })
       this.SettingLabel('背景画布')
@@ -4719,10 +4741,12 @@ struct Index {
         Text(this.t('自定义颜色')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.accent()).padding(12).onClick(() => { this.colorTarget = 'solid'; this.colorDraft = this.solid || '#E5DEF0'; this.openSettings('色彩罗盘'); })
       }
       if (this.canvasBackground === '透明') {
-        this.SettingLabel('画布模糊', () => `${Math.round(this.canvasBlur)}`)
-        this.SettingsSlider(() => this.canvasBlur, 40, (v: number) => { this.canvasBlur = v; this.persistAppearance(); })
+        this.SettingLabel('画布模糊', () => `${Math.round(this.canvasBlur * 2.5)}%`)
+        this.SettingsSlider('canvas-blur', '画布模糊', () => this.canvasBlur, 40,
+          (v: number) => { this.canvasBlur = v; }, { step: .4, compact: true, save: true })
         this.SettingLabel('画布不透明度', () => `${Math.round(this.canvasOpacity)}%`)
-        this.SettingsSlider(() => this.canvasOpacity, 100, (v: number) => { this.canvasOpacity = v; this.persistAppearance(); })
+        this.SettingsSlider('canvas-opacity', '画布不透明度', () => this.canvasOpacity, 100,
+          (v: number) => { this.canvasOpacity = v; }, { compact: true, save: true })
       }
       if (this.canvasBackground === '纹理') {
         this.TextureSettings()
@@ -5059,15 +5083,19 @@ struct Index {
       Select(['跟随主题', '磨砂', '超透', '液体玻璃'].map((s: string): SelectOption => { return { value: this.t(s) }; }))
         .value(this.t(this.materialDraft.mode)).font({ size: 13 }).fontColor(this.ink()).backgroundColor(Color.Transparent)
         .onSelect((i: number) => this.changeMaterial('mode', ['跟随主题', '磨砂', '超透', '液体玻璃'][i]))
-      this.SettingLabel('模糊', () => Math.round(this.materialDraft.blur).toString())
-      this.SettingsSlider(() => this.materialDraft.blur, 40, (v: number) => this.setMaterialValue('blur', v))
+      this.SettingLabel('模糊', () => Math.round(this.materialDraft.blur * 2.5) + '%')
+      this.SettingsSlider('component-blur', '模糊', () => this.materialDraft.blur, 40,
+        (v: number) => this.setMaterialValue('blur', v), { step: .4 })
       this.SettingLabel('不透明度', () => Math.round(this.materialDraft.opacity) + '%')
-      this.SettingsSlider(() => this.materialDraft.opacity, 100, (v: number) => this.setMaterialValue('opacity', v))
-      this.SettingLabel('圆角', () => Math.round(this.materialDraft.radius).toString())
-      this.SettingsSlider(() => this.materialDraft.radius, 32, (v: number) => this.setMaterialValue('radius', v))
+      this.SettingsSlider('component-opacity', '不透明度', () => this.materialDraft.opacity, 100,
+        (v: number) => this.setMaterialValue('opacity', v))
+      this.SettingLabel('圆角', () => Math.round(this.materialDraft.radius / 32 * 100) + '%')
+      this.SettingsSlider('component-radius', '圆角', () => this.materialDraft.radius, 32,
+        (v: number) => this.setMaterialValue('radius', v), { step: .32 })
       if (this.visualStyle !== 'flat') {
         this.SettingLabel('立体深度', () => Math.round(this.previewDepth() * 100) + '%')
-        this.SettingsSlider(() => this.previewDepth() * 100, 200, (v: number) => this.setMaterialValue('depth', v / 100))
+        this.SettingsSlider('component-style-depth', '立体深度', () => this.previewDepth() * 100, 200,
+          (v: number) => this.setMaterialValue('depth', v / 100), { step: 2 })
         Button(this.t('跟随主题'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
           .onClick(() => this.setMaterialValue('depth', -1))
       }
@@ -5146,7 +5174,8 @@ struct Index {
       Text(this.t('转动色彩，找到属于你的那一种。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).borderRadius(this.round(11)).fontColor(this.muted())
       ColorWheel({ color: this.colorDraft, onPick: (color: string) => { this.colorDraft = color; } })
       this.SettingLabel('明度', () => Math.round(this.colorBrightness()) + '%')
-      this.SettingsSlider(() => this.colorBrightness(), 100, (v: number) => this.adjustBrightness(v))
+      this.SettingsSlider('color-brightness', '明度', () => this.colorBrightness(), 100,
+        (v: number) => this.adjustBrightness(v), { step: 100 / 255 })
       Row({ space: 12 }) {
         Rect().width(54).height(54).radius(12).fill(/^#[0-9a-fA-F]{6}$/.test(this.colorDraft) ? this.colorDraft : Color.Transparent).stroke(this.line()).strokeWidth(1)
         TextInput({ text: this.colorDraft, placeholder: this.t('#7662BA') }).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(16).fontColor(this.ink()).backgroundColor(Color.Transparent).maxLength(7).layoutWeight(1).onChange((s: string) => { this.colorDraft = s; })
