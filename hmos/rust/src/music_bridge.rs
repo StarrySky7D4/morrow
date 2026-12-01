@@ -18,12 +18,20 @@ const MAX_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_ENTRIES: usize = 512;
 const MAX_BODY: usize = morrow_core::content::MAX_RECORD_BYTES;
 const COVER_ASSET_PREFIX: &str = "file:///morrow-texture-assets/";
+const LYRIC_BYTES: u64 = 49152;
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SidecarIdentity {
+    pub name: String, pub byte_length: String, pub sha256: String,
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ImportRequest {
     pub schema_version: u32, pub track_id: String, pub operation_id: String,
     pub expected_revision: String, pub name: String, pub byte_length: String, pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub sidecar: Option<SidecarIdentity>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -41,6 +49,7 @@ pub enum Command {
     Read { after: String, limit: u32 },
     TrackRead { library_revision: String, track_id: String },
     ImportBegin { request: ImportRequest },
+    ImportBeginWithSidecar { request: ImportRequest, lyrics: String },
     ImportInspect { request: ImportRequest },
     ImportFile { request: ImportRequest },
     Reconcile { request: ImportRequest },
@@ -165,7 +174,32 @@ fn validate_import(r: &ImportRequest) -> Result<()> {
         "aif"|"aiff"|"alac"|"wv"|"dsf"|"dff"|"mp2"|"ac3"|"dts"|"au") || !r.name.contains('.') {
         return Err("MusicStandardAudioRequired".into());
     }
+    if let Some(sidecar) = &r.sidecar {
+        let (name, extension) = sidecar.name.rsplit_once('.').ok_or("MusicSidecarName")?;
+        let audio = r.name.rsplit_once('.').ok_or("MusicName")?.0;
+        if !extension.eq_ignore_ascii_case("lrc") || name.is_empty() || name.to_lowercase() != audio.to_lowercase() ||
+            sidecar.name.len() > 512 || sidecar.name.chars().any(|c| c.is_control() || matches!(c, '/' | '\\')) {
+            return Err("MusicSidecarName".into());
+        }
+        if !(1..=LYRIC_BYTES).contains(&number(&sidecar.byte_length)?) { return Err("MusicLyricBudget".into()); }
+        hash(&sidecar.sha256)?;
+    }
     Ok(())
+}
+fn verify_sidecar(request: &ImportRequest, lyrics: Option<&str>) -> Result<()> {
+    match (&request.sidecar, lyrics) {
+        (None, None) => Ok(()),
+        (Some(source), Some(text)) if !text.trim().is_empty() && !text.contains('\0') &&
+            text.len() as u64 == number(&source.byte_length)? &&
+            hash(&source.sha256)? == <[u8; 32]>::from(Sha256::digest(text.as_bytes())) => Ok(()),
+        _ => Err("MusicSidecarChanged".into()),
+    }
+}
+fn begin_command(request: &ImportRequest, lyrics: Option<&str>) -> Command {
+    match lyrics {
+        Some(lyrics) => Command::ImportBeginWithSidecar { request: request.clone(), lyrics: lyrics.into() },
+        None => Command::ImportBegin { request: request.clone() },
+    }
 }
 fn import_literal(request: &ImportRequest) -> Result<String> {
     #[derive(Serialize)] struct Transport<'a> { action: &'static str, music: CommandRef<'a> }
@@ -288,14 +322,20 @@ fn history(e: &Engine, operation: &str) -> Result<Option<(Library, u64)>> {
     if l.generation != receipt.revision || l.last_operation != operation { return Err("MusicHistoryIdentity".into()); }
     Ok(Some((l, receipt.revision)))
 }
-fn original(e: &Engine, request: &ImportRequest) -> Result<(Entry, u64)> {
+fn original(e: &Engine, request: &ImportRequest) -> Result<(Entry, u64, Option<String>)> {
     validate_import(request)?;
     let (l, revision) = history(e, &request.operation_id)?.ok_or("MusicImportMissing")?;
-    let cmd = Command::ImportBegin { request: request.clone() };
+    let lyrics = match serde_json::from_str(&l.last_request_json).map_err(err)? {
+        Command::ImportBegin { .. } => None,
+        Command::ImportBeginWithSidecar { lyrics, .. } => Some(lyrics),
+        _ => return Err("MusicImportChanged".into()),
+    };
+    verify_sidecar(request, lyrics.as_deref())?;
+    let cmd = begin_command(request, lyrics.as_deref());
     if l.last_request_json != serde_json::to_string(&cmd).map_err(err)? { return Err("MusicImportChanged".into()); }
     let entry = l.entries.into_iter().find(|x| x.request.track_id == request.track_id).ok_or("MusicImportMissing")?;
     if number(&request.expected_revision)?.checked_add(1) != Some(revision) || entry.request != *request || entry.phase != "pending" || !entry.blob_id.is_empty() { return Err("MusicImportChanged".into()); }
-    Ok((entry, revision))
+    Ok((entry, revision, lyrics))
 }
 fn retained(e: &Engine, entry: &Entry) -> Result<Option<morrow_core::attachment::BlobInfo>> {
     let value = e.host.store_local().retained_blob_local(&internal("owner", &entry.request)).map_err(err)?;
@@ -307,7 +347,7 @@ fn retained(e: &Engine, entry: &Entry) -> Result<Option<morrow_core::attachment:
     Ok(value)
 }
 fn entry_view(e: &Engine, l: &Library, entry: &Entry) -> Result<TrackView> {
-    let (original, _) = original(e, &entry.request)?;
+    let (original, _, _) = original(e, &entry.request)?;
     if original.request_json != entry.request_json { return Err("MusicImportChanged".into()); }
     let bytes_retained = retained(e, entry)?.is_some();
     let (_, p) = prefs(l)?;
@@ -378,8 +418,11 @@ fn mutation_reply(e: &Engine, op: &str, revision: u64, repeated: bool, track: Op
     v.operation_id = op.into(); v.operation_revision = revision.to_string(); v.repeated = repeated;
     reply(e, v)
 }
-fn begin(e: &mut Engine, request: &ImportRequest) -> Result<Reply> {
-    validate_import(request)?; let cmd = Command::ImportBegin { request: request.clone() };
+fn begin(e: &mut Engine, request: &ImportRequest, lyrics: Option<&str>) -> Result<Reply> {
+    validate_import(request)?;
+    verify_sidecar(request, lyrics)?;
+    if let Some(text) = lyrics { parsed_lyrics(text)?; }
+    let cmd = begin_command(request, lyrics);
     let literal = serde_json::to_string(&cmd).map_err(err)?;
     if let Some(rev) = observed_write(e, &request.operation_id, &literal)? {
         original(e, request)?;
@@ -398,7 +441,7 @@ fn begin(e: &mut Engine, request: &ImportRequest) -> Result<Reply> {
     mutation_reply(e, &request.operation_id, rev, false, Some(&request.track_id))
 }
 fn inspect(e: &Engine, request: &ImportRequest) -> Result<Reply> {
-    let (_, rev) = original(e, request)?; let l = current(e)?;
+    let (_, rev, _) = original(e, request)?; let l = current(e)?;
     let entry = l.entries.iter().find(|x| x.request == *request).ok_or("MusicImportChanged")?;
     let mut v = summary(&l, "track")?; v.tracks.push(entry_view(e, &l, entry)?);
     // Read-only receipt context, not a newly committed mutation.
@@ -406,7 +449,8 @@ fn inspect(e: &Engine, request: &ImportRequest) -> Result<Reply> {
     reply(e, v)
 }
 fn ready(e: &mut Engine, request: &ImportRequest, imported_metadata: Option<AudioMetadata>) -> Result<Reply> {
-    original(e, request)?; let op = internal("ready", request); let literal = import_literal(request)?;
+    let (_, _, sidecar) = original(e, request)?;
+    let op = internal("ready", request); let literal = import_literal(request)?;
     if let Some(rev) = observed_write(e, &op, &literal)? {
         return mutation_reply(e, &op, rev, true, Some(&request.track_id));
     }
@@ -425,14 +469,18 @@ fn ready(e: &mut Engine, request: &ImportRequest, imported_metadata: Option<Audi
     };
     entry.phase = "ready".into(); entry.blob_id = blob.id;
     let (_, mut p) = prefs(&l)?;
-    let fallback = preferences::Track { source: Some(preferences::Source { location: source(&request.track_id),
+    let mut fallback = preferences::Track { source: Some(preferences::Source { location: source(&request.track_id),
         name: request.name.clone(), kind: "audio".into(), local: true }),
         title: request.name.rsplit_once('.').map_or(request.name.as_str(), |(v,_)| v).into(), ..Default::default() };
+    if let Some(text) = sidecar {
+        fallback.lyrics = text;
+        fallback.lyric_source = "歌词文件".into();
+    }
     let mut track = fallback.clone();
     if !metadata.title.is_empty() { track.title = metadata.title; }
     track.artist = metadata.artist;
     track.duration = metadata.duration_ms as f64 / 1000.;
-    if !metadata.lyrics.is_empty() && parsed_lyrics(&metadata.lyrics).is_ok() {
+    if track.lyrics.is_empty() && !metadata.lyrics.is_empty() && parsed_lyrics(&metadata.lyrics).is_ok() {
         track.lyrics = metadata.lyrics;
         track.lyric_source = "音频内嵌".into();
     }
@@ -571,7 +619,8 @@ fn mutate(e: &mut Engine, command: &Command) -> Result<Reply> {
 }
 pub(crate) fn execute(e: &mut Engine, command: Command) -> Result<Reply> {
     match &command {
-        Command::ImportBegin { request } => return begin(e, request),
+        Command::ImportBegin { request } => return begin(e, request, None),
+        Command::ImportBeginWithSidecar { request, lyrics } => return begin(e, request, Some(lyrics)),
         Command::ImportInspect { request } => return inspect(e, request),
         Command::Reconcile { request } => return ready(e, request, None),
         Command::SetLyrics { .. } | Command::SetCover { .. } | Command::Reorder { .. } | Command::Remove { .. } |

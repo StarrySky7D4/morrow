@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-02 **v58 / dev48** 已选择的同名 LRC 通过文件名、UTF-8 长度与 SHA-256 绑定到原导入。保存时先采用该 LRC，再考虑内嵌歌词和在线补全。[v58 验证](../reports/ui-source/v58/validation.md)
+
 2026-12-02 **v57 / dev47** 复用共用图片仓库导入歌曲封面，接通当前封面和播放列表两个入口。图片按曲目保存并在播放卡片内裁切显示。[v57 验证](../reports/ui-source/v57/validation.md)
 
 2026-12-02 **v56 / dev46** 歌词搜索按歌名和歌手预填，候选显示专辑、歌词类型和时长。自动补全复用 Rust 的标题、歌手、时长和歧义匹配规则。[v56 验证](../reports/ui-source/v56/validation.md)
@@ -166,7 +168,7 @@ dev.15 历史源码交付 `0.1.0-hmos-dev.15` / `1000015`：文件选择器按�
 | Wasm 插件解释器与包管理 | `plugin_runtime` + `sdk/rust` | SDK 随业务模块复用编译；运行期宿主权限、worker、动态包审批/UI 渲染未接入。未声称 Rust 原生直调等于 Wasm 隔离运行 |
 | HTTP/服务/TLS/凭据 | `network_node`, `workbench_host/*control`, `io_tasks` | 审查依赖与平台边界；本次未连接外部服务，未编译/运行完整网络节点；后台任务、权限、HUKS/TLS 适配待实现 |
 | 捕获/转换、富文本、表格/RTF | 原 capture 转换块，Flutter `clipboard_import.dart` / `office_clipboard.dart` / `rich_content.dart` | 保留dev.17授权快照/原件/内嵌图与dev.18来源分档、完整SHA和RTF string UTF8+BOM serialization。dev.19完整输出改为Unicode16 grapheme≤20000，回执绑定完整UTF-16/UTF-8长度和版本，无旧回执fallback；converter/output JSON各512KiB仍独立生效。正式Flutter插件RTF仍2Mi+64KiB且无异常fallback，严格坏编码/RTF U+FFFD、DOCX/XLSX/OLE包转换与捕获票据资格未等价；64MiB/20槽/sidecar不放宽。旧dev.18条件对照本轮在final Rust fresh重跑，真实系统富格式/Office提供者/原件图片持久闭环NOT_RUN，见 [dev.19字段审计](../reports/ui-source/v19/editor-field-policy-source-audit.md)与 [dev.18来源审计](../reports/ui-source/v18/clipboard-capacity-audit.md) |
-| 歌词/媒体与格式解密 | Flutter `music_panel`、`lyrics_dialog`、`track_metadata_native`、`music_controller` 和 Rust 独立曲库 | v57 接通歌曲封面选择和恢复。v56 接通在线歌词搜索和自动补全。v55 读取音频标签和内嵌歌词。v35 验证 WAV 升级恢复、播放与暂停、暂停时跳转、后台暂停和本地 LRC 全文。其他格式的设备播放、上下首、中断与歌词页脚仍待验证。同目录 LRC 自动查找、格式解密、原件 GC 和 protected 宿主仍待对齐。[v57 验证](../reports/ui-source/v57/validation.md) · [v56 验证](../reports/ui-source/v56/validation.md) · [v35 验证](../reports/ui-source/v35/validation.md) |
+| 歌词/媒体与格式解密 | Flutter `music_panel`、`lyrics_dialog`、`track_metadata_native`、`music_controller` 和 Rust 独立曲库 | v58 导入用户选取的同名 LRC，并在恢复原导入时沿用该歌词。v57 接通歌曲封面选择和恢复。v56 接通在线歌词搜索和自动补全。v55 读取音频标签和内嵌歌词。v35 验证 WAV 升级恢复、播放与暂停、暂停时跳转、后台暂停和本地 LRC 全文。其他格式的设备播放、上下首、中断与歌词页脚仍待验证。按目录授权查找同名 LRC、格式解密、原件 GC 和 protected 宿主仍待对齐。[v58 验证](../reports/ui-source/v58/validation.md) · [v57 验证](../reports/ui-source/v57/validation.md) · [v56 验证](../reports/ui-source/v56/validation.md) · [v35 验证](../reports/ui-source/v35/validation.md) |
 | 语言、字体、主题、玻璃效果、稳定瀑布流 | Flutter `morrow_i18n`、`lib/fonts`、`lib/media/texture_*`、layout/shaders 和 Windows Rust `ui_preferences.rs` | v40 接通本地与网络 GIF 播放控制。v39 接通网络背景，v38 实测背景视频声音和随身听交接，v34 实测字体导入与恢复。完整九语动态文案、全页面字体和宽屏仍待对齐。[v40 验证](../reports/ui-source/v40/validation.md) |
 | 外观偏好读取、完整保存与未知结果 | actual Index、AppearancePreferences、ArkData Preferences；Flutter storageReadFailed与原Rust未知字段合同 | v33实际Index接studio-appearance/appearance-v1。正向has确认缺失；坏/空/非string或读取失败禁写；完整候选与confirmed current分开，未知JSON值literal保留。原raw preflight→put→flush→exact readback，同namespace跨页live屏障；终止Unknown必须显式recover，不put/default/replay，再单独save。61模型/32真实Index及独立6交接向量限定PASS，最终全量含本项。不是跨进程CAS或崩溃journal，真实ArkData/设备重启/断电NOT_RUN |
 | 七种风格、立体深度、组件材质跟随 | Flutter `appearance.dart`、`liquid_glass.dart`、`component_material_page.dart` | v49 验证默认、纯色和透明画布的液体玻璃表现及宽屏概览环形插图。v48 验证指针边光和草稿弹层底色。v36 补齐三个样式的亮侧阴影。其他样式、深色、背景折射和全部页面框线仍待逐页验收。[v49 验证](../reports/ui-source/v49/validation.md) · [v48 验证](../reports/ui-source/v48/validation.md) · [v36 验证](../reports/ui-source/v36/validation.md) |

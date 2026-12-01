@@ -107,7 +107,7 @@ export struct MusicPanelContent {
   }
   private allowed(action: string, trackId: string = '', value: number = 0, spoolId: string = ''): boolean {
     if (!this.alive) { return false; }
-    if (action === 'add') { return this.canChange() && this.view.library.records.length < 512; }
+    if (action === 'add' || action === 'add_with_lyrics') { return this.canChange() && this.view.library.records.length < 512; }
     if (['select', 'remove', 'move'].includes(action)) {
       const index: number = this.view.library.order.indexOf(trackId);
       return this.canChange() && index >= 0 && !!this.view.library.tracks.find((track: NativeMusicTrack): boolean => track.track_id === trackId) &&
@@ -318,6 +318,7 @@ export struct MusicPanelContent {
         Text(this.t(this.hasCurrentLyrics() ? (this.current()?.lyric_source || '歌词文件') : '尚未读取到歌词'))
           .fontFamily(this.family()).fontSize(10).fontColor(this.muted).width('100%')
       }
+      this.recoveryAction('导入音频和同名 LRC', 'add_with_lyrics')
     }.width('100%').alignItems(HorizontalAlign.Start)
       .height(this.expanded ? undefined : 0).opacity(this.expanded ? 1 : 0).clip(true).hitTestBehavior(this.expanded ? HitTestMode.Default : HitTestMode.None)
   }

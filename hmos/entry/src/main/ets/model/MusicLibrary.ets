@@ -7,6 +7,7 @@ export const MUSIC_AUDIO_LIMIT: number = 150 * 1024 * 1024;
 export const MUSIC_LYRICS_LIMIT: number = 49152;
 const MUSIC_REPLY_LIMIT: number = 512 * 1024;
 const MUSIC_PAGE_LIMIT: number = 16;
+export interface MusicSidecarIdentity { name: string; byte_length: string; sha256: string; }
 export class MusicImportRequest {
   schema_version: number = 1;
   track_id: string = '';
@@ -15,6 +16,7 @@ export class MusicImportRequest {
   name: string = '';
   byte_length: string = '0';
   sha256: string = '';
+  sidecar?: MusicSidecarIdentity;
 }
 export interface NativeMusicTrack {
   track_id: string; library_revision: string; import_operation: string; name: string;
@@ -56,7 +58,7 @@ interface NativeMusicReply { ok: boolean; error: string; effect: string; receipt
 interface MusicReadCommand { action: string; music: MusicReadRequest; }
 interface MusicReadRequest { action: string; after?: string; limit?: number; library_revision?: string; track_id?: string; position_ms?: string; }
 interface MusicImportCommand { action: string; music: MusicImportAction; }
-interface MusicImportAction { action: string; request: MusicImportRequest; }
+interface MusicImportAction { action: string; request: MusicImportRequest; lyrics?: string; }
 interface MusicMutationCommand { action: string; music: MusicMutationRequest; }
 interface MusicMutationRequest {
   action: string; library_revision: string; operation_id: string; track_id?: string;
@@ -161,7 +163,11 @@ function musicKeys(value: Object, required: string[], optional: string[] = []): 
 }
 function musicCopyRequest(value: MusicImportRequest): MusicImportRequest {
   const result = new MusicImportRequest(); result.track_id = value.track_id; result.operation_id = value.operation_id;
-  result.expected_revision = value.expected_revision; result.name = value.name; result.byte_length = value.byte_length; result.sha256 = value.sha256; return result;
+  result.expected_revision = value.expected_revision; result.name = value.name; result.byte_length = value.byte_length; result.sha256 = value.sha256;
+  if (value.sidecar) {
+    result.sidecar = { name: value.sidecar.name, byte_length: value.sidecar.byte_length, sha256: value.sidecar.sha256 };
+  }
+  return result;
 }
 export function musicImportWire(request: MusicImportRequest): string {
   if (!validMusicImportRequest(request)) { throw new Error('音乐完整原导入请求无法确认。'); }
@@ -170,15 +176,41 @@ export function musicImportWire(request: MusicImportRequest): string {
   return JSON.stringify(command);
 }
 export function validMusicImportRequest(value: MusicImportRequest): boolean {
-  return musicKeys(value, ['schema_version', 'track_id', 'operation_id', 'expected_revision', 'name', 'byte_length', 'sha256']) &&
+  return musicKeys(value, ['schema_version', 'track_id', 'operation_id', 'expected_revision', 'name', 'byte_length', 'sha256'], ['sidecar']) &&
     value.schema_version === 1 && musicId(value.track_id) && musicId(value.operation_id, 128) && musicDecimal(value.expected_revision) &&
     musicText(value.name, 512) && !!value.name && !/[\u0000-\u001f\u007f/\\]/.test(value.name) &&
     /\.(mp3|wav|flac|m4a|aac|ogg|opus|wma|ape|aif|aiff|alac|wv|dsf|dff|mp2|ac3|dts|au)$/i.test(value.name) &&
-    musicBound(value.byte_length, MUSIC_AUDIO_LIMIT) && value.byte_length !== '0' && /^[0-9a-f]{64}$/.test(value.sha256);
+    musicBound(value.byte_length, MUSIC_AUDIO_LIMIT) && value.byte_length !== '0' && /^[0-9a-f]{64}$/.test(value.sha256) &&
+    (value.sidecar === undefined || validSidecar(value.sidecar, value.name));
+}
+export function musicStem(name: string): string {
+  const end = name.lastIndexOf('.');
+  return end > 0 ? name.slice(0, end).toLowerCase() : '';
+}
+function validSidecar(sidecar: MusicSidecarIdentity, audioName: string): boolean {
+  return musicKeys(sidecar, ['name', 'byte_length', 'sha256']) && musicText(sidecar.name, 512) &&
+    !/[\u0000-\u001f\u007f/\\]/.test(sidecar.name) && /\.lrc$/i.test(sidecar.name) &&
+    !!musicStem(sidecar.name) && musicStem(sidecar.name) === musicStem(audioName) &&
+    musicBound(sidecar.byte_length, MUSIC_LYRICS_LIMIT) && sidecar.byte_length !== '0' && /^[0-9a-f]{64}$/.test(sidecar.sha256);
+}
+export function sameMusicSidecar(a: MusicSidecarIdentity | undefined, b: MusicSidecarIdentity | undefined): boolean {
+  return a === b || !!a && !!b && a.name === b.name && a.byte_length === b.byte_length && a.sha256 === b.sha256;
 }
 function sameMusicRequest(a: MusicImportRequest, b: MusicImportRequest): boolean {
   return a.schema_version === b.schema_version && a.track_id === b.track_id && a.operation_id === b.operation_id &&
-    a.expected_revision === b.expected_revision && a.name === b.name && a.byte_length === b.byte_length && a.sha256 === b.sha256;
+    a.expected_revision === b.expected_revision && a.name === b.name && a.byte_length === b.byte_length && a.sha256 === b.sha256 &&
+    sameMusicSidecar(a.sidecar, b.sidecar);
+}
+function beginImportWire(request: MusicImportRequest, lyrics?: string): string {
+  const sidecar = request.sidecar;
+  if (sidecar ? !lyrics || !musicText(lyrics, MUSIC_LYRICS_LIMIT) || !lyrics.trim() || lyrics.includes('\u0000') ||
+    String(musicBytes(lyrics)) !== sidecar.byte_length : lyrics !== undefined) {
+    throw new Error('同名歌词与原导入不一致，已保留。');
+  }
+  const music: MusicImportAction = { action: sidecar ? 'import_begin_with_sidecar' : 'import_begin',
+    request: musicCopyRequest(request), lyrics: lyrics };
+  const command: MusicImportCommand = { action: 'music', music: music };
+  return JSON.stringify(command);
 }
 function musicImportLiteral(value: string): MusicImportRequest {
   if (!musicText(value, 8192)) { throw new Error('音乐原导入请求超出预算，未替换。'); }
@@ -497,21 +529,19 @@ export class MusicLibrary {
     return result.track_id === (order[index] || '') && result.index === String(index) && result.playing === playing && result.blocked === blocked &&
       result.position_ms === position && result.duration_ms === duration && result.transport_effect === effect;
   }
-  async beginImport(request: MusicImportRequest): Promise<void> {
+  async beginImport(request: MusicImportRequest, lyrics?: string): Promise<void> {
     if (!this.owned() || !validMusicImportRequest(request) || this.plan || this.mutation || this.working || this.page || this.detail || this.policy ||
       !this.snapshot || request.expected_revision !== this.snapshot.library_revision || this.tracks.some((track: NativeMusicTrack): boolean => track.track_id === request.track_id)) {
       throw new Error('音乐导入计划或曲库版本无法确认。');
     }
     const plan = new MusicImportPlan(); plan.request = musicCopyRequest(request); plan.original_import = musicImportWire(request);
-    const command: MusicImportCommand = { action: 'music', music: { action: 'import_begin', request: musicCopyRequest(request) } };
-    plan.original_begin = JSON.stringify(command); this.importChecks(plan); this.plan = plan;
+    plan.original_begin = beginImportWire(request, lyrics); this.importChecks(plan); this.plan = plan;
     await this.importAction('begin');
   }
-  restoreImportLiteral(serialized: string): void {
+  restoreImportLiteral(serialized: string, lyrics?: string): void {
     if (!this.owned() || this.working || this.page || this.detail || this.policy || this.plan || this.mutation) { throw new Error('音乐原导入上下文不可替换。'); }
     const plan = new MusicImportPlan(); plan.request = musicImportLiteral(serialized); plan.original_import = serialized;
-    const begin: MusicImportCommand = { action: 'music', music: { action: 'import_begin', request: musicCopyRequest(plan.request) } };
-    plan.original_begin = JSON.stringify(begin);
+    plan.original_begin = beginImportWire(plan.request, lyrics);
     // "unissued" means registration is unresolved, not proof that Native has
     // no receipt. Inspection and a fixed original begin retry are explicit.
     plan.phase = 'unissued'; plan.unknown = true; this.importChecks(plan); this.plan = plan; this.unknown = true; this.notify();

@@ -5,27 +5,34 @@ import { util } from '@kit.ArkTS';
 import native from 'libmorrow.so';
 import { workbench } from './Workbench';
 import { MusicPlaybackIdentity, MusicPlaybackSource, MusicPlaybackDescriptor, MusicPlaybackFiles } from './MusicPlayback';
+import { MUSIC_LYRICS_LIMIT, MusicImportRequest, MusicSidecarIdentity, musicStem, sameMusicSidecar, validMusicImportRequest } from './MusicLibrary';
+import { editorInputHash } from './EditorInputHash';
 
 export const MUSIC_FILE_LIMIT: number = 150 * 1024 * 1024;
 const MUSIC_SPOOL_BUDGET: number = 512 * 1024 * 1024;
 const MUSIC_PREVIEW_BUDGET: number = 300 * 1024 * 1024;
 const REQUEST_LIMIT: number = 512 * 1024;
+const METADATA_LIMIT: number = 4096 + 6 * MUSIC_LYRICS_LIMIT;
 const RESERVE: number = REQUEST_LIMIT + 4096;
+const audioName: RegExp = /\.(mp3|wav|flac|ogg|m4a|aac|opus|wma|ape|aif|aiff|alac|wv|dsf|dff|mp2|ac3|dts|au)$/i;
 export class PreparedMusicFile {
   spoolId: string = '';
   name: string = '';
   byteLength: string = '0';
   sha256: string = '';
   requestJson: string = '';
+  sidecar?: SelectedMusicLyrics;
 }
 export class SelectedMusicLyrics { name: string = ''; text: string = ''; byteLength: string = '0'; sha256: string = ''; }
-interface StreamReply { ok: boolean; error: string; byte_length: string; sha256: string; }
-interface MusicFileRequest {
-  schema_version: number; track_id: string; operation_id: string; expected_revision: string;
-  name: string; byte_length: string; sha256: string;
+export class MusicSelection {
+  uri: string;
+  name: string;
+  sidecar?: SelectedMusicLyrics;
+  constructor(uri: string, name: string) { this.uri = uri; this.name = name; }
 }
+interface StreamReply { ok: boolean; error: string; byte_length: string; sha256: string; }
 interface MusicFileEnvelope { action: string; music: MusicFileAction; }
-interface MusicFileAction { action: string; request: MusicFileRequest; }
+interface MusicFileAction { action: string; request: MusicImportRequest; }
 interface MusicExportEnvelope { action: string; music: MusicExportAction; }
 interface MusicExportAction {
   action: string; library_revision: string; track_id: string; import_operation: string;
@@ -77,16 +84,26 @@ function fileReply(raw: string, maximum: number): StreamReply {
     typeof value.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(value.sha256)) { throw new Error('音乐文件完整字节核验未完成。'); }
   return value;
 }
+export function musicSidecarIdentity(lyrics: SelectedMusicLyrics | undefined): MusicSidecarIdentity | undefined {
+  return lyrics ? { name: lyrics.name, byte_length: lyrics.byteLength, sha256: lyrics.sha256 } : undefined;
+}
+async function verifySpoolLyrics(value: SelectedMusicLyrics, audio: string): Promise<void> {
+  if (!value || Object.keys(value).sort().join(',') !== 'byteLength,name,sha256,text' ||
+    musicName(value.name) !== value.name || !/\.lrc$/i.test(value.name) || !musicStem(value.name) ||
+    musicStem(value.name) !== musicStem(audio) || !positive(value.byteLength, MUSIC_LYRICS_LIMIT) ||
+    typeof value.text !== 'string' || !value.text.trim() || value.text.includes('\u0000') ||
+    String(new util.TextEncoder().encodeInto(value.text).byteLength) !== value.byteLength ||
+    !/^[0-9a-f]{64}$/.test(value.sha256) || await editorInputHash(value.text) !== value.sha256) {
+    throw new Error('同名歌词缓存无法确认，原导入已保留。');
+  }
+}
 function importLiteral(raw: string, value: PreparedMusicFile): void {
   if (!raw || raw.includes('\u0000') || new util.TextEncoder().encodeInto(raw).byteLength > REQUEST_LIMIT) { throw new Error('音乐导入请求无法确认。'); }
   const envelope = JSON.parse(raw) as MusicFileEnvelope, action = envelope?.music, request = action?.request;
   if (!envelope || Object.keys(envelope).sort().join(',') !== 'action,music' || envelope.action !== 'music_import' ||
     !action || Object.keys(action).sort().join(',') !== 'action,request' || action.action !== 'import_file' || !request ||
-    Object.keys(request).sort().join(',') !== 'byte_length,expected_revision,name,operation_id,schema_version,sha256,track_id' ||
-    request.schema_version !== 1 || !decimal(request.expected_revision) ||
-    typeof request.track_id !== 'string' || !/^[A-Za-z0-9_.-]{1,64}$/.test(request.track_id) || request.track_id.startsWith('morrow-host-') ||
-    typeof request.operation_id !== 'string' || !/^[A-Za-z0-9_.-]{1,128}$/.test(request.operation_id) || request.operation_id.startsWith('morrow-host-') ||
-    request.name !== value.name || request.byte_length !== value.byteLength || request.sha256 !== value.sha256) {
+    !validMusicImportRequest(request) || request.name !== value.name || request.byte_length !== value.byteLength ||
+    request.sha256 !== value.sha256 || !sameMusicSidecar(request.sidecar, musicSidecarIdentity(value.sidecar))) {
     throw new Error('音乐原请求与完整文件不一致，已保留。');
   }
 }
@@ -170,7 +187,7 @@ export class MusicFiles implements MusicPlaybackFiles {
     if ((await fs.listFile(directory)).length !== 0) { throw new Error('音乐缓存清理未确认。'); }
     await fs.rmdir(directory);
   }
-  private async remaining(): Promise<number> {
+  private async remaining(metadataLimit: number = 4096): Promise<number> {
     await this.ensureRoot(); const names = await fs.listFile(this.root);
     if (names.length >= 20) { throw new Error('已有20份音乐导入缓存，请先核对。'); }
     let used: number = 0;
@@ -188,14 +205,16 @@ export class MusicFiles implements MusicPlaybackFiles {
       }
       used += Math.max(RESERVE, sidecars);
     }
-    const available = MUSIC_SPOOL_BUDGET - used - RESERVE;
+    const available = MUSIC_SPOOL_BUDGET - used - REQUEST_LIMIT - metadataLimit;
     if (available <= 0) { throw new Error('音乐缓存达到512 MiB，请先核对已有导入。'); }
     return Math.min(MUSIC_FILE_LIMIT, available);
   }
   selectUris(maximum: number = 20): Promise<string[]> {
     return this.queued(async (): Promise<string[]> => {
       if (!Number.isInteger(maximum) || maximum < 1 || maximum > 20 || this.selection.size) { throw new Error('音乐选择额度无法确认。'); }
-      await this.remaining(); const options = new picker.DocumentSelectOptions(); options.maxSelectNumber = maximum; options.selectMode = picker.DocumentSelectMode.FILE;
+      await this.remaining(); const options = new picker.DocumentSelectOptions();
+      options.maxSelectNumber = maximum;
+      options.selectMode = picker.DocumentSelectMode.FILE;
       const uris = await new picker.DocumentViewPicker(this.context).select(options);
       if (!Array.isArray(uris) || uris.length > maximum || new Set<string>(uris).size !== uris.length ||
         uris.some((uri: string): boolean => typeof uri !== 'string' || !uri || uri.length > 16384 || /[\u0000-\u001f\u007f]/.test(uri))) {
@@ -204,56 +223,114 @@ export class MusicFiles implements MusicPlaybackFiles {
       this.selection = new Set<string>(uris); return uris;
     });
   }
+  planSelection(uris: string[], owns: () => boolean): Promise<MusicSelection[]> {
+    return this.queued(async (): Promise<MusicSelection[]> => {
+      if (!owns() || !uris.length || uris.length !== this.selection.size || uris.some((uri: string): boolean => !this.selection.has(uri))) {
+        throw new Error('原音乐选择已变化。');
+      }
+      const tracks: MusicSelection[] = [];
+      const companions = new Map<string, MusicSelection>();
+      for (const uri of uris) {
+        if (!owns()) { throw new Error('原音乐选择已变化。'); }
+        const handle = await fs.open(uri, fs.OpenMode.READ_ONLY);
+        try {
+          if (!(await fs.stat(handle.fd)).isFile()) {
+            throw new Error('请选择音频或同名 LRC 歌词文件。');
+          }
+          const name = musicName(handle.name), source = new MusicSelection(uri, name);
+          if (/\.lrc$/i.test(name) && musicStem(name)) { companions.set(musicStem(name), source); }
+          else if (audioName.test(name)) { tracks.push(source); }
+          else { throw new Error('请选择音频或同名 LRC 歌词文件。'); }
+        } finally { await fs.close(handle); }
+      }
+      if (!tracks.length) { throw new Error('请选择音频或同名 LRC 歌词文件。'); }
+      const read = new Map<string, SelectedMusicLyrics>();
+      for (const track of tracks) {
+        const companion = companions.get(musicStem(track.name));
+        if (!companion) { continue; }
+        if (!owns()) { throw new Error('原音乐选择已变化。'); }
+        let lyrics = read.get(companion.uri);
+        if (!lyrics) {
+          lyrics = await this.readSidecar(companion.uri, track.name, companion.name);
+          read.set(companion.uri, lyrics);
+        }
+        track.sidecar = lyrics;
+      }
+      if (!owns()) { throw new Error('原音乐选择已变化。'); }
+      this.selection = new Set<string>(tracks.map((track: MusicSelection): string => track.uri));
+      return tracks;
+    });
+  }
   discardSelection(): void { this.selection.clear(); }
-  pickLyrics(): Promise<SelectedMusicLyrics | undefined> {
+  pickLyrics(audio?: MusicSelection): Promise<SelectedMusicLyrics | undefined> {
     return this.queued(async (): Promise<SelectedMusicLyrics | undefined> => {
-      if (this.selection.size) { throw new Error('请先完成当前音乐选择。'); }
+      if (audio ? this.selection.size !== 1 || !this.selection.has(audio.uri) : this.selection.size !== 0) {
+        throw new Error('原音乐选择已变化。');
+      }
       const options = new picker.DocumentSelectOptions(); options.maxSelectNumber = 1; options.selectMode = picker.DocumentSelectMode.FILE;
+      if (audio) { options.fileSuffixFilters = ['LRC|.lrc,.LRC']; }
       const uris = await new picker.DocumentViewPicker(this.context).select(options);
       if (!Array.isArray(uris) || uris.length > 1 || uris.some((uri: string): boolean =>
         typeof uri !== 'string' || !uri || uri.length > 16384 || /[\u0000-\u001f\u007f]/.test(uri))) { throw new Error('歌词文件选择无法确认。'); }
       if (!uris.length) { return undefined; }
-      const directory = await fs.mkdtemp(this.context.cacheDir + '/morrow-music-XXXXXX');
-      let input: fs.File | undefined = undefined, output: fs.File | undefined = undefined;
-      try {
-        input = await fs.open(uris[0], fs.OpenMode.READ_ONLY); const name = musicName(input.name);
-        if (!/\.(lrc|txt)$/i.test(name)) { throw new Error('请选择 LRC 或 TXT 歌词。'); }
-        output = await fs.open(directory + '/data', fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE);
-        const reply = fileReply(await native.prepareMusicFile(input.fd, output.fd, 1024 * 1024), 1024 * 1024);
-        const stat = await fs.stat(output.fd); if (!stat.isFile() || stat.size !== Number(reply.byte_length)) { throw new Error('歌词文件长度无法确认。'); }
-        const bytes = new ArrayBuffer(Number(reply.byte_length)); let offset: number = 0;
-        while (offset < bytes.byteLength) {
-          const chunk = new ArrayBuffer(bytes.byteLength - offset);
-          const count = await fs.read(output.fd, chunk, { offset: offset, length: chunk.byteLength });
-          if (!Number.isSafeInteger(count) || count <= 0 || count > chunk.byteLength) { throw new Error('歌词文件未完整读回。'); }
-          new Uint8Array(bytes).set(new Uint8Array(chunk, 0, count), offset); offset += count;
-        }
-        const value = new SelectedMusicLyrics(); value.name = name; value.byteLength = reply.byte_length; value.sha256 = reply.sha256;
-        value.text = util.TextDecoder.create('utf-8', { fatal: true }).decodeToString(new Uint8Array(bytes));
-        if (!value.text.trim() || value.text.includes('\u0000')) { throw new Error('歌词为空或含无效字符。'); }
-        return value;
-      } finally {
-        try { if (input) { await this.closeOwned(directory, input); } } finally {
-          try { if (output) { await this.closeOwned(directory, output); } } finally {
-            try { await this.removeOwn(directory, false); } catch (_) { this.issues.push('歌词临时文件清理未确认，已保留。'); }
-          }
-        }
-      }
+      return audio ? this.readSidecar(uris[0], audio.name) : this.readLyricsUri(uris[0], 1024 * 1024);
     });
   }
-  prepareUri(uri: string): Promise<PreparedMusicFile> {
+  private async readSidecar(uri: string, audioName: string, expectedName?: string): Promise<SelectedMusicLyrics> {
+    const lyrics = await this.readLyricsUri(uri, MUSIC_LYRICS_LIMIT, expectedName);
+    if (!/\.lrc$/i.test(lyrics.name) || musicStem(lyrics.name) !== musicStem(audioName)) {
+      throw new Error('请选择与音频同名的 LRC 文件。');
+    }
+    lyrics.byteLength = new util.TextEncoder().encodeInto(lyrics.text).byteLength.toString();
+    lyrics.sha256 = await editorInputHash(lyrics.text);
+    return lyrics;
+  }
+  private async readLyricsUri(uri: string, limit: number, expectedName?: string): Promise<SelectedMusicLyrics> {
+    const directory = await fs.mkdtemp(this.context.cacheDir + '/morrow-music-XXXXXX');
+    let input: fs.File | undefined = undefined, output: fs.File | undefined = undefined;
+    try {
+      input = await fs.open(uri, fs.OpenMode.READ_ONLY); const name = musicName(input.name);
+      if (!/\.(lrc|txt)$/i.test(name)) { throw new Error('请选择 LRC 或 TXT 歌词。'); }
+      if (expectedName && name !== expectedName) { throw new Error('同名歌词文件已变化。'); }
+      output = await fs.open(directory + '/data', fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE);
+      const reply = fileReply(await native.prepareMusicFile(input.fd, output.fd, limit), limit);
+      const stat = await fs.stat(output.fd); if (!stat.isFile() || stat.size !== Number(reply.byte_length)) { throw new Error('歌词文件长度无法确认。'); }
+      const bytes = new ArrayBuffer(Number(reply.byte_length)); let offset: number = 0;
+      while (offset < bytes.byteLength) {
+        const chunk = new ArrayBuffer(bytes.byteLength - offset);
+        const count = await fs.read(output.fd, chunk, { offset: offset, length: chunk.byteLength });
+        if (!Number.isSafeInteger(count) || count <= 0 || count > chunk.byteLength) { throw new Error('歌词文件未完整读回。'); }
+        new Uint8Array(bytes).set(new Uint8Array(chunk, 0, count), offset); offset += count;
+      }
+      const value = new SelectedMusicLyrics(); value.name = name; value.byteLength = reply.byte_length; value.sha256 = reply.sha256;
+      const text = util.TextDecoder.create('utf-8', { fatal: true }).decodeToString(new Uint8Array(bytes));
+      value.text = text.startsWith('\uFEFF') ? text.slice(1) : text;
+      if (!value.text.trim() || value.text.includes('\u0000')) { throw new Error('歌词为空或含无效字符。'); }
+      return value;
+    } finally {
+      try { if (input) { await this.closeOwned(directory, input); } } finally {
+        try { if (output) { await this.closeOwned(directory, output); } } finally {
+          try { await this.removeOwn(directory, false); } catch (_) { this.issues.push('歌词临时文件清理未确认，已保留。'); }
+        }
+      }
+    }
+  }
+  prepareUri(uri: string, sidecar?: SelectedMusicLyrics, expectedName?: string): Promise<PreparedMusicFile> {
     return this.queued(async (): Promise<PreparedMusicFile> => {
       if (!this.selection.delete(uri)) { throw new Error('此文件不是尚未读取的音乐选择。'); }
-      const limit = await this.remaining(), directory = await fs.mkdtemp(this.root + '/music-XXXXXX');
+      const limit = await this.remaining(sidecar ? METADATA_LIMIT : 4096), directory = await fs.mkdtemp(this.root + '/music-XXXXXX');
       let source: fs.File | undefined = undefined, destination: fs.File | undefined = undefined, admitted: boolean = false;
       try {
         source = await fs.open(uri, fs.OpenMode.READ_ONLY); const name = musicName(source.name);
-        if (!/\.(mp3|wav|flac|ogg|m4a|aac|opus|wma|ape|aif|aiff|alac|wv|dsf|dff|mp2|ac3|dts|au)$/i.test(name)) { throw new Error('请选择标准音频文件。'); }
+        if (!audioName.test(name)) { throw new Error('请选择标准音频文件。'); }
+        if (expectedName && name !== expectedName) { throw new Error('音乐选择已变化。'); }
+        if (sidecar) { await verifySpoolLyrics(sidecar, name); }
         destination = await fs.open(directory + '/data', fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE);
         const reply = fileReply(await native.prepareMusicFile(source.fd, destination.fd, limit), limit);
         const stat = await fs.stat(destination.fd); if (!stat.isFile() || stat.size !== Number(reply.byte_length)) { throw new Error('音乐文件长度不一致。'); }
         const value = new PreparedMusicFile(); value.spoolId = directory.slice(this.root.length + 1); value.name = name; value.byteLength = reply.byte_length; value.sha256 = reply.sha256;
-        await this.writeSmall(directory + '/metadata.json', JSON.stringify(value), 4096); this.entries.set(value.spoolId, new MusicSpool(value, directory)); admitted = true; return value;
+        value.sidecar = sidecar;
+        await this.writeSmall(directory + '/metadata.json', JSON.stringify(value), METADATA_LIMIT); this.entries.set(value.spoolId, new MusicSpool(value, directory)); admitted = true; return value;
       } finally {
         try { if (source) { await this.closeOwned(directory, source); } } finally {
           try { if (destination) { await this.closeOwned(directory, destination); } } finally {
@@ -281,10 +358,13 @@ export class MusicFiles implements MusicPlaybackFiles {
           if (!folder.isDirectory() || folder.isSymbolicLink()) { throw new Error('音乐缓存目录已变化'); }
           const children = await fs.listFile(directory); if (children.some((n: string): boolean => !['data', 'metadata.json', 'request.json'].includes(n))) { throw new Error('音乐缓存内容已变化'); }
           const metadata = await fs.lstat(directory + '/metadata.json'), data = await fs.lstat(directory + '/data');
-          if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size > 4096 || metadata.size < 1 || !data.isFile() || data.isSymbolicLink()) { throw new Error('音乐缓存数据无法确认'); }
-          const value = JSON.parse(await fs.readText(directory + '/metadata.json', { length: 4096 })) as PreparedMusicFile;
-          if (Object.keys(value).sort().join(',') !== 'byteLength,name,requestJson,sha256,spoolId' || value.spoolId !== id ||
+          if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size > METADATA_LIMIT || metadata.size < 1 || !data.isFile() || data.isSymbolicLink()) { throw new Error('音乐缓存数据无法确认'); }
+          const value = JSON.parse(await fs.readText(directory + '/metadata.json', { length: METADATA_LIMIT })) as PreparedMusicFile;
+          const keys = Object.keys(value).sort().join(',');
+          if (keys !== (value.sidecar === undefined ? 'byteLength,name,requestJson,sha256,spoolId' :
+            'byteLength,name,requestJson,sha256,sidecar,spoolId') || value.spoolId !== id ||
             musicName(value.name) !== value.name || !positive(value.byteLength, MUSIC_FILE_LIMIT) || !/^[0-9a-f]{64}$/.test(value.sha256) || data.size !== Number(value.byteLength) || value.requestJson !== '') { throw new Error('音乐缓存元数据无法确认'); }
+          if (value.sidecar !== undefined) { await verifySpoolLyrics(value.sidecar, value.name); }
           const capturedSignature = JSON.stringify(value);
           const request = await this.present(directory + '/request.json');
           if (request) {

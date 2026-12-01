@@ -4,6 +4,80 @@ const {fixture,ready,settle,deferred,sha,request,track,plain}=require('./music-w
 const actions=f=>f.wires.map(w=>JSON.parse(w).music.action);
 const audioUri=(f,id,bytes=Buffer.alloc(64,7))=>{const uri='content://music/'+id;f.put(uri,bytes,id+'.wav');return uri;};
 
+test('one selection binds the same-name LRC to the original audio and stores it before Begin', async () => {
+  let f;
+  const lyric = '[00:00.01]Selected local lyrics';
+  const song = 'content://selection/song', sidecar = 'content://selection/sidecar', other = 'content://selection/other';
+  f = fixture({send:(wire,receive) => {
+    const command = JSON.parse(wire).music;
+    if (command.action === 'import_begin_with_sidecar') {
+      assert.equal(command.lyrics,lyric);
+      assert.deepEqual(command.request.sidecar,{name:'SONG.LRC',byte_length:String(Buffer.byteLength(lyric)),sha256:sha(lyric)});
+      const directory = '/app/files/hmos-music-spool/' + f.controller.activeSpool.spoolId;
+      const saved = JSON.parse(f.nodes.get(directory + '/metadata.json').bytes.toString());
+      assert.equal(saved.sidecar.text,lyric);
+      const savedAt = f.trace.findLastIndex(entry=>entry[0]==='fsync'&&entry[1]===directory+'/metadata.json');
+      const beginAt = f.trace.findIndex(entry=>entry[0]==='request'&&entry[1]==='import_begin_with_sidecar');
+      assert.ok(savedAt >= 0 && savedAt < beginAt);
+      assert.ok(!f.nodes.get(directory+'/request.json').bytes.toString().includes(lyric));
+    }
+    return receive(wire);
+  }});
+  f.put(song,Buffer.alloc(64,3),'song.wav');
+  f.put(sidecar,lyric,'SONG.LRC');
+  f.put(other,'[00:00]Different song','other.LRC');
+  f.select([sidecar,other,song]);
+  await f.controller.load();
+  await f.controller.action('add');
+  const track=f.controller.view().library.tracks[0];
+  assert.ok(track);
+  assert.equal(track.lyric_source,'歌词文件');
+  assert.equal(f.lyrics.get(track.track_id).text,lyric);
+  assert.deepEqual(actions(f).filter(action=>action==='import_begin_with_sidecar'||action==='set_lyrics'),['import_begin_with_sidecar']);
+  assert.equal(f.imports.length,1);
+});
+
+test('only the selected same-name LRC is read and a UTF-8 BOM is removed before saving', async () => {
+  const root = 'content://selection';
+  const f = fixture({picker:config=>assert.equal(config.selectMode,0)});
+  f.put(root+'/audio',Buffer.alloc(64,1),'Theme.wav');
+  f.put(root+'/sidecar','\uFEFF[00:00]Selected sidecar','THEME.LRC');
+  f.put(root+'/unselected','[00:00]Unselected sibling','Theme.lrc');
+  f.put(root+'/unmatched','[00:00]Does not match','unmatched.LRC');
+  f.select([root+'/audio',root+'/sidecar',root+'/unmatched']);
+  await f.controller.load();
+  await f.controller.action('add');
+  const records=f.controller.view().library.tracks;
+  assert.equal(records.length,1);
+  assert.equal(records[0].name,'Theme.wav');
+  assert.equal(f.lyrics.get(records[0].track_id).text,'[00:00]Selected sidecar');
+  assert.ok(!f.trace.some(item=>item[0]==='open'&&item[1]===root+'/unselected'));
+});
+
+test('separate single-file selections import the pair only after a matching LRC is chosen', async () => {
+  const audio = 'content://selection/audio', wrong = 'content://selection/wrong', lyrics = 'content://selection/lyrics';
+  let result = [];
+  const f = fixture({picker:options=>{
+    assert.equal(options.maxSelectNumber,1);
+    f.select(options.fileSuffixFilters ? result : [audio]);
+  }});
+  f.put(audio,Buffer.alloc(64,12),'Theme.wav');
+  f.put(wrong,'[00:00]Different track','Another.LRC');
+  f.put(lyrics,'[00:00]Chosen separately','THEME.LRC');
+  await f.controller.load();
+  await f.controller.action('add_with_lyrics');
+  result = [wrong];
+  await f.controller.action('add_with_lyrics');
+  assert.equal(f.imports.length,0);
+  assert.ok(!actions(f).some(action=>action.startsWith('import_begin')));
+  result = [lyrics];
+  await f.controller.action('add_with_lyrics');
+  const [saved] = f.controller.view().library.tracks;
+  assert.equal(f.imports.length,1);
+  assert.equal(saved.name,'Theme.wav');
+  assert.equal(f.lyrics.get(saved.track_id).text,'[00:00]Chosen separately');
+});
+
 test('cover selection copies the original and restores only the selected track artwork', async () => {
   const picture = Buffer.from('cover fixture bytes');
   const f = fixture({initial:[ready('A'),ready('B')], picker:config => {

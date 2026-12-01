@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-02 **v58 / dev48** 随身听支持把音频和同名 LRC 一起导入。可在系统选择器中同时选取，或从播放列表依次选择两个文件。外置歌词随曲目保存，优先于内嵌歌词和在线补全。[v58 验证](reports/ui-source/v58/validation.md)
+
 2026-12-02 **v57 / dev47** 随身听可从当前封面或播放列表选择歌曲封面。封面原件由共用图片仓库保存，曲库按歌曲恢复对应图片。[v57 验证](reports/ui-source/v57/validation.md)
 
 2026-12-02 **v56 / dev46** 随身听可按歌名和歌手查询 LRCLIB，查看候选版本并保存歌词。开启自动补全时，Rust 为缺少歌词的曲目匹配候选。[v56 验证](reports/ui-source/v56/validation.md)

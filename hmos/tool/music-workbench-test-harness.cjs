@@ -12,7 +12,7 @@ const sourceNames = ['model/MusicWorkbench.ets','model/MusicUi.ets','model/Music
 async function settle() { for (let i=0; i<12; i++) await new Promise(resolve=>setImmediate(resolve)); }
 
 function fixture(options = {}) {
-  const nodes = new Map(), fds = new Map(), trace = [], faults = new Map(), players = [], wires = [], imports = [], histories = new Map();
+  const nodes = new Map(), fds = new Map(), trace = [], faults = new Map(), players = [], wires = [], imports = [], histories = new Map(), sidecars = new Map();
   const restart = options.restart;
   let fd = 10, folder = restart?.folder || 0, uuid = restart?.uuid || 0, uris = [], alive = true, foreground = true, owner = 'page-1:1', revision = restart?.revision || (options.initial?.length ? '1' : '0');
   const records = (restart?.records || options.initial || []).map(plain), order = restart?.order?.slice() || records.filter(t=>t.phase === 'ready').map(t=>t.track_id), lyrics = new Map();
@@ -22,7 +22,8 @@ function fixture(options = {}) {
   const put = (name, bytes, displayName) => nodes.set(name, {kind:'file', bytes:Buffer.from(bytes), name:displayName});
   for (const p of ['/app','/app/files','/app/cache']) nodes.set(p,{kind:'directory'});
   if(restart){for(const [p,n]of restart.nodes)nodes.set(p,{...n,bytes:n.bytes?Buffer.from(n.bytes):undefined});for(const [id,b]of restart.audio)audio.set(id,Buffer.from(b));
-    for(const [id,l]of restart.lyrics)lyrics.set(id,plain(l));for(const [id,h]of restart.histories)histories.set(id,plain(h));}
+    for(const [id,l]of restart.lyrics)lyrics.set(id,plain(l));for(const [id,h]of restart.histories)histories.set(id,plain(h));
+    for(const [id,text] of restart.sidecars || [])sidecars.set(id,text);}
   const fail = (op,p) => { if (faults.has(op+':'+p)) throw faults.get(op+':'+p); };
   const node = p => { if (!nodes.has(p)) throw Object.assign(Error('missing controlled file'),{code:13900002}); return nodes.get(p); };
   const stat = n => ({size:n.bytes?.length||0,isFile:()=>n.kind==='file',isDirectory:()=>n.kind==='directory',isSymbolicLink:()=>n.kind==='symlink'});
@@ -48,6 +49,19 @@ function fixture(options = {}) {
   const current=(kind='library',shown=[])=>summary(shown,{kind,library_revision:revision,order:order.slice(),selected_track_id:selected,show_lyrics:show,online_lyrics:online});
   const bump=()=>{ revision=String(Number(revision)+1); for(const t of records)t.library_revision=revision; };
   const noWrite=error=>JSON.stringify({ok:false,error,effect:'not_committed',receipt_revision:''});
+  function publish(t) {
+    bump();
+    t.phase='ready';
+    order.push(t.track_id);
+    selected||=t.track_id;
+    if (t.request.sidecar) {
+      const text=sidecars.get(t.track_id);
+      assert.equal(sha(text),t.request.sidecar.sha256);
+      t.lyrics_byte_length=String(Buffer.byteLength(text));
+      t.lyric_source='歌词文件';
+      lyrics.set(t.track_id,{text,source:t.lyric_source,lines:[],untimed:true});
+    }
+  }
   function mutation(c,apply) {
     const literal=JSON.stringify(c), prior=histories.get(c.operation_id);
     if (prior && prior.literal!==literal) return noWrite('changed fixed operation');
@@ -80,14 +94,22 @@ function fixture(options = {}) {
       let active=-1;l.lines.forEach((line,i)=>{if(Number(line.time_ms)<=Number(c.position_ms))active=i;});
       return reply({...current('lyrics',[t]),lyrics:{track_id:c.track_id,...plain(l),active_index:active}});
     }
-    if(c.action==='import_begin'){
+    if(c.action==='import_begin'||c.action==='import_begin_with_sidecar'){
       let t=records.find(t=>t.track_id===c.request.track_id);
-      if(!t){if(c.request.expected_revision!==revision)return noWrite('MusicRevisionConflict');bump();t=track(c.request,revision,'pending');records.push(t);}
+      if(!t){
+        if(c.request.expected_revision!==revision)return noWrite('MusicRevisionConflict');
+        if(c.action==='import_begin_with_sidecar'){
+          assert.equal(sha(c.lyrics),c.request.sidecar.sha256);
+          assert.equal(String(Buffer.byteLength(c.lyrics)),c.request.sidecar.byte_length);
+          sidecars.set(c.request.track_id,c.lyrics);
+        }
+        bump();t=track(c.request,revision,'pending');records.push(t);
+      }
       return reply({...current('track',[t]),operation_id:c.request.operation_id,operation_revision:String(Number(c.request.expected_revision)+1),repeated:false},'committed');
     }
     if(c.action==='import_inspect'||c.action==='reconcile'){
       const t=records.find(t=>JSON.stringify(t.request)===JSON.stringify(c.request));if(!t)return noWrite('MusicImportMissing');
-      if(c.action==='reconcile'&&t.phase==='pending'&&t.bytes_retained){bump();t.phase='ready';order.push(t.track_id);selected||=t.track_id;}
+      if(c.action==='reconcile'&&t.phase==='pending'&&t.bytes_retained){publish(t);}
       const ready=c.action==='reconcile'&&t.phase==='ready';
       return reply({...current('track',[t]),operation_id:ready?readyOperation(t.request):t.import_operation,
         operation_revision:ready?revision:String(Number(t.request.expected_revision)+1),repeated:true},ready?'committed':'not_committed');
@@ -107,7 +129,7 @@ function fixture(options = {}) {
     async prepareMusicFile(from,to,limit){const bytes=node(fds.get(from).path).bytes;if(bytes.length>limit)throw Error('audio budget');node(fds.get(to).path).bytes=Buffer.from(bytes);trace.push(['prepare',limit]);return streamReply(bytes);},
     async importFile(wire,id){imports.push(wire);const c=JSON.parse(wire).music, t=records.find(t=>t.track_id===c.request.track_id),bytes=node(fds.get(id).path).bytes;
       assert.equal(sha(bytes),c.request.sha256);assert.equal(String(bytes.length),c.request.byte_length);audio.set(t.track_id,Buffer.from(bytes));t.bytes_retained=true;
-      const complete=()=>{if(t.phase!=='ready'){bump();t.phase='ready';order.push(t.track_id);selected||=t.track_id;}return reply({...current('track',[t]),operation_id:readyOperation(c.request),operation_revision:revision},'committed');};
+      const complete=()=>{if(t.phase!=='ready'){publish(t);}return reply({...current('track',[t]),operation_id:readyOperation(c.request),operation_revision:revision},'committed');};
       return options.importFile?options.importFile(wire,id,complete,t):complete();},
     async exportFile(wire,id){const c=JSON.parse(wire).music,bytes=audio.get(c.track_id);assert.equal(c.library_revision,revision);assert.equal(c.sha256,sha(bytes));node(fds.get(id).path).bytes=Buffer.from(bytes);trace.push(['export',c.track_id,c.library_revision]);return options.exportFile?options.exportFile(wire,id,streamReply(bytes)):streamReply(bytes);}
   };
@@ -134,7 +156,7 @@ function fixture(options = {}) {
       destroy() { trace.push(['lyric-http-destroy']); }
     })}},
     '@kit.CoreFileKit':{fileIo:io,fileUri:{getUriFromPath:value=>'file://morrow' + value},
-      picker:{DocumentSelectOptions:class{},DocumentSelectMode:{FILE:1},DocumentViewPicker:class{
+      picker:{DocumentSelectOptions:class{},DocumentSelectMode:{FILE:0},DocumentViewPicker:class{
         async select(config){if(options.picker)await options.picker(config);return uris.slice();}
       }}},
     '@kit.ImageKit':{image:{createImageSource(id) {
@@ -160,7 +182,7 @@ function fixture(options = {}) {
     select:values=>{uris=values;},setAlive:value=>{alive=value;},setForeground:value=>{foreground=value;owner='page-1:'+String(Number(owner.split(':')[1])+1);},
     setSelected:value=>{selected=value;},get revision(){return revision;},get selected(){return selected;},
     checkpoint:()=>({nodes:[...nodes].map(([p,n])=>[p,{...n,bytes:n.bytes?Buffer.from(n.bytes):undefined}]),records:plain(records),order:order.slice(),revision,selected,show,online,
-      lyrics:[...lyrics].map(([id,l])=>[id,plain(l)]),audio:[...audio].map(([id,b])=>[id,Buffer.from(b)]),histories:[...histories].map(([id,h])=>[id,plain(h)]),folder,uuid}),
+      lyrics:[...lyrics].map(([id,l])=>[id,plain(l)]),sidecars:[...sidecars],audio:[...audio].map(([id,b])=>[id,Buffer.from(b)]),histories:[...histories].map(([id,h])=>[id,plain(h)]),folder,uuid}),
     async spool(name='recovered.wav',bytes=Buffer.alloc(64,7),literal=''){
       const id='music-'+String(++folder).padStart(6,'0'),dir='/app/files/hmos-music-spool/'+id;
       if(!nodes.has('/app/files/hmos-music-spool'))nodes.set('/app/files/hmos-music-spool',{kind:'directory'});nodes.set(dir,{kind:'directory'});

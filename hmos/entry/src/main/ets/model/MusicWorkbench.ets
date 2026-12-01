@@ -1,8 +1,8 @@
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
-import { MusicFiles, PreparedMusicFile, SelectedMusicLyrics } from './MusicFiles';
+import { MusicFiles, PreparedMusicFile, SelectedMusicLyrics, musicSidecarIdentity } from './MusicFiles';
 import { MusicLibrary, MusicImportRequest, MusicLibraryTrackIdentity, NativeMusicTrack,
-  NativeMusicLyrics, NativeMusicPlayback, MusicPlaybackPolicyRequest, MusicMatchCandidate, sameMusicCover } from './MusicLibrary';
+  NativeMusicLyrics, NativeMusicPlayback, MusicPlaybackPolicyRequest, MusicMatchCandidate, sameMusicCover, sameMusicSidecar } from './MusicLibrary';
 import { MusicPlayback, MusicPlaybackIdentity, MusicPlaybackSource, MusicPlayer, musicPlaybackSameTrack } from './MusicPlayback';
 import { MusicUiView, MusicSpoolView, MusicRecoveryChoice, MusicLyricsSearchView } from './MusicUi';
 import { MusicLyricsSearch, MusicLyricMatch, MusicLyricOption } from './MusicLyricsSearch';
@@ -128,7 +128,8 @@ export class MusicWorkbench {
     if (this.pickerTicket === ticket) { this.pickerTicket = undefined; }
   }
   private preparedMatches(file: PreparedMusicFile, request: MusicImportRequest): boolean {
-    return file.name === request.name && file.byteLength === request.byte_length && file.sha256 === request.sha256;
+    return file.name === request.name && file.byteLength === request.byte_length && file.sha256 === request.sha256 &&
+      sameMusicSidecar(musicSidecarIdentity(file.sidecar), request.sidecar);
   }
   private adjacent(identity: MusicPlaybackIdentity, direction: number): MusicPlaybackIdentity | undefined {
     const actual = this.library.identity(identity.trackId);
@@ -464,20 +465,30 @@ export class MusicWorkbench {
     const request = new MusicImportRequest(); request.track_id = 'track-' + util.generateRandomUUID(true);
     request.operation_id = this.operation(); request.expected_revision = this.library.view().library_revision;
     request.name = file.name; request.byte_length = file.byteLength; request.sha256 = file.sha256;
-    await this.library.beginImport(request); this.guard(owner);
+    request.sidecar = musicSidecarIdentity(file.sidecar);
+    await this.library.beginImport(request, file.sidecar?.text); this.guard(owner);
     if (this.library.view().import_plan?.unknown) { return; }
     await this.library.commitImport(); this.guard(owner);
     if (this.library.view().import_plan?.qualified_ready && !this.library.view().import_plan?.unknown) { await this.finishImport(owner); }
   }
-  private async add(owner: string): Promise<string> {
+  private async add(owner: string, withLyrics: boolean): Promise<string> {
     this.requireWrite(); const ticket = this.beginPicker();
     try {
-      const uris = await this.files.selectUris(20); owner = await this.returnPicker(ticket);
+      const uris = await this.files.selectUris(withLyrics ? 1 : 20); owner = await this.returnPicker(ticket);
       if (!uris.length) { return owner; }
       this.requireWrite();
+      const selections = await this.files.planSelection(uris, (): boolean => this.available() && this.hooks.owner() === owner);
+      this.guard(owner);
+      if (withLyrics) {
+        const lyricTicket = this.beginPicker();
+        try {
+          selections[0].sidecar = await this.files.pickLyrics(selections[0]); owner = await this.returnPicker(lyricTicket);
+        } finally { this.endPicker(lyricTicket); }
+        if (!selections[0].sidecar) { return owner; }
+      }
       await this.library.load(); this.guard(owner); this.requireWrite();
-      for (const uri of uris) {
-        const file = await this.files.prepareUri(uri); this.spools.push(file); this.guard(owner);
+      for (const selection of selections) {
+        const file = await this.files.prepareUri(selection.uri, selection.sidecar, selection.name); this.spools.push(file); this.guard(owner);
         await this.startImport(file, owner); this.guard(owner);
         if (this.library.view().import_plan || this.library.view().unknown) { break; }
       }
@@ -495,7 +506,7 @@ export class MusicWorkbench {
       if (!record) { throw new Error('缓存没有匹配的实际待导入原请求，请明确选择。'); }
       literal = record.request_json;
     }
-    this.activeSpool = file; this.library.restoreImportLiteral(literal);
+    this.activeSpool = file; this.library.restoreImportLiteral(literal, file.sidecar?.text);
     await this.library.inspectImport(); this.guard(owner);
     // Inspection and continuation are separate user actions. A matching request
     // alone neither replays FD input nor deletes a prepared source.
@@ -517,7 +528,7 @@ export class MusicWorkbench {
   }
   action(action: string, trackId: string = '', value: number = 0, spoolId: string = ''): Promise<void> {
     return this.run(async (owner: string): Promise<void> => {
-      if (action === 'add') { owner = await this.add(owner); }
+      if (action === 'add' || action === 'add_with_lyrics') { owner = await this.add(owner, action === 'add_with_lyrics'); }
       else if (action === 'cover_choose') { await this.chooseCover(owner); return; }
       else if (action === 'select' || action === 'next' || action === 'previous') {
         const order = this.library.view().order;

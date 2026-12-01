@@ -38,7 +38,10 @@ function fixture(){
  const exports={};vm.runInNewContext(compiled.outputText,{exports,require:name=>{
   if(name==='@kit.CoreFileKit')return {fileIo:io,picker:{DocumentSelectOptions:class {},DocumentSelectMode:{FILE:1},DocumentViewPicker:class {async select(){return uris;}}}};
   if(name==='@kit.ArkTS')return {util:{TextEncoder:class {encodeInto(v){return new Uint8Array(Buffer.from(v));}},TextDecoder:{create:(encoding,options)=>({decodeToString:input=>new TextDecoder(encoding,options).decode(input)})}}};
-  if(name==='libmorrow.so')return {default:native};if(name==='./Workbench')return {workbench};if(name==='./MusicPlayback')return playbackExports;return {};
+  if(name==='libmorrow.so')return {default:native};if(name==='./Workbench')return {workbench};if(name==='./MusicPlayback')return playbackExports;
+  if(name==='./MusicLibrary')return require('./editor-field-test-harness.cjs').load('MusicLibrary');
+  if(name==='./EditorInputHash')return {editorInputHash:async text=>sha(text)};
+  return {};
  }});
  const files=new exports.MusicFiles({filesDir:'/app/files',cacheDir:'/app/cache'});
  const identity=()=>Object.assign(new playbackExports.MusicPlaybackIdentity(),{trackId:'track-1',libraryRevision:'2',importOperation:'import-1',byteLength:bytes.length,sha256:sha(bytes)});

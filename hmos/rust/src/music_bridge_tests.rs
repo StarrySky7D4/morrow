@@ -9,7 +9,7 @@ fn call(e: &mut Engine, command: Command) -> Result<Value> {
 fn read(e: &mut Engine) -> Value { call(e, Command::Read { after:String::new(), limit:16 }).unwrap() }
 fn request(id: &str, op: &str, revision: u64, data: &[u8]) -> ImportRequest {
     ImportRequest { schema_version:1, track_id:id.into(), operation_id:op.into(), expected_revision:revision.to_string(),
-        name:format!("{id}.mp3"), byte_length:data.len().to_string(), sha256:hex(&Sha256::digest(data)) }
+        name:format!("{id}.mp3"), byte_length:data.len().to_string(), sha256:hex(&Sha256::digest(data)), sidecar:None }
 }
 fn import(e: &mut Engine, r: &ImportRequest, mut data: &[u8]) -> Value {
     call(e, Command::ImportBegin { request:r.clone() }).unwrap();
@@ -80,6 +80,37 @@ fn id3_fixture() -> Vec<u8> {
     bytes.extend(frames);
     bytes.extend(b"synthetic test payload");
     bytes
+}
+
+#[test]
+fn selected_sidecar_wins_during_retained_import_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = engine(&dir);
+    let audio = id3_fixture();
+    let lyrics = "[00:00.30]本地歌词\n[00:01.20]第二句";
+    let mut r = request("sidecar-track", "sidecar-import", 0, &audio);
+    r.sidecar = Some(SidecarIdentity {
+        name: "SIDECAR-TRACK.LRC".into(), byte_length: lyrics.len().to_string(), sha256: hex(&Sha256::digest(lyrics)),
+    });
+    assert!(call(&mut e, Command::ImportBeginWithSidecar { request:r.clone(), lyrics:lyrics.replace("本地", "替换") }).is_err());
+    assert_eq!(revision(&read(&mut e)), "0");
+    call(&mut e, Command::ImportBeginWithSidecar { request:r.clone(), lyrics:lyrics.into() }).unwrap();
+    e.host.store_local_mut().stage_blob_retained(&mut audio.as_slice(), audio.len() as u64,
+        hash(&r.sha256).unwrap(), &internal("owner", &r), crate::unix_millis().unwrap()).unwrap();
+    drop(e);
+    let mut e = engine(&dir);
+    let recovered = call(&mut e, Command::Reconcile { request:r.clone() }).unwrap();
+    let track = &recovered["music"]["tracks"][0];
+    assert_eq!(track["phase"], "ready");
+    assert_eq!(track["title"], "月光");
+    assert_eq!(track["lyric_source"], "歌词文件");
+    let readback = call(&mut e, Command::LyricsRead { library_revision:revision(&recovered),
+        track_id:r.track_id.clone(), position_ms:"500".into() }).unwrap();
+    assert_eq!(readback["music"]["lyrics"]["text"], lyrics);
+    assert_eq!(readback["music"]["lyrics"]["active_index"], 0);
+    let retry = call(&mut e, Command::ImportBeginWithSidecar { request:r, lyrics:lyrics.into() }).unwrap();
+    assert_eq!(retry["music"]["operation_revision"], "1");
+    assert_eq!(retry["music"]["repeated"], true);
 }
 
 #[test]
