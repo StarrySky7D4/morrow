@@ -15,6 +15,7 @@ export interface MusicWorkbenchHooks {
   owner: () => string;
   changed: () => void;
   beforePlay: () => Promise<void>;
+  canStartAudio?: () => boolean;
 }
 
 class MusicCachedLyrics {
@@ -72,6 +73,7 @@ export class MusicWorkbench {
       admitSelection: (identity: MusicPlaybackIdentity): Promise<MusicPlaybackIdentity> => this.admitSelection(identity),
       adjacent: (identity: MusicPlaybackIdentity, direction: number): MusicPlaybackIdentity | undefined => this.adjacent(identity, direction),
       isCurrentOwner: (): boolean => !this.disposed && this.hooks.owned(),
+      canStartAudio: (): boolean => this.hooks.canStartAudio?.() ?? true,
       changed: (): void => this.notify()
     });
   }

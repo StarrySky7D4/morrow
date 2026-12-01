@@ -48,6 +48,7 @@ export interface MusicPlaybackHooks {
   // Page-instance ownership. Foreground changes are reported separately using
   // pauseForBackground/foreground; they must not abandon an owned player.
   isCurrentOwner: () => boolean;
+  canStartAudio?: () => boolean;
   adjacent: (identity: MusicPlaybackIdentity, direction: number) => MusicPlaybackIdentity | undefined;
   changed: () => void;
 }
@@ -308,6 +309,7 @@ export class MusicPlayback {
     return this.command(session, async (player: MusicPlayer): Promise<void> => {
       if (session.wantsPlay && session.wantsPlayEpoch === epoch && !this.hidden &&
         ['prepared', 'paused', 'completed'].includes(session.view.phase)) {
+        if (this.hooks.canStartAudio?.() === false) { session.wantsPlay = false; return; }
         session.playCommandEpoch = epoch; await player.play();
       }
     });

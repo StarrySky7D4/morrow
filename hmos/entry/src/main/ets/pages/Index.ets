@@ -34,7 +34,9 @@ import { FontChoice, FontView } from '../model/FontWorkbench';
 import { FontFiles, applicationFontFiles } from '../model/FontFiles';
 import { ResolvedTexture, TextureSource, textureAssetName } from '../model/TextureSource';
 import { TextureFiles } from '../model/TextureFiles';
+import { TextureVideo, TextureVideoEvents, TextureVideoView } from '../model/TextureVideo';
 import { TextureBackdrop } from './TextureBackdrop';
+import { PlatformTextureVideo } from './PlatformTextureVideo';
 import { SurfaceRelief } from './SurfaceRelief';
 import { RecessedGlassRelief } from './RecessedGlassRelief';
 import { AmbientBackdrop, IdeaOrb, GlassRim, PaperBackdrop } from './StudioArtwork';
@@ -301,7 +303,9 @@ struct Index {
   @State textureImporting: boolean = false;
   @State textureImportFailed: boolean = false;
   @State textureUnavailable: boolean = false;
+  @State textureVideoView: TextureVideoView = new TextureVideoView();
   private textureFiles: TextureFiles | undefined;
+  private textureVideo: TextureVideo | undefined;
   private textureKey: string = '';
   private textureLoad: number = 0;
   private textureRouteEpoch: number = 0;
@@ -462,6 +466,16 @@ struct Index {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     this.fontFiles = applicationFontFiles(context);
     this.textureFiles = new TextureFiles(context.filesDir);
+    if (!this.textureVideo) {
+      this.textureVideo = new TextureVideo({
+        create: (source: ResolvedTexture, surface: string, events: TextureVideoEvents): PlatformTextureVideo =>
+          new PlatformTextureVideo(source, surface, events),
+        beforeSound: (): Promise<void> => this.beforeTextureSound(),
+        changed: (): void => {
+          if (this.pageAlive && this.textureVideo) { this.textureVideoView = this.textureVideo.view(); }
+        }
+      });
+    }
     this.unsubscribeFont = this.fontFiles.settings.subscribe((): void => this.refreshFont());
     if (!this.music) {
       this.music = new MusicWorkbench(context, {
@@ -469,7 +483,8 @@ struct Index {
         foreground: (): boolean => this.foreground,
         owner: (): string => this.musicPage + ':' + this.musicEpoch.toString(),
         changed: (): void => { if (this.pageAlive && this.music) { this.musicView = this.music.view(); } },
-        beforePlay: (): Promise<void> => this.beforeMusicPlay()
+        beforePlay: (): Promise<void> => this.beforeMusicPlay(),
+        canStartAudio: (): boolean => !this.textureVideo?.blocksAudio()
       });
     }
     if (!this.attachmentFiles) { this.attachmentFiles = new AttachmentFiles(context); }
@@ -502,6 +517,10 @@ struct Index {
     this.revokeFontRoute();
     this.revokeTextureRoute();
     this.textureLoad++;
+    this.textureVideo?.setSound(false);
+    this.textureVideo?.use(undefined);
+    this.textureCanvas = undefined;
+    this.textureKey = '';
     this.appearanceEpoch++;
     this.appearancePreferences?.dispose();
     this.directInput.stop(); this.inputPolicy.stop(); this.todoDragPosition('', 0, false);
@@ -544,7 +563,10 @@ struct Index {
       if (this.appearanceView.busy) { this.waitAppearanceForeground(); }
     }
     this.musicEpoch++;
-    if (!this.foreground) { this.music?.background().catch((): void => {}); }
+    if (!this.foreground) {
+      this.textureVideo?.setPlaying(false);
+      this.music?.background().catch((): void => {});
+    }
     else { this.music?.foreground(); }
     if (!this.foreground) { this.directInput.stop(); this.inputPolicy.stop(); this.todoDragPosition('', 0, false); this.fieldPolicy.stop(); this.editorInputEpoch++; this.clipboardPaste?.stop(); this.mediaPlayback.pauseForBackground(); this.exitMediaFullscreen(); }
     else { this.fileOpen?.reconcile(); if (this.editorOpen) { this.bindInputRules(); this.refreshFieldCounts(); } }
@@ -560,6 +582,7 @@ struct Index {
     if (this.pageAlive) { this.musicView = this.music.view(); }
   }
   private async beforeMusicPlay(): Promise<void> {
+    if (this.textureVideo?.blocksAudio()) { throw new Error(this.t('声音状态未能确认，请重试。')); }
     if (!this.pageAlive || !this.foreground || this.mediaToggleWorking ||
       (this.attachmentPreviewOpen && ['audio', 'video'].includes(this.attachmentPreviewKind))) {
       throw new Error('请先结束附件媒体预览，再播放音乐。');
@@ -568,15 +591,31 @@ struct Index {
     if (!this.pageAlive || !this.foreground || ['playing', 'failed', 'cleanup_failed', 'closing', 'loading', 'preparing'].includes(this.mediaPlayback.view().phase)) {
       throw new Error('附件媒体尚未确认暂停，音乐未启动。');
     }
+    if (this.textureVideo?.blocksAudio()) { throw new Error(this.t('声音状态未能确认，请重试。')); }
+  }
+  private async beforeTextureSound(): Promise<void> {
+    if (!this.pageAlive || !this.foreground || this.mediaToggleWorking ||
+      (this.attachmentPreviewOpen && ['audio', 'video'].includes(this.attachmentPreviewKind))) {
+      throw new Error('Attachment preview owns audio');
+    }
+    await this.music?.pauseForMedia();
+    await this.mediaPlayback.pauseForBackground();
+    if (!this.pageAlive || !this.foreground || this.mediaToggleWorking ||
+      (this.attachmentPreviewOpen && ['audio', 'video'].includes(this.attachmentPreviewKind)) ||
+      !['idle', 'prepared', 'paused', 'completed'].includes(this.mediaPlayback.view().phase)) {
+      throw new Error('Audio pause was not confirmed');
+    }
   }
   private async toggleAttachmentMedia(token: string): Promise<void> {
     if (!this.pageAlive || !this.foreground || this.mediaToggleWorking || !this.attachmentPreviewOpen ||
       this.attachmentPreviewClosing || !token || token !== this.mediaView.token) { return; }
     const epoch = this.attachmentPreviewEpoch; this.mediaToggleWorking = true;
     try {
+      if (this.textureVideo?.blocksAudio()) { throw new Error(this.t('请先关闭背景声音。')); }
       await this.music?.pauseForMedia();
       if (!this.pageAlive || !this.foreground || epoch !== this.attachmentPreviewEpoch ||
         this.attachmentPreviewClosing || token !== this.mediaView.token) { return; }
+      if (this.textureVideo?.blocksAudio()) { throw new Error(this.t('请先关闭背景声音。')); }
       await this.mediaPlayback.toggle(token);
     } catch (error) { if (this.pageAlive && epoch === this.attachmentPreviewEpoch) { this.attachmentPreviewFailure = '媒体切换未完成：' + String(error); } }
     finally { this.mediaToggleWorking = false; }
@@ -2790,6 +2829,7 @@ struct Index {
     this.appearanceView = this.appearancePreferences.view();
     this.appearanceStatus = this.appearanceInputError && this.appearanceView.state === 'ready' ?
       '当前外观输入尚未通过校验，未保存。' : appearancePreferenceStatus(this.appearanceView);
+    this.textureVideo?.setPlaying(this.canvasBackground === '纹理' && this.appearanceView.current?.mediaPlaying === true);
     this.syncTextureCanvas();
   }
   private waitAppearanceForeground(): void {
@@ -2957,6 +2997,7 @@ struct Index {
     if (key === this.textureKey || (source && !this.foreground)) { return; }
     this.textureKey = key;
     this.textureCanvas = undefined;
+    this.textureVideo?.use(undefined);
     this.textureUnavailable = false;
     const token = ++this.textureLoad;
     if (!source) { return; }
@@ -2965,7 +3006,8 @@ struct Index {
       const uri = await files.resolve(source, owns);
       if (!owns()) { return; }
       const view = new ResolvedTexture();
-      view.uri = uri; view.kind = source.kind; view.token = token;
+      view.uri = uri; view.kind = source.kind; view.token = token; view.byteLength = source.byteLength;
+      this.textureVideo?.use(view);
       this.textureCanvas = view;
     } catch (_) {
       if (owns()) { this.textureUnavailable = true; }
@@ -4088,6 +4130,17 @@ struct Index {
       if (this.canvasBackground === '纹理') {
         this.TextureSettings()
       }
+      if (this.textureVideoView.failed || this.textureVideoView.soundError) {
+        Row({ space: 8 }) {
+          Text(this.t(this.textureVideoView.failed ? '无法完成操作，请刷新并核对记录。' : '声音状态未能确认，请重试。'))
+            .id('texture-sound-error').fontSize(11).fontColor(this.muted()).layoutWeight(1)
+          if (this.textureVideoView.failed) {
+            Button(this.t('重试'), { type: ButtonType.Normal }).id('texture-video-retry').fontSize(11)
+              .fontColor(this.accent()).backgroundColor(Color.Transparent).enabled(this.foreground && !this.textureVideoView.busy)
+              .onClick((): void => this.textureVideo?.retry())
+          }
+        }.width('100%')
+      }
       if (this.canvasBackground !== '纹理' || !this.appearanceView.current?.texture) {
         Text(this.canvasBackground === '默认' ? '流动的光晕，为灵感留一点色彩。' : this.canvasBackground === '纯色' ? '一张安静的纯色画布。' : this.canvasBackground === '纹理' ? '细密的纸感网点，让空间多一点触感。' : '移动端使用主题底色；透明参数作用于应用画布。').fontFamily(this.fontFamily || 'HarmonyOS Sans')
           .fontSize(9).lineHeight(15).fontColor(this.muted()).margin({ top: 10 }).width('100%')
@@ -4138,6 +4191,15 @@ struct Index {
             .fontColor(this.accent()).backgroundColor(Color.Transparent).enabled(this.canEditTexture())
             .onClick((): void => { this.texture = null; this.textureImportFailed = false; this.persistAppearance(); })
         }.width('100%')
+        if (this.textureVideoView.hasAudio) {
+          Row({ space: 8 }) {
+            Text(this.t('播放背景声音')).fontSize(11).fontColor(this.ink()).layoutWeight(1)
+            Toggle({ type: ToggleType.Switch, isOn: this.textureVideoView.sound })
+              .id('texture-sound').accessibilityText(this.t('播放背景声音')).selectedColor(this.accent())
+              .enabled(this.canEditTexture() && !this.textureVideoView.busy)
+              .onChange((value: boolean): void => this.textureVideo?.setSound(value))
+          }.width('100%')
+        }
       } else {
         Text(this.t('图片 / GIF ≤ 25 MB，视频 ≤ 150 MB')).fontSize(10).fontColor(this.muted()).width('100%')
       }
@@ -4388,7 +4450,7 @@ struct Index {
           if (this.settingsPage === '设置') {
             this.Appearance()
             this.DailyPanel()
-            this.MusicPanel()
+            if (!this.textureVideoView.audible) { this.MusicPanel() }
             this.Quote()
           } else if (this.settingsPage === '组件与卡片') { this.MaterialList() }
           else if (this.settingsPage.startsWith('材质 /')) { this.MaterialEditor() }
@@ -4952,8 +5014,11 @@ struct Index {
         if (this.dark) { PaperBackdrop({ dark: true }) } else { PaperBackdrop({ dark: false }) }
         if (this.textureCanvas) {
           ForEach([this.textureCanvas], (view: ResolvedTexture) => {
-            TextureBackdrop({ uri: view.uri, kind: view.kind, active: this.foreground,
-              playing: this.foreground && this.appearanceView.current?.mediaPlaying === true,
+            TextureBackdrop({ uri: view.uri, kind: view.kind, active: this.foreground, token: view.token,
+              frame: this.textureVideoView.token === view.token && this.textureVideoView.frame,
+              videoRatio: this.textureVideoView.token === view.token ? this.textureVideoView.aspectRatio : 0,
+              onSurface: (id: string): void => this.textureVideo?.setSurface(view.token, id),
+              onSurfaceLost: (id: string): void => this.textureVideo?.clearSurface(view.token, id),
               onFailure: (): void => this.texturePlaybackFailed(view.token) })
           }, (view: ResolvedTexture): string => view.token.toString())
         }
@@ -4970,7 +5035,14 @@ struct Index {
             Row({ space: 24 }) {
               this.Workspace()
               if (this.viewportWidth >= 1050 && this.showAppearance) {
-                Scroll() { Column({ space: 20 }) { this.Appearance(); this.DailyPanel(); this.MusicPanel(); this.Quote() } }.width(252).height('100%').scrollBar(BarState.Off).align(Alignment.TopStart)
+                Scroll() {
+                  Column({ space: 20 }) {
+                    this.Appearance()
+                    this.DailyPanel()
+                    if (!this.textureVideoView.audible) { this.MusicPanel() }
+                    this.Quote()
+                  }
+                }.width(252).height('100%').scrollBar(BarState.Off).align(Alignment.TopStart)
               }
             }.layoutWeight(1).width('100%').alignItems(VerticalAlign.Top)
           }.layoutWeight(1).height('100%')

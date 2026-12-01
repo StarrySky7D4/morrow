@@ -5,7 +5,7 @@ const fs = require('node:fs'), path = require('node:path'), vm = require('node:v
 const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
 const sourcePath = path.resolve(__dirname,'../entry/src/main/ets/pages/Index.ets'), source = fs.readFileSync(sourcePath,'utf8');
 const modelRoot = path.resolve(__dirname,'../entry/src/main/ets/model');
-const modelSources = new Map(['Appearance','AppearancePreferences','TextureSource','UiStrings'].map(name=>[name,fs.readFileSync(path.join(modelRoot,name+'.ets'),'utf8')]));
+const modelSources = new Map(['Appearance','AppearancePreferences','TextureSource','TextureVideo','UiStrings'].map(name=>[name,fs.readFileSync(path.join(modelRoot,name+'.ets'),'utf8')]));
 function member(name, property=false) {
   const pattern=new RegExp('^  (?:@State\\s+|@Watch\\([^)]*\\)\\s+)*(?:private\\s+)?(?:async\\s+)?'+name+'(?=\\(|\\s*:)','m'),match=pattern.exec(source);
   assert.ok(match,'actual Index member exists: '+name);const prefix='class Actual {\n';
@@ -28,7 +28,7 @@ function builder(name) {
 const fieldNames=['appearanceStatus','appearanceView','preferenceStore','appearancePreferences','appearancePage','appearanceEpoch',
   'appearanceInputRevision','appearanceInputError','appearanceOperation','pageAlive','dark','theme','mode','glassOpacity','radius','themeColor','toneGray','lightness',
   'canvasBackground','solid','canvasLiquid','canvasBlur','canvasOpacity','fontFamily','legacyFontFamily','fontRouteEpoch','fontPickerReturn',
-  'texture','mediaPlaying','textureCanvas','textureImporting','textureImportFailed','textureUnavailable','textureFiles','textureKey','textureLoad',
+  'texture','mediaPlaying','textureCanvas','textureImporting','textureImportFailed','textureUnavailable','textureFiles','textureKey','textureLoad','textureVideo','textureVideoView',
   'textureRouteEpoch','texturePickerReturn','settingsOpen','settingsPage','viewportWidth','showAppearance',
   'locale','daily','materials','visualStyle','styleDepth'];
 const methodNames=['appearanceOwner','appearanceOwned','appearanceStore','appearanceModel','refreshAppearanceState','waitAppearanceForeground','applyAppearance','restoreAppearance',
@@ -46,7 +46,7 @@ function harness(options={}) {
   function load(name){name=name.replace(/^\.\//,'');if(modules.has(name))return modules.get(name);assert.ok(modelSources.has(name));
     const exports={};modules.set(name,exports);vm.runInNewContext(compile(modelSources.get(name),path.join(modelRoot,name+'.ets')),
       {exports,require:load});return exports;}
-  const actual={...load('Appearance'),...load('AppearancePreferences'),...load('TextureSource'),...load('UiStrings')};
+  const actual={...load('Appearance'),...load('AppearancePreferences'),...load('TextureSource'),...load('TextureVideo'),...load('UiStrings')};
   const store={
     hasSync(key){const n=++has;events.push({kind:'has',key,n});assert.equal(key,actual.appearancePreferenceKey);return options.has?options.has(n,backend):backend.cache!==undefined;},
     getSync(key,fallback){const n=++gets;events.push({kind:'get',key,fallback,n});assert.equal(key,actual.appearancePreferenceKey);return options.get?options.get(n,backend):backend.cache;},

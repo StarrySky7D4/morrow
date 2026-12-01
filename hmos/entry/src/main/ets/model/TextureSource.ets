@@ -14,6 +14,7 @@ export class ResolvedTexture {
   token: number = 0;
   uri: string = '';
   kind: TextureKind = 'image';
+  byteLength: number = 0;
 }
 
 export function textureExtension(name: string): string {

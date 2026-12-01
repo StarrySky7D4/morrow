@@ -1,6 +1,8 @@
 # Morrow HMOS
 
-2026-12-01 **v37 / dev27** 接通纹理画布的本地素材导入及恢复。API26 x86_64 模拟器验证 PNG 重开恢复、GIF 动画、MP4 暂停与循环，以及坏文件拒绝和取消。1307 项回归检查通过。[v37 验证](reports/ui-source/v37/validation.md)
+2026-12-01 **v38 / dev28** 为纹理视频加入背景声音开关。视频默认静音，开启声音前会暂停随身听。API26 x86_64 模拟器核对了渲染、音量及播放状态，1313 项回归通过。[v38 验证](reports/ui-source/v38/validation.md)
+
+2026-12-01 **v37 / dev27** 接通本地纹理导入与恢复，并实测 PNG、GIF 和 MP4。[v37 验证](reports/ui-source/v37/validation.md)
 
 2026-12-01 **v36 / dev26** 按 Flutter 源码对齐玻璃边线和面板外部光影。API26 x86_64 模拟器对照了首页、设置、卡片详情和编辑器。1303 项回归检查通过。[v36 验证](reports/ui-source/v36/validation.md)
 
