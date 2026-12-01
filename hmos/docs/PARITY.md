@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-02 **v47 / dev37** 侧栏和外观面板收放时保留各自视图。宽屏导航使用分组、可滚动侧栏和可截断的面包屑。收放状态保存到既有外观偏好。[v47 验证](../reports/ui-source/v47/validation.md)
+
 2026-12-02 **v46 / dev36** 补齐提示轮换、小事清单和组件文案编辑。采用 Flutter 的提示顺序和小事条目标识规则，沿用 HMOS 外观偏好确认保存流程。[v46 验证](../reports/ui-source/v46/validation.md)
 
 2026-12-02 **v45 / dev35** 为各分区摘要独立配置玻璃材质并对齐收藏记录与附件计数。旧版保存过的共享材质继续作为未配置分区的来源。[v45 验证](../reports/ui-source/v45/validation.md)
@@ -149,6 +151,7 @@ dev.15 历史源码交付 `0.1.0-hmos-dev.15` / `1000015`：文件选择器按�
 | 外观偏好读取、完整保存与未知结果 | actual Index、AppearancePreferences、ArkData Preferences；Flutter storageReadFailed与原Rust未知字段合同 | v33实际Index接studio-appearance/appearance-v1。正向has确认缺失；坏/空/非string或读取失败禁写；完整候选与confirmed current分开，未知JSON值literal保留。原raw preflight→put→flush→exact readback，同namespace跨页live屏障；终止Unknown必须显式recover，不put/default/replay，再单独save。61模型/32真实Index及独立6交接向量限定PASS，最终全量含本项。不是跨进程CAS或崩溃journal，真实ArkData/设备重启/断电NOT_RUN |
 | 七种风格、立体深度、组件材质跟随 | Flutter `appearance.dart`、`liquid_glass.dart`、`component_material_page.dart` | v36 将玻璃边线与普通分隔线分开，补齐新拟态、黏土和工业风的亮侧阴影。新拟态首页外侧像素和设置、详情、草稿、编辑器在 API26 x86_64 观察通过。其他样式、宽屏、深色和全部页面框线仍待逐页验收。[v36 验证](../reports/ui-source/v36/validation.md) |
 | 工作区布局与位置 | Flutter `workspace_viewport.dart` / `stable_masonry_grid.dart` / `render_stable_masonry_grid.dart` | dev.7 改为原生 LazyVWaterFlowLayout + LazyForEach；页面/卡片身份稳定，修订内容和移动位置分别失效，保留 16 张交错记录验证。dev.8 最终包新增 440/744 vp 单/双列、四卡间距/排序/遍历与查询修订刷新；dev.6 保留 880/1488 vp 面板与五页位置恢复证据。完整主题、键盘/动画及内存/帧时资格仍未完成 |
+| 工作台双侧面板 | Flutter `CollapsiblePanel` 和 `navigationBody` | v47 复用 760/1050 vp 分界、192/234 vp 侧栏占位、276 vp 外观栏占位。收放后恢复外观栏滚动，重启保留两个开关。1107 vp 验证实际布局。[v47 验证](../reports/ui-source/v47/validation.md) |
 | 工作台快捷键 | Flutter `main.dart` 的 `CallbackShortcuts` 与新建编辑器标题焦点 | v41 在 API26 x86_64 模拟器验证 Ctrl+K 聚焦工作台搜索、Ctrl+N 打开新建编辑器并聚焦标题、Esc 从设置子页返回工作台。物理键盘、宽屏与其他键鼠操作待验。[v41 验证](../reports/ui-source/v41/validation.md) |
 | 组件和卡片菜单 | Flutter `lib/component_context_menu.dart`、`lib/pages/component_menus.dart` 和 `ComponentMaterialPage` | v42 接通组件和卡片的右键及键盘入口。材质编辑返回调用页面。v46 增加侧栏提示的独立设置入口。[v42 验证](../reports/ui-source/v42/validation.md) · [v46 验证](../reports/ui-source/v46/validation.md) |
 | 提示与小事清单 | Flutter `RotatingTip`、`TipListEditor`、`TipPreferences` | v46 对齐默认提示、14 秒换句、歌词优先级、编辑和恢复默认。小事改名与移动沿用同一条目 ID，确认后写入外观偏好。[v46 验证](../reports/ui-source/v46/validation.md) |

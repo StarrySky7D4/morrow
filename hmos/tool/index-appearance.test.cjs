@@ -91,7 +91,30 @@ test('actual full UI snapshot captures every preference field without shared arr
   h.page.daily.push('not captured');h.page.materials[0].opacity=12;await settle();const saved=JSON.parse(h.backend.disk);
   assert.deepEqual(saved,{theme:'自定义',mode:'超透',opacity:27,radius:9,accent:'#234567',grayscale:37,lightness:35,background:'透明',solid:'#456789',
     canvasLiquid:true,canvasBlur:11,canvasOpacity:53,texture:null,mediaPlaying:true,font:'Local family',locale:'ru',daily:['one'],materials:[{id:'music',enabled:true,mode:'跟随主题',blur:22,
-      opacity:76,radius:20,color:'',follow:'',depth:1.5}],tipTexts:{corner:[],footer:[],daily:[],caption:''},visualStyle:'clay',styleDepth:1.6});assert.equal(h.page.dark,true);
+      opacity:76,radius:20,color:'',follow:'',depth:1.5}],tipTexts:{corner:[],footer:[],daily:[],caption:''},visualStyle:'clay',styleDepth:1.6,
+      sidebarExpanded:true,appearanceExpanded:true});assert.equal(h.page.dark,true);
+});
+test('workbench panel controls save both viable states and compact settings uses the existing route', async () => {
+  const h = harness();
+  await h.boot();
+  h.page.viewportWidth = 1107;
+  h.page.toggleSidebar();
+  h.page.toggleAppearancePanel();
+  await h.page.appearanceOperation;
+  const saved = JSON.parse(h.backend.disk);
+  assert.equal(saved.sidebarExpanded, false);
+  assert.equal(saved.appearanceExpanded, false);
+  const reopened = harness({ raw: h.backend.disk });
+  await reopened.boot();
+  assert.equal(reopened.page.sidebarExpanded, false);
+  assert.equal(reopened.page.showAppearance, false);
+  reopened.page.viewportWidth = 744;
+  reopened.page.toggleAppearancePanel();
+  assert.equal(reopened.page.settingsPage, '设置');
+  assert.equal(reopened.page.settingsOpen, true);
+  assert.equal(reopened.page.showAppearance, false);
+  assert.equal(reopened.counts().puts, 0);
+  assert.equal(reopened.page.animateWorkspacePanels(), false);
 });
 test('normal actual UI save reuses one Preferences instance and confirms flush/readback',async()=>{
   const h=harness();await h.boot();preview(h,{glassOpacity:26});await settle();assert.equal(h.page.appearanceView.current.opacity,26);

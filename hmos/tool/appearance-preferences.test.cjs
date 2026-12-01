@@ -20,13 +20,15 @@ test('complete real snapshot and all supported styles round-trip', () => {
     assert.deepEqual(plain(decode(encode(value, undefined))), plain(value));
   }
 });
-test('legacy optional material, texture and tip defaults preserve stored values', () => {
+test('legacy optional materials, texture, tips and panels preserve stored values', () => {
   const old = plain(snapshot({ opacity: 37, font: 'Old font' })); delete old.materials; delete old.visualStyle; delete old.styleDepth;
   delete old.texture; delete old.mediaPlaying; delete old.tipTexts;
+  delete old.sidebarExpanded; delete old.appearanceExpanded;
   const restored = decode(JSON.stringify(old)); assert.equal(restored.opacity, 37); assert.equal(restored.font, 'Old font');
   assert.deepEqual(plain(restored.materials), []); assert.equal(restored.visualStyle, 'flat'); assert.equal(restored.styleDepth, 1);
   assert.equal(restored.texture, null); assert.equal(restored.mediaPlaying, true);
   assert.deepEqual(plain(restored.tipTexts), { corner: [], footer: [], daily: [], caption: '' });
+  assert.equal(restored.sidebarExpanded, true); assert.equal(restored.appearanceExpanded, true);
 });
 test('texture preferences bind exact private identity and media limits without provider paths', () => {
   const texture = { name: '旧照片.PNG', kind: 'image', asset: 'a'.repeat(64), byteLength: 25 * 1024 * 1024 };
@@ -39,7 +41,8 @@ test('texture preferences bind exact private identity and media limits without p
   assert.throws(() => decode(encode(value, undefined).replace('"kind":"image"', '"kind":"image","kind":"image"')), /Duplicate/);
 });
 test('missing core fields and missing candidate fields cannot become defaults', () => {
-  for (const key of Object.keys(snapshot()).filter(key => !['materials', 'visualStyle', 'styleDepth', 'texture', 'mediaPlaying', 'tipTexts'].includes(key))) {
+  for (const key of Object.keys(snapshot()).filter(key => !['materials', 'visualStyle', 'styleDepth', 'texture', 'mediaPlaying', 'tipTexts',
+    'sidebarExpanded', 'appearanceExpanded'].includes(key))) {
     const missing = plain(snapshot()); delete missing[key]; assert.throws(() => decode(JSON.stringify(missing)), /Incomplete/);
   }
   for (const key of Object.keys(snapshot())) {
@@ -49,7 +52,8 @@ test('missing core fields and missing candidate fields cannot become defaults', 
 test('all root known wrong types reject instead of coercion or clamping', () => {
   const invalid = { theme: true, mode: 0, opacity: '76', radius: null, accent: 3, grayscale: '1', lightness: false,
     background: [], solid: {}, canvasLiquid: 'false', canvasBlur: '0', canvasOpacity: null, font: 7, locale: true,
-    daily: {}, materials: {}, visualStyle: null, styleDepth: '1', texture: {}, mediaPlaying: 'true' };
+    daily: {}, materials: {}, visualStyle: null, styleDepth: '1', texture: {}, mediaPlaying: 'true',
+    sidebarExpanded: 'false', appearanceExpanded: 1 };
   for (const [key, value] of Object.entries(invalid)) assert.throws(() => decode(JSON.stringify(snapshot({ [key]: value }))), key);
 });
 test('bounded finite numbers reject negatives, overflow, nonfinite and incompatible styles', () => {

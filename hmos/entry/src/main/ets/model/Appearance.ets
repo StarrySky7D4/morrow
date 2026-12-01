@@ -82,6 +82,8 @@ export class AppearanceSnapshot {
   tipTexts: TipTexts = new TipTexts();
   visualStyle: string = 'flat';
   styleDepth: number = 1;
+  sidebarExpanded: boolean = true;
+  appearanceExpanded: boolean = true;
 }
 export const visualStyles: string[] = ['flat', 'neumorphism', 'paper', 'clay', 'fluent', 'brutalist', 'industrial'];
 export const visualStyleLabels: string[] = ['扁平 · 默认', 'Neumorphism · 新拟态', '纸感', '黏土', 'Fluent 流畅', '粗野主义', '工业风'];

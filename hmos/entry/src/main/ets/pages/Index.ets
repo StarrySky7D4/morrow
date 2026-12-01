@@ -22,6 +22,7 @@ import { EditorDirectInput, EditorDirectInputProposal } from '../model/EditorDir
 import { EditorTodos } from './EditorTodos';
 import { EditorViewLease } from './EditorViewLease';
 import { SettingsPageTransition } from './SettingsPageTransition';
+import { CollapsiblePanel } from './CollapsiblePanel';
 import { EditorTodosStatus } from '../model/EditorTodos';
 import { ClipboardInput, ClipboardSnapshot, ClipboardSource } from '../model/ClipboardInput';
 import { ClipboardPaste, ClipboardPasteAttachment, ClipboardPastePlan, ClipboardPasteBoundary,
@@ -193,6 +194,8 @@ struct Index {
   private captureRequest: QuickCaptureRequest | undefined = undefined;
   @State @Watch('revokeTextureRoute') showAppearance: boolean = true;
   @State sidebarExpanded: boolean = true;
+  @State sidebarHeight: number = 0;
+  @State hoveredSection: string = '';
   @State pending: string = '';
   @State businessWorking: boolean = false;
   @State businessStatus: string = '';
@@ -3000,6 +3003,7 @@ struct Index {
     if (!this.fontView || this.fontView.revision === '0') { this.fontFamily = v.font; }
     this.locale = v.locale; this.daily = v.daily; this.materials = v.materials; this.tipTexts = v.tipTexts;
     this.visualStyle = v.visualStyle; this.styleDepth = v.styleDepth;
+    this.sidebarExpanded = v.sidebarExpanded; this.showAppearance = v.appearanceExpanded;
     this.dark = this.theme === '深色' || (this.theme === '自定义' && this.lightness < 46);
     this.refreshPreview();
   }
@@ -3024,6 +3028,7 @@ struct Index {
     v.texture = this.texture; v.mediaPlaying = this.mediaPlaying;
     v.font = this.legacyFontFamily; v.locale = this.locale; v.daily = this.daily; v.materials = this.materials; v.tipTexts = this.tipTexts;
     v.visualStyle = this.visualStyle; v.styleDepth = this.styleDepth;
+    v.sidebarExpanded = this.sidebarExpanded; v.appearanceExpanded = this.showAppearance;
     return v;
   }
   private persistAppearance(): void {
@@ -3828,6 +3833,19 @@ struct Index {
     this.section = section; this.filter = '全部';
     this.restoreWorkspace();
   }
+  private animateWorkspacePanels(): boolean {
+    return this.foreground && !this.textureMotionReduced && !this.settingsOpen && !this.settingsTransitionBusy;
+  }
+  private toggleSidebar(): void {
+    this.sidebarExpanded = !this.sidebarExpanded;
+    this.hoveredSection = '';
+    this.persistAppearance();
+  }
+  private toggleAppearancePanel(): void {
+    if (this.viewportWidth < 1050) { this.openSettings('设置'); return; }
+    this.showAppearance = !this.showAppearance;
+    this.persistAppearance();
+  }
   private closeEditor(): void {
     if (this.quickCapturePhase === 'saving') { return; }
     if (this.businessWorking || this.businessPending()) { this.message = '请先核对原保存请求，完整编辑器仍保留。'; return; }
@@ -3977,34 +3995,46 @@ struct Index {
   }
   @Builder
   Navigation() {
-    Column() {
-      Row({ space: 11 }) {
-        Text(this.t('∞')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(28).fontColor('#FFFFFF').textAlign(TextAlign.Center).width(32).height(32)
-          .backgroundColor(this.accent()).borderRadius(11)
-        Text(this.t('Morrow')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(23).fontWeight(FontWeight.Medium).fontColor(this.ink()).letterSpacing(-1)
-      }.width('100%').padding({ left: 12 })
-      Text(this.t('杂事有序，奇想自由。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()).margin({ top: 15, bottom: 36 }).width('100%').padding({ left: 12 })
-      Text(this.t('我的空间')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).fontColor(this.muted()).width('100%').padding({ left: 12, bottom: 13 })
-      ForEach(['概览', '灵感', '进行中', '实验', '收藏', '回收站'], (s: string) => {
-        Row({ space: 10 }) {
-          this.Glyph(() => this.icon(s),  17, () => this.section === s ? this.accent() : this.muted())
-          Text(this.t(this.label(s))).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.section === s ? this.accent() : this.muted())
-          Blank()
-          if (s === '灵感') { Text(this.cards.filter((c: CardView) => !c.deleted && c.category === '灵感').length.toString()).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()) }
-        }.width('100%').padding({ left: 12, right: 12, top: 13, bottom: 13 }).margin({ bottom: 4 })
-          .borderRadius(this.round(12)).backgroundColor(this.section === s ? '#217662BA' : Color.Transparent)
-          .onClick(() => this.navigate(s)).accessibilityText(this.t(this.label(s)))
-      })
-      Blank()
-      this.CornerTip()
-      Row({ space: 9 }) {
-        Text(this.t('D')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent()).width(28).height(28).textAlign(TextAlign.Center).backgroundColor('#147662BA').borderRadius(10)
-        Text(this.t('个人工作台')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.ink())
-      }.width('100%').margin({ top: 20 })
-    }.padding({ left: 16, right: 16, top: 26, bottom: 16 }).height('100%').width(this.viewportWidth >= 1050 ? 208 : 176)
+    Scroll() {
+      Column() {
+        Column() {
+          Row({ space: 11 }) {
+            Row() { this.Glyph(() => 0xf55c, 23, () => this.dark ? '#302D43' : '#FFFFFF') }
+              .width(32).height(32).justifyContent(FlexAlign.Center).backgroundColor(this.accent()).borderRadius(this.round(10.88))
+            Text('Morrow').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(23).minFontSize(15).maxFontSize(23)
+              .fontWeight(600).fontColor(this.ink()).letterSpacing(-1).maxLines(1).layoutWeight(1)
+          }.width('100%').padding({ left: 12 })
+          Text(this.t('杂事有序，奇想自由。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).letterSpacing(1)
+            .fontColor(this.muted()).width('100%').padding({ left: 13 }).margin({ top: 9, bottom: 42 })
+          Text(this.t('我的空间')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).letterSpacing(1.5)
+            .fontColor(this.muted()).width('100%').padding({ left: 13, bottom: 14 })
+          ForEach(['概览', '灵感', '进行中', '实验'], (section: string) => { this.NavigationItem(section) })
+          Divider().color(this.line()).strokeWidth(1).margin({ left: 12, right: 12, top: 14, bottom: 14 })
+          this.NavigationItem('收藏')
+          this.NavigationItem('回收站')
+        }.width('100%')
+        Column({ space: 22 }) {
+          this.CornerTip()
+          Row({ space: 10 }) {
+            Text('D').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.accent()).width(34).height(34)
+              .textAlign(TextAlign.Center).backgroundColor(alpha(this.accent(), .13)).borderRadius(17)
+            Column({ space: 3 }) {
+              Text(this.t('个人工作台')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.ink())
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+              Text(this.t('杂事有序，奇想自由。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).fontColor(this.muted())
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+            }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+          }.width('100%')
+        }.width('100%').padding({ top: 10 })
+      }.width('100%').constraintSize({ minHeight: this.sidebarHeight }).justifyContent(FlexAlign.SpaceBetween)
+        .padding({ left: 16, right: 16, top: 26, bottom: 16 })
+    }.scrollBar(BarState.Off).align(Alignment.TopStart).height('100%').width(this.viewportWidth >= 1050 ? 208 : 176)
       .backgroundColor(this.glass()).backdropBlur(this.materialBlur('navigation')).linearGradient(this.gradient('navigation'))
       .overlay(this.Rim('navigation', 26))
-      .onAreaChange((_, area: Area) => this.rememberSurface('navigation', 26, area))
+      .onAreaChange((_, area: Area) => {
+        this.sidebarHeight = Number(area.height);
+        this.rememberSurface('navigation', 26, area);
+      })
       .shadow(this.surfaceShadow('navigation')).borderRadius(this.round(26, 'navigation')).border(this.glassBorder('navigation'))
       .id('component-menu-navigation').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'navigation'))
       .bindContextMenuByResponseType(this.surfaceMenu('navigation'), ResponseType.RightClick)
@@ -4012,10 +4042,32 @@ struct Index {
         { onDisappear: () => this.keyboardMenuDismissed('navigation') })
   }
   @Builder
+  NavigationItem(section: string) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 11 }) {
+        this.Glyph(() => this.icon(section), 18, () => this.section === section ? this.accent() : this.muted())
+        Text(this.label(section)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontWeight(this.section === section ? 600 : 400)
+          .fontColor(this.section === section ? this.accent() : this.muted()).layoutWeight(1)
+        if (section === '灵感') {
+          Text(this.cards.filter((c: CardView) => !c.deleted && c.category === '灵感').length.toString())
+            .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted())
+        }
+      }.width('100%').padding({ left: 12, right: 12, top: 13, bottom: 13 })
+    }.padding(0).width('100%').height(undefined).margin({ bottom: 5 }).borderRadius(this.round(12))
+      .backgroundColor(this.section === section ? alpha(this.accent(), .13) :
+        this.hoveredSection === section ? alpha(this.accent(), .065) : Color.Transparent)
+      .animation({ duration: this.animateWorkspacePanels() ? 220 : 0, curve: Curve.EaseInOut })
+      .id('nav:' + section).accessibilityText(this.label(section)).onClick(() => this.navigate(section))
+      .onHover((hovered: boolean) => {
+        if (hovered) { this.hoveredSection = section; }
+        else if (this.hoveredSection === section) { this.hoveredSection = ''; }
+      })
+  }
+  @Builder
   CornerTip() {
     Column({ space: 9 }) {
       this.Glyph(() => 0xf02af, 23, () => this.accent())
-      RotatingTip({ lines: this.tipLines('corner-tips'), rotationEnabled: this.workbenchShortcutAvailable() && !this.textureMotionReduced,
+      RotatingTip({ lines: this.tipLines('corner-tips'), rotationEnabled: this.sidebarExpanded && this.workbenchShortcutAvailable() && !this.textureMotionReduced,
         family: this.fontFamily || 'HarmonyOS Sans', textSize: 10, textLineHeight: 18, color: this.muted() })
     }.alignItems(HorizontalAlign.Start).padding(14).width('100%').borderRadius(this.round(16, 'corner-tips'))
       .backgroundColor(this.material('corner-tips') ? alpha(this.material('corner-tips')?.color || this.surface(),
@@ -4044,13 +4096,18 @@ struct Index {
           ])
       } else {
         Button({ type: ButtonType.Normal }) {
-          this.Glyph(() => this.sidebarExpanded ? 0xe15e : 0xe15f, 18, () => this.muted())
-        }.width(24).height(38).padding(0).backgroundColor(Color.Transparent)
-          .accessibilityText(this.sidebarExpanded ? '收起侧栏' : '展开侧栏')
-          .onClick(() => { this.sidebarExpanded = !this.sidebarExpanded; })
-        this.Glyph(() => 0xf7c4,  17, () => this.muted())
-        Text('工作台  /  ' + this.label(this.section)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.muted())
-        Blank()
+          Row() { this.Glyph(() => 0xf63a, 19, () => this.muted()) }
+            .rotate({ angle: this.sidebarExpanded ? 0 : 180 }).animation({ duration: this.animateWorkspacePanels() ? 340 : 0 })
+        }.width(40).height(38).padding(0).backgroundColor(Color.Transparent).id('sidebar-toggle')
+          .accessibilityText(this.t(this.sidebarExpanded ? '收起侧边栏' : '展开侧边栏')).onClick(() => this.toggleSidebar())
+        Flex({ alignItems: ItemAlign.Center, space: { main: LengthMetrics.vp(9) } }) {
+          this.Glyph(() => 0xf3bd, 16, () => this.muted())
+          Text(this.t('工作台')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.muted())
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
+          Text('/').fontSize(11).fontColor(this.muted()).flexShrink(0)
+          Text(this.label(this.section)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.ink())
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
+        }.layoutWeight(1)
       }
       Row({ space: 8 }) {
         this.Glyph(() => 0xe567,  17, () => this.muted())
@@ -4071,8 +4128,9 @@ struct Index {
         .bindMenu(this.keyboardMenuAnchor === 'search', this.surfaceMenu('search'),
           { onDisappear: () => this.keyboardMenuDismissed('search') })
       Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf0258,  19, () => this.muted()) }
-        .width(40).height(38).backgroundColor(Color.Transparent).accessibilityText('空间外观')
-        .onClick(() => { if (this.viewportWidth >= 1050) { this.showAppearance = !this.showAppearance; } else { this.openSettings('设置'); } })
+        .width(40).height(38).backgroundColor(Color.Transparent).id('appearance-toggle')
+        .accessibilityText(this.t(this.viewportWidth >= 1050 && this.showAppearance ? '收起外观设置' : '显示外观设置'))
+        .onClick(() => this.toggleAppearancePanel())
       Button('草稿' + (this.draftRecords.length > 0 ? ' ' + this.draftRecords.length : ''), { type: ButtonType.Normal })
         .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
         .height(38).padding({ left: 8, right: 8 }).accessibilityText('打开草稿')
@@ -4357,7 +4415,7 @@ struct Index {
         }.columnsTemplate((this.section === '概览' && this.contentWidth >= 460) || (this.section === '进行中' && this.contentWidth >= 660) ? '1fr 1fr' : '1fr')
           .columnsGap(LengthMetrics.vp(14)).rowsGap(LengthMetrics.vp(14))
           .header(this.WorkspaceHeader).footer(this.WorkspaceFooter).width('100%')
-      }.scrollBar(BarState.Off).width('100%').height('100%').align(Alignment.TopStart)
+      }.scrollBar(BarState.Off).width('100%').height('100%').align(Alignment.TopStart).id('workspace-scroll')
         .onAppear(() => this.restoreWorkspace()).onDidScroll(() => this.rememberWorkspace())
       MusicFooterContent({ view: this.musicView, callbacks: this.musicCallbacks, fontFamily: this.fontFamily,
         locale: this.locale, accent: this.accent(), muted: this.muted(), tipLines: this.tipLines('footer'),
@@ -5651,26 +5709,36 @@ struct Index {
   }
   @Builder
   WorkspacePane() {
-    Row({ space: this.viewportWidth >= 1050 ? 26 : 16 }) {
-      if (this.viewportWidth >= 760 && this.sidebarExpanded) { this.Navigation() }
+    Row() {
+      if (this.viewportWidth >= 760) {
+        CollapsiblePanel({ panelId: 'sidebar-panel', expanded: this.sidebarExpanded, animate: this.animateWorkspacePanels(),
+          extent: this.viewportWidth >= 1050 ? 234 : 192, content: (): void => { this.Navigation(); } })
+      }
       Column({ space: 22 }) {
         this.Header()
         if (!this.editorOpen && !this.detailId) { this.FileOpenNotice() }
-        Row({ space: 24 }) {
+        Row() {
           this.Workspace()
-          if (this.viewportWidth >= 1050 && this.showAppearance) {
-            Scroll() {
-              Column({ space: 20 }) {
-                this.Appearance()
-                this.DailyPanel()
-                if (!this.textureVideoView.audible) { this.MusicPanel() }
-                this.Quote()
-              }
-            }.width(252).height('100%').scrollBar(BarState.Off).align(Alignment.TopStart)
+          if (this.viewportWidth >= 1050) {
+            CollapsiblePanel({ panelId: 'settings-side-panel', expanded: this.showAppearance,
+              animate: this.animateWorkspacePanels(), extent: 276, content: (): void => { this.WorkspaceAppearancePanel(); } })
           }
         }.layoutWeight(1).width('100%').alignItems(VerticalAlign.Top)
       }.layoutWeight(1).height('100%')
     }.padding(this.viewportWidth >= 1050 ? 24 : 12).width('100%').height('100%')
+  }
+
+  @Builder
+  WorkspaceAppearancePanel() {
+    Blank().width(24).flexGrow(0)
+    Scroll() {
+      Column({ space: 20 }) {
+        this.Appearance()
+        this.DailyPanel()
+        if (!this.textureVideoView.audible) { this.MusicPanel() }
+        this.Quote()
+      }
+    }.width(252).height('100%').scrollBar(BarState.Off).align(Alignment.TopStart).id('workspace-appearance-scroll')
   }
 
   @Builder

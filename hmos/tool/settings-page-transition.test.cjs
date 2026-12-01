@@ -48,6 +48,69 @@ function fixture(options = {}) {
   return { view, calls, animators, curves };
 }
 
+function panelFixture(expanded) {
+  const panelSource = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/pages/CollapsiblePanel.ets'), 'utf8');
+  const panelCore = panelSource.slice(panelSource.indexOf('export struct CollapsiblePanel'), panelSource.indexOf('  build() {'))
+    .replace('export struct', 'export class').replace(/@Prop |@Watch\('sync'\) |@State |@BuilderParam /g, '') + '}';
+  const curves = [], animations = [];
+  const { CollapsiblePanel } = compile(panelCore, { exports: {}, curves: { cubicBezierCurve(...points) {
+    curves.push(points);
+    return { interpolate: fraction => fraction };
+  } } });
+  const view = new CollapsiblePanel();
+  view.expanded = expanded;
+  view.getUIContext = () => ({ createAnimator(config) {
+    const animator = { config, play() {}, cancel() { this.onCancel?.(); } };
+    animations.push(animator);
+    return animator;
+  } });
+  view.aboutToAppear();
+  return { view, curves, animations };
+}
+
+test('workspace panel follows the Flutter curves and reverses from its current extent', () => {
+  const { view, curves, animations } = panelFixture(false);
+  assert.deepEqual(curves, [[.645, .045, .355, 1], [0, 0, .58, 1]]);
+  assert.equal(view.widthFraction(), 0);
+  view.expanded = true;
+  view.sync();
+  assert.equal(animations[0].config.duration, 300);
+  animations[0].onFrame(.4);
+  view.expanded = false;
+  view.sync();
+  assert.equal(animations[1].config.begin, .4);
+  assert.equal(animations[1].config.duration, 88);
+  animations[0].onFrame(.9);
+  animations[0].onFinish();
+  assert.equal(view.widthFraction(), .4);
+  animations[1].onFinish();
+  assert.equal(view.widthFraction(), 0);
+});
+
+test('reduced motion settles an active workspace panel and disposal retires its animation callbacks', () => {
+  const { view, animations } = panelFixture(true);
+  view.expanded = false;
+  view.sync();
+  assert.equal(animations[0].config.duration, 220);
+  animations[0].onFrame(.6);
+  view.animate = false;
+  view.sync();
+  animations[0].onFinish();
+  assert.equal(view.progress, 0);
+  view.expanded = true;
+  view.sync();
+  assert.equal(view.progress, 1);
+  assert.equal(animations.length, 1);
+  view.animate = true;
+  view.expanded = false;
+  view.sync();
+  animations[1].onFrame(.5);
+  view.aboutToDisappear();
+  animations[1].onFrame(.2);
+  animations[1].onFinish();
+  assert.equal(view.progress, .5);
+});
+
 test('settings fades through one transparent midpoint with the Flutter curves and offsets', () => {
   const { view, calls, animators, curves } = fixture();
   assert.deepEqual(curves, [[.55, .055, .675, .19], [.215, .61, .355, 1]]);

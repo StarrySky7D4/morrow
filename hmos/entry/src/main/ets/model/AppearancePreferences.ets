@@ -50,8 +50,9 @@ const namespaces: Map<string, AppearanceNamespace> = new Map<string, AppearanceN
 const MAX_BYTES: number = 4 * 1024 * 1024;
 const knownKeys: string[] = ['theme', 'mode', 'opacity', 'radius', 'accent', 'grayscale', 'lightness',
   'background', 'solid', 'canvasLiquid', 'canvasBlur', 'canvasOpacity', 'font', 'locale', 'daily',
-  'materials', 'visualStyle', 'styleDepth', 'texture', 'mediaPlaying', 'tipTexts'];
-const legacyOptional: string[] = ['materials', 'visualStyle', 'styleDepth', 'texture', 'mediaPlaying', 'tipTexts'];
+  'materials', 'visualStyle', 'styleDepth', 'texture', 'mediaPlaying', 'tipTexts', 'sidebarExpanded', 'appearanceExpanded'];
+const legacyOptional: string[] = ['materials', 'visualStyle', 'styleDepth', 'texture', 'mediaPlaying', 'tipTexts',
+  'sidebarExpanded', 'appearanceExpanded'];
 const materialKeys: string[] = ['id', 'enabled', 'mode', 'blur', 'opacity', 'radius', 'color', 'follow', 'depth'];
 const tipKeys: string[] = ['corner', 'footer', 'daily', 'caption'];
 const tipItemKeys: string[] = ['id', 'text'];
@@ -145,6 +146,7 @@ function copy(value: AppearanceSnapshot): AppearanceSnapshot {
   next.mediaPlaying = value.mediaPlaying;
   next.locale = value.locale; next.daily = value.daily.slice(); next.materials = normalizeMaterials(value.materials);
   next.tipTexts = normalizeTipTexts(value.tipTexts);
+  next.sidebarExpanded = value.sidebarExpanded; next.appearanceExpanded = value.appearanceExpanded;
   next.visualStyle = value.visualStyle; next.styleDepth = value.styleDepth; return next;
 }
 function checked(value: AppearanceSnapshot): AppearanceSnapshot {
@@ -154,7 +156,7 @@ function checked(value: AppearanceSnapshot): AppearanceSnapshot {
     !finite(value.grayscale, 0, 100) || !finite(value.lightness, 0, 100) ||
     !['默认', '纯色', '纹理', '透明'].includes(value.background) || !color(value.solid) ||
     typeof value.canvasLiquid !== 'boolean' || !finite(value.canvasBlur, 0, 40) || !finite(value.canvasOpacity, 0, 100) ||
-    typeof value.mediaPlaying !== 'boolean' ||
+    typeof value.mediaPlaying !== 'boolean' || typeof value.sidebarExpanded !== 'boolean' || typeof value.appearanceExpanded !== 'boolean' ||
     !scalar(value.font, 512) || !['zh', 'en', 'ja', 'ko', 'de', 'fr', 'es', 'pt', 'ru'].includes(value.locale) ||
     !Array.isArray(value.daily) || value.daily.length > 4096 ||
     !visualStyles.includes(value.visualStyle) || !finite(value.styleDepth, 0, 2)) { throw new Error('Invalid appearance preferences'); }
@@ -180,6 +182,8 @@ export function decodeAppearancePreferences(raw: string | undefined): Appearance
   if (textureRaw === undefined) { value.texture = null; }
   else if (value.texture !== null) { fields(textureRaw); }
   if (fieldValue(input, 'mediaPlaying') === undefined) { value.mediaPlaying = true; }
+  if (fieldValue(input, 'sidebarExpanded') === undefined) { value.sidebarExpanded = true; }
+  if (fieldValue(input, 'appearanceExpanded') === undefined) { value.appearanceExpanded = true; }
   const tipRaw = fieldValue(input, 'tipTexts');
   if (tipRaw === undefined) { value.tipTexts = new TipTexts(); }
   else {

@@ -30,7 +30,8 @@ const fieldNames=['appearanceStatus','appearanceView','preferenceStore','appeara
   'canvasBackground','solid','canvasLiquid','canvasBlur','canvasOpacity','fontFamily','legacyFontFamily','fontRouteEpoch','fontPickerReturn',
   'texture','mediaPlaying','textureCanvas','textureImporting','textureImportFailed','textureUnavailable','textureFiles','textureKey','textureLoad','textureVideo','textureVideoView',
   'textureMotionReduced','textureMotionListening','textureMotionChanged',
-  'textureRouteEpoch','texturePickerReturn','textureLinkOpen','settingsOpen','settingsPage','viewportWidth','showAppearance',
+  'textureRouteEpoch','texturePickerReturn','textureLinkOpen','settingsOpen','settingsPage','viewportWidth','showAppearance','sidebarExpanded',
+  'hoveredSection','settingsTransitionBusy',
   'locale','daily','materials','visualStyle','styleDepth','tipTexts','tipDraft','tipCaption','tipEpoch','tipSaveError','tipFocused','materialSaving',
   'tipChanged','useDefaultTips','useDefaultCaption','materialDraft','materialReturnPage','tipRowAreas','draggedTip'];
 const methodNames=['appearanceOwner','appearanceOwned','appearanceStore','appearanceModel','refreshAppearanceState','waitAppearanceForeground','applyAppearance','restoreAppearance',
@@ -38,7 +39,8 @@ const methodNames=['appearanceOwner','appearanceOwned','appearanceStore','appear
   'revokeTextureRoute','backgroundModeChanged','textureShouldPlay','textureRouteOpen','canEditTexture','openTextureLink','applyTextureLink',
   'importTexture','syncTextureCanvas','texturePlaybackFailed',
   'aboutToAppear','aboutToDisappear','foregroundChanged','t','tipSettingsRoute','canEditTipDraft','canApplyTipSettings','saveTipSettings',
-  'loadTipDraft','resetTipDraft','editTipText','tipRow','updateTipDraft','moveTip','removeTip','finishMaterial'];
+  'loadTipDraft','resetTipDraft','editTipText','tipRow','updateTipDraft','moveTip','removeTip','finishMaterial',
+  'animateWorkspacePanels','toggleSidebar','toggleAppearancePanel'];
 const pageCode=compile('export class ActualIndexAppearance {\n'+fieldNames.map(name=>member(name,true)).join('\n')+'\n'+
   methodNames.map(name=>member(name)).join('\n')+'\n'+builder('AppearanceState')+'\n}',sourcePath);
 const plain=value=>value===undefined?undefined:JSON.parse(JSON.stringify(value));
@@ -91,7 +93,7 @@ function harness(options={}) {
     directInput:controller,inputPolicy:controller,fieldPolicy:controller,todoDragPosition(){},closeAttachmentPreview(){},
     mediaPlayback:{pauseForBackground(){}},exitMediaFullscreen(){},bindInputRules(){},refreshFieldCounts(){},
     markdown:controller,inlineImages:controller,queries:controller,cardOrder:controller,
-    muted:()=> '#777777',accent:()=> '#7662BA'}); return result; }
+    muted:()=> '#777777',accent:()=> '#7662BA',openSettings(name){ this.settingsPage=name; this.settingsOpen=true; }}); return result; }
   page=newPage();
   return{page,newPage,store,backend,events,nodes,actual,counts:()=>({opens,has,gets,puts,flushes}),
     reduceMotion(reduced){for(const callback of motion)callback(reduced);},
