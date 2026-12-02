@@ -106,6 +106,105 @@ fn reject(engine: &mut Engine, value: Value) -> String {
     engine.execute(request(value)).unwrap_err()
 }
 
+fn import_decision_wire(action: &str, original: &Value, generation: &str, operation: &str) -> Value {
+    json!({"action": action, "import_decision": {"request": original, "operation": operation, "expected_generation": generation}})
+}
+
+#[test]
+fn import_abandon_decision_survives_restart_and_cancellation_seals_the_original_operation() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("import-decision");
+    let mut engine = fresh(&folder);
+    let id = "decision-card";
+    let draft = "decision-draft";
+    let input = values("Retained idea", "Unchanged saved input", "灵感", "待整理");
+    draft_save(&mut engine, id, draft, 1, "0", "0", "original-draft", &input, json!([]));
+    let bytes = b"exact fixture bytes";
+    let imported = import_file(&mut engine, &folder, import_wire(id, draft, "1", "selected-original",
+        "retained fixture.txt", "file", bytes), bytes, "retained.spool");
+    let original = &imported["request"];
+    let decision = |action| import_decision_wire(action, original, "1", "original-abandon");
+    let list = json!({"action":"import_decision_list","import_decision":{}});
+    let imports = json!({"action":"import_list","id":id,"draft_id":draft});
+    let draft_read = json!({"action":"draft_read","id":id,"draft_id":draft});
+    let draft_before = run(&mut engine, draft_read.clone())["drafts"].clone();
+    let imports_before = run(&mut engine, imports.clone())["imports"].clone();
+
+    assert!(reject(&mut engine, decision("import_decision_commit")).contains("ImportDecisionMissing"));
+    assert_eq!(run(&mut engine, decision("import_decision_prepare"))["import_decisions"][0]["status"], "pending");
+    assert!(reject(&mut engine, import_decision_wire("import_decision_prepare", original, "1", "second-abandon"))
+        .contains("already has an abandonment decision"));
+    drop(engine);
+
+    let mut engine = Engine::open(&folder.join("hmos-development.sqlite")).unwrap();
+    let observed = run(&mut engine, list.clone());
+    assert_eq!(observed["effect"], "not_committed");
+    assert_eq!(observed["import_decisions"][0]["operation"], "original-abandon");
+    assert_eq!(observed["import_decisions"][0]["status"], "pending");
+    assert!(run(&mut engine, json!({"action":"list"}))["cards"].as_array().unwrap().is_empty());
+    engine.workspace_mode = true;
+    let catalog = run(&mut engine, json!({"action":"workspace_page","workspace":{"token":"decision-catalog","index":0}}));
+    assert_eq!(catalog["workspace"]["done"], true);
+    assert!(catalog["cards"].as_array().unwrap().is_empty());
+    assert_eq!(run(&mut engine, imports.clone())["imports"], imports_before);
+    let cancelled = run(&mut engine, decision("import_decision_cancel"))["import_decisions"][0].clone();
+    assert_eq!(cancelled["status"], "cancelled");
+    assert_eq!(cancelled["decision_revision"], "2");
+    assert_eq!(run(&mut engine, decision("import_decision_cancel"))["import_decisions"][0], cancelled);
+    assert!(reject(&mut engine, decision("import_decision_commit")).contains("conflicts with current state"));
+    assert_eq!(run(&mut engine, imports.clone())["imports"], imports_before);
+
+    let fresh_decision = |action| import_decision_wire(action, original, "1", "confirmed-abandon");
+    run(&mut engine, fresh_decision("import_decision_prepare"));
+    let committed = run(&mut engine, fresh_decision("import_decision_commit"))["import_decisions"][0].clone();
+    assert_eq!(committed["status"], "committed");
+    assert_eq!(committed["cleanup_pending"], true);
+    assert_eq!(run(&mut engine, imports.clone())["imports"][0]["phase"], "retired");
+    drop(engine);
+
+    let mut engine = Engine::open(&folder.join("hmos-development.sqlite")).unwrap();
+    assert_eq!(run(&mut engine, fresh_decision("import_decision_commit"))["import_decisions"][0], committed);
+    assert!(reject(&mut engine, fresh_decision("import_decision_cancel")).contains("conflicts with current state"));
+    let cleaned = run(&mut engine, fresh_decision("import_decision_cleanup"))["import_decisions"][0].clone();
+    assert_eq!(cleaned["status"], "committed");
+    assert_eq!(cleaned["cleanup_pending"], false);
+    assert_eq!(cleaned["committed_revision"], committed["committed_revision"]);
+    assert!(run(&mut engine, imports)["imports"].as_array().unwrap().is_empty());
+    assert_eq!(run(&mut engine, draft_read)["drafts"], draft_before);
+    assert_eq!(run(&mut engine, list)["import_decisions"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn import_decision_conflict_cannot_follow_a_new_draft_generation_or_changed_request() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("import-decision-conflict");
+    let mut engine = fresh(&folder);
+    let id = "conflict-card";
+    let draft = "conflict-draft";
+    let input = values("Retained original", "Unchanged", "灵感", "待整理");
+    draft_save(&mut engine, id, draft, 1, "0", "0", "original-save", &input, json!([]));
+    let bytes = b"fixture for generation drift";
+    let imported = import_file(&mut engine, &folder, import_wire(id, draft, "1", "source-import",
+        "drift fixture.txt", "file", bytes), bytes, "drift.spool");
+    let original = &imported["request"];
+    let decision = |action| import_decision_wire(action, original, "1", "abandon-original");
+    run(&mut engine, decision("import_decision_prepare"));
+    draft_save(&mut engine, id, draft, 1, "0", "1", "next-save", &input, json!([]));
+    let readback = run(&mut engine, decision("import_decision_read"));
+    assert_eq!(readback["effect"], "not_committed");
+    assert_eq!(readback["import_decisions"][0]["status"], "conflict");
+    assert_eq!(readback["import_decisions"][0]["cancellable"], true);
+    assert!(reject(&mut engine, decision("import_decision_commit")).contains("conflicts with current state"));
+    let mut altered = original.clone();
+    altered["name"] = json!("other file.txt");
+    assert!(reject(&mut engine, import_decision_wire("import_decision_cancel", &altered, "1", "abandon-original"))
+        .contains("scope changed"));
+    assert_eq!(run(&mut engine, decision("import_decision_cancel"))["import_decisions"][0]["status"], "cancelled");
+    let current = run(&mut engine, json!({"action":"import_list","id":id,"draft_id":draft}));
+    assert_eq!(current["imports"][0]["phase"], "ready");
+    assert_eq!(current["imports"][0]["bytes_retained"], true);
+}
+
 #[test]
 fn draft_archive_exports_exact_current_request_raw_values_and_pins_without_writing_the_journal() {
     let root = tempfile::tempdir().unwrap();

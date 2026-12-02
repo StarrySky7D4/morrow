@@ -78,6 +78,7 @@ pub struct Request {
     draft_request_sha256: String,
     attachment_id: String,
     import_request: Option<attachment_bridge::ImportWrite>,
+    import_decision: Option<editor_draft_staging::decision::Command>,
     editor_save: Option<editor_business::SaveEnvelope>,
     editor_commit: Option<editor_business::InspectEnvelope>,
     editor_intent: Option<editor_intent::Prepare>,
@@ -169,6 +170,10 @@ pub struct Reply {
     effect: &'static str,
     imports: Vec<attachment_bridge::ImportView>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    import_decisions: Option<Vec<editor_draft_staging::decision::View>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    import_decision_next_after: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     editor_commit: Option<editor_business::CommitView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     editor_intents: Option<Vec<editor_intent::View>>,
@@ -197,7 +202,7 @@ impl Reply {
             receipt_revision: String::new(),
             profile: "development-unsealed",
             effect: "unknown",
-            imports: vec![],
+            imports: vec![], import_decisions: None, import_decision_next_after: None,
             editor_commit: None, editor_intents: None, intent_next_after: None, music: None, font: None, workspace: None,
         }
     }
@@ -412,6 +417,8 @@ impl Engine {
         if r.action == "editor_save" || r.action == "editor_commit_inspect" { return editor_business::execute(self, r); }
         if r.id.starts_with("morrow-host-") { return Err("HostOwnedIdentity".into()); }
         editor_intent::reject_legacy_business(self, &r)?;
+        if r.action.starts_with("import_decision_") { return editor_draft_staging::decision::execute(self, r); }
+        if r.import_decision.is_some() { return Err("UnexpectedImportDecision".into()); }
         if r.action.starts_with("import_") {
             let start = self.start;
             let clock = || u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX - 1).saturating_add(1);

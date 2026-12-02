@@ -20,6 +20,8 @@ pub(crate) fn auxiliary(card: &CardRecord) -> Result<bool> {
         editor_draft::validate_journal(card).map_err(err)?;
     } else if editor_draft_staging::is_journal(card) {
         editor_draft_staging::validate_journal(card).map_err(err)?;
+    } else if editor_draft_staging::decision::is_journal(card) {
+        editor_draft_staging::decision::validate_journal(card).map_err(err)?;
     } else if editor_intent::is_journal(card) {
         editor_intent::validate_journal(card)?;
     } else if music_bridge::is_library(card) {

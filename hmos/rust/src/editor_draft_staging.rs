@@ -14,6 +14,9 @@ use sha2::{Digest, Sha256};
 
 pub use morrow_editor_draft_staging_model::proto;
 
+#[path = "editor_draft_import_decision.rs"]
+pub(crate) mod decision;
+
 const PREFIX: &str = "morrow-host-editor-imports-";
 const TYPE: &str = "org.morrow.host.editor-draft-imports";
 const TITLE: &str = "Editor draft imports";
@@ -657,8 +660,10 @@ impl<F: FnMut() -> u64> Writer<'_, F> {
         if previous.checked_add(1) != Some(slot.revision) {
             return Err("draft import staging revision changed".into());
         }
+        self.write_journal(key(&slot.card_id, &slot.draft_id), TYPE, TITLE, body, previous, op)
+    }
+    fn write_journal(&mut self, id: String, type_id: &str, title: &str, body: Vec<u8>, previous: u64, op: &str) -> Result<()> {
         // Development HostRuntime has no production prepare_write/lease/seal admission.
-        let id = key(&slot.card_id, &slot.draft_id);
         let mut connection = self.host.connect()?;
 
         let result = (|| -> Result<()> {
@@ -676,7 +681,7 @@ impl<F: FnMut() -> u64> Writer<'_, F> {
             )?;
             self.mark_unknown();
             if previous == 0 {
-                let card = CardRecord::new(&id, TYPE, 1, TITLE, body)?;
+                let card = CardRecord::new(&id, type_id, 1, title, body)?;
                 let outcome = self
                     .host
                     .create_content(&connection, op, &card, || (self.clock)());
@@ -688,7 +693,7 @@ impl<F: FnMut() -> u64> Writer<'_, F> {
                         operation_id: op.into(),
                         card_id: id,
                         expected_revision: previous,
-                        title: TITLE.into(),
+                        title: title.into(),
                         body,
                         preview_text: String::new(),
                         attachments: Some(Vec::new()),

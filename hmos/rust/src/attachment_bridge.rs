@@ -28,6 +28,15 @@ impl ImportWrite {
         Ok(request)
     }
 }
+impl From<&editor_draft_staging::proto::ImportRequest> for ImportWrite {
+    fn from(request: &editor_draft_staging::proto::ImportRequest) -> Self {
+        Self {
+            card_id: request.card_id.clone(), draft_id: request.draft_id.clone(), operation_id: request.operation_id.clone(),
+            expected_generation: request.expected_generation.to_string(), name: request.name.clone(), kind: request.kind.clone(),
+            byte_length: request.byte_length.to_string(), sha256: hex(&request.sha256),
+        }
+    }
+}
 #[derive(Debug, Serialize)]
 pub struct ImportView {
     pub request: ImportWrite,
@@ -40,11 +49,8 @@ pub struct ImportView {
 }
 impl From<editor_draft_staging::DraftImportRecord> for ImportView {
     fn from(record: editor_draft_staging::DraftImportRecord) -> Self {
-        let request = record.request;
         Self {
-            request: ImportWrite { card_id: request.card_id, draft_id: request.draft_id, operation_id: request.operation_id,
-                expected_generation: request.expected_generation.to_string(), name: request.name, kind: request.kind,
-                byte_length: request.byte_length.to_string(), sha256: hex(&request.sha256) },
+            request: ImportWrite::from(&record.request),
             asset_id: record.asset_id,
             phase: match record.phase { editor_draft_staging::DraftImportPhase::Pending => "pending", editor_draft_staging::DraftImportPhase::Ready => "ready", editor_draft_staging::DraftImportPhase::Retired => "retired" }.into(),
             current_active: record.current_active, bytes_retained: record.bytes_retained,

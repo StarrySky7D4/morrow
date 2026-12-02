@@ -70,7 +70,8 @@ import { CardDragBounds, CardDragPoint, CardOrderPreferences, DragInsertion, car
 import { ATTACHMENT_EXPORT_LIMIT, AttachmentFiles, PreparedAttachment, VerifiedPreview, AttachmentRecoveryDiagnostic, ExportDestinationError,
   ClipboardConversion } from '../model/AttachmentFiles';
 import { AssetView, ImportRecord, ImportCommand, attachmentKind, attachmentSize, attachmentIcon, attachmentDetails,
-  attachmentPreviewable, selectedImport, sameImport, storedAssetView } from '../model/Attachments';
+  attachmentPreviewable, selectedImport, sameImport, storedAssetView, ImportDecision, ImportDecisionCommand,
+  ImportDecisionIntent, sameImportDecision, validImportDecision } from '../model/Attachments';
 import { QueryConditions, QueryState, QueryCoordinator } from '../model/QueryCoordinator';
 import { Values as DraftValues, TextValue as DraftTextValue, DraftScope, DraftRecord,
   AssetSelection, StoredAsset, EditorDraftCoordinator, DraftSaveFailure, copyValues, copyText, copyScope, sameValues, nextGeneration,
@@ -276,6 +277,11 @@ struct Index {
   @State draftReview: DraftRecord | undefined = undefined;
   @State draftActionBusy: boolean = false;
   @State draftDrawerStatus: string = '';
+  @State importDecisionOpen: boolean = false;
+  @State importDecisionBusy: boolean = false;
+  @State importDecisions: ImportDecision[] = [];
+  @State importDecisionAfter: string = '';
+  @State importDecisionNotice: string = '';
   @State attachmentWorking: boolean = false;
   @State attachmentSelectionState: AttachmentImportSelectionState = { phase: 'idle', busy: false, total: 0, started: 0, selected: 0, retained: 0, error: '' };
   private attachmentSelection: AttachmentImportSelection | undefined = undefined;
@@ -670,6 +676,7 @@ struct Index {
     if (this.musicView.lyricsOpen) { this.requestMusicLyricsClose(); return true; }
     if (this.attachmentPreviewOpen && this.mediaFullscreen) { this.exitMediaFullscreen(); return true; }
     if (this.attachmentPreviewOpen) { this.requestAttachmentPreviewClose(); return true; }
+    if (this.importDecisionOpen) { this.closeImportDecisions(); return true; }
     if (this.draftsOpen) { this.closeDrafts(); return true; }
     if (this.editorOpen) { this.closeEditor(); return true; }
     if (this.detailId) { this.closeDetail(); return true; }
@@ -678,7 +685,7 @@ struct Index {
   }
   private foregroundSurfaceAvailable(): boolean {
     return this.pageAlive && this.foreground && this.ready && !this.settingsTransitionBusy &&
-      !this.editorOpen && !this.detailId && !this.draftsOpen && !this.attachmentPreviewOpen &&
+      !this.editorOpen && !this.detailId && !this.draftsOpen && !this.attachmentPreviewOpen && !this.importDecisionOpen &&
       !this.musicView.lyricsOpen && !this.musicView.lyricsSearch && !this.textureLinkOpen;
   }
   private workbenchShortcutAvailable(): boolean {
@@ -2062,10 +2069,127 @@ struct Index {
     this.getUIContext().showAlertDialog({ title: '放弃这次附件导入？', message: record.request.name,
       primaryButton: { value: '继续保留', action: () => {} }, secondaryButton: { value: '放弃导入', action: () => {
         if (this.editorDraft !== draft || !this.canImportAttachment() || !draft.confirmed) { return; }
-        const cmd = new Command(); cmd.action = 'import_abandon'; cmd.id = draft.scope.card_id; cmd.draft_id = draft.scope.draft_id;
-        cmd.generation = draft.confirmed.generation; cmd.operation = util.generateRandomUUID(true); cmd.import_request = record.request;
-        this.attachmentPending = JSON.stringify(cmd); this.retryAttachmentCleanup();
+        this.confirmImportAbandonment(draft, record);
       } } });
+  }
+  private async sendImportDecision(action: string, intent: ImportDecisionIntent): Promise<ImportDecision> {
+    const command = new ImportDecisionCommand(); command.action = action; command.import_decision = intent;
+    const reply = await workbench.send(JSON.stringify(command));
+    const records = reply.import_decisions;
+    if (!reply.ok || !Array.isArray(records) || records.length !== 1 || !sameImportDecision(intent, records[0])) {
+      throw new Error(reply.error || 'ImportDecisionReceiptChanged');
+    }
+    return records[0];
+  }
+  private async completeImportAbandonment(intent: ImportDecisionIntent): Promise<ImportDecision> {
+    const committed = await this.sendImportDecision('import_decision_commit', intent);
+    if (committed.status !== 'committed') { throw new Error('ImportAbandonmentUnconfirmed'); }
+    if (!committed.cleanup_pending || !this.pageAlive || !this.foreground) { return committed; }
+    try {
+      const cleaned = await this.sendImportDecision('import_decision_cleanup', intent);
+      if (cleaned.status === 'committed' && cleaned.committed_revision === committed.committed_revision) { return cleaned; }
+      return committed;
+    }
+    catch (_) { return committed; }
+  }
+  private async confirmImportAbandonment(draft: EditorDraftCoordinator, record: ImportRecord): Promise<void> {
+    const generation = draft.confirmed?.generation;
+    if (!generation || !this.foreground || this.editorDraft !== draft || !this.canImportAttachment() ||
+      record.request.card_id !== draft.scope.card_id || record.request.draft_id !== draft.scope.draft_id) { return; }
+    const intent = new ImportDecisionIntent(); intent.request = record.request;
+    intent.operation = util.generateRandomUUID(true); intent.expected_generation = generation;
+    this.attachmentWorking = true;
+    try {
+      const prepared = await this.sendImportDecision('import_decision_prepare', intent);
+      if (prepared.status !== 'pending') { throw new Error('ImportAbandonmentNotPending'); }
+      if (!this.pageAlive || !this.foreground || !this.editorOpen || this.editorDraft !== draft ||
+        draft.confirmed?.generation !== generation || draft.dirty || draft.unknown) { return; }
+      const confirmed = await this.completeImportAbandonment(intent);
+      if (this.pageAlive && this.editorDraft === draft) { this.message = this.importDecisionStatus(confirmed); }
+    } catch (_) {
+      if (this.pageAlive && this.editorDraft === draft) { this.message = '未能核对这笔决定。请刷新后重试。'; }
+    } finally { this.attachmentWorking = false; await this.loadImports(); }
+  }
+  private canOpenImportDecisions(): boolean {
+    return this.pageAlive && this.foreground && this.ready && !this.attachmentWorking && !this.draftActionBusy &&
+      !this.importDecisionOpen && !this.attachmentPreviewOpen && !this.studioClosing;
+  }
+  private openImportDecisions(): void {
+    if (!this.canOpenImportDecisions()) { return; }
+    this.importDecisions = []; this.importDecisionAfter = ''; this.importDecisionNotice = '';
+    this.importDecisionOpen = true;
+    this.refreshImportDecisions();
+  }
+  private closeImportDecisions(): void {
+    if (!this.importDecisionOpen || this.importDecisionBusy || this.studioClosing) { return; }
+    this.beginStudioExit('import-decisions', (): void => { this.importDecisionOpen = false; });
+  }
+  private async readImportDecisionPage(after: string): Promise<void> {
+    const command = new ImportDecisionCommand(); command.action = 'import_decision_list'; command.import_decision.after = after;
+    const reply = await workbench.send(JSON.stringify(command));
+    const page = reply.import_decisions; const next = reply.import_decision_next_after;
+    if (!reply.ok || !Array.isArray(page) || page.length > 16 || !page.every(validImportDecision) ||
+      typeof next !== 'string' || (next.length > 0 && (next === after || page.length !== 16))) {
+      throw new Error(reply.error || 'ImportDecisionPageChanged');
+    }
+    if (!this.pageAlive || !this.importDecisionOpen) { return; }
+    const loaded = after ? this.importDecisions.concat(page) : page;
+    if (new Set<string>(loaded.map((item: ImportDecision): string => item.operation)).size !== loaded.length) {
+      throw new Error('DuplicateImportDecision');
+    }
+    this.importDecisions = loaded; this.importDecisionAfter = next;
+  }
+  private async refreshImportDecisions(more: boolean = false): Promise<void> {
+    if (!this.importDecisionOpen || !this.pageAlive || !this.foreground || this.importDecisionBusy ||
+      (more && !this.importDecisionAfter)) { return; }
+    this.importDecisionBusy = true; this.importDecisionNotice = '';
+    try { await this.readImportDecisionPage(more ? this.importDecisionAfter : ''); }
+    catch (_) { this.importDecisionNotice = '未能核对这笔决定。请刷新后重试。'; }
+    finally { this.importDecisionBusy = false; }
+  }
+  private importDecisionStatus(record: ImportDecision): string {
+    if (record.status === 'pending') { return '待确认：原放弃请求尚未确认。'; }
+    if (record.status === 'cancelled') { return '已取消：原来的放弃请求不会再执行。'; }
+    if (record.status === 'conflict') { return '冲突：草稿已变化，只能取消这笔请求。'; }
+    return record.cleanup_pending ? '导入已结束，清理待确认' : '已完成：已放弃这次附件导入。';
+  }
+  private confirmCancelImportDecision(record: ImportDecision): void {
+    if (!record.cancellable || this.importDecisionBusy || !this.importDecisionOpen) { return; }
+    this.getUIContext().showAlertDialog({
+      title: this.t('取消这笔放弃请求？'),
+      message: this.t('取消后，原来的放弃请求将失效。这不会删除附件，也不会撤销其他修改。'),
+      primaryButton: { value: this.t('关闭'), action: () => {} },
+      secondaryButton: { value: this.t('取消放弃请求'), action: (): void => { this.actOnImportDecision(record, 'import_decision_cancel'); } }
+    });
+  }
+  private async actOnImportDecision(record: ImportDecision, action: string): Promise<void> {
+    if (!this.pageAlive || !this.foreground || !this.importDecisionOpen || this.importDecisionBusy || this.studioClosing) { return; }
+    const intent = new ImportDecisionIntent(); intent.request = record.request;
+    intent.operation = record.operation; intent.expected_generation = record.expected_generation;
+    if (!this.importDecisions.some((item: ImportDecision): boolean => sameImportDecision(intent, item))) { return; }
+    this.importDecisionBusy = true; this.importDecisionNotice = '';
+    try {
+      const current = await this.sendImportDecision('import_decision_read', intent);
+      if (!this.pageAlive || !this.foreground || !this.importDecisionOpen) { return; }
+      const applicable = action === 'import_decision_cancel' ? current.cancellable :
+        action === 'import_decision_commit' ? current.status === 'pending' :
+        action === 'import_decision_cleanup' && current.cleanup_pending;
+      if (!applicable) {
+        this.importDecisions = this.importDecisions.map((item: ImportDecision): ImportDecision =>
+          item.operation === current.operation ? current : item);
+        return;
+      }
+      const confirmed = action === 'import_decision_commit' ?
+        await this.completeImportAbandonment(intent) : await this.sendImportDecision(action, intent);
+      if (!this.pageAlive || !this.importDecisionOpen) { return; }
+      this.importDecisions = this.importDecisions.map((item: ImportDecision): ImportDecision =>
+        item.operation === current.operation ? confirmed : item);
+      try { await this.readImportDecisionPage(''); }
+      catch (_) { this.importDecisionNotice = '操作已确认，但列表尚未刷新。请刷新查看最新状态。'; }
+      if (this.editorOpen) { await this.loadImports(); }
+    } catch (_) {
+      if (this.pageAlive) { this.importDecisionNotice = '未能核对这笔决定。请刷新后重试。'; }
+    } finally { this.importDecisionBusy = false; }
   }
   private async cancelPrepared(spool: PreparedAttachment): Promise<void> {
     if (!this.attachmentFiles || spool.original_request || this.attachmentWorking) { return; }
@@ -2088,12 +2212,6 @@ struct Index {
       if (!result.ok) {
         if (result.effect === 'not_committed') { this.attachmentPending = ''; }
         throw new Error(result.error);
-      }
-      const command = JSON.parse(original) as Command;
-      if (command.action === 'import_abandon') {
-        command.action = 'import_reconcile'; this.attachmentPending = JSON.stringify(command);
-        const cleanup = await workbench.send(this.attachmentPending);
-        if (!cleanup.ok) { throw new Error(cleanup.error); }
       }
       this.attachmentPending = ''; this.message = '原附件导入已结束。';
     } catch (error) { this.message = '附件清理尚未确认：' + String(error); }
@@ -6547,6 +6665,8 @@ struct Index {
       if (this.draftDrawerStatus) {
         Text(this.t(this.draftDrawerStatus)).fontSize(12).fontColor(this.accent()).width('100%').id('draft-archive-status')
       }
+      Button(this.t('核对附件放弃决定'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
+        .enabled(this.canOpenImportDecisions()).onClick(() => this.openImportDecisions()).id('draft-list-import-decisions')
       Scroll() {
         Column({ space: 12 }) {
           this.BusinessNotice()
@@ -6683,10 +6803,79 @@ struct Index {
       .onClick((): void => {}).id('draft-review-panel')
   }
   @Builder
+  ImportDecisionPanel() {
+    Column({ space: 12 }) {
+      this.StudioHeader(0xeea9, this.t('核对附件放弃决定'), 'import-decisions-title', 'import-decisions-close',
+        '关闭', !this.importDecisionBusy && !this.studioClosing, () => this.closeImportDecisions())
+      if (this.importDecisionBusy) {
+        LoadingProgress().width(20).height(20).color(this.accent()).id('import-decisions-busy')
+      }
+      if (this.importDecisionNotice) {
+        Text(this.t(this.importDecisionNotice)).fontSize(12).fontColor(this.accent()).width('100%').id('import-decisions-notice')
+      }
+      Scroll() {
+        Column({ space: 12 }) {
+          if (!this.importDecisionBusy && !this.importDecisions.length && !this.importDecisionNotice) {
+            Text(this.t('没有需要核对的附件决定。')).fontSize(13).fontColor(this.muted()).width('100%')
+          }
+          ForEach(this.importDecisions, (record: ImportDecision) => {
+            Column({ space: 8 }) {
+              Text(record.request.name).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).fontWeight(FontWeight.Medium)
+                .fontColor(this.ink()).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+              Text(this.t(this.importDecisionStatus(record))).fontSize(12).fontColor(this.muted()).width('100%')
+                .id('import-decision-status:' + record.operation)
+              Row({ space: 6 }) {
+                if (record.status === 'pending') {
+                  Button(this.t('重试原放弃请求'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
+                    .enabled(!this.importDecisionBusy).onClick(() => this.actOnImportDecision(record, 'import_decision_commit'))
+                    .id('import-decision-retry:' + record.operation)
+                }
+                if (record.cancellable) {
+                  Button(this.t('取消放弃请求'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
+                    .enabled(!this.importDecisionBusy).onClick(() => this.confirmCancelImportDecision(record))
+                    .id('import-decision-cancel:' + record.operation)
+                }
+                if (record.cleanup_pending) {
+                  Button(this.t('核对清理'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
+                    .enabled(!this.importDecisionBusy).onClick(() => this.actOnImportDecision(record, 'import_decision_cleanup'))
+                    .id('import-decision-cleanup:' + record.operation)
+                }
+              }.width('100%')
+            }.padding(12).width('100%').backgroundColor(alpha(this.accent(), .06)).borderRadius(this.round(12))
+              .id('import-decision-row:' + record.operation)
+          }, (record: ImportDecision): string => record.operation + ':' + record.status + ':' + String(record.cleanup_pending))
+          if (this.importDecisionAfter) {
+            Button(this.t('读取更多'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
+              .enabled(!this.importDecisionBusy).onClick(() => this.refreshImportDecisions(true)).id('import-decisions-more')
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }.height(LayoutPolicy.wrapContent).width('100%')
+        .constraintSize({ maxHeight: Math.max(40, Math.min(460, this.studioDialogHeight() - 206)) })
+        .scrollBar(BarState.Off).align(Alignment.TopStart).id('import-decisions-scroll')
+      Row() {
+        Button(this.t('刷新列表'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
+          .enabled(!this.importDecisionBusy).onClick(() => this.refreshImportDecisions()).id('import-decisions-refresh')
+      }.width('100%').justifyContent(FlexAlign.End)
+    }.padding(24).width(this.studioDialogWidth(420)).constraintSize({ maxHeight: this.studioDialogHeight() })
+      .studioSurface().onAreaChange((_, area: Area) => this.rememberSurface('import-decisions-panel', 28, area))
+      .onClick((): void => {}).id('import-decisions-panel')
+  }
+  @Builder
+  ImportDecisionSurface() {
+    Stack() {
+      this.Rim('', 28, 'import-decisions-panel')
+      this.ImportDecisionPanel()
+    }
+  }
+  @Builder
   EditorAttachmentNotices() {
     Column({ space: 9 }) {
       this.PreviewCleanupNotice()
       this.FileOpenNotice()
+      if (this.importRecords.length || this.pendingSpools.length) {
+        Button(this.t('核对附件放弃决定'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
+          .enabled(this.canOpenImportDecisions()).onClick(() => this.openImportDecisions()).id('editor-import-decisions')
+      }
       if (this.attachmentSelectionState.busy || this.attachmentSelectionState.selected > 0 || this.attachmentSelectionState.error) {
         Row({ space: 8 }) {
           Text(this.attachmentSelectionState.busy ? '正在导入附件…' : this.attachmentSelectionState.error || '附件已保留在草稿中。')
@@ -7147,6 +7336,12 @@ struct Index {
           content: (): void => { this.AttachmentPreviewSurface(); },
           onDismiss: (): void => { this.requestAttachmentPreviewClose(); },
           onExitComplete: (): void => { this.finishStudioExit('attachment'); } }).id('attachment-preview-dialog')
+      }
+      if (this.importDecisionOpen) {
+        StudioDialogLayer({ animate: this.studioDialogsAnimate(), closing: this.studioClosing === 'import-decisions',
+          dimColor: this.studioBarrierColor(), content: (): void => { this.ImportDecisionSurface(); },
+          onDismiss: (): void => { this.closeImportDecisions(); },
+          onExitComplete: (): void => { this.finishStudioExit('import-decisions'); } }).id('import-decisions-dialog')
       }
       if (this.musicView.lyricsOpen) {
         StudioDialogLayer({ animate: this.studioDialogsAnimate(), closing: this.studioClosing === 'lyrics',

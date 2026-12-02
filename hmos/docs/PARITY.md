@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-02 **v81 / dev71** 复用 Windows 附件放弃决定的 Protobuf 模型。HMOS 用现有 Rust 导入日志核对原请求、草稿版本和放弃回执，清理单独核对。[v81 验证](../reports/ui-source/v81/validation.md)
+
 2026-12-02 **v80 / dev70** 草稿回顾复用 Rust 的当前记录读取及附件原件校验。查看、恢复编辑和导出分别核对已选版本，草稿发生变化时回到列表重新选择。[v80 验证](../reports/ui-source/v80/validation.md)
 
 2026-12-02 **v79 / dev69** 草稿导出沿用 Rust 的草稿版本、请求摘要与附件原件校验。系统选择器保存后，HMOS 读回目标并验证归档摘要。[v79 验证](../reports/ui-source/v79/validation.md)

@@ -7,7 +7,7 @@ const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEc
 
 const methods = ['foregroundSurfaceAvailable', 'workbenchShortcutAvailable', 'focusWorkbenchSearch', 'newCardFromShortcut',
   'focusShortcutTitle', 'escapeForegroundFromShortcut', 'onBackPress', 'closeTextureLink', 'studioDialogsAnimate',
-  'beginStudioExit', 'finishStudioExit', 'requestMusicLyricsClose', 'requestMusicLyricsSearchClose', 'closeDrafts'];
+  'beginStudioExit', 'finishStudioExit', 'requestMusicLyricsClose', 'requestMusicLyricsSearchClose', 'closeDrafts', 'closeImportDecisions'];
 const code = ts.transpileModule('export class ActualShortcuts {\n' + methods.map(name => member(name)).join('\n') + '\n}', {
   reportDiagnostics: true,
   compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS }
@@ -53,7 +53,7 @@ test('the shortcuts use the normal search component and new-card entry point', (
 
 test('Ctrl+K and Ctrl+N leave the actual foreground modal or inactive page in control', () => {
   for (const state of [
-    { settingsOpen: true }, { editorOpen: true }, { draftsOpen: true }, { detailId: 'a' },
+    { settingsOpen: true }, { editorOpen: true }, { draftsOpen: true }, { detailId: 'a' }, { importDecisionOpen: true },
     { attachmentPreviewOpen: true }, { textureLinkOpen: true }, { musicView: { lyricsOpen: true } }, { musicView: { lyricsSearch: {} } },
     { foreground: false }, { ready: false }, { pageAlive: false }
   ]) {
@@ -128,6 +128,16 @@ test('Back from saved draft review returns to the list before closing the dialog
   assert.equal(view.draftDrawerStatus, '');
   assert.equal(view.onBackPress(), true);
   assert.equal(view.draftsOpen, false);
+});
+
+test('Back exits import decision recovery before its parent draft surface', () => {
+  const { view } = page({ draftsOpen: true, importDecisionOpen: true, importDecisionBusy: true });
+  assert.equal(view.onBackPress(), true);
+  assert.equal(view.importDecisionOpen, true);
+  view.importDecisionBusy = false;
+  assert.equal(view.onBackPress(), true);
+  assert.equal(view.importDecisionOpen, false);
+  assert.equal(view.draftsOpen, true);
 });
 
 test('Esc reaches the normal dialog close routes while the workbench is underneath', () => {

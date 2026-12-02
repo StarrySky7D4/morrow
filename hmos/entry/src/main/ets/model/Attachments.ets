@@ -1,4 +1,4 @@
-import { AssetSelection, StoredAsset } from './EditorDraft';
+import { AssetSelection, StoredAsset, validGeneration } from './EditorDraft';
 
 export class ImportRequest {
   card_id: string = '';
@@ -22,6 +22,45 @@ export class ImportRecord {
 export class ImportCommand {
   action: string = 'import_file';
   import_request: ImportRequest = new ImportRequest();
+}
+export class ImportDecisionIntent {
+  request?: ImportRequest;
+  operation: string = '';
+  expected_generation: string = '';
+  after: string = '';
+}
+export class ImportDecisionCommand {
+  action: string = '';
+  import_decision: ImportDecisionIntent = new ImportDecisionIntent();
+}
+export interface ImportDecision {
+  request: ImportRequest;
+  operation: string;
+  expected_generation: string;
+  status: string;
+  decision_revision: string;
+  committed_revision: string;
+  cleanup_pending: boolean;
+  cancellable: boolean;
+}
+export function validImportDecision(item: ImportDecision): boolean {
+  const original = item?.request;
+  return !!original && typeof original.card_id === 'string' && original.card_id.length > 0 &&
+    typeof original.draft_id === 'string' && original.draft_id.length > 0 &&
+    typeof original.operation_id === 'string' && original.operation_id.length > 0 &&
+    typeof original.name === 'string' && original.name.length > 0 && typeof original.kind === 'string' &&
+    validGeneration(original.byte_length) && validGeneration(original.expected_generation) &&
+    /^[0-9a-f]{64}$/.test(original.sha256) && typeof item.operation === 'string' && item.operation.length > 0 &&
+    validGeneration(item.expected_generation) && item.expected_generation !== '0' &&
+    ['pending', 'committed', 'cancelled', 'conflict'].includes(item.status) &&
+    item.decision_revision === (item.status === 'cancelled' ? '2' : '1') &&
+    validGeneration(item.committed_revision) && (item.committed_revision !== '0') === (item.status === 'committed') &&
+    typeof item.cleanup_pending === 'boolean' && (!item.cleanup_pending || item.status === 'committed') &&
+    typeof item.cancellable === 'boolean' && (!item.cancellable || ['pending', 'conflict'].includes(item.status));
+}
+export function sameImportDecision(intent: ImportDecisionIntent, observed: ImportDecision): boolean {
+  return validImportDecision(observed) && !!intent.request && sameImport(intent.request, observed.request) &&
+    intent.operation === observed.operation && intent.expected_generation === observed.expected_generation;
 }
 export interface AssetView {
   id: string; name: string; kind: string; byte_length: string; sha256: string; media_type: string;

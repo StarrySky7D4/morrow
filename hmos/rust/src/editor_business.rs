@@ -982,6 +982,8 @@ fn reply(commit: CommitView, effect: &'static str) -> Result<Reply> {
         profile: "development-unsealed",
         effect,
         imports: vec![],
+        import_decisions: None,
+        import_decision_next_after: None,
         editor_commit: Some(commit),
         editor_intents: None,
         intent_next_after: None, music: None, font: None, workspace: None,
@@ -1050,6 +1052,7 @@ pub(crate) fn route_is_empty(r: &Request) -> bool {
         && r.draft_operation.is_empty()
         && r.attachment_id.is_empty()
         && r.import_request.is_none()
+        && r.import_decision.is_none()
         && crate::editor_intent::envelopes_empty(r)
         && r.business_handoff.is_none() && r.business_retirement.is_none()
 }

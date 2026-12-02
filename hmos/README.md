@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-02 **v81 / dev71** 草稿列表和编辑器可打开「核对附件放弃决定」。中断后能继续或取消原请求，重启后仍可查看已完成和已取消的结果。[v81 验证](reports/ui-source/v81/validation.md)
+
 2026-12-02 **v80 / dev70** 点击保留的草稿可先查看完整正文、分类、阶段和附件。回顾页支持预览与另存附件、导出草稿及恢复编辑。[v80 验证](reports/ui-source/v80/validation.md)
 
 2026-12-02 **v79 / dev69** 保留的草稿可通过系统选择器导出为 ZIP，包含原始输入、附件原件和校验清单。[v79 验证](reports/ui-source/v79/validation.md)
