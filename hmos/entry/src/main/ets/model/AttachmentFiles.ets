@@ -180,6 +180,10 @@ function streamReply(serialized: string, limit: number): FileStreamReply {
   return reply;
 }
 
+export class ExportDestinationError extends Error {
+  constructor() { super('附件保存尚未确认，请检查目标文件；未自动重试。'); }
+}
+
 function close(file: fs.File | undefined): void {
   if (file) { try { fs.closeSync(file); } catch (_) {} }
 }
@@ -800,8 +804,26 @@ export class AttachmentFiles {
     });
   }
 
+  private async verifySavedExport(fd: number, reply: FileStreamReply): Promise<void> {
+    const size = Number(reply.byte_length);
+    const buffer = new ArrayBuffer(65536);
+    const digest = cryptoFramework.createMd('SHA256');
+    let offset = 0;
+    while (offset < size) {
+      const length = Math.min(buffer.byteLength, size - offset);
+      const count = await fs.read(fd, buffer, { offset, length });
+      if (!Number.isSafeInteger(count) || count <= 0 || count > length) { throw new Error('无法完整读回保存目标。'); }
+      await digest.update({ data: new Uint8Array(buffer, 0, count) });
+      offset += count;
+    }
+    const hash = await digest.digest();
+    let sha = '';
+    for (const value of hash.data) { sha += value.toString(16).padStart(2, '0'); }
+    if (sha !== reply.sha256) { throw new Error('保存目标校验不符。'); }
+  }
+
   exportToPicker(serialized: string, name: string,
-    send: (request: string, fd: number) => Promise<string>): Promise<boolean> {
+    send: (request: string, fd: number) => Promise<string>, verifyContents: boolean = false): Promise<boolean> {
     return this.queued(async (): Promise<boolean> => {
       const directory = await fs.mkdtemp(this.context.cacheDir + '/morrow-export-XXXXXX');
       let temporary: fs.File | undefined = undefined;
@@ -825,14 +847,16 @@ export class AttachmentFiles {
         // shorter replacement of a previously longer file. Unsupported flags,
         // sync or provider stat are a failure, never an inferred success.
         try {
-          destination = await fs.open(uris[0], fs.OpenMode.WRITE_ONLY | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+          const mode = verifyContents ? fs.OpenMode.READ_WRITE : fs.OpenMode.WRITE_ONLY;
+          destination = await fs.open(uris[0], mode | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
           await fs.copyFile(source.fd, destination.fd);
           await fs.fsync(destination.fd);
           const destinationStat = await fs.stat(destination.fd);
           if (!destinationStat.isFile() || destinationStat.size !== Number(reply.byte_length)) {
             throw new Error('保存目标长度不符。');
           }
-        } catch (_) { throw new Error('附件保存尚未确认，请检查目标文件；未自动重试。'); }
+          if (verifyContents) { await this.verifySavedExport(destination.fd, reply); }
+        } catch (_) { throw new ExportDestinationError(); }
         return true;
       } finally {
         close(temporary); close(source); close(destination);

@@ -7,7 +7,7 @@ const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEc
 
 const methods = ['foregroundSurfaceAvailable', 'workbenchShortcutAvailable', 'focusWorkbenchSearch', 'newCardFromShortcut',
   'focusShortcutTitle', 'escapeForegroundFromShortcut', 'onBackPress', 'closeTextureLink', 'studioDialogsAnimate',
-  'beginStudioExit', 'finishStudioExit', 'requestMusicLyricsClose', 'requestMusicLyricsSearchClose'];
+  'beginStudioExit', 'finishStudioExit', 'requestMusicLyricsClose', 'requestMusicLyricsSearchClose', 'closeDrafts'];
 const code = ts.transpileModule('export class ActualShortcuts {\n' + methods.map(name => member(name)).join('\n') + '\n}', {
   reportDiagnostics: true,
   compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS }
@@ -106,6 +106,17 @@ test('settings retains its route if the page has left the foreground', () => {
   view.escapeForegroundFromShortcut();
   assert.equal(view.settingsOpen, true);
   assert.deepEqual(actions, []);
+});
+
+test('Back leaves the draft save picker flow in progress and closes the drawer after it returns', () => {
+  const { view } = page({ draftsOpen: true, draftArchiveExporting: true, draftArchiveStatus: 'working' });
+  assert.equal(view.onBackPress(), true);
+  assert.equal(view.draftsOpen, true);
+  assert.equal(view.draftArchiveStatus, 'working');
+  view.draftArchiveExporting = false;
+  assert.equal(view.onBackPress(), true);
+  assert.equal(view.draftsOpen, false);
+  assert.equal(view.draftArchiveStatus, '');
 });
 
 test('Esc reaches the normal dialog close routes while the workbench is underneath', () => {

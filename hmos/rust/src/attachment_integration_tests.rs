@@ -106,6 +106,77 @@ fn reject(engine: &mut Engine, value: Value) -> String {
     engine.execute(request(value)).unwrap_err()
 }
 
+#[test]
+fn draft_archive_exports_exact_current_request_raw_values_and_pins_without_writing_the_journal() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("draft-export");
+    let mut engine = fresh(&folder);
+    let id = "draft-export-card";
+    let draft = "draft-export-draft";
+    let mut input = values("原始草稿 🧪", "**raw**\r\nsecond row", "实验", "待验证");
+    input["description"]["selection_base"] = json!(5);
+    input["description"]["selection_extent"] = json!(2);
+    input["description"]["directional"] = json!(true);
+    input["initial_favorite"] = json!(true);
+    draft_save(&mut engine, id, draft, 1, "0", "0", "begin-draft", &input, json!([]));
+    let binary: Vec<u8> = (0..98_321).map(|offset| (offset % 251) as u8).collect();
+    let imported = import_file(&mut engine, &folder,
+        import_wire(id, draft, "1", "selected-fixture", "原件 🧪.bin", "file", &binary), &binary, "picked.spool");
+    let preserved = draft_save(&mut engine, id, draft, 1, "0", "1", "confirmed-draft", &input,
+        json!([selection(&imported["asset_id"])]));
+    let reviewed = json!({"action":"draft_archive_export","id":id,"draft_id":draft,"generation":preserved["generation"],
+        "draft_operation":preserved["operation_id"],"draft_request_sha256":preserved["request_sha256"]});
+    let read = json!({"action":"draft_read","id":id,"draft_id":draft});
+    let before = run(&mut engine, read.clone());
+
+    let mut bytes = Vec::new();
+    let metadata = engine.export_to(request(reviewed.clone()), &mut bytes).unwrap();
+    assert_eq!(metadata.byte_length, bytes.len().to_string());
+    assert_eq!(metadata.sha256, digest(&bytes));
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    assert_eq!(archive.len(), 4);
+    let mut entry = |name: &str| {
+        let mut data = Vec::new();
+        archive.by_name(name).unwrap().read_to_end(&mut data).unwrap();
+        data
+    };
+    let manifest: Value = serde_json::from_slice(&entry("manifest.json")).unwrap();
+    assert_eq!(manifest["complete"], true);
+    assert_eq!(manifest["read_only_recovery_copy"], true);
+    assert_eq!(manifest["save_operation"], "confirmed-draft");
+    assert_eq!(manifest["generation"], "2");
+    assert_eq!(manifest["absence_proves_rollback"], false);
+    let entries = manifest["files"].as_array().unwrap();
+    assert_eq!(entries.len(), 3);
+    for descriptor in entries {
+        let payload = entry(descriptor["file"].as_str().unwrap());
+        assert_eq!(descriptor["bytes"], payload.len());
+        assert_eq!(descriptor["sha256"], digest(&payload));
+    }
+    let original_request = entry("request.pb");
+    assert_eq!(manifest["request_sha256"], digest(&original_request));
+    assert_eq!(preserved["request_sha256"], digest(&original_request));
+    let raw: Value = serde_json::from_slice(&entry("raw-values.json")).unwrap();
+    assert_eq!(raw["description"], input["description"]);
+    assert_eq!(raw["initial_favorite"], true);
+    assert_eq!(raw["assets"][0]["aliases"], preserved["values"]["assets"][0]["aliases"]);
+    assert_eq!(raw["assets"][0]["id"], imported["asset_id"]);
+    assert_eq!(entry("asset-0.bin"), binary);
+    assert_eq!(run(&mut engine, read.clone()), before);
+    assert!(engine.export_to(request(reviewed.clone()), &mut BrokenWriter).is_err());
+
+    let mut wrong = reviewed.clone();
+    wrong["draft_request_sha256"] = json!("0".repeat(64));
+    let mut destination = Vec::new();
+    assert_eq!(engine.export_to(request(wrong), &mut destination).unwrap_err(),
+        "DraftExportSnapshotChanged");
+    assert!(destination.is_empty());
+    draft_save(&mut engine, id, draft, 1, "0", "2", "later-snapshot", &input, json!([]));
+    assert_eq!(engine.export_to(request(reviewed), &mut destination).unwrap_err(),
+        "DraftExportSnapshotChanged");
+    assert!(destination.is_empty());
+}
+
 /// A complete existing/new-card import, confirmation, publication, retry,
 /// removal and restart flow. Every operation uses actual Engine JSON + streams.
 pub fn run_round_trip(root: &Path) -> Value {

@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-02 **v79 / dev69** 保留的草稿可通过系统选择器导出为 ZIP，包含原始输入、附件原件和校验清单。[v79 验证](reports/ui-source/v79/validation.md)
+
 2026-12-02 **v78 / dev68** 随身听自动切歌后，已打开的歌词查找仍可为原曲目选择歌词。保存前核对原曲目和已有歌词。[v78 验证](reports/ui-source/v78/validation.md)
 
 2026-12-02 **v77 / dev67** 随身听的歌词全文和查找窗口使用统一的工作台弹窗。搜索区域随软键盘收缩，底部保留取消和搜索操作。[v77 验证](reports/ui-source/v77/validation.md)

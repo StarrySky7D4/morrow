@@ -67,7 +67,7 @@ import { CardDataSource, WorkspaceCard } from '../model/CardDataSource';
 import { cardAttachmentLabel, cardCoverKey, cardCoverTargets, firstCardImage } from '../model/CardAttachments';
 import { CardDragBounds, CardDragPoint, CardOrderPreferences, DragInsertion, cardDragScrollDelta, cardDropSide,
   cardOrderPage, dragPayloadMatches, moveRelative } from '../model/CardOrder';
-import { ATTACHMENT_EXPORT_LIMIT, AttachmentFiles, PreparedAttachment, VerifiedPreview, AttachmentRecoveryDiagnostic,
+import { ATTACHMENT_EXPORT_LIMIT, AttachmentFiles, PreparedAttachment, VerifiedPreview, AttachmentRecoveryDiagnostic, ExportDestinationError,
   ClipboardConversion } from '../model/AttachmentFiles';
 import { AssetView, ImportRecord, ImportCommand, attachmentKind, attachmentSize, attachmentIcon, attachmentDetails,
   attachmentPreviewable, selectedImport, sameImport } from '../model/Attachments';
@@ -273,6 +273,8 @@ struct Index {
   @State draftRecords: DraftRecord[] = [];
   @State draftsOpen: boolean = false;
   @State draftWorking: boolean = false;
+  @State draftArchiveExporting: boolean = false;
+  @State draftArchiveStatus: string = '';
   @State attachmentWorking: boolean = false;
   @State attachmentSelectionState: AttachmentImportSelectionState = { phase: 'idle', busy: false, total: 0, started: 0, selected: 0, retained: 0, error: '' };
   private attachmentSelection: AttachmentImportSelection | undefined = undefined;
@@ -667,7 +669,7 @@ struct Index {
     if (this.musicView.lyricsOpen) { this.requestMusicLyricsClose(); return true; }
     if (this.attachmentPreviewOpen && this.mediaFullscreen) { this.exitMediaFullscreen(); return true; }
     if (this.attachmentPreviewOpen) { this.requestAttachmentPreviewClose(); return true; }
-    if (this.draftsOpen) { this.draftsOpen = false; return true; }
+    if (this.draftsOpen) { this.closeDrafts(); return true; }
     if (this.editorOpen) { this.closeEditor(); return true; }
     if (this.detailId) { this.closeDetail(); return true; }
     if (this.settingsOpen) { this.backSettings(); return true; }
@@ -926,6 +928,51 @@ struct Index {
     const result = await workbench.send(JSON.stringify(cmd));
     if (!result.ok) { throw new Error(result.error); }
     this.draftRecords = result.drafts;
+  }
+  private closeDrafts(): void {
+    if (!this.draftsOpen || this.draftArchiveExporting || this.studioClosing) { return; }
+    this.beginStudioExit('drafts', (): void => { this.draftsOpen = false; this.draftArchiveStatus = ''; });
+  }
+  private openDrafts(): void {
+    this.draftArchiveStatus = '';
+    this.draftsOpen = true;
+    this.loadBusinessIntents();
+    this.loadDrafts().catch((): void => {
+      if (this.pageAlive && this.draftsOpen && !this.draftArchiveStatus) { this.draftArchiveStatus = '草稿列表未能刷新。'; }
+    });
+  }
+  private canExportDraft(record: DraftRecord): boolean {
+    return this.pageAlive && this.foreground && this.draftsOpen && !this.draftArchiveExporting && !this.studioClosing &&
+      !!this.attachmentFiles && record.active && record.current_active && record.generation === record.current_generation &&
+      /^[0-9a-f]{64}$/.test(record.request_sha256);
+  }
+  private async exportDraft(record: DraftRecord): Promise<void> {
+    const files = this.attachmentFiles;
+    if (!files || !this.canExportDraft(record)) { return; }
+    const cmd = new Command(); cmd.action = 'draft_archive_export';
+    cmd.id = record.scope.card_id; cmd.draft_id = record.scope.draft_id; cmd.generation = record.generation;
+    cmd.draft_operation = record.operation_id; cmd.draft_request_sha256 = record.request_sha256;
+    this.draftArchiveExporting = true; this.draftArchiveStatus = '正在导出草稿…';
+    try {
+      const saved = await files.exportToPicker(JSON.stringify(cmd), `morrow-draft-${Date.now()}.zip`,
+        async (wire: string, fd: number): Promise<string> => {
+          const result = await workbench.exportFd(wire, fd);
+          if (!this.pageAlive || !this.foreground || !this.draftsOpen) { throw new Error('DraftExportClosed'); }
+          const reply = JSON.parse(result) as Reply;
+          if (!reply.ok && reply.error === 'DraftExportSnapshotChanged') { throw new Error('DraftExportSnapshotChanged'); }
+          return result;
+        }, true);
+      if (this.pageAlive) { this.draftArchiveStatus = saved ? '草稿已导出。' : ''; }
+    } catch (error) {
+      if (!this.pageAlive) { return; }
+      const message = (error as Error).message;
+      if (message === 'DraftExportSnapshotChanged') {
+        this.draftArchiveStatus = '草稿已有更新，请重新打开列表后导出。';
+        try { await this.loadDrafts(); this.draftArchiveStatus = '草稿已有更新，请在列表中重新选择。'; } catch (_) {}
+      } else if (error instanceof ExportDestinationError) {
+        this.draftArchiveStatus = '草稿导出结果待核对，请检查目标文件。';
+      } else { this.draftArchiveStatus = '草稿导出未完成。'; }
+    } finally { this.draftArchiveExporting = false; }
   }
   private draftChanged(): void {
     const draft = this.editorDraft;
@@ -4839,7 +4886,7 @@ struct Index {
       Button('草稿' + (this.draftRecords.length > 0 ? ' ' + this.draftRecords.length : ''), { type: ButtonType.Normal })
         .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
         .height(38).padding({ left: 8, right: 8 }).accessibilityText('打开草稿')
-        .enabled(this.ready && !this.busy && this.pending.length === 0).onClick(() => { this.draftsOpen = true; this.loadBusinessIntents(); })
+        .enabled(this.ready && !this.busy && this.pending.length === 0).onClick(() => this.openDrafts())
     }.width('100%').height(40)
       .keyboardShortcut('k', [ModifierKey.CTRL], () => this.focusWorkbenchSearch())
       .keyboardShortcut('n', [ModifierKey.CTRL], () => this.newCardFromShortcut())
@@ -6399,9 +6446,13 @@ struct Index {
     Column({ space: 16 }) {
       Row() {
         Text('保留的草稿').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(20).fontColor(this.ink()).layoutWeight(1)
-        Button('关闭', { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).onClick(() => { this.draftsOpen = false; })
+        Button(this.t('关闭'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
+          .enabled(!this.draftArchiveExporting && !this.studioClosing).onClick(() => this.closeDrafts()).id('draft-list-close')
       }.width('100%')
       Text('继续未完成的文字。打开草稿不会提交卡片。').fontSize(12).fontColor(this.muted()).width('100%')
+      if (this.draftArchiveStatus) {
+        Text(this.t(this.draftArchiveStatus)).fontSize(12).fontColor(this.accent()).width('100%').id('draft-archive-status')
+      }
       Scroll() {
         Column({ space: 12 }) {
           this.BusinessNotice()
@@ -6433,6 +6484,8 @@ struct Index {
               Text(record.values.description.text || '先保留，慢慢整理。').fontSize(12).fontColor(this.muted()).maxLines(3)
               Row() {
                 Text(record.scope.source_kind === 1 ? '新想法' : '继续修改').fontSize(10).fontColor(this.muted()); Blank()
+                Button(this.t('导出草稿'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
+                  .enabled(this.canExportDraft(record)).onClick(() => this.exportDraft(record)).id('draft-export:' + record.scope.draft_id)
                 Button('恢复编辑', { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).onClick(() => this.restoreDraft(record))
               }.width('100%')
             }.alignItems(HorizontalAlign.Start).width('100%').padding(16).backgroundColor('#0B7662BA').borderRadius(this.round(14))
@@ -6440,11 +6493,18 @@ struct Index {
           }, (record: DraftRecord) => record.scope.draft_id + ':' + record.generation)
         }.width('100%')
       }.layoutWeight(1).width('100%').scrollBar(BarState.Off).align(Alignment.TopStart)
+        .enabled(!this.draftArchiveExporting && !this.studioClosing).id('draft-list-scroll')
     }.padding(24).width(Math.min(620, this.viewportWidth - 40)).height(Math.min(560, this.viewportHeight - 48))
       .backdropBlur(this.glassPaint('dialog').blur).linearGradient(this.glassPaint('dialog').gradient).borderRadius(this.round(24))
-      .overlay(this.Rim('', 24))
-      .onAreaChange((_, area: Area) => this.rememberSurface('', 24, area))
-      .border(this.glassBorder())
+      .onAreaChange((_, area: Area) => this.rememberSurface('draft-list-panel', 24, area))
+      .border(this.glassBorder()).onClick((): void => {}).id('draft-list-panel')
+  }
+  @Builder
+  DraftsSurface() {
+    Stack() {
+      this.Rim('', 24, 'draft-list-panel')
+      this.Drafts()
+    }
   }
   @Builder
   EditorAttachmentNotices() {
@@ -6880,10 +6940,10 @@ struct Index {
         }.padding(32).width('90%').backgroundColor(this.glass()).borderRadius(this.round(23))
       }
       if (this.draftsOpen) {
-        Stack() {
-          Rect().width('100%').height('100%').fill('#40302D43').onClick(() => { this.draftsOpen = false; })
-          this.Drafts()
-        }.width('100%').height('100%')
+        StudioDialogLayer({ animate: this.studioDialogsAnimate(), closing: this.studioClosing === 'drafts',
+          dimColor: this.studioBarrierColor(), content: (): void => { this.DraftsSurface(); },
+          onDismiss: (): void => { this.closeDrafts(); },
+          onExitComplete: (): void => { this.finishStudioExit('drafts'); } }).id('draft-list-dialog')
       } else if (this.editorOpen) {
         StudioDialogLayer({ animate: this.studioDialogsAnimate() && this.quickCapturePhase !== 'saving',
           closing: this.studioClosing === 'editor',

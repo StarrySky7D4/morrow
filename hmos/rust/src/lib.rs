@@ -20,6 +20,7 @@ use std::{
 // ../query-plan-reference.json. It establishes query correspondence only,
 // not a production plugin execution, permission, or durable capture.
 mod draft_bridge;
+mod draft_export;
 mod attachment_bridge;
 pub mod editor_draft;
 pub mod editor_draft_staging;
@@ -74,6 +75,7 @@ pub struct Request {
     draft_id: String,
     generation: String,
     draft_operation: String,
+    draft_request_sha256: String,
     attachment_id: String,
     import_request: Option<attachment_bridge::ImportWrite>,
     editor_save: Option<editor_business::SaveEnvelope>,
@@ -265,6 +267,7 @@ impl Engine {
         let info = match request.action.as_str() {
             "import_export" => editor_draft_staging::export_verified(&self.host, &request.id, &request.draft_id, draft_bridge::number(&request.generation)?, &request.operation, writer).map_err(err)?,
             "draft_asset_export" => editor_draft::export_asset_verified(&self.host, &request.id, &request.draft_id, draft_bridge::number(&request.generation)?, &request.attachment_id, writer).map_err(err)?,
+            "draft_archive_export" => return draft_export::export_to(&self.host, &request, writer),
             "attachment_export" => return self.export_card_attachment(&request, writer),
             _ => return Err("UnsupportedFileAction".into()),
         };

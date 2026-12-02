@@ -20,6 +20,7 @@ export class Command {
   section: string = '概览'; filter: string = '全部'; sort: string = '最近添加';
   draft_id: string = ''; generation: string = '';
   draft_operation: string = ''; attachment_id: string = '';
+  draft_request_sha256?: string;
   import_request?: ImportRequest;
 }
 export interface Reply {

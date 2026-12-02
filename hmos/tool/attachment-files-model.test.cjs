@@ -119,11 +119,20 @@ function harness() {
       value.bytes = Buffer.concat([value.bytes.subarray(0, file.offset), bytes.subarray(0, count)]);
       file.offset += count; return count;
     },
+    async read(fd, buffer, { offset, length }) {
+      const file = descriptor(fd); const value = node(file.path);
+      logs.push(['read', file.path, offset]); check('read', file.path);
+      const data = value.bytes.subarray(offset, offset + Math.min(length, value.readChunk ?? length));
+      new Uint8Array(buffer).set(data);
+      return data.length;
+    },
     async fsync(fd) { const file = descriptor(fd); logs.push(['fsync', file.path]); check('fsync', file.path); },
     async copyFile(sourceFd, destinationFd) {
       const sourceFile = descriptor(sourceFd); const destinationFile = descriptor(destinationFd);
       logs.push(['copyFile', sourceFile.path, destinationFile.path]); check('copyFile', destinationFile.path);
-      node(destinationFile.path).bytes = Buffer.from(node(sourceFile.path).bytes);
+      const output = node(destinationFile.path);
+      output.bytes = Buffer.from(node(sourceFile.path).bytes);
+      if (output.damageCopy) { output.bytes[0] ^= 0xff; }
     },
     async readText(name, options) {
       check('readText', name); return node(name).bytes.subarray(0, options.length).toString('utf8');
@@ -166,7 +175,13 @@ function harness() {
       if (id === '@kit.ArkTS') { return { util: { TextEncoder: class {
         encodeInto(text) { return new Uint8Array(Buffer.from(text)); }
       } } }; }
-      if (id === '@kit.CryptoArchitectureKit') { return {}; }
+      if (id === '@kit.CryptoArchitectureKit') {
+        return { cryptoFramework: { createMd(name) {
+          assert.equal(name, 'SHA256');
+          const hash = crypto.createHash('sha256');
+          return { async update(chunk) { hash.update(chunk.data); }, async digest() { return { data: new Uint8Array(hash.digest()) }; } };
+        } } };
+      }
       if (id === './ClipboardInput') { return {}; }
       if (id === 'libmorrow.so') { return { default: native }; }
       if (id === '@kit.AbilityKit' || id === '@kit.BasicServicesKit' || id === './Attachments') { return {}; }
@@ -263,6 +278,32 @@ test('verified short export truncates longer destination, syncs and checks final
   const opened = h.logs.find(item => item[0] === 'open' && item[1] === SAVE_URI);
   assert.ok(opened[2] & h.modes.TRUNC); assert.ok(h.logs.some(item => item[0] === 'fsync' && item[1] === SAVE_URI));
   assert.ok(h.logs.some(item => item[0] === 'stat' && item[1] === SAVE_URI)); assert.equal(h.fds.size, 0);
+  noFilesUnder(h, CACHE + '/morrow-export-');
+});
+test('draft archive verifies the saved destination across short reads', async () => {
+  const h = harness();
+  const bytes = Buffer.alloc(98_321);
+  for (let i = 0; i < bytes.length; i++) { bytes[i] = i % 251; }
+  h.putFile(SAVE_URI, Buffer.alloc(bytes.length + 14), { readChunk: 8192 });
+  assert.equal(await h.create().exportToPicker('draft', 'draft.zip', h.sendBytes(bytes), true), true);
+  assert.deepEqual(h.read(SAVE_URI), bytes);
+  const opened = h.logs.find(item => item[0] === 'open' && item[1] === SAVE_URI);
+  assert.ok(opened[2] & h.modes.READ_WRITE);
+  assert.deepEqual(h.logs.filter(item => item[0] === 'read' && item[1] === SAVE_URI).map(item => item[2]),
+    Array.from({ length: 13 }, (_, index) => index * 8192));
+  assert.equal(h.fds.size, 0);
+  noFilesUnder(h, CACHE + '/morrow-export-');
+});
+test('draft archive reports same-length provider corruption without rewriting the destination', async () => {
+  const h = harness();
+  const bytes = Buffer.from('ZIP payload');
+  h.putFile(SAVE_URI, '', { damageCopy: true });
+  await assert.rejects(h.create().exportToPicker('draft', 'draft.zip', h.sendBytes(bytes), true), /尚未确认/);
+  assert.equal(h.read(SAVE_URI).length, bytes.length);
+  assert.notDeepEqual(h.read(SAVE_URI), bytes);
+  assert.equal(h.logs.filter(item => item[0] === 'save').length, 1);
+  assert.equal(h.logs.filter(item => item[0] === 'copyFile').length, 1);
+  assert.equal(h.fds.size, 0);
   noFilesUnder(h, CACHE + '/morrow-export-');
 });
 test('provider destination stat unsupported is explicitly unconfirmed', async () => {

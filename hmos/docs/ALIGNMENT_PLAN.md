@@ -1,5 +1,7 @@
 # 持续追平 Windows 工作台
 
+2026-12-02 **v79 / dev69** 对齐 Flutter 的只读草稿导出。HMOS 在保留草稿列表中提供「导出草稿」，并沿用工作台弹窗的样式与返回行为。[v79 验证](../reports/ui-source/v79/validation.md)
+
 2026-12-02 **v78 / dev68** 对齐 Flutter 手动查找歌词的曲目归属。查找窗口绑定打开它的曲目，播放列表切到下一首后仍可完成查找与选择。[v78 验证](../reports/ui-source/v78/validation.md)
 
 2026-12-02 **v77 / dev67** 对齐 Flutter 歌词全文和查找窗口的标题区、玻璃材质、宽度与底部操作。搜索窗口关闭时立即取消查询，表单保留至淡出完成。[v77 验证](../reports/ui-source/v77/validation.md)
