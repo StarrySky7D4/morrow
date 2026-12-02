@@ -190,6 +190,7 @@ pub(super) fn verify(c: &Connection) -> Result<()> {
         let operation_ref = sql(row.get_ref(0))?;
         let operation = operation_ref.as_str().map_err(|_| Error::Integrity)?;
         let records = history(c, operation)?;
+        super::file_mutation::verify_history(c, &records)?;
         if v >= 16 {
             // OutcomeUnknown means the dispatch boundary was crossed, which the
             // append path only permits with a held reservation; terminal phases
@@ -313,6 +314,9 @@ impl Store {
         authorize: impl FnOnce() -> Result<()>,
         strict_claim: bool,
     ) -> Result<Record> {
+        if candidate.command().is_file_mutation() && candidate.phase() != Phase::CancelledBeforeDispatch {
+            return Err(Error::Invalid("file mutation requires its typed store path"));
+        }
         let tx = sql(self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate))?;

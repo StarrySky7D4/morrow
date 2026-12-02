@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-03 **v102 / dev92** 复用 Windows test.58 的文件变更 Rust 协议和路径校验。原始计划与回执容量在一次事务内保存，模拟器已复现共享目录原子发布失败。[v102 验证](../reports/ui-source/v102/validation.md)
+
 2026-12-03 **v101 / dev91** 对照 Windows test.58 的目录变化观察面板，复用其 Rust 观察协议和 SDK 客户端。鸿蒙以系统选中的目录描述符捕获直属变更，逐批核对序号与摘要。[v101 验证](../reports/ui-source/v101/validation.md)
 
 2026-12-03 **v100 / dev90** 对照 Windows test.58 的卡片内容任务弹窗，接入创建、编辑、读取和操作查询。Rust 保存复核时的精确命令，运行时沿用共享 Workbench 协议、Wasmi 执行器和提交回执。[v100 验证](../reports/ui-source/v100/validation.md)

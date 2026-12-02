@@ -15,6 +15,7 @@ pub use card_snapshot::{CardPage, CardReadSnapshot, Census, FrozenCard, ReadPoin
 mod blobs;
 mod evidence;
 mod evidence_chunks;
+mod file_mutation;
 mod io_intent;
 mod open_verification;
 pub use io_intent::IoIntentReservation;

@@ -30,14 +30,24 @@ pub struct Command {
     pub response_limit: u64,
 }
 impl Command {
+    pub(crate) fn is_file_mutation(&self) -> bool {
+        matches!(
+            self.capability,
+            io::IoCapability::FileCreate
+                | io::IoCapability::FileReplace
+                | io::IoCapability::FileDelete
+                | io::IoCapability::FileRename
+        ) && self.protocol_sha256 == crate::file_mutation::protocol_digest(self.capability)
+    }
+
     fn validate(&self) -> Result<()> {
         identity(&self.operation_id)?;
         identity(&self.subject)?;
-        // Existing HttpPublish records retain their legacy IO digest. Only this
-        // capability can opt into the independent inbound service record contract.
-        if self.protocol_sha256 != io::schema_digest()
-            && !(self.capability == io::IoCapability::HttpPublish
-                && self.protocol_sha256 == crate::service_record::schema_digest())
+        let legacy_io = self.protocol_sha256 == io::schema_digest()
+            && self.capability != io::IoCapability::FileRename;
+        let inbound = self.capability == io::IoCapability::HttpPublish
+            && self.protocol_sha256 == crate::service_record::schema_digest();
+        if !legacy_io && !inbound && !self.is_file_mutation()
         {
             return Err(Error::UnsupportedVersion);
         }

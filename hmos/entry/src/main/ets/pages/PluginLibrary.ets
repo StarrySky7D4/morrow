@@ -27,6 +27,7 @@ function ioLabel(permission: string, locale: string): string {
     case 'file-create': return uiText('创建文件', locale);
     case 'file-replace': return uiText('替换文件', locale);
     case 'file-delete': return uiText('删除文件', locale);
+    case 'file-rename': return uiText('重命名文件', locale);
     case 'http-request': return uiText('调用网络 API', locale);
     case 'http-listen': return uiText('监听网络连接', locale);
     case 'http-publish': return uiText('对外提供 API 服务', locale);

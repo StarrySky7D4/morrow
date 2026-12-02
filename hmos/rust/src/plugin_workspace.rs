@@ -122,12 +122,13 @@ fn parse_permissions(names: &[String]) -> Result<BTreeSet<GrantKind>> {
     Ok(approved)
 }
 
-const IO_PERMISSIONS: [(IoCapability, &str); 10] = [
+const IO_PERMISSIONS: [(IoCapability, &str); 11] = [
     (IoCapability::FileRead, "file-read"),
     (IoCapability::FileList, "file-list"),
     (IoCapability::FileCreate, "file-create"),
     (IoCapability::FileReplace, "file-replace"),
     (IoCapability::FileDelete, "file-delete"),
+    (IoCapability::FileRename, "file-rename"),
     (IoCapability::HttpRequest, "http-request"),
     (IoCapability::HttpListen, "http-listen"),
     (IoCapability::HttpPublish, "http-publish"),

@@ -1,4 +1,15 @@
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mutation_schemas = [
+        "schemas/file_content.proto",
+        "schemas/file_effect.proto",
+        "schemas/file_mutation.proto",
+    ];
+    for schema in mutation_schemas.iter().copied().chain(["schemas/file_mutation_v1.proto"]) {
+        println!("cargo:rerun-if-changed={schema}");
+    }
+    prost_build::Config::new()
+        .protoc_executable(protoc_bin_vendored::protoc_bin_path()?)
+        .compile_protos(&mutation_schemas, &["schemas"])?;
     println!("cargo:rerun-if-changed=schemas/tls_identity.proto");
     prost_build::Config::new()
         .protoc_executable(protoc_bin_vendored::protoc_bin_path()?)

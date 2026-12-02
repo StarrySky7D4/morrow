@@ -50,7 +50,7 @@ fn held(c: &Connection, operation: &str, kind: Kind) -> Result<Option<(i64, Stri
 }
 // All callers hold one SQLite transaction. The command comes from the bounded,
 // fully verified immutable history, not merely the metadata in revision one.
-fn load_material(
+pub(super) fn load_material(
     c: &Connection,
     operation: &str,
     kind: Kind,
