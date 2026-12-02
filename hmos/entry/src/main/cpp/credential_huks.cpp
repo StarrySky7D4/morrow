@@ -10,7 +10,7 @@ constexpr char KEY_ALIAS[] = "morrow.http.credential.aesgcm.v1";
 constexpr uint32_t NONCE_SIZE = 12;
 constexpr uint32_t AAD_SIZE = 32;
 constexpr uint32_t TAG_SIZE = 16;
-constexpr uint32_t MAX_PLAINTEXT = 1 + 128 + 8192;
+constexpr uint32_t MAX_PLAINTEXT = 9216;
 
 OH_Huks_Blob blob(const uint8_t *data, uint32_t size)
 {

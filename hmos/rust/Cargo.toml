@@ -40,9 +40,12 @@ rustls-pki-types = { version = "=1.15.1", default-features = false }
 webpki = { package = "rustls-webpki", version = "=0.103.16", default-features = false }
 futures-util = "=0.3.33"
 reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls", "stream"] }
-tokio = { version = "=1.53.1", features = ["net", "rt", "time", "macros"] }
+tokio = { version = "=1.53.1", features = ["io-util", "net", "rt", "time", "macros"] }
 tokio-util = { version = "=0.7.19", features = ["rt"] }
 zeroize = { version = "=1.9.0", features = ["serde"] }
+
+[dev-dependencies]
+ring = "=0.17.14"
 
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.189"

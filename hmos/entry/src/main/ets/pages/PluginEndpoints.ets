@@ -1,5 +1,5 @@
 import { common } from '@kit.AbilityKit';
-import { util } from '@kit.ArkTS';
+import { url, util } from '@kit.ArkTS';
 import { PluginEntry } from '../model/PluginWorkbench';
 import { activeCredential, CredentialRecord, credentialDays, shortCredential } from '../model/PluginCredentials';
 import { choosePluginFile } from '../model/PluginFiles';
@@ -12,6 +12,8 @@ import { PluginHttpTasks } from './PluginHttpTasks';
 import { PluginFileTasks } from './PluginFileTasks';
 import { PluginWatchTasks } from './PluginWatchTasks';
 import { PluginCredentials } from './PluginCredentials';
+import { OAuthEndpointCredential, readOAuthEndpointChoices } from '../model/PluginOAuth';
+import { PluginOAuthAccounts } from './PluginOAuthAccounts';
 
 @Extend(Button)
 function endpointAction(palette: PluginFormPalette) {
@@ -26,8 +28,10 @@ export struct PluginEndpoints {
   @Prop palette: PluginFormPalette = new PluginFormPalette();
   @Prop plugins: PluginEntry[] = [];
   @Prop @Watch('catalogChanged') catalogRevision: string = '';
+  onCatalogChanged: () => void = (): void => {};
   @State private entries: EndpointRecord[] = [];
   @State private credentials: CredentialRecord[] = [];
+  @State private oauthCredentials: OAuthEndpointCredential[] = [];
   @State private credentialsTrusted: boolean = false;
   @State private draft: EndpointDraft = new EndpointDraft();
   @State private replacing: EndpointRecord | undefined = undefined;
@@ -40,8 +44,9 @@ export struct PluginEndpoints {
   private alive: boolean = false;
   private epoch: number = 0;
   private formEpoch: number = 0;
+  private credentialEpoch: number = 0;
 
-  aboutToAppear(): void { this.alive = true; this.refresh(); }
+  aboutToAppear(): void { this.alive = true; this.refresh(); this.refreshOAuthCredentials(); }
   aboutToDisappear(): void { this.alive = false; this.epoch++; this.formEpoch++; }
 
   private t(label: string): string { return uiText(label, this.locale); }
@@ -56,14 +61,27 @@ export struct PluginEndpoints {
   }
 
   private credentialChoices(): CredentialRecord[] {
-    if (!this.credentialsTrusted || this.selected()?.approvedIo?.includes('credential-use') !== true) { return []; }
-    return this.credentials.filter((record: CredentialRecord): boolean => activeCredential(record) && credentialDays(record) > 0);
+    const selected = this.selected();
+    if (!selected || selected.approvedIo?.includes('credential-use') !== true) { return []; }
+    const api = this.credentialsTrusted
+      ? this.credentials.filter((record: CredentialRecord): boolean => activeCredential(record) && credentialDays(record) > 0)
+      : [];
+    let origin = '';
+    try { origin = url.URL.parseURL(this.draft.origin.trim()).origin; } catch (_) {}
+    for (const record of this.oauthCredentials) {
+      if (record.packageDigest === selected.digest && record.origin === origin &&
+        Number(record.accessExpiresMs) > Date.now() && activeCredential(record) && credentialDays(record) > 0) {
+        api.push(record);
+      }
+    }
+    return api;
   }
 
   private credentialOptions(): SelectOption[] {
     const options: SelectOption[] = [{ value: this.t('不使用凭据') }];
     return options.concat(this.credentialChoices().map((record: CredentialRecord): SelectOption => {
-      return { value: shortCredential(record.reference) };
+      const oauth = this.oauthCredentials.find((item: OAuthEndpointCredential): boolean => item.reference === record.reference);
+      return { value: oauth ? oauth.oauthName + ' · ' + shortCredential(record.reference) : shortCredential(record.reference) };
     }));
   }
 
@@ -86,7 +104,17 @@ export struct PluginEndpoints {
     if (this.alive) {
       this.closeForm();
       this.refresh();
+      this.refreshOAuthCredentials();
     }
+  }
+
+  private async refreshOAuthCredentials(): Promise<void> {
+    const current = ++this.credentialEpoch;
+    this.oauthCredentials = [];
+    try {
+      const choices = await readOAuthEndpointChoices();
+      if (this.alive && this.credentialEpoch === current) { this.oauthCredentials = choices; }
+    } catch (_) { /* the scoped catalog can be reloaded on the next refresh */ }
   }
 
   private async refresh(): Promise<void> {
@@ -112,6 +140,7 @@ export struct PluginEndpoints {
     this.notice = '';
     this.formEpoch++;
     this.form = true;
+    this.refreshOAuthCredentials();
   }
 
   private closeForm(): void {
@@ -337,6 +366,10 @@ export struct PluginEndpoints {
           this.credentials = entries;
           this.credentialsTrusted = trusted;
         } })
+      PluginOAuthAccounts({ active: this.active, locale: this.locale, palette: this.palette,
+        plugins: this.plugins, catalogRevision: this.catalogRevision,
+        onCatalogChanged: (): void => { this.onCatalogChanged(); },
+        onAccountsChanged: (): void => { this.refreshOAuthCredentials(); } })
       Row({ space: 8 }) {
         Text(this.t('API 端点批准')).fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.palette.ink).layoutWeight(1)
         Button(this.t('刷新'), { type: ButtonType.Normal }).id('endpoint-refresh').endpointAction(this.palette)

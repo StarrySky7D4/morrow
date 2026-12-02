@@ -1,6 +1,7 @@
 syntax = "proto3";
 package morrow.plugin.registry.v1;
-// Canonical snapshots: v1 has no IO approval, v2 adds an IO ceiling, v4 adds watch approval.
+// Canonical snapshots: v1 has no IO approval, v2 adds an IO ceiling, v4 adds watch approval,
+// and v5 adds reviewed OAuth service configurations.
 // Unknown/noncanonical fields are rejected, never dropped.
 message Selection {
   string package_id = 1;
@@ -11,6 +12,17 @@ message Selection {
   // Separate IO namespace; never interpret these values as content capabilities.
   repeated int32 approved_io_capabilities = 5;
   bool approved_fs_watch = 7;
+  repeated ApprovedOAuthService oauth_services = 8;
+}
+message ApprovedOAuthService {
+  bytes key = 1;
+  string name = 2;
+  string issuer = 3;
+  string authorize = 4;
+  string token = 5;
+  string resource = 6;
+  string client_id = 7;
+  string scopes = 8;
 }
 // Declarative exact-package approval. No scope, TTL, instance or live lease is persisted.
 message LockedDependency {

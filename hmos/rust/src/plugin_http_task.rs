@@ -200,7 +200,10 @@ impl Execution {
                         }, observer, || {
                             self.authority.before_send()?;
                             self.credential.as_ref().map(|(record, library)| {
-                                plugin_credentials::open_header(library, record).map_err(|_| Status::Denied)
+                                let package = self.endpoint.package_sha256.as_slice().try_into()
+                                    .map_err(|_| Status::Denied)?;
+                                plugin_credentials::open_for_endpoint(library, record, package, &self.endpoint.origin)
+                                    .map_err(|_| Status::Denied)
                             }).transpose()
                         }),
                     ) => result.map_err(|_| Status::Expired)?,
@@ -337,7 +340,8 @@ impl Session {
     }
 
     pub(crate) fn start(
-        &mut self, store: &mut Store, package: Package, request: Request, credential_approved: bool,
+        &mut self, store: &mut Store, package: Package, request: Request,
+        selection: &morrow_core::plugin_package::registry::Selection,
     ) -> Result<Value> {
         if self.job.is_some() { return Err("PluginHttpJobActive".into()); }
         let key = plugin_endpoints::fixed_digest(&request.submission).map_err(|_| "PluginHttpSubmissionInvalid")?;
@@ -361,13 +365,16 @@ impl Session {
         let credential = if endpoint.credential_reference.is_empty() {
             None
         } else {
-            if !credential_approved || !package.io_capabilities().contains(&IoCapability::CredentialUse) {
+            if !selection.approved_io.contains(&IoCapability::CredentialUse)
+                || !package.io_capabilities().contains(&IoCapability::CredentialUse)
+            {
                 return Err("PluginEndpointCredentialApprovalRequired".into());
             }
             let reference = endpoint.credential_reference.as_slice().try_into().map_err(|_| "PluginCredentialChanged")?;
-            let saved = plugin_credentials::active(store, &reference, now)?;
+            let (saved, credential_expiry) =
+                plugin_credentials::active_for_endpoint(store, selection, &endpoint.origin, &reference, now)?;
             valid_from_ms = valid_from_ms.max(saved.value().created_ms);
-            expires_ms = expires_ms.min(saved.value().expires_ms);
+            expires_ms = expires_ms.min(credential_expiry);
             dependencies.push(ServiceAuthorityResource::Outbound(reference));
             Some((saved, store.tls_store_identity().map_err(err)?))
         };

@@ -516,7 +516,8 @@ export struct PluginLibrary {
           ':' + (entry.watch?.approved ?? false).toString())
         Divider().color(this.line)
         PluginEndpoints({ active: this.foreground, locale: this.locale, palette: this.formPalette(),
-          catalogRevision: this.view.revision, plugins: this.view.entries })
+          catalogRevision: this.view.revision, plugins: this.view.entries,
+          onCatalogChanged: (): void => { this.workbench?.refresh(); } })
       }
       if (this.view.busy) { LoadingProgress().height(20).width(20).color(this.accent) }
       if (this.view.error) {

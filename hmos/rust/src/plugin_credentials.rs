@@ -2,6 +2,7 @@
 use morrow_core::{
     Error, io,
     outbound_authority::{HMOS_HUKS_PROVIDER, Record, VERSION, proto::{self, record::Kind}},
+    plugin_package::registry::Selection,
     store::Store,
 };
 use reqwest::header::{HeaderName, HeaderValue};
@@ -29,10 +30,15 @@ pub(crate) struct Request {
     lifetime_days: u32,
 }
 
-pub(crate) fn active(store: &Store, reference: &[u8; 32], now: u64) -> Result<Record> {
-    let record = load(store, reference)?;
+pub(crate) fn active_for_endpoint(
+    store: &Store, selection: &Selection, origin: &str, reference: &[u8; 32], now: u64,
+) -> Result<(Record, u64)> {
+    let record = store.load_outbound_authority(reference).map_err(err)?
+        .ok_or("PluginCredentialChanged")?;
     record.check_time(now).map_err(|_| "PluginCredentialInactive")?;
-    Ok(record)
+    let expires = if protected(&record).is_some() { record.value().expires_ms }
+        else { crate::plugin_oauth::check_credential(store, selection, &record, origin, now)? };
+    Ok((record, expires))
 }
 
 fn protected(record: &Record) -> Option<&[u8]> {
@@ -175,13 +181,7 @@ fn associated_data(library: &[u8; 32], record: &proto::Record) -> [u8; 32] {
 
 pub(crate) fn open_header(library: &[u8; 32], record: &Record) -> Result<(HeaderName, HeaderValue)> {
     let sealed = protected(record).filter(|_| !record.value().disabled).ok_or("PluginCredentialInactive")?;
-    let (nonce, sealed) = sealed.split_at_checked(NONCE_SIZE).ok_or("PluginCredentialProtectionFailed")?;
-    let size = sealed.len().checked_sub(TAG_SIZE).filter(|size| (1..=MAX_PLAINTEXT).contains(size))
-        .ok_or("PluginCredentialProtectionFailed")?;
-    let mut plain = Zeroizing::new(vec![0; size]);
-    let nonce: &[u8; NONCE_SIZE] = nonce.try_into().map_err(|_| "PluginCredentialProtectionFailed")?;
-    let aad = associated_data(library, record.value());
-    crypt(false, nonce, &aad, sealed, &mut plain)?;
+    let plain = unseal(sealed, &associated_data(library, record.value()), MAX_PLAINTEXT)?;
     let (length, bytes) = plain.split_first().ok_or("PluginCredentialProtectionFailed")?;
     let (name, value) = bytes.split_at_checked(*length as usize).ok_or("PluginCredentialProtectionFailed")?;
     let name = validate_header(name, value)?;
@@ -190,13 +190,36 @@ pub(crate) fn open_header(library: &[u8; 32], record: &Record) -> Result<(Header
     Ok((name, value))
 }
 
-fn seal(plain: &[u8], aad: &[u8; 32]) -> Result<Vec<u8>> {
+pub(crate) fn open_for_endpoint(
+    library: &[u8; 32], record: &Record, package: &[u8; 32], origin: &str,
+) -> Result<(HeaderName, HeaderValue)> {
+    if crate::plugin_oauth_secret::protected(record).is_none() {
+        return open_header(library, record);
+    }
+    let scope = crate::plugin_oauth_secret::resource_scope(library, package, origin);
+    let bearer = crate::plugin_oauth_secret::bearer(library, scope, record).map_err(err)?;
+    let mut value = HeaderValue::from_str(&bearer).map_err(|_| "PluginCredentialHeaderInvalid")?;
+    value.set_sensitive(true);
+    Ok((reqwest::header::AUTHORIZATION, value))
+}
+
+pub(crate) fn seal(plain: &[u8], aad: &[u8; 32]) -> Result<Vec<u8>> {
     let mut nonce = [0; NONCE_SIZE];
     getrandom::fill(&mut nonce).map_err(|_| "PluginCredentialProtectionFailed")?;
     let mut sealed = vec![0; NONCE_SIZE + plain.len() + TAG_SIZE];
     sealed[..NONCE_SIZE].copy_from_slice(&nonce);
     crypt(true, &nonce, aad, plain, &mut sealed[NONCE_SIZE..])?;
     Ok(sealed)
+}
+
+pub(crate) fn unseal(sealed: &[u8], aad: &[u8; 32], limit: usize) -> Result<Zeroizing<Vec<u8>>> {
+    let (nonce, sealed) = sealed.split_at_checked(NONCE_SIZE).ok_or("PluginCredentialProtectionFailed")?;
+    let size = sealed.len().checked_sub(TAG_SIZE).filter(|size| (1..=limit).contains(size))
+        .ok_or("PluginCredentialProtectionFailed")?;
+    let mut plain = Zeroizing::new(vec![0; size]);
+    let nonce: &[u8; NONCE_SIZE] = nonce.try_into().map_err(|_| "PluginCredentialProtectionFailed")?;
+    crypt(false, nonce, aad, sealed, &mut plain)?;
+    Ok(plain)
 }
 
 #[cfg(target_env = "ohos")]

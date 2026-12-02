@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{Result, err, hex, plugin_card_task, plugin_content_task, plugin_credentials, plugin_directory_task, plugin_edit_proposal::{self, Proposal}, plugin_endpoints,
-    plugin_file_task, plugin_http_task, plugin_watch_task,
+    plugin_file_task, plugin_http_task, plugin_oauth, plugin_watch_task,
     plugin_form::{self, Form}, pure_transform::{self, Runtime}, theme_runtime};
 
 const PAGE_SIZE: usize = 12;
@@ -41,6 +41,7 @@ pub(crate) struct Request {
     approved_io: Option<Vec<String>>,
     endpoint: Option<plugin_endpoints::Request>,
     credential: Option<plugin_credentials::Request>,
+    oauth: Option<plugin_oauth::Request>,
     #[serde(rename = "httpTask")]
     http_task: Option<plugin_http_task::Request>,
     #[serde(rename = "fileTask")]
@@ -84,6 +85,7 @@ pub(crate) struct Workspace {
     edit: Option<Proposal>,
     content_review: Option<plugin_content_task::Review>,
     http: plugin_http_task::Session,
+    oauth: plugin_oauth::Session,
     file: plugin_file_task::Session,
     directory: plugin_directory_task::Session,
     watch: plugin_watch_task::Session,
@@ -207,6 +209,7 @@ impl Workspace {
         let catalog = Catalog::open(&catalog_path).map_err(err)?;
         let registry = Registry::open(&root.join("registry"), Catalog::open(&catalog_path).map_err(err)?).map_err(err)?;
         Ok(Self { catalog, registry, form: None, edit: None, content_review: None, http: plugin_http_task::Session::default(),
+            oauth: plugin_oauth::Session::default(),
             file: plugin_file_task::Session::default(), directory: plugin_directory_task::Session::default(),
             watch: plugin_watch_task::Session::default() })
     }
@@ -453,8 +456,10 @@ impl Workspace {
         let replaced = self.registry.selection(&request.id).is_some_and(|selection| selection.digest != package.digest());
         if replaced {
             self.http.revoke(&request.id);
+            self.oauth.revoke(&request.id);
         }
         self.registry.select(package.digest(), revision).map_err(err)?;
+        self.oauth.invalidate(self.registry.revision());
         if replaced { self.revoke_selected_sources(&request.id); }
         if close_form { self.form = None; }
         Ok(json!({"revision": self.registry.revision().to_string()}))
@@ -553,10 +558,14 @@ impl Workspace {
                 let approve_directory = approved.contains(&IoCapability::FileList);
                 if !approved.contains(&IoCapability::HttpRequest) { self.http.revoke(&request.id); }
                 else if !approved.contains(&IoCapability::CredentialUse) { self.http.revoke_credential(&request.id); }
+                if !approved.contains(&IoCapability::HttpRequest) || !approved.contains(&IoCapability::CredentialUse) {
+                    self.oauth.revoke(&request.id);
+                }
                 self.registry.approve_io(&request.id, digest, approved, revision).map_err(|error| match error {
                     Error::Invalid(_) => "PluginIoApprovalInvalid".into(),
                     error => err(error),
                 })?;
+                self.oauth.invalidate(self.registry.revision());
                 if !approve_file { self.file.revoke(&request.id); }
                 if !approve_directory {
                     self.directory.revoke(&request.id);
@@ -567,6 +576,7 @@ impl Workspace {
             "plugin_watch_approve" => {
                 let approved = request.watch_approved.ok_or("PluginWatchApprovalInvalid")?;
                 self.registry.approve_fs_watch(&request.id, digest, approved, revision).map_err(err)?;
+                self.oauth.invalidate(self.registry.revision());
                 if !approved { self.watch.revoke(&request.id); }
                 return Ok(json!({"revision": self.registry.revision().to_string()}));
             }
@@ -582,13 +592,14 @@ impl Workspace {
         let close_form = self.form_uses(&request.id);
         let configuration_failure = match action {
             "plugin_enable" => {
-                if !request.enabled { self.http.revoke(&request.id); }
+                if !request.enabled { self.http.revoke(&request.id); self.oauth.revoke(&request.id); }
                 let failure = self.configure(&request, digest, revision)?;
                 if !request.enabled { self.revoke_selected_sources(&request.id); }
                 failure
             }
             "plugin_remove" => {
                 self.http.revoke(&request.id);
+                self.oauth.revoke(&request.id);
                 self.registry.remove(&request.id, revision).map_err(err)?;
                 self.revoke_selected_sources(&request.id);
                 None
@@ -603,6 +614,7 @@ impl Workspace {
             }
             _ => return Err("UnknownPluginAction".into()),
         };
+        self.oauth.invalidate(self.registry.revision());
         if close_form && revision != self.registry.revision() { self.form = None; }
         Ok(json!({"revision": self.registry.revision().to_string(), "configurationFailure": configuration_failure}))
     }
@@ -619,6 +631,21 @@ impl Workspace {
     ) -> Result<Value> {
         let credential = request.credential.ok_or("PluginCredentialRequestRequired")?;
         plugin_credentials::execute(host.store_local_mut(), action, credential, effect)
+    }
+
+    pub(crate) fn oauth(
+        &mut self, host: &mut HostRuntime, action: &str, request: Request, effect: &mut &'static str,
+    ) -> Result<Value> {
+        if action == "plugin_oauth_credentials" {
+            return plugin_oauth::endpoint_choices(host.store_local_mut(), &self.registry);
+        }
+        let scope = plugin_oauth::Scope {
+            revision: crate::draft_bridge::number(&request.revision)?,
+            digest: plugin_endpoints::fixed_digest(&request.digest)?,
+            package: request.id,
+        };
+        let command = request.oauth.ok_or("PluginOAuthRequestRequired")?;
+        self.oauth.execute(host.store_local_mut(), &mut self.registry, action, scope, command, effect)
     }
 
     pub(crate) fn http(
@@ -638,8 +665,7 @@ impl Workspace {
         if !plugin_http_task::supports(&package) || !selection.approved_io.contains(&IoCapability::HttpRequest) {
             return Err("PluginEndpointHttpApprovalRequired".into());
         }
-        let credential_approved = selection.approved_io.contains(&IoCapability::CredentialUse);
-        let reply = self.http.start(host.store_local_mut(), package, task, credential_approved)?;
+        let reply = self.http.start(host.store_local_mut(), package, task, &selection)?;
         *effect = "committed";
         Ok(reply)
     }

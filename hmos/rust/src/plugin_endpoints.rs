@@ -175,7 +175,7 @@ fn policy(
             return Err("PluginEndpointCredentialApprovalRequired".into());
         }
         let reference = fixed_digest(&value.credential_reference)?;
-        let credential = crate::plugin_credentials::active(store, &reference, now)?;
+        let (credential, _) = crate::plugin_credentials::active_for_endpoint(store, selection, &origin, &reference, now)?;
         if expires > credential.value().expires_ms { return Err("PluginEndpointCredentialExpiry".into()); }
         credential_reference.extend(reference);
     }
