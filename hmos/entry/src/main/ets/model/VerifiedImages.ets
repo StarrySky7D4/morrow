@@ -5,6 +5,7 @@ export class ImageReadTarget {
   name: string = '';
   request: string = '';
   byte_length: string = '0';
+  sha256: string = '';
 }
 export class ImageLease {
   token: string = '';
@@ -48,12 +49,16 @@ export class VerifiedImages {
     const next: ImageReadEntry[] = [];
     for (const target of targets) {
       if (next.some((entry: ImageReadEntry): boolean => entry.target.id === target.id)) { continue; }
+      const sha256 = target.sha256 ?? '';
       const prior = this.entries.find((entry: ImageReadEntry): boolean => entry.target.id === target.id &&
-        entry.target.request === target.request && entry.target.byte_length === target.byte_length && entry.target.name === target.name);
+        entry.target.request === target.request && entry.target.byte_length === target.byte_length &&
+        entry.target.name === target.name && entry.target.sha256 === sha256);
       const frozen = new ImageReadTarget(); frozen.id = target.id; frozen.name = target.name;
-      frozen.request = target.request; frozen.byte_length = target.byte_length;
+      frozen.request = target.request; frozen.byte_length = target.byte_length; frozen.sha256 = sha256;
       next.push(prior ?? new ImageReadEntry(frozen));
     }
+    if (next.length === this.entries.length &&
+      next.every((entry: ImageReadEntry, index: number): boolean => entry === this.entries[index])) { return; }
     for (const entry of this.entries) { if (!next.includes(entry)) { this.releaseEntry(entry); } }
     this.entries = next; this.changed(); this.drain();
   }

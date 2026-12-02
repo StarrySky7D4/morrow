@@ -577,6 +577,36 @@ test('system open actual byte length mismatch removes unregistered candidate', a
   const h = harness(); await assert.rejects(h.create().previewFile('exact', 'file.pdf', h.sendBytes('xx'), 'open', '1'), /长度/);
   assert.equal(h.fds.size, 0); noFilesUnder(h, CACHE + '/morrow-preview-');
 });
+test('card cover leases verify the expected digest before publishing a cache path', async () => {
+  const h = harness(), files = h.create();
+  const expected = sha(Buffer.from('abc'));
+  await assert.rejects(files.previewFile('cover', 'first.png', h.sendBytes('xyz'), 'cover', '3', expected), /摘要/);
+  assert.equal(h.fds.size, 0);
+  noFilesUnder(h, CACHE + '/morrow-preview-');
+  const lease = await files.previewFile('cover', 'first.png', h.sendBytes('abc'), 'cover', '3', expected);
+  assert.ok(files.isPreviewActive(lease));
+  assert.equal(lease.purpose, 'cover');
+  await files.releasePreview(lease.token);
+  noFilesUnder(h, CACHE + '/morrow-preview-');
+});
+test('workspace cover admission shares the export budget without consuming the inline pool', async () => {
+  const h = harness(), first = h.create(), second = h.create();
+  const budget = 200 * 1024 * 1024;
+  const large = await first.previewFile('cover', 'large.png', async (_request, fd) => {
+    h.nodes.get(h.fdPath(fd)).size = budget;
+    return JSON.stringify({ ok: true, byte_length: String(budget), sha256: '1'.repeat(64) });
+  }, 'cover', String(budget), '1'.repeat(64));
+  await assert.rejects(second.previewFile('other cover', 'next.gif', h.sendBytes('x'), 'cover', '1'), /预览额度/);
+  assert.equal(h.logs.filter(item => item[0] === 'send').length, 0);
+  const inline = await second.previewFile('inline', 'image.png', h.sendBytes('x'), 'inline', '1');
+  assert.ok(second.isPreviewActive(inline));
+  await first.releasePreview(large.token);
+  const cover = await second.previewFile('other cover', 'next.gif', h.sendBytes('x'), 'cover', '1');
+  assert.ok(second.isPreviewActive(cover));
+  await second.releasePreview(cover.token);
+  await second.releasePreview(inline.token);
+  noFilesUnder(h, CACHE + '/morrow-preview-');
+});
 test('safe system preview filename preserves suffix under Unicode truncation', () => {
   const h = harness(); const value = h.attachmentPreviewName('😀'.repeat(100) + '.pdf');
   assert.ok(value.length <= 128); assert.ok(value.endsWith('.pdf')); assert.ok(!/[\uD800-\uDBFF]\.pdf$/.test(value));

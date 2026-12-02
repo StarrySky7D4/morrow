@@ -85,9 +85,10 @@ export struct StudioDialogLayer {
     Stack() {
       Rect().width('100%').height('100%').fill(this.dimColor).opacity(this.barrierCurve.interpolate(this.progress))
         .accessibilityLevel('no').onClick(() => { if (!this.closing) { this.onDismiss(); } })
-      Stack() { this.content() }.width('100%').height('100%')
+      // Match the panel's bounds so that the backdrop handles only outside taps.
+      Stack() { this.content() }
         .opacity(this.progress).scale({ x: this.panelScale(), y: this.panelScale() })
-        .hitTestBehavior(this.closing ? HitTestMode.None : HitTestMode.Transparent)
+        .hitTestBehavior(this.closing ? HitTestMode.None : HitTestMode.Default)
         .accessibilityLevel(this.closing ? 'no-hide-descendants' : 'auto')
       if (this.closing) {
         Rect().width('100%').height('100%').fill(Color.Transparent).onClick(() => {})

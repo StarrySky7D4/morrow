@@ -62,9 +62,11 @@ import { util } from '@kit.ArkTS';
 import native from 'libmorrow.so';
 import { CardView, Command, Reply, TaskView, workbench } from '../model/Workbench';
 import { CardDataSource, WorkspaceCard } from '../model/CardDataSource';
+import { cardAttachmentLabel, cardCoverKey, cardCoverTargets, firstCardImage } from '../model/CardAttachments';
 import { CardDragBounds, CardDragPoint, CardDropSide, CardOrderPreferences, cardDragScrollDelta, cardDropSide,
   cardOrderPage } from '../model/CardOrder';
-import { AttachmentFiles, PreparedAttachment, VerifiedPreview, AttachmentRecoveryDiagnostic, ClipboardConversion } from '../model/AttachmentFiles';
+import { ATTACHMENT_EXPORT_LIMIT, AttachmentFiles, PreparedAttachment, VerifiedPreview, AttachmentRecoveryDiagnostic,
+  ClipboardConversion } from '../model/AttachmentFiles';
 import { AssetView, ImportRecord, ImportCommand, attachmentKind, attachmentSize, attachmentIcon, attachmentDetails, selectedImport, sameImport } from '../model/Attachments';
 import { QueryConditions, QueryState, QueryCoordinator } from '../model/QueryCoordinator';
 import { Values as DraftValues, TextValue as DraftTextValue, DraftScope, DraftRecord,
@@ -160,6 +162,9 @@ struct Index {
   private cardDragPoint: CardDragPoint | undefined = undefined;
   private cardDragTimer: number = -1;
   private visibleCardNodes: Map<string, WorkspaceCard> = new Map();
+  @State private workspaceCoverViews: VerifiedImageView[] = [];
+  private workspaceCovers: VerifiedImages | undefined = undefined;
+  private workspaceCoverTimer: number = -1;
   @State title: string = '';
   @State @Watch('updateMarkdown') description: string = '';
   @State hypothesis: string = '';
@@ -481,6 +486,7 @@ struct Index {
     if (page) { this.cardOrder.setView(page, this.pageCards().map((c: CardView): string => c.id),
       this.visibleCards().map((c: CardView): string => c.id), this.cardViewToken()); }
     else { this.cardOrder.setView('', [], [], ''); }
+    if (this.section === '收藏') { this.refreshWorkspaceCovers(); }
   }
   private contentGeneration: number = 0;
   private queryNeedsRestore: boolean = false;
@@ -504,6 +510,7 @@ struct Index {
   }
   private workspaceConditionsChanged(): void {
     if (!this.ready) { return; }
+    if (this.workspaceCovers || this.section === '收藏') { this.refreshWorkspaceCovers(); }
     if (this.section === '回收站') {
       this.queries.invalidate(); this.updateWorkspaceCards(); return;
     }
@@ -715,6 +722,10 @@ struct Index {
     this.businessRecovery?.dispose();
     this.markdown.dispose();
     this.inlineImages.dispose();
+    if (this.workspaceCoverTimer >= 0) { clearTimeout(this.workspaceCoverTimer); this.workspaceCoverTimer = -1; }
+    this.workspaceCovers?.dispose();
+    this.workspaceCovers = undefined;
+    this.workspaceCoverViews = [];
     this.queries.dispose();
     this.cardOrder.dispose();
     if (this.workspaceRestoreTimer !== -1) { clearTimeout(this.workspaceRestoreTimer); }
@@ -723,6 +734,7 @@ struct Index {
   }
   private foregroundChanged(): void {
     this.appearanceEpoch++;
+    if (this.workspaceCovers || this.section === '收藏') { this.refreshWorkspaceCovers(); }
     if (!this.foreground) {
       this.finishGlassPaint();
       if (this.heldCard) { this.endCardDrag(); }
@@ -3162,6 +3174,7 @@ struct Index {
   private fontSettingsOpenChanged(): void {
     if (!this.settingsOpen) { this.revokeFontRoute(); }
     this.revokeTextureRoute();
+    if (this.workspaceCovers || this.section === '收藏') { this.refreshWorkspaceCovers(); }
   }
 
   private revokeTextureRoute(): void {
@@ -4168,8 +4181,39 @@ struct Index {
     return undefined;
   }
   private rememberCardNode(item: WorkspaceCard, visible: boolean): void {
-    if (visible) { this.visibleCardNodes.set(item.key, item); }
-    else if (this.visibleCardNodes.get(item.key) === item) { this.visibleCardNodes.delete(item.key); }
+    const saved = this.visibleCardNodes.get(item.key);
+    if (visible && saved !== item) { this.visibleCardNodes.set(item.key, item); }
+    else if (!visible && saved === item) { this.visibleCardNodes.delete(item.key); }
+    else { return; }
+    if (this.section === '收藏') { this.refreshWorkspaceCovers(); }
+  }
+  private refreshWorkspaceCovers(): void {
+    const files = this.attachmentFiles;
+    if (!files || !this.pageAlive || !this.foreground || this.settingsOpen || this.section !== '收藏') {
+      if (this.workspaceCoverTimer !== -1) { clearTimeout(this.workspaceCoverTimer); this.workspaceCoverTimer = -1; }
+      this.workspaceCovers?.update([]);
+      return;
+    }
+    if (this.workspaceCoverTimer !== -1) { return; }
+    this.workspaceCoverTimer = setTimeout((): void => {
+      this.workspaceCoverTimer = -1;
+      const visible = this.visibleCards().filter((card: CardView): boolean => this.visibleCardNodes.has('收藏:' + card.id));
+      const targets = cardCoverTargets(visible, ATTACHMENT_EXPORT_LIMIT,
+        (asset: AssetView, card: CardView): string => this.attachmentReadRequest(asset, card));
+      if (targets.length > 0 && !this.workspaceCovers) {
+        this.workspaceCovers = new VerifiedImages(
+          (target: ImageReadTarget): Promise<ImageLease> => files.previewFile(target.request, target.name,
+            (serialized: string, fd: number): Promise<string> => workbench.exportFd(serialized, fd), 'cover',
+            target.byte_length, target.sha256),
+          (token: string): Promise<void> => this.releaseImageToken(token),
+          (): void => { this.workspaceCoverViews = this.workspaceCovers?.views() ?? []; });
+      }
+      this.workspaceCovers?.update(targets);
+    }, 16);
+  }
+  private readyWorkspaceCovers(card: CardView): VerifiedImageView[] {
+    if (this.section !== '收藏' || card.deleted) { return []; }
+    return this.workspaceCoverViews.filter((view: VerifiedImageView): boolean => view.phase === 'ready' && view.id === cardCoverKey(card));
   }
   private workspaceInsertion(held: CardDrag, point: CardDragPoint, viewport: CardDragBounds | undefined): CardInsertion | undefined {
     if (!viewport || !cardDropSide(point, viewport)) { return undefined; }
@@ -4797,6 +4841,11 @@ struct Index {
         .textOverflow({ overflow: TextOverflow.Ellipsis }).margin({ top: 14 })
       Text(c.description.length > 0 ? c.description : '给这个念头，留一点生长的空间。').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).lineHeight(19.8).fontColor(this.muted())
         .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).margin({ top: 8 })
+      if (c.assets.length > 0) {
+        Text(cardAttachmentLabel(c.assets, this.t('附件 {count} · {name}'))).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+          .fontSize(10).fontColor(this.accent()).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%').margin({ top: 10 }).id('card-attachment-hint:' + c.id)
+      }
       Row() {
         Text(this.t(c.category)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).fontColor(this.accent()).padding({ left: 7, right: 7, top: 4, bottom: 4 })
           .backgroundColor('#147662BA').borderRadius(this.round(5))
@@ -4954,14 +5003,46 @@ struct Index {
     Text(c.title).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.ink()).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
   }
   @Builder
+  CardAttachmentHint(c: CardView) {
+    if (c.assets.length > 0) {
+      Row({ space: 4 }) {
+        this.Glyph(() => 0xe0b1, 14, () => this.accent())
+        Text(cardAttachmentLabel(c.assets, this.t('{count} 个附件 · {name}'))).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+          .fontSize(10).fontColor(this.accent()).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1).id('card-attachment-hint:' + c.id)
+      }.width('100%').margin({ top: 12 })
+    }
+  }
+  @Builder
+  WorkspaceCardCover(c: CardView) {
+    Stack() {
+      if (this.readyWorkspaceCovers(c).length > 0) {
+        ForEach(this.readyWorkspaceCovers(c), (cover: VerifiedImageView) => {
+          Image(cover.uri).width(56).height(56).objectFit(ImageFit.Cover).autoResize(true).draggable(false)
+            .id('workspace-cover-image:' + c.id)
+            .onError((): void => this.workspaceCovers?.decodeFailed(cover.id, cover.path))
+        }, (cover: VerifiedImageView): string => cover.uri)
+      } else if (!c.deleted && firstCardImage(c.assets)) {
+        Row() { this.Glyph(() => 0xf554, 30, () => this.accent()) }.width(56).height(56).justifyContent(FlexAlign.Center)
+          .linearGradient({ colors: [[alpha(this.accent(), .4), 0], [alpha(this.surface(), .25), 1]] })
+      } else {
+        Row() { this.Glyph(() => c.assets.length === 0 ? 0xe44c : 0xf05ff, 25, () => this.accent()) }
+          .width(56).height(56).justifyContent(FlexAlign.Center).backgroundColor(alpha(this.accent(), .12))
+      }
+    }.width(56).height(56).borderRadius(this.round(12)).clip(true).hitTestBehavior(HitTestMode.None)
+      .id('workspace-cover:' + c.id)
+  }
+  @Builder
   SpecializedCard(c: CardView) {
     Column() {
       if (this.section === '收藏' || this.section === '回收站') {
         Row({ space: 14 }) {
-          Row() { this.Glyph(() => 0xf0023,  25, () => this.accent()) }.width(56).height(56).justifyContent(FlexAlign.Center).backgroundColor(alpha(this.accent(), .12)).borderRadius(this.round(12))
-          Column({ space: 8 }) {
+          this.WorkspaceCardCover(c)
+          Column() {
             this.RecordText(c)
-            Text(c.description).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).lineHeight(20.4).fontColor(this.muted()).maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text(c.description).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).lineHeight(20.4).fontColor(this.muted())
+              .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis }).margin({ top: 8 })
+            this.CardAttachmentHint(c)
           }.alignItems(HorizontalAlign.Start).layoutWeight(1)
           if (!c.deleted) { this.Bookmark(c) }
         }.width('100%').alignItems(VerticalAlign.Top)
@@ -4977,6 +5058,7 @@ struct Index {
         }
         Text(c.description).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).lineHeight(20.4).fontColor(this.muted()).maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis }).margin({ top: 8 })
         if (this.section === '灵感') {
+          this.CardAttachmentHint(c)
           Flex({ wrap: FlexWrap.Wrap }) {
             Button(c.stage === '已整理' ? '✓ 已整理' : '○ 标记已整理', { type: ButtonType.Normal }).fontSize(12).height(36)
               .fontColor(this.accent()).backgroundColor(Color.Transparent).enabled(!this.busy && this.pending.length === 0)
@@ -4989,7 +5071,7 @@ struct Index {
         if (this.section === '进行中') {
           Row() {
             this.StageMenu(c); Blank()
-            Text(`${c.tasks.filter((t: TaskView) => t.completion === 1).length} 完成 · ${c.tasks.filter((t: TaskView) => t.completion === 0).length} 未完成 · ${c.tasks.filter((t: TaskView) => t.completion === 2).length} 待确认`).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+            Text(this.taskProgress(c)).fontFamily(this.fontFamily || 'HarmonyOS Sans')
               .fontSize(11).fontColor(this.muted()).maxLines(2)
           }.width('100%').margin({ top: 12, bottom: 8 })
           Progress({ value: c.tasks.filter((t: TaskView) => t.completion === 1).length, total: Math.max(1, c.tasks.length), type: ProgressType.Linear })
@@ -5004,6 +5086,7 @@ struct Index {
             }.width('100%').padding({ top: 7, bottom: 7 })
           }, (task: TaskView) => task.id + ':' + task.completion)
           if (c.tasks.length > 3) { Text(`还有 ${c.tasks.length - 3} 个步骤`).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()) }
+          this.CardAttachmentHint(c)
         }
         if (this.section === '实验') {
           Divider().color(this.line()).margin({ top: 14, bottom: 14 })
@@ -5011,6 +5094,7 @@ struct Index {
           Text(c.hypothesis || '打开记录，写下这次想验证的问题。').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).lineHeight(20.4).fontColor(this.ink()).maxLines(3).margin({ top: 6 })
           Text(this.t('观察 / 留下发现')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.accent()).margin({ top: 16 })
           Text(c.conclusion || '结果还未发生，过程也值得记录。').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).lineHeight(20.4).fontColor(this.muted()).maxLines(4).margin({ top: 6 })
+          this.CardAttachmentHint(c)
         }
       }
     }.alignItems(HorizontalAlign.Start).padding(18).width('100%').borderRadius(this.round(20, 'card:' + c.id))
@@ -6059,9 +6143,12 @@ struct Index {
   }
   @Builder
   Editor(owner: string) {
-    Stack() { this.EditorContents(owner) }
+    Stack() {
+      this.Rim('', 28, 'studio-editor')
+      this.EditorContents(owner)
+    }
       .width(this.studioDialogWidth(820)).height(this.studioDialogHeight())
-      .studioSurface().overlay(this.Rim('', 28, 'studio-editor'))
+      .studioSurface()
       .onAreaChange((_, area: Area) => this.rememberSurface('studio-editor', 28, area)).id('studio-editor')
   }
   @Builder
@@ -6092,7 +6179,8 @@ struct Index {
                 else { this.message = '剪贴板读取未获授权，请再次点击粘贴按钮。'; }
               })
             Button({ type: ButtonType.Normal }) { Row({ space: 6 }) { this.Glyph(() => 0xe0b1,  16, () => this.muted()); Text(this.t('导入文件')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.muted()) } }
-              .height(40).padding({ left: 16, right: 16 }).borderRadius(this.round(12)).backgroundColor(Color.Transparent).border({ width: this.styleEdgeWidth(), color: this.line() })
+              .height(40).padding({ left: 16, right: 16 }).backgroundColor(Color.Transparent)
+              .border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(12) })
               .enabled(this.canImportAttachment()).id('editor-import').onClick(() => this.importAttachment())
           }.justifyContent(FlexAlign.Center).width('100%')
           Text(this.attachmentWorking ? '正在处理附件…' : this.pasteWorking ? '正在读取粘贴内容…' : '粘贴至' + this.pasteTargetName() + ' · 附件从文件选择器导入。')

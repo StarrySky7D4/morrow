@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-02 **v62 / dev52** 对齐 Flutter 卡片附件摘要、收藏缩略图和导入按钮。缩略图沿用 Rust 按当前卡片修订读取附件的能力，复核原件长度和 SHA-256 后才显示。[v62 验证](../reports/ui-source/v62/validation.md)
+
 2026-12-02 **v61 / dev51** 按 Flutter 的长按排序对齐卡片拖动预览、前后插入线和边缘滚动。沿用分区顺序存储及按卡片身份移动的规则。[v61 验证](../reports/ui-source/v61/validation.md)
 
 2026-12-02 **v60 / dev50** 卡片详情直接使用 Rust 的 TaskId 命令。新增和重命名使用同一字段校验，排序、移除和批量完成按原卡片修订核对结果。[v60 验证](../reports/ui-source/v60/validation.md)
@@ -164,6 +166,7 @@ dev.15 历史源码交付 `0.1.0-hmos-dev.15` / `1000015`：文件选择器按�
 | 字段字数、完整选区粘贴与业务准入 | Flutter `main.dart` / `tip_list_editor.dart` / `characters 1.4.1`，`editor_field.rs` / `editor_input.rs` | Unicode16/Windows formatter原真实对照保持，Index新卡多行1000/100行及一次create真实TaskId保持。v24 AFF普通字段焦点门禁与83B一次性初建回声能力修复已冻；B62旧native UI候选恢复`first 汉字 🧪 é.`并显示13/1000、keep关闭各限定PASS，业务提交0。新的文字/IME、多行编辑、业务保存/重启全闭环未由该流程验收；SDK实时输入、全篇连续选择与既有V2全文编辑仍OPEN，见 [实际阶段](../reports/ui-source/v24/device-fixed/progress-clipboard.json) |
 | 搜索和查询 | `query_v2` / `workbench_host/query_plan_v2.rs` | dev.8 接入单次完整 WAL 快照、原分页筛选/排序归并及 128 项 / 64 KiB 真实帧预算；标题/正文/假设/结论/附件名语义、UTF-16 和稳定收藏排序复用原实现。ArkTS 去抖、串行/coalesce、旧回包丢弃和显式失败；开发库仍 256 张，无 UI 响应分页、大库资格和生产 guest/捕获证据。回收站为独立既有视图 |
 | 阅读详情、卡片菜单、每页手动排序 | Flutter `openIdea` / `component_menus` / `card_order_preferences` / `hold_reorder` | v61 补齐工作台卡片的插入线和边缘滚动，沿用触屏拖动柄。五页的自定义顺序独立保存，筛选时保留隐藏卡片的槽位。v42 接通右键和键盘菜单。Markdown 阅读、待办和草稿编辑沿用原入口。[v61 验证](../reports/ui-source/v61/validation.md) · [v42 验证](../reports/ui-source/v42/validation.md) |
+| 卡片附件摘要和收藏缩略图 | Flutter `ideaCard`、`attachmentHint`、`TrackCover` | v62 以首个附件名生成摘要，按原附件顺序找第一张图片或 GIF 作收藏缩略图。只为可见收藏卡片请求原件，通过现有 Rust 附件读取和临时预览释放。纯文本和其他文件使用各自的图标。[v62 验证](../reports/ui-source/v62/validation.md) |
 | ArkUI 原生节点 | 新 `entry/src/main/cpp/bridge.cpp` | 实际 NativeNode Column/Text 外观预览，NodeContent 挂载和销毁；编辑控件/导航为 ArkTS，非全 NDK UI |
 | ArkTS ↔ Rust | 新 N-API async work + Rust C ABI | 异步执行、串行准入、长度/UTF-8 校验、配对释放；不是 IPC 隔离或插件授权通道 |
 | 正式工作台宿主 | `workbench_host` | 已检查 API 与平台边界；未整体复制/接入，非 Windows 开库仍拒绝；新适配器不能冒充其内容/任务证据链 |

@@ -689,7 +689,7 @@ export class AttachmentFiles {
   }
 
   private previewLimit(purpose: string, expectedByteLength: string): number {
-    if (!['dialog', 'inline', 'open'].includes(purpose)) { throw new Error('附件预览类型无效。'); }
+    if (!['dialog', 'inline', 'open', 'cover'].includes(purpose)) { throw new Error('附件预览类型无效。'); }
     let count: number = 0;
     let used: number = 0;
     AttachmentFiles.activePreviews.forEach((entry: PreviewEntry): void => {
@@ -700,14 +700,16 @@ export class AttachmentFiles {
     if (purpose === 'dialog' && count > 0) { throw new Error('请先关闭当前附件预览。'); }
     if (purpose === 'open' && count > 0) { throw new Error('请先结束查看并清理当前文件预览。'); }
     if (purpose === 'inline' && count >= ATTACHMENT_INLINE_PREVIEW_LIMIT) { throw new Error('当前内容最多同时显示 8 张附件图片。'); }
-    const limit = purpose === 'inline' ? ATTACHMENT_INLINE_PREVIEW_BUDGET - used : ATTACHMENT_EXPORT_LIMIT;
-    // The current export ABI has no caller byte-limit argument. Inline callers
-    // must pre-admit the exact Core/pin metadata before the native read, and the
-    // completed stream is checked against that length as well as its whole hash.
-    if (purpose === 'inline' || purpose === 'open' || expectedByteLength !== '') {
+    const limit = purpose === 'inline' ? ATTACHMENT_INLINE_PREVIEW_BUDGET - used :
+      purpose === 'cover' ? ATTACHMENT_EXPORT_LIMIT - used : ATTACHMENT_EXPORT_LIMIT;
+    // The export ABI has no caller byte-limit argument. Pre-admit exact
+    // metadata before reading into either of the shared image pools.
+    if (purpose !== 'dialog' || expectedByteLength !== '') {
       const bytes = Number(expectedByteLength);
       if (!/^(0|[1-9][0-9]*)$/.test(expectedByteLength) || !Number.isSafeInteger(bytes) || bytes > limit) {
-        throw new Error(purpose === 'inline' ? '附件图片超过当前 64 MiB 预览额度，或长度无法确认。' : '附件超过 200 MiB 预览上限，或长度无法确认。');
+        const message = purpose === 'inline' ? '附件图片超过当前 64 MiB 预览额度，或长度无法确认。' :
+          purpose === 'cover' ? '封面超过当前预览额度，或长度无法确认。' : '附件超过 200 MiB 预览上限，或长度无法确认。';
+        throw new Error(message);
       }
     }
     return limit;
@@ -715,7 +717,7 @@ export class AttachmentFiles {
 
   previewFile(serialized: string, name: string,
     send: (request: string, fd: number) => Promise<string>, purpose: string = 'dialog',
-    expectedByteLength: string = ''): Promise<VerifiedPreview> {
+    expectedByteLength: string = '', expectedSha256: string = ''): Promise<VerifiedPreview> {
     return this.queued(async (): Promise<VerifiedPreview> => {
       const limit = this.previewLimit(purpose, expectedByteLength);
       const directory = await fs.mkdtemp(this.context.cacheDir + '/morrow-preview-XXXXXX');
@@ -727,6 +729,9 @@ export class AttachmentFiles {
         const reply = streamReply(await send(serialized, temporary.fd), limit);
         if (expectedByteLength !== '' && reply.byte_length !== expectedByteLength) {
           throw new Error('附件长度已变化，未打开预览。');
+        }
+        if (expectedSha256 !== '' && reply.sha256 !== expectedSha256) {
+          throw new Error('附件摘要已变化，未打开预览。');
         }
         const stat = await fs.stat(temporary.fd);
         if (!stat.isFile() || stat.size !== Number(reply.byte_length)) { throw new Error('附件长度验证失败，未打开预览。'); }

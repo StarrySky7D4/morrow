@@ -22,6 +22,21 @@ test('replacement during native read releases late token and serializes next req
   f.calls[0].resolve(f.lease('OLD'));await settle();assert.deepEqual(f.released,['OLD']);assert.equal(f.calls.length,2);
   assert.equal(f.model.views()[0].path,'');f.calls[1].resolve(f.lease('NEW'));await settle();assert.equal(f.model.views()[0].path,'/cache/NEW');
 });
+test('same-size cover replacement checks its hash and releases the late original', async () => {
+  const f = fixture();
+  const original = { ...f.target(), sha256: '1'.repeat(64) };
+  f.model.update([original]);
+  f.model.update([{ ...original, sha256: '2'.repeat(64) }]);
+  assert.equal(f.calls[0].target.sha256, '1'.repeat(64));
+  f.calls[0].resolve(f.lease('OLD')); await settle();
+  assert.deepEqual(f.released, ['OLD']);
+  assert.equal(f.model.views()[0].uri, '');
+  assert.equal(f.calls[1].target.sha256, '2'.repeat(64));
+  f.calls[1].resolve(f.lease('NEXT')); await settle();
+  assert.equal(f.model.views()[0].path, '/cache/NEXT');
+  f.model.update([]);
+  assert.deepEqual(f.released, ['OLD', 'NEXT']);
+});
 test('removal immediately hides prior pixels and releases only removed image',async()=>{
   const f=fixture();f.model.update([f.target(),f.target('B')]);f.calls[0].resolve(f.lease('A'));await settle();
   f.calls[1].resolve(f.lease('B'));await settle();f.model.update([f.target('B')]);

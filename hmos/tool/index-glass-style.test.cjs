@@ -26,7 +26,7 @@ function builder(name) {
   assert.equal((actual.match(/Stack\(\) \{/g) || []).length, 1, 'single actual outer Stack');
   // Retain every actual guard, child call and attribute. Only ArkUI's outer
   // Stack-child syntax becomes a JS block so it can execute at a call seam.
-  return actual.replace('Stack() {', 'const actualStack = Stack(); {').replace('}.width(', '}\n    actualStack.width(');
+  return actual.replace('Stack() {', 'const actualStack = Stack(); {').replace(/}\s*\.width\(/, '}\n    actualStack.width(');
 }
 const appearance = {}; vm.runInNewContext(compile(fs.readFileSync(modelFile, 'utf8'), modelFile), { exports: appearance });
 const motionFile = path.join(path.dirname(file), 'GlassMaterialMotion.ets');
@@ -40,7 +40,7 @@ const methods = ['surfaceShadow', 'surfaceHighlight', 'depthFor', 'material', 'm
   'muted', 'accent', 'line', 'glassEdge', 'glassBorder', 'materialBlur', 'gradient', 'materialGradient', 'hasLiquidRim',
   'liquidMotionEnabled', 'dialogGradient', 'canvasBackgroundColorValue', 'studioDialogHeight', 'studioDialogWidth',
   'studioBarrierColor', 'editorTitleBorder', 'leaseFocusChanged', 'glassPaintTarget', 'captureGlassPaint', 'finishGlassPaint', 'animateGlass', 'glassPaint'];
-const builders = ['Rim', 'DraftRim', 'MusicPanel', 'CanvasGlass'];
+const builders = ['Rim', 'DraftRim', 'MusicPanel', 'CanvasGlass', 'Editor'];
 const code = compile('export class ActualGlass {\n' + methods.map(method).join('\n') + '\n' + builders.map(builder).join('\n') + '\n}', file);
 function page(density = 1) {
   const nodes = [], pxCalls = [], exports = {}, animations = [];
@@ -294,7 +294,7 @@ test('readable dialogs inherit the solid canvas color and preserve per-mode opac
 });
 
 test('studio dialogs use the reference viewport insets and dim texture backgrounds less', () => {
-  const { p } = page();
+  const { p, nodes } = page();
   p.viewportWidth = 440; p.viewportHeight = 674;
   assert.equal(p.studioDialogWidth(460), 400);
   assert.equal(p.studioDialogWidth(820), 400);
@@ -305,9 +305,18 @@ test('studio dialogs use the reference viewport insets and dim texture backgroun
   assert.equal(p.studioDialogWidth(820), 820);
   assert.equal(p.studioDialogHeight(), 760);
   assert.equal(p.studioBarrierColor(), '#1f000000');
-  for (const id of ['card-detail', 'studio-editor', 'texture-link-surface']) {
+  for (const id of ['card-detail', 'texture-link-surface']) {
     assert.ok(source.includes(`.studioSurface().overlay(this.Rim('', 28, '${id}'))`));
   }
+  const layers = [];
+  p.Rim = (...args) => layers.push(['rim', ...args]);
+  p.EditorContents = owner => layers.push(['inputs', owner]);
+  p.Editor('test-editor');
+  assert.deepEqual(layers, [['rim', '', 28, 'studio-editor'], ['inputs', 'test-editor']]);
+  assert.deepEqual(plain(nodes[0].attributes.width), [820]);
+  assert.deepEqual(plain(nodes[0].attributes.height), [760]);
+  assert.deepEqual(plain(nodes[0].attributes.studioSurface), []);
+  assert.equal(nodes[0].attributes.overlay, undefined);
 });
 
 test('only the focused title of the current editor gets the accented border', () => {
