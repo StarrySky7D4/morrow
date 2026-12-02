@@ -41,6 +41,7 @@ export interface PluginDependencyPicker {
 export interface PluginEntry extends PluginProvider {
   runnable: boolean;
   supportsForm: boolean;
+  commandOnly: boolean;
   declared: string[];
   approved: string[];
   handlers: PluginHandler[];
@@ -210,7 +211,7 @@ export class PluginWorkbench {
         const body = await file.read((fd: number): Promise<PluginBody> => this.call('plugin_inspect', { revision: this.revision }, fd));
         const entry = body.preview;
         if (!entry || !entry.id || !entry.name || !entry.version || !/^[0-9a-f]{64}$/.test(entry.digest) ||
-          !Array.isArray(entry.handlers) || entry.handlers.length === 0 || !Array.isArray(entry.dependencies) ||
+          !Array.isArray(entry.handlers) || (!entry.commandOnly && entry.handlers.length === 0) || !Array.isArray(entry.dependencies) ||
           !Array.isArray(entry.declared) || !Array.isArray(entry.approved) ||
           body.revision !== this.revision) {
           throw new Error('PluginPreviewInvalid');
@@ -341,7 +342,7 @@ export class PluginWorkbench {
   }
 }
 
-function formatResult(bytes: Uint8Array): PluginOutput {
+export function formatResult(bytes: Uint8Array): PluginOutput {
   try {
     const text = util.TextDecoder.create('utf-8', { fatal: true, ignoreBOM: true }).decodeWithStream(bytes, { stream: false });
     if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(text)) { throw new Error('Binary result'); }

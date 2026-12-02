@@ -46,6 +46,7 @@ import { FontFiles, applicationFontFiles } from '../model/FontFiles';
 import { ThemeEntry, ThemePresentation, ThemeTokens, ThemeView, ThemeWorkbench } from '../model/ThemeWorkbench';
 import { ThemeArtwork } from './ThemeArtwork';
 import { PluginLibrary } from './PluginLibrary';
+import { PluginCardTasks } from './PluginCardTasks';
 import { OnlineTextureSource, ResolvedTexture, TextureSelection, TextureSource, onlineTexture,
   textureAssetName } from '../model/TextureSource';
 import { TextureFiles } from '../model/TextureFiles';
@@ -209,6 +210,7 @@ struct Index {
   @State taskRenameOwner: string = '';
   @State taskRenameText: string = '';
   @State private detailTaskCard: string = '';
+  @State private detailPluginCard: string = '';
   @State private detailTaskStage: string = '';
   @State private detailTaskAdd: DetailTaskInput | undefined = undefined;
   @State private detailTaskRename: DetailTaskInput | undefined = undefined;
@@ -546,6 +548,7 @@ struct Index {
   private workspaceScroller: Scroller = new Scroller();
   private detailScroller: Scroller = new Scroller();
   private detailOffset: number = 0;
+  private detailBeforePluginOffset: number = 0;
   private workspaceCards: CardDataSource = new CardDataSource();
   private updateWorkspaceCards(): void {
     if (this.heldCard && !this.ownsCardDrag(this.heldCard)) { this.endCardDrag(); }
@@ -4413,7 +4416,9 @@ struct Index {
   private openDetail(c: CardView): void {
     if (!this.pageAlive || this.editorOpen || this.busy || this.pending || this.dirty ||
       this.cards.find((v: CardView): boolean => v.id === c.id)?.source !== c.source) { return; }
-    if (this.detailId !== c.id) { this.detailOffset = 0; this.editorInputEpoch++; this.bindDetailTasks(c.id); }
+    if (this.detailId !== c.id) {
+      this.detailPluginCard = ''; this.detailOffset = 0; this.editorInputEpoch++; this.bindDetailTasks(c.id);
+    }
     this.selected = c.id; this.detailId = c.id; this.message = ''; this.updateMarkdown();
   }
   private closeDetail(): void {
@@ -4422,8 +4427,30 @@ struct Index {
     this.beginStudioExit('detail', () => {
       if (!this.pageAlive || this.busy || this.detailId !== card) { return; }
       this.editorInputEpoch++; this.finishSavedTaskDrag();
-      this.detailId = ''; this.selected = ''; this.updateMarkdown();
+      this.detailPluginCard = ''; this.detailId = ''; this.selected = ''; this.updateMarkdown();
     });
+  }
+  private toggleDetailPlugin(c: CardView): void {
+    if (!this.canChangeCard(c) || this.detailId !== c.id) { return; }
+    const opening = this.detailPluginCard !== c.id;
+    if (opening) { this.detailBeforePluginOffset = this.detailOffset; }
+    this.detailPluginCard = opening ? c.id : '';
+    const mode = this.detailPluginCard;
+    const offset = opening ? 0 : this.detailBeforePluginOffset;
+    setTimeout(() => {
+      if (this.pageAlive && this.detailId === c.id && this.detailPluginCard === mode) {
+        this.detailScroller.scrollTo({ xOffset: 0, yOffset: offset });
+      }
+    }, 16);
+  }
+  private async refreshPluginCard(cardId: string): Promise<void> {
+    const read = new Command(); read.id = cardId;
+    const result = await workbench.send(JSON.stringify(read));
+    if (!result.ok) { throw new Error('PluginCardRefreshFailed'); }
+    if (!this.pageAlive) { return; }
+    this.cards = this.workspaceReplyCards(result, cardId);
+    this.workspaceConditionsChanged();
+    this.refreshPreview();
   }
   private deleteCard(c: CardView): void {
     if (!this.canChangeCard(c)) { return; }
@@ -6983,56 +7010,64 @@ struct Index {
     Column() {
       this.StudioHeader(this.icon(c.category), c.title || this.t('还没起名字的想法'), 'detail-title',
         'detail-close', '关闭详情', !this.busy, () => this.closeDetail())
-      this.StudioSubtitle('想法详情')
+      this.StudioSubtitle(this.detailPluginCard === c.id ? '插件任务' : '想法详情')
       Scroll(this.detailScroller) {
         Column({ space: 18 }) {
-          Text(this.t(c.category)).fontSize(12).fontColor(this.accent()).width('100%')
-          this.PreviewCleanupNotice()
-          this.FileOpenNotice()
-          if (this.markdownLoading) { Text('正在生成预览…').fontSize(12).fontColor(this.muted()) }
-          if (this.markdownError) {
-            Text('预览暂不可用 · ' + this.markdownError).fontSize(12).fontColor(this.muted())
-            Button('重新生成预览', { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).onClick(() => this.markdown.retry())
+          if (this.detailPluginCard === c.id) {
+            PluginCardTasks({ cardId: c.id, cardRevision: c.revision, cardTitle: c.title, assets: c.assets,
+              locale: this.locale, active: this.foreground && this.canChangeCard(c),
+              palette: { ink: this.ink(), muted: this.muted(), accent: this.accent(), line: this.line(),
+                radius: this.round(11), fontFamily: this.fontFamily || 'HarmonyOS Sans' },
+              onCommitted: (cardId: string): Promise<void> => this.refreshPluginCard(cardId) })
+          } else {
+            Text(this.t(c.category)).fontSize(12).fontColor(this.accent()).width('100%')
+            this.PreviewCleanupNotice()
+            this.FileOpenNotice()
+            if (this.markdownLoading) { Text('正在生成预览…').fontSize(12).fontColor(this.muted()) }
+            if (this.markdownError) {
+              Text('预览暂不可用 · ' + this.markdownError).fontSize(12).fontColor(this.muted())
+              Button('重新生成预览', { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).onClick(() => this.markdown.retry())
+            }
+            if (!c.description.trim()) { Text('给这个念头，留一点生长的空间。').fontSize(13).fontColor(this.muted()) }
+            MarkdownPreview({ document: this.markdownDoc, ink: this.ink(), muted: this.muted(), accent: this.accent(),
+              line: this.line(), family: this.fontFamily || 'HarmonyOS Sans', locale: this.locale,
+              attachments: this.markdownAssets, images: this.markdownImages,
+              openImage: (id: string): void => this.openInlineImage(id),
+              retryImage: (id: string): void => this.inlineImages.retry(id),
+              imageError: (id: string, path: string): void => this.inlineImages.decodeFailed(id, path),
+              openLink: (href: string): void => { this.openMarkdownLink(href); } })
+            this.SavedAttachments(c)
+            if (c.category === '实验') {
+              Text(this.t('假设 / 想试什么')).fontSize(12).fontColor(this.accent()).width('100%')
+              Text(c.hypothesis || '还没有写下假设。').fontSize(13).lineHeight(22).fontColor(this.ink()).copyOption(CopyOptions.LocalDevice).width('100%')
+              Text(this.t('观察 / 留下发现')).fontSize(12).fontColor(this.accent()).width('100%')
+              Text(c.conclusion || '还没有留下观察记录。').fontSize(13).lineHeight(22).fontColor(this.ink()).copyOption(CopyOptions.LocalDevice).width('100%')
+            }
+            if (!c.deleted) {
+              Row({ space: 12 }) {
+                Select(this.categoryOptions()).selected(this.cardCategories().indexOf(c.category))
+                  .value(this.categoryOptionLabel(c.category)).font({ size: 12 }).fontColor(this.accent()).backgroundColor(Color.Transparent).id('detail-category')
+                  .enabled(this.canChangeCard(c)).onSelect((index: number) => {
+                    const value = this.cardCategories()[index]; if (value && value !== c.category) { this.cardAction(c, 'category', value); }
+                  })
+                Blank()
+                if (c.content_kind === 'v2') { Text(this.t(c.stage)).fontSize(12).fontColor(this.muted()) }
+                else {
+                  Select(this.stageOptions(c.category)).selected(this.taskStages(c.category).indexOf(c.stage))
+                    .value(this.t(c.stage)).font({ size: 12 }).fontColor(this.muted()).backgroundColor(Color.Transparent).id('detail-stage')
+                    .enabled(this.canChangeCard(c)).onSelect((index: number) => this.chooseCardStage(c, index))
+                }
+              }.width('100%')
+            }
+            if (c.tasks.length > 0 || (c.content_kind === 'v2' && !c.deleted)) {
+              ForEach([this.editorInputEpoch], (epoch: number) => {
+                this.DetailTaskPanel(c, epoch)
+              }, (epoch: number): string => c.id + ':' + c.revision + ':' + epoch.toString())
+            }
+            if (c.deleted) { Text('这张卡片已移入回收站，删除后 8 秒内可以撤销。').fontSize(12).fontColor(this.muted()).width('100%') }
+            if (this.message) { Text(this.message).fontSize(12).lineHeight(20).fontColor(this.muted()).width('100%').id('detail-message') }
+            if (this.pending && !this.busy) { Button(this.t('核对')).fontSize(12).backgroundColor(this.accent()).onClick(() => this.retry()) }
           }
-          if (!c.description.trim()) { Text('给这个念头，留一点生长的空间。').fontSize(13).fontColor(this.muted()) }
-          MarkdownPreview({ document: this.markdownDoc, ink: this.ink(), muted: this.muted(), accent: this.accent(),
-            line: this.line(), family: this.fontFamily || 'HarmonyOS Sans', locale: this.locale,
-            attachments: this.markdownAssets, images: this.markdownImages,
-            openImage: (id: string): void => this.openInlineImage(id),
-            retryImage: (id: string): void => this.inlineImages.retry(id),
-            imageError: (id: string, path: string): void => this.inlineImages.decodeFailed(id, path),
-            openLink: (href: string): void => { this.openMarkdownLink(href); } })
-          this.SavedAttachments(c)
-          if (c.category === '实验') {
-            Text(this.t('假设 / 想试什么')).fontSize(12).fontColor(this.accent()).width('100%')
-            Text(c.hypothesis || '还没有写下假设。').fontSize(13).lineHeight(22).fontColor(this.ink()).copyOption(CopyOptions.LocalDevice).width('100%')
-            Text(this.t('观察 / 留下发现')).fontSize(12).fontColor(this.accent()).width('100%')
-            Text(c.conclusion || '还没有留下观察记录。').fontSize(13).lineHeight(22).fontColor(this.ink()).copyOption(CopyOptions.LocalDevice).width('100%')
-          }
-          if (!c.deleted) {
-            Row({ space: 12 }) {
-              Select(this.categoryOptions()).selected(this.cardCategories().indexOf(c.category))
-                .value(this.categoryOptionLabel(c.category)).font({ size: 12 }).fontColor(this.accent()).backgroundColor(Color.Transparent).id('detail-category')
-                .enabled(this.canChangeCard(c)).onSelect((index: number) => {
-                  const value = this.cardCategories()[index]; if (value && value !== c.category) { this.cardAction(c, 'category', value); }
-                })
-              Blank()
-              if (c.content_kind === 'v2') { Text(this.t(c.stage)).fontSize(12).fontColor(this.muted()) }
-              else {
-                Select(this.stageOptions(c.category)).selected(this.taskStages(c.category).indexOf(c.stage))
-                  .value(this.t(c.stage)).font({ size: 12 }).fontColor(this.muted()).backgroundColor(Color.Transparent).id('detail-stage')
-                  .enabled(this.canChangeCard(c)).onSelect((index: number) => this.chooseCardStage(c, index))
-              }
-            }.width('100%')
-          }
-          if (c.tasks.length > 0 || (c.content_kind === 'v2' && !c.deleted)) {
-            ForEach([this.editorInputEpoch], (epoch: number) => {
-              this.DetailTaskPanel(c, epoch)
-            }, (epoch: number): string => c.id + ':' + c.revision + ':' + epoch.toString())
-          }
-          if (c.deleted) { Text('这张卡片已移入回收站，删除后 8 秒内可以撤销。').fontSize(12).fontColor(this.muted()).width('100%') }
-          if (this.message) { Text(this.message).fontSize(12).lineHeight(20).fontColor(this.muted()).width('100%').id('detail-message') }
-          if (this.pending && !this.busy) { Button(this.t('核对')).fontSize(12).backgroundColor(this.accent()).onClick(() => this.retry()) }
         }.alignItems(HorizontalAlign.Start).width('100%')
       }.height('auto').constraintSize({ maxHeight: Math.max(48, this.studioDialogHeight() - 270) }).width('100%').scrollBar(BarState.Off)
         .align(Alignment.TopStart).id('detail-scroll')
@@ -7049,10 +7084,17 @@ struct Index {
       Divider().color(this.line()).margin({ top: 20, bottom: 16 })
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End }) {
         Button(this.t('复制'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40).onClick(() => this.copyCard(c)).id('detail-copy')
-        if (c.deleted) {
+        if (this.detailPluginCard === c.id) {
+          Button(this.locale === 'zh' ? '返回详情' : 'Back to details', { type: ButtonType.Normal })
+            .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40)
+            .id('detail-plugin-tasks-back').enabled(this.canChangeCard(c)).onClick(() => this.toggleDetailPlugin(c))
+        } else if (c.deleted) {
           Button('撤销删除（8秒内）', { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40)
             .enabled(!this.busy && !this.pending).onClick(() => this.restoreDeleted(c))
         } else {
+          Button(this.locale === 'zh' ? '插件任务' : 'Plugin tasks', { type: ButtonType.Normal })
+            .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40)
+            .id('detail-plugin-tasks').enabled(this.canChangeCard(c)).onClick(() => this.toggleDetailPlugin(c))
           Button(c.favorite ? '取消收藏' : '收藏', { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40).enabled(this.canChangeCard(c)).onClick(() => this.favoriteCard(c))
           Button('删除', { type: ButtonType.Normal }).fontSize(12).fontColor(this.muted()).backgroundColor(Color.Transparent).height(40).enabled(this.canChangeCard(c)).onClick(() => this.deleteCard(c))
           Button(this.t('编辑'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40).enabled(this.canChangeCard(c)).id('detail-edit').onClick(() => this.select(c))

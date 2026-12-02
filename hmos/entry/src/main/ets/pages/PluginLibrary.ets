@@ -356,6 +356,10 @@ export struct PluginLibrary {
           onApprove: (permissions: string[]): void => { this.workbench?.configure(entry, 'plugin_enable', true, permissions); }
         })
       }
+      if (entry.commandOnly) {
+        Text(this.text('可在卡片详情运行任务。', 'Run tasks from card details.'))
+          .fontSize(11).fontFamily(this.fontFamily).fontColor(this.muted).width('100%')
+      }
       ForEach(entry.dependencies, (dependency: PluginDependency) => { this.Dependency(entry, dependency) },
         (dependency: PluginDependency): string => dependency.slot)
       if (entry.enabled && !entry.runnable) {

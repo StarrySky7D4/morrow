@@ -39,6 +39,7 @@ mod music_container;
 mod music_metadata;
 mod theme_runtime;
 mod theme_workspace;
+mod plugin_card_task;
 mod plugin_form;
 mod plugin_workspace;
 mod pure_transform;
@@ -448,7 +449,12 @@ impl Engine {
         if r.action.starts_with("plugin_") {
             if r.theme.is_some() { return Err("UnexpectedThemeRequest".into()); }
             let workspace = self.plugins.as_mut().ok_or("PluginLibraryUnavailable")?.get()?;
-            let value = workspace.execute(&mut self.host, &r.action, r.plugin.ok_or("PluginRequestRequired")?)?;
+            let request = r.plugin.ok_or("PluginRequestRequired")?;
+            let value = if matches!(r.action.as_str(), "plugin_card_catalog" | "plugin_card_run" | "plugin_card_status") {
+                workspace.card_task(&mut self.host, &r.action, request, self.start, &mut self.effect)?
+            } else {
+                workspace.execute(&mut self.host, &r.action, request)?
+            };
             if matches!(r.action.as_str(), "plugin_enable" | "plugin_remove" | "plugin_dependency_bind" | "plugin_dependency_unbind") {
                 self.effect = "committed";
             }

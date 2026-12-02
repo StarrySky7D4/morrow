@@ -1,6 +1,6 @@
 # Morrow HMOS
 
-2026-12-02 **v91 / dev81**「插件管理」展示 Windows 插件声明的工作台权限，可逐项批准、启用并再次修改。停用保留批准范围，换版只保留新旧版本共同声明的已批准项。[v91 验证](reports/ui-source/v91/validation.md)
+2026-12-02 **v92 / dev82** 卡片详情增加「插件任务」。已批准的 Windows SDK 插件可对选定卡片读取摘要、内容或附件，执行改名并核对操作结果。[v92 验证](reports/ui-source/v92/validation.md)
 
 2026-12-02 **v88 / dev78**「插件管理」可预览、导入、启停和移除 Windows 同格式的转换插件。工具支持文本和本地文件输入，结果可查看文本或十六进制预览。[v88 验证](reports/ui-source/v88/validation.md)
 

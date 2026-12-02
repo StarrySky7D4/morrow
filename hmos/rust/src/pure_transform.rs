@@ -5,9 +5,10 @@ use morrow_core::{
     dispatch::HostRuntime,
     lifecycle::{GrantKind, InstancePhase},
     plugin_package::{DEPENDENCY_CALLS_FEATURE, Package, registry::Registry},
+    runtime::MAX_MESSAGE_BYTES,
     task::{Invocation, MAX_TASK_BYTES, Transform, TransformResult},
 };
-use wasmi::{Caller, Config, Engine, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder};
+use wasmi::{Caller, Config, Engine, ExternType, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, ValType};
 
 use crate::{Result, hex};
 
@@ -34,12 +35,32 @@ pub(crate) fn validate_profile(package: &Package) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn command_profile(package: &Package) -> bool {
+    let manifest = package.manifest();
+    manifest.guest_abi_version == 2
+        && !dependency_abi(package)
+        && manifest.dependencies.is_empty()
+        && manifest.budget.as_ref().is_some_and(|budget| budget.host_calls > 0)
+        && !package.capabilities().is_empty()
+        && package.io_capabilities().is_empty()
+        && package.io_declaration().is_none()
+}
+
+type CommandExchange<'run> = &'run mut dyn FnMut(&[u8]) -> Result<Vec<u8>>;
+
+enum Imports<'run, 'registry> {
+    Isolated,
+    Registered,
+    Dependencies(DependencyCall<'run, 'registry>),
+    Command(CommandExchange<'run>),
+}
+
 struct Exchange<'run, 'registry> {
     limits: StoreLimits,
     input: Option<Vec<u8>>,
     output: Option<Vec<u8>>,
-    dependency: Option<DependencyCall<'run, 'registry>>,
-    dependency_error: Option<String>,
+    imports: Imports<'run, 'registry>,
+    error: Option<String>,
 }
 
 fn transport_error() -> wasmi::Error { wasmi::Error::new("Pure transform task transport") }
@@ -67,38 +88,62 @@ fn complete(mut caller: Caller<'_, Exchange<'_, '_>>, offset: u32, length: u32) 
     Ok(0)
 }
 
-fn call_dependency(
-    mut caller: Caller<'_, Exchange<'_, '_>>,
+fn exchange_input(
+    caller: &Caller<'_, Exchange<'_, '_>>,
     input: u32,
     length: u32,
     output: u32,
     capacity: u32,
-) -> std::result::Result<i32, wasmi::Error> {
+    limit: usize,
+) -> std::result::Result<(Memory, Vec<u8>), wasmi::Error> {
     if caller.data().input.is_some() || caller.data().output.is_some()
-        || length == 0 || length as usize > MAX_FRAME_BYTES || capacity as usize != MAX_FRAME_BYTES
+        || length == 0 || length as usize > limit || capacity as usize != limit
     {
         return Err(transport_error());
     }
-    let memory = guest_memory(&caller)?;
+    let memory = guest_memory(caller)?;
     let input = input as usize;
     let output = output as usize;
     let input_end = input.checked_add(length as usize).ok_or_else(transport_error)?;
-    let output_end = output.checked_add(MAX_FRAME_BYTES).ok_or_else(transport_error)?;
-    let data = memory.data(&caller);
+    let output_end = output.checked_add(limit).ok_or_else(transport_error)?;
+    let data = memory.data(caller);
     if input_end > data.len() || output_end > data.len() || (input < output_end && output < input_end) {
         return Err(transport_error());
     }
-    let request = data[input..input_end].to_vec();
-    let dependency = caller.data_mut().dependency.as_mut().ok_or_else(transport_error)?;
-    let response = match dependency.call(&request) {
+    Ok((memory, data[input..input_end].to_vec()))
+}
+
+fn exchange_response(
+    mut caller: Caller<'_, Exchange<'_, '_>>, memory: Memory, output: u32, capacity: u32, response: Result<Vec<u8>>,
+) -> std::result::Result<i32, wasmi::Error> {
+    let response = match response {
         Ok(response) => response,
         Err(error) => {
-            caller.data_mut().dependency_error = Some(error);
+            caller.data_mut().error = Some(error);
             return Err(transport_error());
         }
     };
-    memory.write(&mut caller, output, &response).map_err(|_| transport_error())?;
+    if response.is_empty() || response.len() > capacity as usize { return Err(transport_error()); }
+    memory.write(&mut caller, output as usize, &response).map_err(|_| transport_error())?;
     Ok(response.len() as i32)
+}
+
+fn call_dependency(
+    mut caller: Caller<'_, Exchange<'_, '_>>, input: u32, length: u32, output: u32, capacity: u32,
+) -> std::result::Result<i32, wasmi::Error> {
+    let (memory, request) = exchange_input(&caller, input, length, output, capacity, MAX_FRAME_BYTES)?;
+    let Imports::Dependencies(dependency) = &mut caller.data_mut().imports else { return Err(transport_error()); };
+    let response = dependency.call(&request);
+    exchange_response(caller, memory, output, capacity, response)
+}
+
+fn call_command(
+    mut caller: Caller<'_, Exchange<'_, '_>>, input: u32, length: u32, output: u32, capacity: u32,
+) -> std::result::Result<i32, wasmi::Error> {
+    let (memory, request) = exchange_input(&caller, input, length, output, capacity, MAX_MESSAGE_BYTES)?;
+    let Imports::Command(dispatch) = &mut caller.data_mut().imports else { return Err(transport_error()); };
+    let response = dispatch(&request);
+    exchange_response(caller, memory, output, capacity, response)
 }
 
 struct Graph<'registry> {
@@ -174,6 +219,20 @@ impl DependencyCall<'_, '_> {
 
 fn runtime_error(_: impl std::fmt::Display) -> String { "PureTransformRuntimeFailed".into() }
 
+fn compile(package: &Package) -> Result<Module> {
+    let mut config = Config::default();
+    config.consume_fuel(true);
+    Module::new(&Engine::new(&config), package.module()).map_err(runtime_error)
+}
+
+fn imports_exchange(module: &Module) -> bool {
+    module.imports().any(|item| {
+        item.module() == "morrow_v1" && item.name() == "exchange"
+            && matches!(item.ty(), ExternType::Func(ty)
+                if ty.params() == [ValType::I32; 4] && ty.results() == [ValType::I32])
+    })
+}
+
 pub(crate) struct Runtime {
     package: Package,
     module: Module,
@@ -181,15 +240,39 @@ pub(crate) struct Runtime {
 
 impl Runtime {
     pub(crate) fn new(package: Package) -> Result<Self> {
-        validate_profile(&package)?;
-        let mut config = Config::default();
-        config.consume_fuel(true);
-        let engine = Engine::new(&config);
-        let module = Module::new(&engine, package.module()).map_err(runtime_error)?;
-        Ok(Self { package, module })
+        let command_only = package.manifest().transform_handlers.is_empty();
+        if command_only {
+            if !command_profile(&package) { return Err("PluginCardTaskPackageRequired".into()); }
+        } else {
+            validate_profile(&package)?;
+        }
+        let module = compile(&package)?;
+        let runtime = Self { package, module };
+        if command_only && !runtime.supports_command() { return Err("PluginCardTaskPackageRequired".into()); }
+        Ok(runtime)
     }
 
     pub(crate) fn package(&self) -> &Package { &self.package }
+
+    pub(crate) fn validate_command_package(package: &Package) -> Result<()> {
+        if command_profile(package) && imports_exchange(&compile(package)?) { return Ok(()); }
+        Err("PluginCardTaskPackageRequired".into())
+    }
+
+    pub(crate) fn supports_command(&self) -> bool {
+        command_profile(&self.package) && imports_exchange(&self.module)
+    }
+
+    pub(crate) fn run_command(
+        &self, invocation: &Invocation, dispatch: CommandExchange<'_>,
+    ) -> Result<Vec<u8>> {
+        if !self.supports_command() || invocation.command().is_none() {
+            return Err("PluginCardTaskPackageRequired".into());
+        }
+        self.execute(invocation, Imports::Command(dispatch)).map_err(|error| {
+            if error == "PureTransformRuntimeFailed" { "PluginCardTaskExecutionFailed".into() } else { error }
+        })
+    }
 
     pub(crate) fn invoke(&self, task_id: &str, transform: Transform, limit: usize) -> Result<Vec<u8>> {
         match self.run(task_id, transform, limit, None)? {
@@ -215,40 +298,20 @@ impl Runtime {
         let handler = self.package.transform_handler(&transform).map_err(crate::err)?;
         let budget = self.package.manifest().budget.as_ref().ok_or("PureTransformPackageRequired")?;
         let invocation = Invocation::new_transform(task_id, transform).map_err(crate::err)?;
-        let limits = StoreLimitsBuilder::new().memory_size(budget.memory_bytes as usize)
-            .memories(1).tables(1).table_elements(1024).instances(1).build();
-        let mut store = Store::new(self.module.engine(), Exchange {
-            limits, input: Some(invocation.bytes().into()), output: None, dependency: None, dependency_error: None,
-        });
-        store.limiter(|state| &mut state.limits);
-        store.set_fuel(budget.fuel).map_err(runtime_error)?;
-        let mut linker = Linker::new(self.module.engine());
-        linker.func_wrap("morrow_task_v1", "read_input", read_input).map_err(runtime_error)?;
-        linker.func_wrap("morrow_task_v1", "complete", complete).map_err(runtime_error)?;
-        if graph.is_some() {
-            // This task mode never issues the object grants needed for a workbench exchange.
-            linker.func_wrap("morrow_v1", "exchange", |_: u32, _: u32, _: u32, _: u32| {
-                Err::<i32, _>(transport_error())
-            }).map_err(runtime_error)?;
-        }
-        let dependency = if dependency_abi(&self.package) {
-            linker.func_wrap("morrow_dependency_v1", "call", call_dependency).map_err(runtime_error)?;
-            Some(DependencyCall {
+        let imports = if dependency_abi(&self.package) {
+            Imports::Dependencies(DependencyCall {
                 graph: graph.ok_or("PluginDependencyUnavailable")?,
                 caller: &self.package,
                 task_digest: invocation.digest(),
                 call_ids: BTreeSet::new(),
                 max_calls: MAX_CALLS_PER_INVOCATION.min(budget.host_calls as usize),
             })
-        } else { None };
-        let instance = linker.instantiate_and_start(&mut store, &self.module).map_err(runtime_error)?;
-        store.data_mut().dependency = dependency;
-        let run = instance.get_typed_func::<(), i32>(&store, &self.package.manifest().entrypoint).map_err(runtime_error)?;
-        let status = run.call(&mut store, ()).map_err(|error| {
-            store.data_mut().dependency_error.take().unwrap_or_else(|| runtime_error(error))
-        })?;
-        if status != 0 { return Err("PureTransformRuntimeFailed".into()); }
-        let output = store.data_mut().output.take().ok_or("PureTransformRuntimeFailed")?;
+        } else if graph.is_some() {
+            Imports::Registered
+        } else {
+            Imports::Isolated
+        };
+        let output = self.execute(&invocation, imports)?;
         let result = invocation.verify_transform_result(&output).map_err(crate::err)?;
         if let TransformResult::Output(value) = &result {
             if value.bytes.len() > limit.min(handler.max_output_bytes as usize) {
@@ -256,5 +319,33 @@ impl Runtime {
             }
         }
         Ok(result)
+    }
+
+    fn execute(&self, invocation: &Invocation, imports: Imports<'_, '_>) -> Result<Vec<u8>> {
+        let budget = self.package.manifest().budget.as_ref().ok_or("PureTransformPackageRequired")?;
+        let limits = StoreLimitsBuilder::new().memory_size(budget.memory_bytes as usize)
+            .memories(1).tables(1).table_elements(1024).instances(1).build();
+        let mut store = Store::new(self.module.engine(), Exchange {
+            limits, input: Some(invocation.bytes().into()), output: None, imports: Imports::Isolated, error: None,
+        });
+        store.limiter(|state| &mut state.limits);
+        store.set_fuel(budget.fuel).map_err(runtime_error)?;
+        let mut linker = Linker::new(self.module.engine());
+        linker.func_wrap("morrow_task_v1", "read_input", read_input).map_err(runtime_error)?;
+        linker.func_wrap("morrow_task_v1", "complete", complete).map_err(runtime_error)?;
+        if !matches!(imports, Imports::Isolated) {
+            linker.func_wrap("morrow_v1", "exchange", call_command).map_err(runtime_error)?;
+        }
+        if matches!(imports, Imports::Dependencies(_)) {
+            linker.func_wrap("morrow_dependency_v1", "call", call_dependency).map_err(runtime_error)?;
+        }
+        let instance = linker.instantiate_and_start(&mut store, &self.module).map_err(runtime_error)?;
+        store.data_mut().imports = imports;
+        let run = instance.get_typed_func::<(), i32>(&store, &self.package.manifest().entrypoint).map_err(runtime_error)?;
+        let status = run.call(&mut store, ()).map_err(|error| {
+            store.data_mut().error.take().unwrap_or_else(|| runtime_error(error))
+        })?;
+        if status != 0 { return Err("PureTransformRuntimeFailed".into()); }
+        store.data_mut().output.take().ok_or_else(|| "PureTransformRuntimeFailed".into())
     }
 }

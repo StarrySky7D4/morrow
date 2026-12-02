@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, io::Read, path::{Path, PathBuf}};
+use std::{collections::BTreeSet, io::Read, path::{Path, PathBuf}, time::Instant};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use morrow_core::{
@@ -11,7 +11,7 @@ use morrow_core::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Result, err, hex, plugin_form::{self, Form}, pure_transform::{self, Runtime}, theme_runtime};
+use crate::{Result, err, hex, plugin_card_task, plugin_form::{self, Form}, pure_transform::{self, Runtime}, theme_runtime};
 
 const PAGE_SIZE: usize = 12;
 const MAX_INPUT_BASE64: usize = MAX_VALUE_BYTES.div_ceil(3) * 4;
@@ -37,6 +37,8 @@ pub(crate) struct Request {
     handler: String,
     input: String,
     form: plugin_form::Request,
+    #[serde(rename = "cardTask")]
+    card_task: Option<plugin_card_task::Request>,
     slot: String,
     #[serde(rename = "providerId")]
     provider_id: String,
@@ -106,6 +108,7 @@ fn entry(package: &Package, selection: Option<&Selection>, runnable: bool, depen
         "declared": permission_names(package.capabilities()),
         "approved": selection.map_or_else(Vec::new, |selection| permission_names(&selection.approved)),
         "supportsForm": plugin_form::supports(package),
+        "commandOnly": manifest.transform_handlers.is_empty(),
         "handlers": handlers,
         "dependencies": dependencies,
     })
@@ -115,7 +118,11 @@ fn validate_tool(package: &Package) -> Result<()> {
     if package.manifest().transform_handlers.iter().any(|handler| handler.handler == theme_runtime::DESCRIBE) {
         return Err("PluginThemeUseAppearance".into());
     }
-    pure_transform::validate_profile(package)
+    if package.manifest().transform_handlers.is_empty() {
+        Runtime::validate_command_package(package)
+    } else {
+        pure_transform::validate_profile(package)
+    }
 }
 
 impl Workspace {
@@ -201,6 +208,47 @@ impl Workspace {
         }
         let next = if selections.next().is_some() { after } else { None };
         Ok(json!({"revision": request.revision, "candidates": candidates, "after": next}))
+    }
+
+    fn card_catalog(&self, request: &Request) -> Result<Value> {
+        if !request.after.is_empty() {
+            self.revision(request)?;
+            self.registry.selection(&request.after).ok_or("PluginPageChanged")?;
+        }
+        let mut selections = self.registry.selections()
+            .skip_while(|selection| selection.package_id.as_str() <= request.after.as_str());
+        let mut entries = Vec::new();
+        let mut after = None;
+        for selection in selections.by_ref().take(PAGE_SIZE) {
+            after = Some(selection.package_id.as_str());
+            let commands = plugin_card_task::available(&selection.approved);
+            if !selection.enabled || commands.is_empty() { continue; }
+            let package = self.catalog.load(selection.digest).map_err(err)?;
+            if !pure_transform::command_profile(&package) { continue; }
+            if let Ok(runtime) = Runtime::new(package) {
+                if runtime.supports_command() {
+                    let mut entry = provider_entry(runtime.package(), true);
+                    entry["commands"] = json!(commands);
+                    entries.push(entry);
+                }
+            }
+        }
+        let next = if selections.next().is_some() { after } else { None };
+        Ok(json!({"revision": self.registry.revision().to_string(), "entries": entries, "after": next}))
+    }
+
+    pub(crate) fn card_task(
+        &self, host: &mut HostRuntime, action: &str, request: Request, started: Instant, effect: &mut &'static str,
+    ) -> Result<Value> {
+        if action == "plugin_card_catalog" { return self.card_catalog(&request); }
+        let task = request.card_task.as_ref().ok_or("PluginCardTaskRequired")?;
+        if action == "plugin_card_status" { return plugin_card_task::status(host, task); }
+        self.revision(&request)?;
+        let digest = self.selected(&request)?;
+        let (package, selection) = self.registry.resolve_enabled(&request.id).map_err(err)?;
+        if selection.digest != digest { return Err("PluginSelectionChanged".into()); }
+        let runtime = Runtime::new(package)?;
+        plugin_card_task::run(host, started, &runtime, &selection.approved, task, effect)
     }
 
     fn bind_dependency(&mut self, request: &Request, digest: [u8; 32], revision: u64) -> Result<()> {
