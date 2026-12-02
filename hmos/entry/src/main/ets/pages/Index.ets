@@ -70,10 +70,10 @@ import { CardDragBounds, CardDragPoint, CardOrderPreferences, DragInsertion, car
 import { ATTACHMENT_EXPORT_LIMIT, AttachmentFiles, PreparedAttachment, VerifiedPreview, AttachmentRecoveryDiagnostic, ExportDestinationError,
   ClipboardConversion } from '../model/AttachmentFiles';
 import { AssetView, ImportRecord, ImportCommand, attachmentKind, attachmentSize, attachmentIcon, attachmentDetails,
-  attachmentPreviewable, selectedImport, sameImport } from '../model/Attachments';
+  attachmentPreviewable, selectedImport, sameImport, storedAssetView } from '../model/Attachments';
 import { QueryConditions, QueryState, QueryCoordinator } from '../model/QueryCoordinator';
 import { Values as DraftValues, TextValue as DraftTextValue, DraftScope, DraftRecord,
-  AssetSelection, EditorDraftCoordinator, DraftSaveFailure, copyValues, copyText, copyScope, sameValues, nextGeneration,
+  AssetSelection, StoredAsset, EditorDraftCoordinator, DraftSaveFailure, copyValues, copyText, copyScope, sameValues, nextGeneration,
   validateRecord, validGeneration, sameForkLink, copyRecord } from '../model/EditorDraft';
 import { EditorDraftForkCoordinator } from '../model/EditorDraftFork';
 import { EditorBusinessFields, EditorBusinessSubmission } from '../model/EditorBusiness';
@@ -273,8 +273,9 @@ struct Index {
   @State draftRecords: DraftRecord[] = [];
   @State draftsOpen: boolean = false;
   @State draftWorking: boolean = false;
-  @State draftArchiveExporting: boolean = false;
-  @State draftArchiveStatus: string = '';
+  @State draftReview: DraftRecord | undefined = undefined;
+  @State draftActionBusy: boolean = false;
+  @State draftDrawerStatus: string = '';
   @State attachmentWorking: boolean = false;
   @State attachmentSelectionState: AttachmentImportSelectionState = { phase: 'idle', busy: false, total: 0, started: 0, selected: 0, retained: 0, error: '' };
   private attachmentSelection: AttachmentImportSelection | undefined = undefined;
@@ -930,21 +931,68 @@ struct Index {
     this.draftRecords = result.drafts;
   }
   private closeDrafts(): void {
-    if (!this.draftsOpen || this.draftArchiveExporting || this.studioClosing) { return; }
-    this.beginStudioExit('drafts', (): void => { this.draftsOpen = false; this.draftArchiveStatus = ''; });
+    if (!this.draftsOpen || this.draftActionBusy || this.attachmentWorking || this.studioClosing) { return; }
+    this.draftDrawerStatus = '';
+    if (this.draftReview) { this.draftReview = undefined; return; }
+    this.beginStudioExit('drafts', (): void => { this.draftsOpen = false; });
   }
   private openDrafts(): void {
-    this.draftArchiveStatus = '';
+    this.draftReview = undefined;
     this.draftsOpen = true;
     this.loadBusinessIntents();
-    this.loadDrafts().catch((): void => {
-      if (this.pageAlive && this.draftsOpen && !this.draftArchiveStatus) { this.draftArchiveStatus = '草稿列表未能刷新。'; }
-    });
+    this.refreshDraftList();
+  }
+  private draftActionsAvailable(): boolean {
+    return this.pageAlive && this.foreground && this.draftsOpen && !this.draftActionBusy && !this.attachmentWorking &&
+      !this.attachmentPreviewOpen && !this.businessWorking && !this.studioClosing;
+  }
+  private activeDraftSnapshot(record: DraftRecord): boolean {
+    return record.active && record.current_active && record.repeated === false &&
+      validGeneration(record.generation) && record.generation !== '0' && record.generation === record.current_generation &&
+      /^[0-9a-f]{64}$/.test(record.request_sha256);
+  }
+  private sameDraftSnapshot(expected: DraftRecord, observed: DraftRecord): boolean {
+    return this.activeDraftSnapshot(observed) && expected.scope.card_id === observed.scope.card_id &&
+      expected.scope.draft_id === observed.scope.draft_id && expected.generation === observed.generation &&
+      expected.operation_id === observed.operation_id && expected.request_sha256 === observed.request_sha256;
+  }
+  private async refreshDraftList(): Promise<void> {
+    if (!this.draftActionsAvailable() || this.draftReview) { return; }
+    this.draftActionBusy = true; this.draftDrawerStatus = '正在读取草稿…';
+    try { await this.loadDrafts(); this.draftDrawerStatus = ''; }
+    catch (_) { this.draftDrawerStatus = '草稿列表未能刷新。'; }
+    finally { this.draftActionBusy = false; }
+  }
+  private async refreshChangedDraft(): Promise<void> {
+    this.draftReview = undefined;
+    this.draftDrawerStatus = '草稿已有更新，请在列表中重新选择。';
+    try { await this.loadDrafts(); }
+    catch (_) { this.draftDrawerStatus = '草稿列表未能刷新。'; }
+  }
+  private async inspectDraft(record: DraftRecord, resume: boolean = false): Promise<void> {
+    if (!this.draftActionsAvailable() || !this.activeDraftSnapshot(record)) { return; }
+    const cmd = new Command(); cmd.action = 'draft_read';
+    cmd.id = record.scope.card_id; cmd.draft_id = record.scope.draft_id;
+    this.draftActionBusy = true; this.draftDrawerStatus = '正在读取草稿…';
+    try {
+      const result = await workbench.send(JSON.stringify(cmd));
+      if (!this.pageAlive || !this.foreground || !this.draftsOpen) { this.draftDrawerStatus = ''; return; }
+      if (!result.ok || !Array.isArray(result.drafts)) { throw new Error(result.error); }
+      const observed = result.drafts[0];
+      if (result.drafts.length !== 1 || !observed || !this.sameDraftSnapshot(record, observed)) {
+        await this.refreshChangedDraft();
+        return;
+      }
+      validateRecord(observed, true);
+      this.draftDrawerStatus = '';
+      if (resume) { this.restoreDraft(observed); }
+      else { this.draftReview = observed; }
+    } catch (_) {
+      if (this.pageAlive && this.draftsOpen) { this.draftDrawerStatus = '草稿读取失败，请重试。'; }
+    } finally { this.draftActionBusy = false; }
   }
   private canExportDraft(record: DraftRecord): boolean {
-    return this.pageAlive && this.foreground && this.draftsOpen && !this.draftArchiveExporting && !this.studioClosing &&
-      !!this.attachmentFiles && record.active && record.current_active && record.generation === record.current_generation &&
-      /^[0-9a-f]{64}$/.test(record.request_sha256);
+    return this.draftActionsAvailable() && !!this.attachmentFiles && this.activeDraftSnapshot(record);
   }
   private async exportDraft(record: DraftRecord): Promise<void> {
     const files = this.attachmentFiles;
@@ -952,7 +1000,7 @@ struct Index {
     const cmd = new Command(); cmd.action = 'draft_archive_export';
     cmd.id = record.scope.card_id; cmd.draft_id = record.scope.draft_id; cmd.generation = record.generation;
     cmd.draft_operation = record.operation_id; cmd.draft_request_sha256 = record.request_sha256;
-    this.draftArchiveExporting = true; this.draftArchiveStatus = '正在导出草稿…';
+    this.draftActionBusy = true; this.draftDrawerStatus = '正在导出草稿…';
     try {
       const saved = await files.exportToPicker(JSON.stringify(cmd), `morrow-draft-${Date.now()}.zip`,
         async (wire: string, fd: number): Promise<string> => {
@@ -962,17 +1010,16 @@ struct Index {
           if (!reply.ok && reply.error === 'DraftExportSnapshotChanged') { throw new Error('DraftExportSnapshotChanged'); }
           return result;
         }, true);
-      if (this.pageAlive) { this.draftArchiveStatus = saved ? '草稿已导出。' : ''; }
+      if (this.pageAlive) { this.draftDrawerStatus = saved ? '草稿已导出。' : ''; }
     } catch (error) {
       if (!this.pageAlive) { return; }
       const message = (error as Error).message;
       if (message === 'DraftExportSnapshotChanged') {
-        this.draftArchiveStatus = '草稿已有更新，请重新打开列表后导出。';
-        try { await this.loadDrafts(); this.draftArchiveStatus = '草稿已有更新，请在列表中重新选择。'; } catch (_) {}
+        await this.refreshChangedDraft();
       } else if (error instanceof ExportDestinationError) {
-        this.draftArchiveStatus = '草稿导出结果待核对，请检查目标文件。';
-      } else { this.draftArchiveStatus = '草稿导出未完成。'; }
-    } finally { this.draftArchiveExporting = false; }
+        this.draftDrawerStatus = '草稿导出结果待核对，请检查目标文件。';
+      } else { this.draftDrawerStatus = '草稿导出未完成。'; }
+    } finally { this.draftActionBusy = false; }
   }
   private draftChanged(): void {
     const draft = this.editorDraft;
@@ -1817,7 +1864,8 @@ struct Index {
     this.title = record.values.title.text; this.description = record.values.description.text;
     this.hypothesis = record.values.hypothesis.text; this.conclusion = record.values.conclusion.text;
     this.taskText = record.values.todos.text; this.category = record.values.category;
-    this.taskEditId = ''; this.taskRenameText = ''; this.previewBody = false; this.editorOpen = true; this.draftsOpen = false;
+    this.taskEditId = ''; this.taskRenameText = ''; this.previewBody = false; this.editorOpen = true;
+    this.draftsOpen = false; this.draftReview = undefined;
     this.dirty = true; this.message = '';
     this.attachDraft(this.cards.find((c: CardView) => c.id === record.scope.card_id), record);
     const draft = this.editorDraft;
@@ -1850,7 +1898,7 @@ struct Index {
     const draft = this.editorDraft;
     const sources: AssetView[] = (this.current()?.assets ?? []).slice();
     for (const pin of draft?.confirmed?.assets ?? []) {
-      sources.push({ id: pin.selection.asset_id, name: pin.display_name, kind: attachmentKind(pin.display_name), byte_length: pin.byte_length, sha256: pin.sha256, media_type: pin.media_type });
+      sources.push(storedAssetView(pin));
     }
     for (const item of this.importRecords) {
       sources.push({ id: item.asset_id, name: item.request.name, kind: item.request.kind, byte_length: item.request.byte_length, sha256: item.request.sha256, media_type: '' });
@@ -2061,7 +2109,7 @@ struct Index {
     catch (error) { this.message = '附件导出未完成：' + String(error); }
     finally { this.attachmentWorking = false; }
   }
-  private attachmentReadRequest(asset: AssetView, c?: CardView): string {
+  private attachmentReadRequest(asset: AssetView, c?: CardView, review?: DraftRecord): string {
     const cmd = new Command(); const draft = this.editorDraft;
     if (c) {
       if (this.cards.find((card: CardView): boolean => card.id === c.id)?.source !== c.source ||
@@ -2069,6 +2117,14 @@ struct Index {
         throw new Error('附件来源已变化，请重新打开卡片。');
       }
       cmd.action = 'attachment_export'; cmd.id = c.id; cmd.source = c.source; cmd.generation = c.revision;
+    } else if (review) {
+      if (!this.draftsOpen || !this.draftReview || !this.sameDraftSnapshot(review, this.draftReview) ||
+        !review.assets.some((pin: StoredAsset): boolean =>
+          pin.selection.asset_id === asset.id && pin.sha256 === asset.sha256 && pin.byte_length === asset.byte_length)) {
+        throw new Error('DraftReviewAttachmentChanged');
+      }
+      cmd.action = 'draft_asset_export'; cmd.id = review.scope.card_id;
+      cmd.draft_id = review.scope.draft_id; cmd.generation = review.generation;
     } else {
       if (!this.editorOpen || !draft || draft.disposed || !draft.current.assets.some((selection: AssetSelection): boolean => selection.asset_id === asset.id)) {
         throw new Error('附件已从当前草稿移除。');
@@ -2096,19 +2152,41 @@ struct Index {
     } catch (error) { this.message = '附件导出未完成：' + String(error); }
     finally { this.attachmentWorking = false; }
   }
-  private async previewAttachment(asset: AssetView, c?: CardView): Promise<void> {
+  private async exportReviewedAttachment(asset: AssetView, review: DraftRecord): Promise<void> {
+    const files = this.attachmentFiles;
+    if (!files || !this.draftActionsAvailable()) { return; }
+    this.attachmentWorking = true; this.draftDrawerStatus = '正在导出附件…';
+    try {
+      const request = this.attachmentReadRequest(asset, undefined, review);
+      const saved = await files.exportToPicker(request, asset.name, async (wire: string, fd: number): Promise<string> => {
+        const response = await workbench.exportFd(wire, fd);
+        if (!this.pageAlive || !this.foreground || this.attachmentReadRequest(asset, undefined, review) !== request) {
+          throw new Error('DraftReviewAttachmentChanged');
+        }
+        return response;
+      }, true);
+      if (this.pageAlive) { this.draftDrawerStatus = saved ? '附件已导出。' : ''; }
+    } catch (error) {
+      if (this.pageAlive) {
+        this.draftDrawerStatus = error instanceof ExportDestinationError ?
+          '附件保存结果待核对，请检查目标文件。' : '附件导出未完成。';
+      }
+    } finally { this.attachmentWorking = false; }
+  }
+  private async previewAttachment(asset: AssetView, c?: CardView, review?: DraftRecord): Promise<void> {
     if (this.attachmentWorking || this.busy || this.attachmentPreviewOpen || !this.attachmentFiles || !attachmentPreviewable(asset)) { return; }
+    if (review && !this.draftActionsAvailable()) { return; }
     const draft = this.editorDraft, files = this.attachmentFiles, epoch = ++this.attachmentPreviewEpoch;
     let candidate: VerifiedPreview | undefined = undefined;
     this.attachmentWorking = true; this.attachmentPreviewOpen = true; this.attachmentPreviewLoading = true; this.attachmentPreviewFailure = '';
     this.attachmentPreviewKind = asset.kind; this.attachmentPreviewTitle = asset.name; this.mediaFullscreen = false;
     try {
-      const original = this.attachmentReadRequest(asset, c);
+      const original = this.attachmentReadRequest(asset, c, review);
       const verified = await files.previewFile(original, asset.name,
         (serialized: string, fd: number): Promise<string> => workbench.exportFd(serialized, fd), 'dialog', asset.byte_length);
       candidate = verified;
       if (!this.pageAlive || epoch !== this.attachmentPreviewEpoch || (c ? this.detailId !== c.id : this.editorDraft !== draft) ||
-        this.attachmentReadRequest(asset, c) !== original) { return; }
+        this.attachmentReadRequest(asset, c, review) !== original) { return; }
       this.attachmentPreview = verified; candidate = undefined;
       if (asset.kind === 'audio' || asset.kind === 'video') {
         await this.music?.pauseForMedia();
@@ -2151,22 +2229,26 @@ struct Index {
       if (this.pageAlive) { this.attachmentPreviewFailure = '媒体尚未完成关闭，文件已保留。请重试关闭。'; }
     } finally { this.attachmentPreviewClosing = false; }
   }
-  private async openSystemAttachment(asset: AssetView, c?: CardView): Promise<void> {
+  private async openSystemAttachment(asset: AssetView, c?: CardView, review?: DraftRecord): Promise<void> {
     const files = this.attachmentFiles, opener = this.fileOpen;
     if (!files || !opener || this.attachmentWorking || this.busy || this.attachmentPreviewOpen || this.fileOpenState.retained || this.fileOpenState.busy) { return; }
+    if (review && !this.draftActionsAvailable()) { return; }
     if (attachmentOpenBlocked(asset.name)) { this.message = '此文件类型不直接打开，请导出后查看。'; return; }
     const draft = this.editorDraft;
     let candidate: VerifiedPreview | undefined = undefined;
     this.attachmentWorking = true;
     try {
-      const original = this.attachmentReadRequest(asset, c);
+      const original = this.attachmentReadRequest(asset, c, review);
       const verified = await files.previewFile(original, asset.name,
         (serialized: string, fd: number): Promise<string> => workbench.exportFd(serialized, fd), 'open', asset.byte_length);
       candidate = verified;
-      if (!this.pageAlive || (c ? this.detailId !== c.id : this.editorDraft !== draft) || this.attachmentReadRequest(asset, c) !== original) { return; }
+      if (!this.pageAlive || (c ? this.detailId !== c.id : this.editorDraft !== draft) || this.attachmentReadRequest(asset, c, review) !== original) { return; }
       if (await opener.open(verified)) { candidate = undefined; }
       else { this.message = '已有文件正在查看，请先结束本次查看。'; }
-    } catch (error) { if (this.pageAlive) { this.message = '文件打开未完成：' + String(error); } }
+    } catch (error) {
+      if (this.pageAlive && review) { this.draftDrawerStatus = '文件打开未完成。'; }
+      else if (this.pageAlive) { this.message = '文件打开未完成：' + String(error); }
+    }
     finally {
       // Once adopted, an unknown system dispatch also owns the lease. Never
       // delete its bytes just because a UI route disappeared or await failed.
@@ -2917,7 +2999,8 @@ struct Index {
     this.title = record.values.title.text; this.description = record.values.description.text;
     this.hypothesis = record.values.hypothesis.text; this.conclusion = record.values.conclusion.text;
     this.category = record.values.category; this.taskText = record.values.todos.text;
-    this.taskEditId = ''; this.taskRenameText = ''; this.previewBody = false; this.editorOpen = true; this.draftsOpen = false;
+    this.taskEditId = ''; this.taskRenameText = ''; this.previewBody = false; this.editorOpen = true;
+    this.draftsOpen = false; this.draftReview = undefined;
     this.dirty = false; this.attachDraft(card, record, false, value.writer);
     const binding = new BusinessEditorBinding(undefined, this.attachmentEditorIdentity, this.editorViewOwner,
       this.editorInputEpoch, session.publication.values, session.publication, value.writer);
@@ -6192,7 +6275,7 @@ struct Index {
   }
 
   @Builder
-  AttachmentTile(asset: AssetView, card?: CardView) {
+  AttachmentTile(asset: AssetView, card?: CardView, review?: DraftRecord) {
     Row({ space: 2 }) {
       Button({ type: ButtonType.Normal }) {
         Row({ space: 10 }) {
@@ -6206,26 +6289,36 @@ struct Index {
         }.width('100%')
       }.layoutWeight(1).constraintSize({ minHeight: 52 }).padding({ left: 10, right: 6, top: 8, bottom: 8 })
         .backgroundColor(Color.Transparent).borderRadius(this.round(12))
-        .id((card ? 'attachment-' : 'draft-asset-') + (attachmentPreviewable(asset) ? 'preview:' : 'open:') + asset.id)
-        .enabled(attachmentPreviewable(asset) ? !this.attachmentWorking && (!!card || !this.busy) :
+        .id((review ? 'draft-review-asset-' : card ? 'attachment-' : 'draft-asset-') +
+          (attachmentPreviewable(asset) ? 'preview:' : 'open:') + asset.id)
+        .enabled(review ? this.draftActionsAvailable() && (attachmentPreviewable(asset) || attachmentOpenBlocked(asset.name) ||
+          !this.fileOpenState.retained && !this.fileOpenState.busy) :
+          attachmentPreviewable(asset) ? !this.attachmentWorking && (!!card || !this.busy) :
           (card ? !this.attachmentWorking : this.canImportAttachment()) && !this.fileOpenState.retained && !this.fileOpenState.busy)
         .onClick(() => {
-          if (attachmentPreviewable(asset)) { this.previewAttachment(asset, card); }
-          else { this.openSystemAttachment(asset, card); }
+          if (attachmentPreviewable(asset)) { this.previewAttachment(asset, card, review); }
+          else if (review && attachmentOpenBlocked(asset.name)) { this.exportReviewedAttachment(asset, review); }
+          else { this.openSystemAttachment(asset, card, review); }
         })
       Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xeff2, 18, () => this.accent()) }
         .backgroundColor(Color.Transparent).padding(0).width(44).height(44).borderRadius(this.round(10))
-        .id((card ? 'attachment-export:' : 'draft-asset-export:') + asset.id)
-        .accessibilityText(this.t('另存附件') + ' · ' + asset.name).enabled(card ? !this.attachmentWorking : this.canImportAttachment())
-        .onClick(() => { if (card) { this.exportAttachment(card, asset); } else { this.exportEditorAttachment(asset); } })
-      if (!card) {
+        .id((review ? 'draft-review-asset-export:' : card ? 'attachment-export:' : 'draft-asset-export:') + asset.id)
+        .accessibilityText(this.t('另存附件') + ' · ' + asset.name)
+        .enabled(review ? this.draftActionsAvailable() : card ? !this.attachmentWorking : this.canImportAttachment())
+        .onClick(() => {
+          if (review) { this.exportReviewedAttachment(asset, review); }
+          else if (card) { this.exportAttachment(card, asset); }
+          else { this.exportEditorAttachment(asset); }
+        })
+      if (!card && !review) {
         Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xe16a, 18, () => this.muted()) }
           .backgroundColor(Color.Transparent).padding(0).width(44).height(44).borderRadius(this.round(10))
           .id('draft-asset-remove:' + asset.id).accessibilityText(this.t('移除附件') + ' · ' + asset.name)
           .enabled(this.canImportAttachment()).onClick(() => this.removeEditorAsset(asset))
       }
     }.width('100%').padding({ right: 4 }).backgroundColor(alpha(this.surface(), .16)).borderRadius(this.round(12))
-      .border({ width: 1, color: this.line(), radius: this.round(12) }).id((card ? 'saved-asset:' : 'draft-asset:') + asset.id)
+      .border({ width: 1, color: this.line(), radius: this.round(12) })
+      .id((review ? 'draft-review-asset:' : card ? 'saved-asset:' : 'draft-asset:') + asset.id)
   }
   @Builder
   SavedAttachments(card: CardView) {
@@ -6444,14 +6537,15 @@ struct Index {
   @Builder
   Drafts() {
     Column({ space: 16 }) {
-      Row() {
-        Text('保留的草稿').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(20).fontColor(this.ink()).layoutWeight(1)
+      Row({ space: 6 }) {
+        Text(this.t('保留的草稿')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(20).fontColor(this.ink()).layoutWeight(1)
+        Button(this.t('刷新列表'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
+          .enabled(this.draftActionsAvailable()).onClick(() => this.refreshDraftList()).id('draft-list-refresh')
         Button(this.t('关闭'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
-          .enabled(!this.draftArchiveExporting && !this.studioClosing).onClick(() => this.closeDrafts()).id('draft-list-close')
+          .enabled(!this.draftActionBusy && !this.studioClosing).onClick(() => this.closeDrafts()).id('draft-list-close')
       }.width('100%')
-      Text('继续未完成的文字。打开草稿不会提交卡片。').fontSize(12).fontColor(this.muted()).width('100%')
-      if (this.draftArchiveStatus) {
-        Text(this.t(this.draftArchiveStatus)).fontSize(12).fontColor(this.accent()).width('100%').id('draft-archive-status')
+      if (this.draftDrawerStatus) {
+        Text(this.t(this.draftDrawerStatus)).fontSize(12).fontColor(this.accent()).width('100%').id('draft-archive-status')
       }
       Scroll() {
         Column({ space: 12 }) {
@@ -6477,23 +6571,41 @@ struct Index {
                 .enabled(!this.businessWorking).onClick(() => this.loadBusinessIntents(true)).id('business-intents-more')
             }
           }
-          if (this.draftRecords.length === 0) { Text('还没有保留的草稿').fontSize(13).fontColor(this.muted()).padding(24) }
+          if (!this.draftActionBusy && this.draftRecords.length === 0) {
+            Text(this.t('没有已保存的草稿。')).fontSize(13).fontColor(this.muted()).padding(24)
+          }
           ForEach(this.draftRecords, (record: DraftRecord) => {
             Column({ space: 8 }) {
-              Text(record.values.title.text || '还没起名字的想法').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(15).fontColor(this.ink()).maxLines(2)
-              Text(record.values.description.text || '先保留，慢慢整理。').fontSize(12).fontColor(this.muted()).maxLines(3)
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 12 }) {
+                  Column({ space: 6 }) {
+                    Text(record.values.title.text || this.t('还没起名字的想法')).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+                      .fontSize(15).fontColor(this.ink()).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+                    if (record.values.description.text) {
+                      Text(record.values.description.text).fontSize(12).fontColor(this.muted()).maxLines(2)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+                    }
+                  }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+                  this.Glyph(() => 0xf4a1, 19, () => this.accent())
+                }.width('100%')
+              }.width('100%').constraintSize({ minHeight: 44 }).padding(0).backgroundColor(Color.Transparent)
+                .accessibilityText(this.t('查看草稿') + ' · ' + (record.values.title.text || this.t('还没起名字的想法')))
+                .enabled(this.draftActionsAvailable() && this.activeDraftSnapshot(record))
+                .onClick(() => this.inspectDraft(record)).id('draft-review:' + record.scope.draft_id)
               Row() {
-                Text(record.scope.source_kind === 1 ? '新想法' : '继续修改').fontSize(10).fontColor(this.muted()); Blank()
+                Text(this.t(record.scope.source_kind === 1 ? '新想法' : '继续修改')).fontSize(10).fontColor(this.muted())
+                Blank()
                 Button(this.t('导出草稿'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
                   .enabled(this.canExportDraft(record)).onClick(() => this.exportDraft(record)).id('draft-export:' + record.scope.draft_id)
-                Button('恢复编辑', { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).onClick(() => this.restoreDraft(record))
+                Button(this.t('恢复编辑'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
+                  .enabled(this.draftActionsAvailable() && this.activeDraftSnapshot(record)).onClick(() => this.inspectDraft(record, true))
               }.width('100%')
             }.alignItems(HorizontalAlign.Start).width('100%').padding(16).backgroundColor('#0B7662BA').borderRadius(this.round(14))
               .id('draft-row:' + record.scope.draft_id)
           }, (record: DraftRecord) => record.scope.draft_id + ':' + record.generation)
         }.width('100%')
       }.layoutWeight(1).width('100%').scrollBar(BarState.Off).align(Alignment.TopStart)
-        .enabled(!this.draftArchiveExporting && !this.studioClosing).id('draft-list-scroll')
+        .enabled(!this.draftActionBusy && !this.studioClosing).id('draft-list-scroll')
     }.padding(24).width(Math.min(620, this.viewportWidth - 40)).height(Math.min(560, this.viewportHeight - 48))
       .backdropBlur(this.glassPaint('dialog').blur).linearGradient(this.glassPaint('dialog').gradient).borderRadius(this.round(24))
       .onAreaChange((_, area: Area) => this.rememberSurface('draft-list-panel', 24, area))
@@ -6502,9 +6614,73 @@ struct Index {
   @Builder
   DraftsSurface() {
     Stack() {
-      this.Rim('', 24, 'draft-list-panel')
-      this.Drafts()
+      if (this.draftReview) {
+        this.Rim('', 28, 'draft-review-panel')
+        this.DraftReviewPanel(this.draftReview)
+      } else {
+        this.Rim('', 24, 'draft-list-panel')
+        this.Drafts()
+      }
     }
+  }
+  @Builder
+  DraftReviewField(label: string, value: string, fieldId: string) {
+    if (value.length > 0) {
+      Column({ space: 7 }) {
+        Text(this.t(label)).fontSize(12).fontColor(this.accent()).width('100%')
+        Text(value).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).lineHeight(23)
+          .fontColor(this.ink()).copyOption(CopyOptions.LocalDevice).width('100%').id(fieldId)
+      }.width('100%')
+    }
+  }
+  @Builder
+  DraftReviewPanel(record: DraftRecord) {
+    Column() {
+      this.StudioHeader(0xf4a1, this.t('保留的草稿'), 'draft-review-title', 'draft-review-close',
+        '返回草稿列表', !this.draftActionBusy && !this.attachmentWorking && !this.studioClosing, () => this.closeDrafts())
+      this.StudioSubtitle('只读查看已保存的输入和附件。')
+      Scroll() {
+        Column({ space: 16 }) {
+          Text(record.values.title.text || this.t('还没起名字的想法')).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+            .fontSize(23).fontWeight(FontWeight.Medium).fontColor(this.ink()).copyOption(CopyOptions.LocalDevice)
+            .width('100%').id('draft-review-name')
+          this.DraftReviewField('正文 · Markdown', record.values.description.text, 'draft-review-description')
+          Text(this.t(record.values.category) + ' · ' + this.t(record.values.stage) +
+            (record.values.initial_favorite ? ' · ' + this.t('已收藏') : ''))
+            .fontSize(12).fontColor(this.accent()).width('100%').id('draft-review-classification')
+          this.DraftReviewField('假设 / 想试什么', record.values.hypothesis.text, 'draft-review-hypothesis')
+          this.DraftReviewField('观察 / 留下发现', record.values.conclusion.text, 'draft-review-conclusion')
+          this.DraftReviewField('待办', record.values.todos.text, 'draft-review-todos')
+          this.PreviewCleanupNotice()
+          this.FileOpenNotice()
+          if (record.assets.length > 0) {
+            Text(this.t('附件 · {count}').replace('{count}', record.assets.length.toString()))
+              .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.accent()).width('100%')
+            ForEach(record.assets, (pin: StoredAsset) => {
+              this.AttachmentTile(storedAssetView(pin), undefined, record)
+            }, (pin: StoredAsset): string => pin.selection.asset_id)
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }.height(LayoutPolicy.wrapContent)
+        .constraintSize({ maxHeight: Math.max(44, this.studioDialogHeight() - (this.draftDrawerStatus ? 254 : 224)) })
+        .width('100%').align(Alignment.TopStart).scrollBar(BarState.Off).id('draft-review-scroll')
+      if (this.draftDrawerStatus) {
+        Text(this.t(this.draftDrawerStatus)).fontSize(12).fontColor(this.accent()).width('100%')
+          .margin({ top: 12 }).id('draft-review-status')
+      }
+      Divider().color(this.line()).margin({ top: 16, bottom: 12 })
+      Row({ space: 8 }) {
+        Button(this.t('导出草稿'), { type: ButtonType.Normal }).fontSize(12).height(40)
+          .fontColor(this.accent()).backgroundColor(Color.Transparent).enabled(this.canExportDraft(record))
+          .onClick(() => this.exportDraft(record)).id('draft-review-export')
+        Button(this.t('恢复编辑'), { type: ButtonType.Normal }).fontSize(12).height(40)
+          .fontColor(this.accent()).backgroundColor(alpha(this.accent(), .14)).borderRadius(this.round(12))
+          .enabled(this.draftActionsAvailable()).onClick(() => this.inspectDraft(record, true)).id('draft-review-resume')
+      }.width('100%').justifyContent(FlexAlign.End)
+    }.padding(24).width(this.studioDialogWidth(820)).constraintSize({ maxHeight: this.studioDialogHeight() })
+      .backdropBlur(this.glassPaint('dialog').blur).linearGradient(this.glassPaint('dialog').gradient).borderRadius(this.round(28))
+      .border(this.glassBorder()).onAreaChange((_, area: Area) => this.rememberSurface('draft-review-panel', 28, area))
+      .onClick((): void => {}).id('draft-review-panel')
   }
   @Builder
   EditorAttachmentNotices() {

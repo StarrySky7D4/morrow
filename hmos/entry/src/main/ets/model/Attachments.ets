@@ -1,4 +1,4 @@
-import { AssetSelection } from './EditorDraft';
+import { AssetSelection, StoredAsset } from './EditorDraft';
 
 export class ImportRequest {
   card_id: string = '';
@@ -33,6 +33,11 @@ export function attachmentKind(name: string): string {
   if (['mp4', 'mov', 'mkv', 'webm', 'avi'].includes(suffix)) { return 'video'; }
   if (['mp3', 'flac', 'aac', 'm4a', 'wav', 'ogg'].includes(suffix)) { return 'audio'; }
   return 'file';
+}
+
+export function storedAssetView(pin: StoredAsset): AssetView {
+  return { id: pin.selection.asset_id, name: pin.display_name, kind: attachmentKind(pin.display_name),
+    byte_length: pin.byte_length, sha256: pin.sha256, media_type: pin.media_type };
 }
 export function sameImport(a: ImportRequest, b: ImportRequest): boolean {
   return a.card_id === b.card_id && a.draft_id === b.draft_id && a.operation_id === b.operation_id &&

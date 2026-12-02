@@ -109,14 +109,25 @@ test('settings retains its route if the page has left the foreground', () => {
 });
 
 test('Back leaves the draft save picker flow in progress and closes the drawer after it returns', () => {
-  const { view } = page({ draftsOpen: true, draftArchiveExporting: true, draftArchiveStatus: 'working' });
+  const { view } = page({ draftsOpen: true, draftActionBusy: true, draftDrawerStatus: 'working' });
   assert.equal(view.onBackPress(), true);
   assert.equal(view.draftsOpen, true);
-  assert.equal(view.draftArchiveStatus, 'working');
-  view.draftArchiveExporting = false;
+  assert.equal(view.draftDrawerStatus, 'working');
+  view.draftActionBusy = false;
   assert.equal(view.onBackPress(), true);
   assert.equal(view.draftsOpen, false);
-  assert.equal(view.draftArchiveStatus, '');
+  assert.equal(view.draftDrawerStatus, '');
+});
+
+test('Back from saved draft review returns to the list before closing the dialog', () => {
+  const { view } = page({ draftsOpen: true, draftReview: { generation: '2' }, draftDrawerStatus: 'exported' });
+  assert.equal(view.onBackPress(), true);
+  assert.equal(view.draftsOpen, true);
+  assert.equal(view.editorOpen, false);
+  assert.equal(view.draftReview, undefined);
+  assert.equal(view.draftDrawerStatus, '');
+  assert.equal(view.onBackPress(), true);
+  assert.equal(view.draftsOpen, false);
 });
 
 test('Esc reaches the normal dialog close routes while the workbench is underneath', () => {

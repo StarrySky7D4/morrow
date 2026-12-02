@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-02 **v80 / dev70** 点击保留的草稿可先查看完整正文、分类、阶段和附件。回顾页支持预览与另存附件、导出草稿及恢复编辑。[v80 验证](reports/ui-source/v80/validation.md)
+
 2026-12-02 **v79 / dev69** 保留的草稿可通过系统选择器导出为 ZIP，包含原始输入、附件原件和校验清单。[v79 验证](reports/ui-source/v79/validation.md)
 
 2026-12-02 **v78 / dev68** 随身听自动切歌后，已打开的歌词查找仍可为原曲目选择歌词。保存前核对原曲目和已有歌词。[v78 验证](reports/ui-source/v78/validation.md)

@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-02 **v80 / dev70** 草稿回顾复用 Rust 的当前记录读取及附件原件校验。查看、恢复编辑和导出分别核对已选版本，草稿发生变化时回到列表重新选择。[v80 验证](../reports/ui-source/v80/validation.md)
+
 2026-12-02 **v79 / dev69** 草稿导出沿用 Rust 的草稿版本、请求摘要与附件原件校验。系统选择器保存后，HMOS 读回目标并验证归档摘要。[v79 验证](../reports/ui-source/v79/validation.md)
 
 2026-12-02 **v78 / dev68** 手动查找保留原导入身份及歌词原文。播放推进曲库版本后，HMOS 重新读取原曲歌词，并通过原 Rust 曲库事务提交候选。[v78 验证](../reports/ui-source/v78/validation.md)

@@ -1,5 +1,7 @@
 # 持续追平 Windows 工作台
 
+2026-12-02 **v80 / dev70** 对齐 Flutter 从草稿列表进入只读回顾、核对附件及恢复编辑的路径。窄屏正文可以滚动，导出与恢复操作保留在底部。[v80 验证](../reports/ui-source/v80/validation.md)
+
 2026-12-02 **v79 / dev69** 对齐 Flutter 的只读草稿导出。HMOS 在保留草稿列表中提供「导出草稿」，并沿用工作台弹窗的样式与返回行为。[v79 验证](../reports/ui-source/v79/validation.md)
 
 2026-12-02 **v78 / dev68** 对齐 Flutter 手动查找歌词的曲目归属。查找窗口绑定打开它的曲目，播放列表切到下一首后仍可完成查找与选择。[v78 验证](../reports/ui-source/v78/validation.md)
