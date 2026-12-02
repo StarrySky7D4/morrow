@@ -39,6 +39,7 @@ mod music_container;
 mod music_metadata;
 mod theme_runtime;
 mod theme_workspace;
+mod plugin_form;
 mod plugin_workspace;
 mod pure_transform;
 mod font;

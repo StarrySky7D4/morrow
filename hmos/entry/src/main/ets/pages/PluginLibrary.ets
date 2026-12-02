@@ -1,5 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { PluginEntry, PluginHandler, PluginView, PluginWorkbench } from '../model/PluginWorkbench';
+import { PluginForm, PluginFormPalette } from './PluginForm';
 
 @Component
 export struct PluginLibrary {
@@ -16,11 +17,19 @@ export struct PluginLibrary {
   @State selectedDigest: string = '';
   @State handlerIndex: number = 0;
   @State input: string = '';
+  @State openFormId: string = '';
+  @State openFormDigest: string = '';
   private workbench: PluginWorkbench | undefined;
 
   aboutToAppear(): void {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-    this.workbench = new PluginWorkbench(context, (view: PluginView): void => { this.view = view; });
+    this.workbench = new PluginWorkbench(context, (view: PluginView): void => {
+      this.view = view;
+      if (this.openFormId && !view.entries.some((entry: PluginEntry): boolean => this.isFormOpen(entry) && entry.enabled)) {
+        this.openFormId = '';
+        this.openFormDigest = '';
+      }
+    });
     this.workbench.refresh();
   }
 
@@ -32,6 +41,22 @@ export struct PluginLibrary {
   private text(zh: string, en: string): string { return this.locale === 'zh' ? zh : en; }
 
   private available(): boolean { return this.foreground && this.view.ready && !this.view.busy; }
+
+  private transforms(entry: PluginEntry): PluginHandler[] {
+    return entry.handlers.filter((handler: PluginHandler): boolean => handler.name !== 'ui.form' && handler.name !== 'ui.edit');
+  }
+
+  private isFormOpen(entry: PluginEntry): boolean { return this.openFormId === entry.id && this.openFormDigest === entry.digest; }
+
+  private toggleForm(entry: PluginEntry): void {
+    const closing = this.isFormOpen(entry);
+    this.openFormId = closing ? '' : entry.id;
+    this.openFormDigest = closing ? '' : entry.digest;
+  }
+
+  private formPalette(): PluginFormPalette {
+    return { ink: this.ink, muted: this.muted, accent: this.accent, line: this.line, radius: this.radius, fontFamily: this.fontFamily };
+  }
 
   private select(entry: PluginEntry): void {
     const closing = this.selectedId === entry.id && this.selectedDigest === entry.digest;
@@ -67,7 +92,7 @@ export struct PluginLibrary {
     Column({ space: 5 }) {
       Text(entry.name + ' · ' + entry.version).id('plugin-import-preview').fontFamily(this.fontFamily)
         .fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.ink).width('100%')
-      Text(entry.id).fontFamily(this.fontFamily).fontSize(11).fontColor(this.muted).width('100%')
+      if (entry.name !== entry.id) { Text(entry.id).fontFamily(this.fontFamily).fontSize(11).fontColor(this.muted).width('100%') }
       Text(entry.digest).fontFamily('monospace').fontSize(10).fontColor(this.muted).width('100%')
         .wordBreak(WordBreak.BREAK_ALL).copyOption(CopyOptions.LocalDevice)
       ForEach(entry.handlers, (handler: PluginHandler) => {
@@ -78,17 +103,17 @@ export struct PluginLibrary {
   }
 
   @Builder
-  Transform(entry: PluginEntry) {
+  Transform(entry: PluginEntry, handlers: PluginHandler[]) {
     Column({ space: 9 }) {
-      Select(entry.handlers.map((handler: PluginHandler): SelectOption => { return { value: handler.name }; }))
-        .id('plugin-handler').selected(this.handlerIndex).value(entry.handlers[this.handlerIndex].name)
+      Select(handlers.map((handler: PluginHandler): SelectOption => { return { value: handler.name }; }))
+        .id('plugin-handler').selected(this.handlerIndex).value(handlers[this.handlerIndex].name)
         .font({ size: 12 }).fontColor(this.ink).backgroundColor(Color.Transparent).width('100%')
         .enabled(this.available() && !this.view.preview).onSelect((index: number): void => {
           this.handlerIndex = index;
           this.workbench?.clearInput();
         })
-      Text(entry.handlers[this.handlerIndex].inputType + ' → ' + entry.handlers[this.handlerIndex].outputType +
-        ' · ' + entry.handlers[this.handlerIndex].maxInputBytes.toString() + this.text(' 字节', ' bytes'))
+      Text(handlers[this.handlerIndex].inputType + ' → ' + handlers[this.handlerIndex].outputType +
+        ' · ' + handlers[this.handlerIndex].maxInputBytes.toString() + this.text(' 字节', ' bytes'))
         .fontSize(10).fontFamily(this.fontFamily).fontColor(this.muted).width('100%')
       if (!this.view.inputName) {
         TextArea({ text: this.input, placeholder: this.text('输入文本', 'Text input') }).id('plugin-input')
@@ -112,12 +137,12 @@ export struct PluginLibrary {
           Button(this.text('选择输入文件', 'Choose input file'), { type: ButtonType.Normal }).id('plugin-input-file')
             .layoutWeight(1).height(40).fontSize(11).fontColor(this.accent).backgroundColor(Color.Transparent)
             .border({ width: 1, radius: this.radius, color: this.line }).enabled(this.available() && !this.view.preview)
-            .onClick((): void => { this.workbench?.chooseInput(entry.handlers[this.handlerIndex]); })
+            .onClick((): void => { this.workbench?.chooseInput(handlers[this.handlerIndex]); })
         }
         Button(this.text('运行转换', 'Run transform'), { type: ButtonType.Normal }).id('plugin-run')
           .layoutWeight(1).height(40).fontSize(11).fontColor(this.accent).backgroundColor(Color.Transparent)
           .border({ width: 1, radius: this.radius, color: this.accent }).enabled(this.available() && !this.view.preview)
-          .onClick((): void => { this.workbench?.transform(entry, entry.handlers[this.handlerIndex], this.input); })
+          .onClick((): void => { this.workbench?.transform(entry, handlers[this.handlerIndex], this.input); })
       }.width('100%')
       if (this.view.output) {
         Column({ space: 6 }) {
@@ -153,13 +178,24 @@ export struct PluginLibrary {
           .fontSize(11).fontColor(this.muted).backgroundColor(Color.Transparent)
           .enabled(this.available() && !this.view.preview).onClick((): void => this.remove(entry))
       }.width('100%')
-      if (entry.enabled) {
+      if (entry.enabled && this.transforms(entry).length > 0) {
         Button(this.selectedId === entry.id && this.selectedDigest === entry.digest ? this.text('收起转换工具', 'Close transform') :
           this.text('使用转换工具', 'Use transform'), { type: ButtonType.Normal })
           .id('plugin-form:' + entry.id).width('100%').height(38).fontColor(this.accent).fontSize(11)
           .backgroundColor(Color.Transparent).border({ width: 1, radius: this.radius, color: this.line })
           .enabled(this.available() && !this.view.preview).onClick((): void => this.select(entry))
-        if (this.selectedId === entry.id && this.selectedDigest === entry.digest) { this.Transform(entry) }
+        if (this.selectedId === entry.id && this.selectedDigest === entry.digest) { this.Transform(entry, this.transforms(entry)) }
+      }
+      if (entry.enabled && entry.supportsForm) {
+        Button(this.isFormOpen(entry) ? this.text('关闭表单', 'Close form') : this.text('打开表单', 'Open form'),
+          { type: ButtonType.Normal }).id('plugin-ui:' + entry.id).width('100%').height(38)
+          .fontColor(this.accent).fontSize(11).backgroundColor(Color.Transparent)
+          .border({ width: 1, radius: this.radius, color: this.line }).enabled(this.available() && !this.view.preview)
+          .onClick((): void => this.toggleForm(entry))
+        if (this.isFormOpen(entry)) {
+          PluginForm({ pluginId: entry.id, digest: entry.digest, catalogRevision: this.view.revision,
+            foreground: this.foreground && !this.view.preview, locale: this.locale, palette: this.formPalette() })
+        }
       }
     }.alignItems(HorizontalAlign.Start).width('100%').padding(11)
       .border({ width: 1, radius: this.radius, color: this.line })
@@ -168,7 +204,7 @@ export struct PluginLibrary {
   build() {
     Column({ space: 10 }) {
       Row({ space: 8 }) {
-        Text(this.text('转换工具', 'Transform tools')).fontFamily(this.fontFamily).fontSize(13).fontWeight(FontWeight.Medium)
+        Text(this.text('外部插件', 'External plugins')).fontFamily(this.fontFamily).fontSize(13).fontWeight(FontWeight.Medium)
           .fontColor(this.ink).layoutWeight(1)
         Button(this.text('导入插件', 'Import plugin'), { type: ButtonType.Normal }).id('plugin-import').height(38)
           .fontSize(12).fontColor(this.accent).backgroundColor(Color.Transparent)

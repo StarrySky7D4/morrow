@@ -272,7 +272,7 @@ impl ThemeWorkspace {
             "theme_prepare" => {
                 let package = self.catalog.load(digest(&request.digest)?).map_err(err)?;
                 if package.manifest().package_id != request.id { return Err("ThemeSelectionChanged".into()); }
-                let render = theme_runtime::render(&package)?;
+                let render = theme_runtime::render(package)?;
                 let result = json!({"id": request.id, "digest": request.digest, "description": render.description});
                 self.prepared = Some(Prepared { id: request.id, digest: request.digest, render });
                 return Ok(result);

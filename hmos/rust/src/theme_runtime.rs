@@ -96,11 +96,11 @@ pub(crate) fn validate_profile(package: &Package) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn render(package: &Package) -> Result<ThemeRender> {
-    validate_profile(package)?;
+pub(crate) fn render(package: Package) -> Result<ThemeRender> {
+    validate_profile(&package)?;
     let runtime = Runtime::new(package)?;
     let json = runtime.invoke("theme-render", request(DESCRIBE, vec![]), DESCRIPTION_LIMIT)?;
-    let description = ThemeDescription::parse(&json, &package.manifest().package_id)?;
+    let description = ThemeDescription::parse(&json, &runtime.package().manifest().package_id)?;
     let mut artwork = Vec::new();
     if let Some(expected) = &description.artwork {
         artwork.reserve_exact(expected.bytes);

@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-02 **v89 / dev79**「插件管理」支持 Windows 标准插件表单。文字、输入框、开关和按钮按插件声明显示，表单可关闭、重新打开或随插件停用。[v89 验证](reports/ui-source/v89/validation.md)
+
 2026-12-02 **v88 / dev78**「插件管理」可预览、导入、启停和移除 Windows 同格式的转换插件。工具支持文本和本地文件输入，结果可查看文本或十六进制预览。[v88 验证](reports/ui-source/v88/validation.md)
 
 2026-12-02 **v87 / dev77** 空间外观支持导入、启用、停用和移除 Windows 同格式主题插件。启用后应用主题配色、概览插画和题词，材质与背景可独立切换。[v87 验证](reports/ui-source/v87/validation.md)

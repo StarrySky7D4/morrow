@@ -8,7 +8,7 @@ use morrow_core::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Result, err, hex, pure_transform::{self, Runtime}, theme_runtime};
+use crate::{Result, err, hex, plugin_form::{self, Form}, pure_transform::{self, Runtime}, theme_runtime};
 
 const PAGE_SIZE: usize = 12;
 const MAX_INPUT_BASE64: usize = MAX_VALUE_BYTES.div_ceil(3) * 4;
@@ -23,6 +23,7 @@ pub(crate) struct Request {
     enabled: bool,
     handler: String,
     input: String,
+    form: plugin_form::Request,
 }
 
 pub(crate) fn is_package_action(action: &str) -> bool {
@@ -32,6 +33,7 @@ pub(crate) fn is_package_action(action: &str) -> bool {
 pub(crate) struct Workspace {
     catalog: Catalog,
     registry: Registry,
+    form: Option<Form>,
 }
 
 pub(crate) struct Session {
@@ -63,6 +65,7 @@ fn entry(package: &Package, enabled: bool) -> Value {
         "version": manifest.package_version,
         "digest": hex(&package.digest()),
         "enabled": enabled,
+        "supportsForm": plugin_form::supports(package),
         "handlers": handlers,
     })
 }
@@ -82,7 +85,7 @@ impl Workspace {
         let catalog_path = root.join("packages");
         let catalog = Catalog::open(&catalog_path).map_err(err)?;
         let registry = Registry::open(&root.join("registry"), Catalog::open(&catalog_path).map_err(err)?).map_err(err)?;
-        Ok(Self { catalog, registry })
+        Ok(Self { catalog, registry, form: None })
     }
 
     fn revision(&self, request: &Request) -> Result<u64> {
@@ -129,13 +132,20 @@ impl Workspace {
         }
         self.catalog.install(&package).map_err(err)?;
         self.registry.select(package.digest(), revision).map_err(err)?;
+        self.revoke_inactive_form();
         Ok(json!({"revision": self.registry.revision().to_string()}))
     }
 
-    fn transform(&self, request: Request, digest: [u8; 32]) -> Result<Value> {
-        let (package, selection) = self.registry.resolve_enabled(&request.id).map_err(err)?;
+    fn enabled_package(&self, id: &str, digest: [u8; 32]) -> Result<Package> {
+        let (package, selection) = self.registry.resolve_enabled(id).map_err(err)?;
         if selection.digest != digest { return Err("PluginSelectionChanged".into()); }
         validate_tool(&package)?;
+        Ok(package)
+    }
+
+    fn transform(&self, request: Request, digest: [u8; 32]) -> Result<Value> {
+        if matches!(request.handler.as_str(), plugin_form::OPEN | plugin_form::EDIT) { return Err("PluginFormRequired".into()); }
+        let package = self.enabled_package(&request.id, digest)?;
         let handler = package.manifest().transform_handlers.iter()
             .find(|handler| handler.handler == request.handler).ok_or("PluginTransformUnknown")?;
         if request.input.len() > MAX_INPUT_BASE64 { return Err("PluginTransformInputLimit".into()); }
@@ -147,24 +157,63 @@ impl Workspace {
             handler: handler.handler.clone(), input_type: handler.input_type.clone(),
             output_type: handler.output_type.clone(), input,
         };
-        let output = Runtime::new(&package)?.invoke("plugin-transform", transform, MAX_VALUE_BYTES)?;
+        let output = Runtime::new(package)?.invoke("plugin-transform", transform, MAX_VALUE_BYTES)?;
         Ok(json!({"id": request.id, "digest": request.digest, "handler": request.handler,
             "revision": request.revision, "output": STANDARD.encode(&output), "bytes": output.len()}))
     }
 
+    fn revoke_inactive_form(&mut self) {
+        if self.form.as_ref().is_some_and(|form| {
+            let package = form.package();
+            self.registry.selection(&package.manifest().package_id)
+                .is_none_or(|selection| !selection.enabled || selection.digest != package.digest())
+        }) { self.form = None; }
+    }
+
+    fn submit_form(&mut self, request: Request) -> Result<Value> {
+        let digest = self.selected(&request)?;
+        let form = self.form.as_mut().ok_or("PluginFormChanged")?;
+        if form.package().manifest().package_id != request.id || form.package().digest() != digest {
+            return Err("PluginFormChanged".into());
+        }
+        let reply = form.submit(request.form)?;
+        Ok(json!({"revision": self.registry.revision().to_string(), "form": reply}))
+    }
+
+    fn close_form(&mut self, request: Request) -> Result<Value> {
+        if let Some(form) = self.form.as_ref().filter(|form| form.matches(&request.form)) {
+            if form.package().manifest().package_id != request.id || hex(&form.package().digest()) != request.digest {
+                return Err("PluginFormChanged".into());
+            }
+            self.form = None;
+        }
+        Ok(json!({"revision": self.registry.revision().to_string()}))
+    }
+
     pub(crate) fn execute(&mut self, action: &str, request: Request) -> Result<Value> {
-        if action == "plugin_list" { return self.list(&request); }
+        match action {
+            "plugin_list" => return self.list(&request),
+            "plugin_ui_event" => return self.submit_form(request),
+            "plugin_ui_close" => return self.close_form(request),
+            _ => {}
+        }
         let revision = self.revision(&request)?;
         let digest = self.selected(&request)?;
         match action {
             "plugin_enable" => {
-                if request.enabled { Runtime::new(&self.catalog.load(digest).map_err(err)?)?; }
+                if request.enabled { Runtime::new(self.catalog.load(digest).map_err(err)?)?; }
                 self.registry.set_enabled(&request.id, digest, request.enabled, revision).map_err(err)?;
             }
             "plugin_remove" => self.registry.remove(&request.id, revision).map_err(err)?,
             "plugin_transform" => return self.transform(request, digest),
+            "plugin_ui_open" => {
+                let (form, reply) = Form::open(self.enabled_package(&request.id, digest)?, request.input)?;
+                self.form = Some(form);
+                return Ok(json!({"revision": revision.to_string(), "form": reply}));
+            }
             _ => return Err("UnknownPluginAction".into()),
         }
+        self.revoke_inactive_form();
         Ok(json!({"revision": self.registry.revision().to_string()}))
     }
 }
@@ -252,5 +301,77 @@ mod tests {
         assert_eq!(next["entries"].as_array().unwrap().len(), 1);
         assert!(next["after"].is_null());
         assert!(workspace.execute("plugin_list", Request { after, revision: "0".into(), ..Request::default() }).is_err());
+    }
+
+    fn form_handle(reply: &Value) -> plugin_form::Request {
+        serde_json::from_value(json!({"view": reply["form"]["view"], "generation": reply["form"]["generation"]})).unwrap()
+    }
+
+    fn form_event(reply: &Value, serial: &str, kind: &str, node: &str, action: &str, text: &str) -> plugin_form::Request {
+        serde_json::from_value(json!({"view": reply["form"]["view"], "generation": reply["form"]["generation"],
+            "revision": reply["form"]["revision"], "serial": serial, "kind": kind, "node": node, "action": action, "text": text})).unwrap()
+    }
+
+    #[test]
+    fn original_windows_form_packages_edit_and_reject_with_authoritative_counters() {
+        let root = tempfile::tempdir().unwrap();
+        let mut workspace = Workspace::open(root.path()).unwrap();
+        let packages: [&[u8]; 3] = [include_bytes!("../tests/fixtures/forms/rust-ui.mplugin"),
+            include_bytes!("../tests/fixtures/forms/c-ui.mplugin"), include_bytes!("../tests/fixtures/forms/cpp-ui.mplugin")];
+        for archive in packages {
+            let package = Package::decode(archive).unwrap();
+            let preview = workspace.import("plugin_inspect", selected(&workspace, &package), &mut &archive[..]).unwrap();
+            assert_eq!(preview["preview"]["supportsForm"], true);
+            workspace.import("plugin_import", selected(&workspace, &package), &mut &archive[..]).unwrap();
+            assert!(workspace.execute("plugin_ui_open", selected(&workspace, &package)).is_err());
+            workspace.execute("plugin_enable", Request { enabled: true, ..selected(&workspace, &package) }).unwrap();
+            assert!(workspace.execute("plugin_transform", input(&workspace, &package, "ui.form", b"seed")).is_err());
+            let open = workspace.execute("plugin_ui_open", Request {
+                input: "seed".into(), ..selected(&workspace, &package)
+            }).unwrap();
+            assert_eq!(open["form"]["revision"], "1");
+            assert_eq!(open["form"]["serial"], "0");
+            let title = &open["form"]["nodes"][2];
+            assert_eq!(title["id"], "title");
+            assert_eq!(title["kind"], "textInput");
+            assert_eq!(title["text"], "seed");
+            assert_eq!(title["maxBytes"], 32);
+
+            let wrong = workspace.execute("plugin_ui_event", Request {
+                form: form_event(&open, "1", "editText", "title", "apply", "工作台"), ..selected(&workspace, &package)
+            }).unwrap();
+            assert_eq!(wrong["form"]["failure"]["kind"], "rejected");
+            assert_eq!(wrong["form"]["serial"], "0");
+            let edited = workspace.execute("plugin_ui_event", Request {
+                form: form_event(&open, "1", "editText", "title", "title.edit", "工作台🧪"), ..selected(&workspace, &package)
+            }).unwrap();
+            assert_eq!(edited["form"]["nodes"][2]["text"], "工作台🧪");
+            assert_eq!(edited["form"]["revision"], "2");
+            assert_eq!(edited["form"]["serial"], "1");
+            let replay = workspace.execute("plugin_ui_event", Request {
+                form: form_event(&open, "1", "editText", "title", "title.edit", "old"), ..selected(&workspace, &package)
+            }).unwrap();
+            assert_eq!(replay["form"]["serial"], "1");
+            assert_eq!(replay["form"]["failure"]["kind"], "rejected");
+            let rejected_by_guest = workspace.execute("plugin_ui_event", Request {
+                form: form_event(&edited, "2", "activate", "apply", "apply", ""), ..selected(&workspace, &package)
+            }).unwrap();
+            assert_eq!(rejected_by_guest["form"]["failure"]["kind"], "plugin");
+            assert_eq!(rejected_by_guest["form"]["revision"], "2");
+            assert_eq!(rejected_by_guest["form"]["serial"], "2");
+
+            let fresh = workspace.execute("plugin_ui_open", selected(&workspace, &package)).unwrap();
+            assert_ne!(fresh["form"]["generation"], open["form"]["generation"]);
+            workspace.execute("plugin_ui_close", Request { form: form_handle(&open), ..selected(&workspace, &package) }).unwrap();
+            let edited_fresh = workspace.execute("plugin_ui_event", Request {
+                form: form_event(&fresh, "1", "editText", "title", "title.edit", "new"), ..selected(&workspace, &package)
+            }).unwrap();
+            assert_eq!(edited_fresh["form"]["nodes"][2]["text"], "new");
+            workspace.execute("plugin_enable", selected(&workspace, &package)).unwrap();
+            assert!(workspace.execute("plugin_ui_event", Request {
+                form: form_event(&edited_fresh, "2", "editText", "title", "title.edit", "closed"), ..selected(&workspace, &package)
+            }).is_err());
+            workspace.execute("plugin_ui_close", Request { form: form_handle(&fresh), ..selected(&workspace, &package) }).unwrap();
+        }
     }
 }

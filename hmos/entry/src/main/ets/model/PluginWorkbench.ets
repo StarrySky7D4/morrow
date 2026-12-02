@@ -17,6 +17,7 @@ export interface PluginEntry {
   version: string;
   digest: string;
   enabled: boolean;
+  supportsForm: boolean;
   handlers: PluginHandler[];
 }
 
@@ -49,6 +50,7 @@ const maxValueBytes: number = 64 * 1024;
 export class PluginView {
   ready: boolean = false;
   busy: boolean = false;
+  revision: string = '';
   entries: PluginEntry[] = [];
   hasMore: boolean = false;
   preview?: PluginEntry;
@@ -82,6 +84,7 @@ export class PluginWorkbench {
     const view = new PluginView();
     view.ready = this.ready;
     view.busy = this.busy;
+    view.revision = this.revision;
     view.entries = this.entries;
     view.hasMore = this.after.length > 0;
     view.preview = this.pending?.entry;

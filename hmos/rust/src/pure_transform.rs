@@ -54,15 +54,15 @@ fn complete(mut caller: Caller<'_, Exchange>, offset: u32, length: u32) -> std::
 
 fn runtime_error(_: impl std::fmt::Display) -> String { "PureTransformRuntimeFailed".into() }
 
-pub(crate) struct Runtime<'a> {
-    package: &'a Package,
+pub(crate) struct Runtime {
+    package: Package,
     module: Module,
     linker: Linker<Exchange>,
 }
 
-impl<'a> Runtime<'a> {
-    pub(crate) fn new(package: &'a Package) -> Result<Self> {
-        validate_profile(package)?;
+impl Runtime {
+    pub(crate) fn new(package: Package) -> Result<Self> {
+        validate_profile(&package)?;
         let mut config = Config::default();
         config.consume_fuel(true);
         let engine = Engine::new(&config);
@@ -73,7 +73,16 @@ impl<'a> Runtime<'a> {
         Ok(Self { package, module, linker })
     }
 
+    pub(crate) fn package(&self) -> &Package { &self.package }
+
     pub(crate) fn invoke(&self, task_id: &str, transform: Transform, limit: usize) -> Result<Vec<u8>> {
+        match self.invoke_result(task_id, transform, limit)? {
+            TransformResult::Output(value) => Ok(value.bytes),
+            TransformResult::Failure(_) => Err("PureTransformResultInvalid".into()),
+        }
+    }
+
+    pub(crate) fn invoke_result(&self, task_id: &str, transform: Transform, limit: usize) -> Result<TransformResult> {
         let handler = self.package.transform_handler(&transform).map_err(crate::err)?;
         let budget = self.package.manifest().budget.as_ref().ok_or("PureTransformPackageRequired")?;
         let invocation = Invocation::new_transform(task_id, transform).map_err(crate::err)?;
@@ -88,9 +97,12 @@ impl<'a> Runtime<'a> {
         let run = instance.get_typed_func::<(), i32>(&store, &self.package.manifest().entrypoint).map_err(runtime_error)?;
         if run.call(&mut store, ()).map_err(runtime_error)? != 0 { return Err("PureTransformRuntimeFailed".into()); }
         let output = store.data_mut().output.take().ok_or("PureTransformRuntimeFailed")?;
-        match invocation.verify_transform_result(&output).map_err(crate::err)? {
-            TransformResult::Output(value) if value.bytes.len() <= limit.min(handler.max_output_bytes as usize) => Ok(value.bytes),
-            _ => Err("PureTransformResultInvalid".into()),
+        let result = invocation.verify_transform_result(&output).map_err(crate::err)?;
+        if let TransformResult::Output(value) = &result {
+            if value.bytes.len() > limit.min(handler.max_output_bytes as usize) {
+                return Err("PureTransformResultInvalid".into());
+            }
         }
+        Ok(result)
     }
 }
