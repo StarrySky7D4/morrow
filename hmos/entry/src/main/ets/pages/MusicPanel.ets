@@ -114,6 +114,7 @@ export struct MusicPanelContent {
   private allowed(action: string, trackId: string = '', value: number = 0, spoolId: string = ''): boolean {
     if (!this.alive) { return false; }
     if (action === 'add' || action === 'add_with_lyrics') { return this.canChange() && this.view.library.records.length < 512; }
+    if (action === 'add_folder') { return this.view.supportsFolderSelection && this.allowed('add'); }
     if (['select', 'remove', 'move'].includes(action)) {
       const index: number = this.view.library.order.indexOf(trackId);
       return this.canChange() && index >= 0 && !!this.view.library.tracks.find((track: NativeMusicTrack): boolean => track.track_id === trackId) &&
@@ -369,7 +370,10 @@ export struct MusicPanelContent {
           this.recoveryAction('导入歌词', 'lyrics_import')
         }.width('100%')
       }
-      this.recoveryAction('导入音频和同名 LRC', 'add_with_lyrics')
+      Flex({ wrap: FlexWrap.Wrap }) {
+        this.recoveryAction('导入音频和同名 LRC', 'add_with_lyrics')
+        if (this.view.supportsFolderSelection) { this.recoveryAction('导入音乐文件夹', 'add_folder') }
+      }.width('100%')
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
   @Builder

@@ -78,6 +78,97 @@ test('separate single-file selections import the pair only after a matching LRC 
   assert.equal(f.lyrics.get(saved.track_id).text,'[00:00]Chosen separately');
 });
 
+test('a granted music folder imports direct audio children and their matching LRC after foreground return', async () => {
+  const path = '/storage/Users/currentUser/Download/专辑 #1';
+  const uri = 'file://docs/storage/Users/currentUser/Download/' + encodeURIComponent('专辑 #1');
+  const title = 'Theme # 歌词';
+  const lyrics = '[00:00.00]Local folder companion';
+  const pickerReply = deferred();
+  const f = fixture({picker: async options => {
+    assert.equal(options.selectMode, 1);
+    assert.equal(options.maxSelectNumber, 1);
+    await pickerReply.promise;
+  }});
+  f.select([uri]);
+  f.nodes.set(path, {kind:'directory'});
+  f.put(path + '/' + title + '.wav', Buffer.alloc(64, 7));
+  f.put(path + '/' + title.toUpperCase() + '.LRC', '\uFEFF' + lyrics);
+  f.put(path + '/unmatched.LRC', '[00:00]Unmatched');
+  f.put(path + '/ignored.png', 'Non-audio');
+  f.nodes.set(path + '/nested.wav', {kind:'directory'});
+  f.put(path + '/nested.wav/nested.mp3', Buffer.alloc(64, 9));
+  f.nodes.set(path + '/link.wav', {kind:'symlink'});
+  await f.controller.load();
+  assert.equal(f.controller.view().supportsFolderSelection, true);
+  const importing = f.controller.action('add_folder');
+  await settle();
+  f.setForeground(false);
+  await f.controller.background();
+  pickerReply.resolve();
+  await settle();
+  assert.ok(!f.trace.some(item => item[0] === 'list-folder'));
+  assert.equal(f.imports.length, 0);
+  f.setForeground(true);
+  f.controller.foreground();
+  await importing;
+  assert.equal(f.controller.view().error, '');
+  assert.deepEqual(f.trace.filter(item => item[0] === 'list-folder'), [['list-folder', path, 513]]);
+  assert.deepEqual(f.trace.filter(item => item[0] === 'open' && item[1].startsWith('file://docs/')).map(item => item[1]), [
+    uri + '/' + encodeURIComponent(title.toUpperCase() + '.LRC'),
+    uri + '/' + encodeURIComponent(title + '.wav'),
+  ]);
+  const [saved] = f.controller.view().library.tracks;
+  assert.equal(f.imports.length, 1);
+  assert.equal(saved.name, title + '.wav');
+  assert.equal(f.lyrics.get(saved.track_id).text, lyrics);
+  assert.deepEqual(JSON.parse(f.imports[0]).music.request.sidecar, {
+    name: title.toUpperCase() + '.LRC', byte_length: String(Buffer.byteLength(lyrics)), sha256: sha(lyrics),
+  });
+});
+
+test('missing, invalid and ambiguous folder lyrics leave their audio importable', async () => {
+  const path = '/storage/Users/currentUser/Download/Album';
+  const f = fixture();
+  f.nodes.set(path, {kind:'directory'});
+  f.select(['file://docs' + path]);
+  for (const name of ['Ambiguous', 'Invalid', 'Missing']) f.put(path + '/' + name + '.mp3', Buffer.alloc(64, 4));
+  f.put(path + '/AMBIGUOUS.LRC', '[00:00]First possible source');
+  f.put(path + '/Ambiguous.lrc', '[00:00]Second possible source');
+  f.put(path + '/Invalid.LRC', Buffer.from([0xff, 0xfe]));
+  await f.controller.load();
+  await f.controller.action('add_folder');
+  assert.equal(f.controller.view().error, '');
+  assert.equal(f.imports.length, 3);
+  assert.ok(f.imports.every(wire => !JSON.parse(wire).music.request.sidecar));
+  assert.ok(!f.trace.some(item => item[0] === 'open' && /ambiguous\.lrc$/i.test(item[1])));
+  assert.equal(f.fds.size, 0);
+});
+
+test('an unsupported, cancelled, remote or over-budget folder never starts a music import', async () => {
+  const path = '/storage/Users/currentUser/Download/Album';
+  const uri = 'file://docs' + path;
+  for (const [options, selection, count, extension, expectedError] of [
+    [{folderSelection:false}, [uri], 1, 'wav', /当前设备/],
+    [{}, [], 1, 'wav', /^$/],
+    [{}, ['file://other' + path], 1, 'wav', /设备上的/],
+    [{remoteFolder:true}, [uri], 1, 'wav', /设备上的/],
+    [{}, [uri], 0, 'wav', /没有可导入/],
+    [{}, [uri], 21, 'wav', /内容过多/],
+    [{}, [uri], 513, 'png', /内容过多/],
+  ]) {
+    const f = fixture(options);
+    f.select(selection);
+    f.nodes.set(path, {kind:'directory'});
+    for (let i = 0; i < count; i++) f.put(path + '/track-' + i + '.' + extension, Buffer.alloc(64, 4));
+    await f.controller.load();
+    await f.controller.action('add_folder');
+    assert.match(f.controller.view().error, expectedError);
+    assert.equal(f.imports.length, 0);
+    assert.ok(!actions(f).some(action => action.startsWith('import_begin')));
+    assert.ok(!f.trace.some(item => item[0] === 'open' && item[1].startsWith(uri + '/')));
+  }
+});
+
 test('cover selection copies the original and restores only the selected track artwork', async () => {
   const picture = Buffer.from('cover fixture bytes');
   const f = fixture({initial:[ready('A'),ready('B')], picker:config => {

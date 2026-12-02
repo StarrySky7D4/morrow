@@ -32,6 +32,7 @@ export class MusicUiView {
   controlsEnabled: boolean = false;
   coverUri: string = '';
   canWrite: boolean = false;
+  supportsFolderSelection: boolean = false;
   canInspectImport: boolean = false;
   canContinueImport: boolean = false;
   canReconcileImport: boolean = false;

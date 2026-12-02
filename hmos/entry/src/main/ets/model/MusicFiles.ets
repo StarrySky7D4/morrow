@@ -1,5 +1,5 @@
 import { common } from '@kit.AbilityKit';
-import { fileIo as fs, picker } from '@kit.CoreFileKit';
+import { fileIo as fs, fileUri, picker } from '@kit.CoreFileKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import native from 'libmorrow.so';
@@ -14,6 +14,8 @@ const MUSIC_PREVIEW_BUDGET: number = 300 * 1024 * 1024;
 const REQUEST_LIMIT: number = 512 * 1024;
 const METADATA_LIMIT: number = 4096 + 6 * MUSIC_LYRICS_LIMIT;
 const RESERVE: number = REQUEST_LIMIT + 4096;
+const MUSIC_SELECTION_LIMIT: number = 20;
+const MUSIC_FOLDER_ENTRY_LIMIT: number = 512;
 const audioName: RegExp = /\.(mp3|wav|flac|ogg|m4a|aac|opus|wma|ape|aif|aiff|alac|wv|dsf|dff|mp2|ac3|dts|au)$/i;
 export class PreparedMusicFile {
   spoolId: string = '';
@@ -121,6 +123,7 @@ export class MusicFiles implements MusicPlaybackFiles {
   private root: string;
   private context: common.UIAbilityContext;
   private selection: Set<string> = new Set<string>();
+  private selectedFolder: string = '';
   private entries: Map<string, MusicSpool> = new Map<string, MusicSpool>();
   private leases: Map<string, MusicLease> = new Map<string, MusicLease>();
   private issues: string[] = [];
@@ -209,9 +212,11 @@ export class MusicFiles implements MusicPlaybackFiles {
     if (available <= 0) { throw new Error('音乐缓存达到512 MiB，请先核对已有导入。'); }
     return Math.min(MUSIC_FILE_LIMIT, available);
   }
-  selectUris(maximum: number = 20): Promise<string[]> {
+  selectUris(maximum: number = MUSIC_SELECTION_LIMIT): Promise<string[]> {
     return this.queued(async (): Promise<string[]> => {
-      if (!Number.isInteger(maximum) || maximum < 1 || maximum > 20 || this.selection.size) { throw new Error('音乐选择额度无法确认。'); }
+      if (!Number.isInteger(maximum) || maximum < 1 || maximum > MUSIC_SELECTION_LIMIT || this.selection.size || this.selectedFolder) {
+        throw new Error('音乐选择额度无法确认。');
+      }
       await this.remaining(); const options = new picker.DocumentSelectOptions();
       options.maxSelectNumber = maximum;
       options.selectMode = picker.DocumentSelectMode.FILE;
@@ -223,13 +228,79 @@ export class MusicFiles implements MusicPlaybackFiles {
       this.selection = new Set<string>(uris); return uris;
     });
   }
+  supportsFolderSelection(): boolean {
+    return canIUse('SystemCapability.FileManagement.UserFileService.FolderSelection');
+  }
+  selectFolder(): Promise<boolean> {
+    return this.queued(async (): Promise<boolean> => {
+      if (this.selection.size || this.selectedFolder) { throw new Error('原音乐选择尚未处理。'); }
+      if (!this.supportsFolderSelection()) { throw new Error('当前设备无法选择音乐文件夹。'); }
+      await this.remaining();
+      const options = new picker.DocumentSelectOptions();
+      options.selectMode = picker.DocumentSelectMode.FOLDER;
+      options.maxSelectNumber = 1;
+      const uris = await new picker.DocumentViewPicker(this.context).select(options);
+      if (!Array.isArray(uris) || uris.length > 1) { throw new Error('请选择一个音乐文件夹。'); }
+      if (!uris.length) { return false; }
+      const uri = uris[0];
+      if (typeof uri !== 'string' || uri.length > 16384 || !/^file:\/\/docs\/[^?#\u0000-\u001f\u007f]+$/.test(uri)) {
+        throw new Error('请选择设备上的音乐文件夹。');
+      }
+      this.selectedFolder = uri;
+      return true;
+    });
+  }
+  planFolder(owns: () => boolean): Promise<MusicSelection[]> {
+    return this.queued(async (): Promise<MusicSelection[]> => {
+      const uri = this.selectedFolder;
+      const ownsFolder = (): boolean => owns() && this.selectedFolder === uri;
+      if (!uri || this.selection.size || !ownsFolder()) { throw new Error('原音乐选择已变化。'); }
+      const folder = new fileUri.FileUri(uri);
+      const directory = folder.path.replace(/\/+$/, '');
+      if (folder.isRemoteUri() || !directory.startsWith('/') || !(await fs.lstat(directory)).isDirectory()) {
+        throw new Error('请选择设备上的音乐文件夹。');
+      }
+      // listFile accepts a filesystem path. Open the resulting files through
+      // the selected document URI, under the same temporary folder grant.
+      if (!ownsFolder()) { throw new Error('原音乐选择已变化。'); }
+      const names = await fs.listFile(directory, { listNum: MUSIC_FOLDER_ENTRY_LIMIT + 1 });
+      if (names.length > MUSIC_FOLDER_ENTRY_LIMIT) { throw new Error('文件夹内容过多，请分批选择音乐文件。'); }
+      const tracks: MusicSelection[] = [];
+      const companions = new Map<string, MusicSelection | undefined>();
+      const baseUri = uri.replace(/\/+$/, '');
+      for (const name of names.sort()) {
+        if (!ownsFolder()) { throw new Error('原音乐选择已变化。'); }
+        const stem = musicStem(name);
+        const isLyric = /\.lrc$/i.test(name) && !!stem;
+        if (!isLyric && !audioName.test(name)) { continue; }
+        if (/[\/\\\u0000-\u001f\u007f]/.test(name) || musicName(name) !== name) { continue; }
+        let stat: fs.Stat;
+        try { stat = await fs.lstat(directory + '/' + name); }
+        catch (error) {
+          if ((error as BusinessError).code === 13900002) { continue; }
+          throw error as Error;
+        }
+        if (!stat.isFile()) { continue; }
+        const file = new MusicSelection(baseUri + '/' + encodeURIComponent(name), name);
+        if (isLyric) { companions.set(stem, companions.has(stem) ? undefined : file); }
+        else { tracks.push(file); }
+      }
+      if (!tracks.length) { throw new Error('所选文件夹没有可导入的音乐。'); }
+      if (tracks.length > MUSIC_SELECTION_LIMIT) { throw new Error('文件夹内容过多，请分批选择音乐文件。'); }
+      await this.attachSidecars(tracks, companions, ownsFolder, true);
+      if (!ownsFolder()) { throw new Error('原音乐选择已变化。'); }
+      this.selection = new Set<string>(tracks.map((track: MusicSelection): string => track.uri));
+      return tracks;
+    });
+  }
   planSelection(uris: string[], owns: () => boolean): Promise<MusicSelection[]> {
     return this.queued(async (): Promise<MusicSelection[]> => {
-      if (!owns() || !uris.length || uris.length !== this.selection.size || uris.some((uri: string): boolean => !this.selection.has(uri))) {
+      if (!owns() || this.selectedFolder || !uris.length || uris.length !== this.selection.size ||
+        uris.some((uri: string): boolean => !this.selection.has(uri))) {
         throw new Error('原音乐选择已变化。');
       }
       const tracks: MusicSelection[] = [];
-      const companions = new Map<string, MusicSelection>();
+      const companions = new Map<string, MusicSelection | undefined>();
       for (const uri of uris) {
         if (!owns()) { throw new Error('原音乐选择已变化。'); }
         const handle = await fs.open(uri, fs.OpenMode.READ_ONLY);
@@ -244,27 +315,33 @@ export class MusicFiles implements MusicPlaybackFiles {
         } finally { await fs.close(handle); }
       }
       if (!tracks.length) { throw new Error('请选择音频或同名 LRC 歌词文件。'); }
-      const read = new Map<string, SelectedMusicLyrics>();
-      for (const track of tracks) {
-        const companion = companions.get(musicStem(track.name));
-        if (!companion) { continue; }
-        if (!owns()) { throw new Error('原音乐选择已变化。'); }
-        let lyrics = read.get(companion.uri);
-        if (!lyrics) {
-          lyrics = await this.readSidecar(companion.uri, track.name, companion.name);
-          read.set(companion.uri, lyrics);
-        }
-        track.sidecar = lyrics;
-      }
+      await this.attachSidecars(tracks, companions, owns, false);
       if (!owns()) { throw new Error('原音乐选择已变化。'); }
       this.selection = new Set<string>(tracks.map((track: MusicSelection): string => track.uri));
       return tracks;
     });
   }
-  discardSelection(): void { this.selection.clear(); }
+  private async attachSidecars(tracks: MusicSelection[], companions: Map<string, MusicSelection | undefined>,
+    owns: () => boolean, fromFolder: boolean): Promise<void> {
+    const read = new Map<string, SelectedMusicLyrics | undefined>();
+    for (const track of tracks) {
+      const companion = companions.get(musicStem(track.name));
+      if (!companion) { continue; }
+      if (!owns()) { throw new Error('原音乐选择已变化。'); }
+      if (!read.has(companion.uri)) {
+        try { read.set(companion.uri, await this.readSidecar(companion.uri, track.name, companion.name, fromFolder)); }
+        catch (error) {
+          if (!fromFolder) { throw error as Error; }
+          read.set(companion.uri, undefined);
+        }
+      }
+      track.sidecar = read.get(companion.uri);
+    }
+  }
+  discardSelection(): void { this.selection.clear(); this.selectedFolder = ''; }
   pickLyrics(audio?: MusicSelection): Promise<SelectedMusicLyrics | undefined> {
     return this.queued(async (): Promise<SelectedMusicLyrics | undefined> => {
-      if (audio ? this.selection.size !== 1 || !this.selection.has(audio.uri) : this.selection.size !== 0) {
+      if (this.selectedFolder || (audio ? this.selection.size !== 1 || !this.selection.has(audio.uri) : this.selection.size !== 0)) {
         throw new Error('原音乐选择已变化。');
       }
       const options = new picker.DocumentSelectOptions(); options.maxSelectNumber = 1; options.selectMode = picker.DocumentSelectMode.FILE;
@@ -276,8 +353,8 @@ export class MusicFiles implements MusicPlaybackFiles {
       return audio ? this.readSidecar(uris[0], audio.name) : this.readLyricsUri(uris[0], 1024 * 1024);
     });
   }
-  private async readSidecar(uri: string, audioName: string, expectedName?: string): Promise<SelectedMusicLyrics> {
-    const lyrics = await this.readLyricsUri(uri, MUSIC_LYRICS_LIMIT, expectedName);
+  private async readSidecar(uri: string, audioName: string, expectedName?: string, fromFolder: boolean = false): Promise<SelectedMusicLyrics> {
+    const lyrics = await this.readLyricsUri(uri, MUSIC_LYRICS_LIMIT, expectedName, fromFolder);
     if (!/\.lrc$/i.test(lyrics.name) || musicStem(lyrics.name) !== musicStem(audioName)) {
       throw new Error('请选择与音频同名的 LRC 文件。');
     }
@@ -285,11 +362,13 @@ export class MusicFiles implements MusicPlaybackFiles {
     lyrics.sha256 = await editorInputHash(lyrics.text);
     return lyrics;
   }
-  private async readLyricsUri(uri: string, limit: number, expectedName?: string): Promise<SelectedMusicLyrics> {
+  private async readLyricsUri(uri: string, limit: number, expectedName?: string, fromFolder: boolean = false): Promise<SelectedMusicLyrics> {
     const directory = await fs.mkdtemp(this.context.cacheDir + '/morrow-music-XXXXXX');
     let input: fs.File | undefined = undefined, output: fs.File | undefined = undefined;
     try {
-      input = await fs.open(uri, fs.OpenMode.READ_ONLY); const name = musicName(input.name);
+      input = await fs.open(uri, fromFolder ? fs.OpenMode.READ_ONLY | fs.OpenMode.NOFOLLOW : fs.OpenMode.READ_ONLY);
+      const name = musicName(input.name);
+      if (fromFolder && !(await fs.stat(input.fd)).isFile()) { throw new Error('同名歌词文件已变化。'); }
       if (!/\.(lrc|txt)$/i.test(name)) { throw new Error('请选择 LRC 或 TXT 歌词。'); }
       if (expectedName && name !== expectedName) { throw new Error('同名歌词文件已变化。'); }
       output = await fs.open(directory + '/data', fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE);
@@ -318,10 +397,13 @@ export class MusicFiles implements MusicPlaybackFiles {
   prepareUri(uri: string, sidecar?: SelectedMusicLyrics, expectedName?: string): Promise<PreparedMusicFile> {
     return this.queued(async (): Promise<PreparedMusicFile> => {
       if (!this.selection.delete(uri)) { throw new Error('此文件不是尚未读取的音乐选择。'); }
+      const fromFolder = !!this.selectedFolder;
       const limit = await this.remaining(sidecar ? METADATA_LIMIT : 4096), directory = await fs.mkdtemp(this.root + '/music-XXXXXX');
       let source: fs.File | undefined = undefined, destination: fs.File | undefined = undefined, admitted: boolean = false;
       try {
-        source = await fs.open(uri, fs.OpenMode.READ_ONLY); const name = musicName(source.name);
+        source = await fs.open(uri, fromFolder ? fs.OpenMode.READ_ONLY | fs.OpenMode.NOFOLLOW : fs.OpenMode.READ_ONLY);
+        const name = musicName(source.name);
+        if (fromFolder && !(await fs.stat(source.fd)).isFile()) { throw new Error('音乐选择已变化。'); }
         if (!audioName.test(name)) { throw new Error('请选择标准音频文件。'); }
         if (expectedName && name !== expectedName) { throw new Error('音乐选择已变化。'); }
         if (sidecar) { await verifySpoolLyrics(sidecar, name); }

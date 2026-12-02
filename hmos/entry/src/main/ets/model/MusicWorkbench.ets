@@ -195,6 +195,7 @@ export class MusicWorkbench {
       !result.library.original_read && !result.library.original_mutation && !result.library.import_plan;
     result.working = this.working || result.library.busy || result.playback.busy;
     result.canWrite = this.available() && stable && !result.working;
+    result.supportsFolderSelection = this.files.supportsFolderSelection();
     result.controlsEnabled = this.available() && !result.playback.background && !this.working && !result.playback.busy &&
       (result.playback.phase === 'playing' || result.canWrite && ['idle', 'prepared', 'paused', 'completed', 'failed'].includes(result.playback.phase));
     result.error = this.error || result.library.error || result.playback.error; result.notice = this.notice;
@@ -471,13 +472,17 @@ export class MusicWorkbench {
     await this.library.commitImport(); this.guard(owner);
     if (this.library.view().import_plan?.qualified_ready && !this.library.view().import_plan?.unknown) { await this.finishImport(owner); }
   }
-  private async add(owner: string, withLyrics: boolean): Promise<string> {
+  private async add(owner: string, action: string): Promise<string> {
     this.requireWrite(); const ticket = this.beginPicker();
+    const folder = action === 'add_folder', withLyrics = action === 'add_with_lyrics';
     try {
-      const uris = await this.files.selectUris(withLyrics ? 1 : 20); owner = await this.returnPicker(ticket);
-      if (!uris.length) { return owner; }
+      const uris = folder ? [] : await this.files.selectUris(withLyrics ? 1 : undefined);
+      const selected = folder ? await this.files.selectFolder() : uris.length > 0;
+      owner = await this.returnPicker(ticket);
+      if (!selected) { return owner; }
       this.requireWrite();
-      const selections = await this.files.planSelection(uris, (): boolean => this.available() && this.hooks.owner() === owner);
+      const owns = (): boolean => this.available() && this.hooks.owner() === owner;
+      const selections = folder ? await this.files.planFolder(owns) : await this.files.planSelection(uris, owns);
       this.guard(owner);
       if (withLyrics) {
         const lyricTicket = this.beginPicker();
@@ -528,7 +533,7 @@ export class MusicWorkbench {
   }
   action(action: string, trackId: string = '', value: number = 0, spoolId: string = ''): Promise<void> {
     return this.run(async (owner: string): Promise<void> => {
-      if (action === 'add' || action === 'add_with_lyrics') { owner = await this.add(owner, action === 'add_with_lyrics'); }
+      if (action === 'add' || action === 'add_with_lyrics' || action === 'add_folder') { owner = await this.add(owner, action); }
       else if (action === 'cover_choose') { await this.chooseCover(owner); return; }
       else if (action === 'select' || action === 'next' || action === 'previous') {
         const order = this.library.view().order;

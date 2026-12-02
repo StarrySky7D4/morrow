@@ -25,7 +25,12 @@ function fixture(options = {}) {
     for(const [id,l]of restart.lyrics)lyrics.set(id,plain(l));for(const [id,h]of restart.histories)histories.set(id,plain(h));
     for(const [id,text] of restart.sidecars || [])sidecars.set(id,text);}
   const fail = (op,p) => { if (faults.has(op+':'+p)) throw faults.get(op+':'+p); };
-  const node = p => { if (!nodes.has(p)) throw Object.assign(Error('missing controlled file'),{code:13900002}); return nodes.get(p); };
+  const documentPath = p => p.startsWith('file://docs/') ? decodeURIComponent(new URL(p).pathname) : p;
+  const node = p => {
+    const key = documentPath(p);
+    if (!nodes.has(key)) throw Object.assign(Error('missing controlled file'),{code:13900002});
+    return nodes.get(key);
+  };
   const stat = n => ({size:n.bytes?.length||0,isFile:()=>n.kind==='file',isDirectory:()=>n.kind==='directory',isSymbolicLink:()=>n.kind==='symlink'});
   const OpenMode = {READ_ONLY:0,WRITE_ONLY:1,READ_WRITE:2,CREATE:64,TRUNC:512,DIR:1024,NOFOLLOW:131072};
   const io = { OpenMode,
@@ -33,10 +38,18 @@ function fixture(options = {}) {
     async stat(id) { const p = fds.get(id).path; fail('stat',p); return stat(node(p)); },
     async mkdir(p) { nodes.set(p,{kind:'directory'}); },
     async mkdtemp(template) { const p=template.replace('XXXXXX',String(++folder).padStart(6,'0')); nodes.set(p,{kind:'directory'}); return p; },
-    async listFile(p) { node(p); return [...nodes.keys()].filter(x=>path.posix.dirname(x)===p).map(x=>path.posix.basename(x)); },
+    async listFile(p, config) {
+      node(p);
+      const names = [...nodes.keys()].filter(x=>path.posix.dirname(x)===p).map(x=>path.posix.basename(x));
+      if (!config?.listNum) return names;
+      trace.push(['list-folder', p, config.listNum]);
+      return names.slice(0, config.listNum);
+    },
     async open(p,flags) { fail('open',p); if ((flags&OpenMode.CREATE)&&!nodes.has(p)) put(p,''); const n=node(p);
       assert.equal(n.kind, flags & OpenMode.DIR ? 'directory' : 'file');
-      if (flags&OpenMode.TRUNC) n.bytes=Buffer.alloc(0); const f={fd:fd++,path:p,name:n.name||path.posix.basename(p)}; fds.set(f.fd,f); trace.push(['open',p,f.fd]); return f; },
+      if (flags&OpenMode.TRUNC) n.bytes=Buffer.alloc(0);
+      const f={fd:fd++,path:p,name:n.name||path.posix.basename(documentPath(p))};
+      fds.set(f.fd,f); trace.push(['open',p,f.fd]); return f; },
     async close(f) { fail('close',f.path); assert.ok(fds.has(f.fd)); fds.delete(f.fd); trace.push(['close',f.path]); },
     async write(id,b) { const p=fds.get(id).path;fail('write',p);const n=node(p),bytes=Buffer.from(b);n.bytes=Buffer.concat([n.bytes,bytes]);return bytes.length; },
     async fsync(id) { const p=fds.get(id).path;fail('fsync',p);trace.push(['fsync',p]);if(options.fsync)await options.fsync(p); },
@@ -155,8 +168,9 @@ function fixture(options = {}) {
       },
       destroy() { trace.push(['lyric-http-destroy']); }
     })}},
-    '@kit.CoreFileKit':{fileIo:io,fileUri:{getUriFromPath:value=>'file://morrow' + value},
-      picker:{DocumentSelectOptions:class{},DocumentSelectMode:{FILE:0},DocumentViewPicker:class{
+    '@kit.CoreFileKit':{fileIo:io,fileUri:{getUriFromPath:value=>'file://morrow' + value,
+      FileUri:class { constructor(uri) { this.path = documentPath(uri); } isRemoteUri() { return options.remoteFolder === true; } }},
+      picker:{DocumentSelectOptions:class{},DocumentSelectMode:{FILE:0,FOLDER:1},DocumentViewPicker:class{
         async select(config){if(options.picker)await options.picker(config);return uris.slice();}
       }}},
     '@kit.ImageKit':{image:{createImageSource(id) {
@@ -172,7 +186,9 @@ function fixture(options = {}) {
     const c=ts.transpileModule(fs.readFileSync(file,'utf8'),{fileName:file,reportDiagnostics:true,compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}});
     assert.deepEqual((c.diagnostics||[]).filter(d=>d.category===ts.DiagnosticCategory.Error),[]);
     vm.runInNewContext(c.outputText,{exports,require:name=>name.startsWith('.')?load(path.resolve(path.dirname(file),name+'.ets')):mocks[name],
-      Error,Number,Promise,setTimeout,clearTimeout,encodeURIComponent}, {filename:file});return exports;
+      Error,Number,Promise,setTimeout,clearTimeout,encodeURIComponent,
+      canIUse: capability => capability === 'SystemCapability.FileManagement.UserFileService.FolderSelection' && options.folderSelection !== false
+    }, {filename:file});return exports;
   }
   const api=load(path.resolve(root,'model/MusicWorkbench.ets')),views=[];let controller;
   const hooks={owned:()=>alive,foreground:()=>foreground,owner:()=>owner,changed:()=>{if(controller)views.push(controller.view());},
