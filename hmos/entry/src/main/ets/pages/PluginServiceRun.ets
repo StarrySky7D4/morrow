@@ -1,9 +1,10 @@
 import { common } from '@kit.AbilityKit';
 import { choosePluginFileHandle } from '../model/PluginFiles';
+import { EndpointRecord, readEndpointApprovals } from '../model/PluginEndpoints';
 import { PluginEntry } from '../model/PluginWorkbench';
 import { activeServiceAuthority, readServiceDirectory, ServiceAuthority, ServiceConfiguration, ServicePrincipal } from '../model/PluginService';
-import { serviceRunDefaults, serviceRunOptions, serviceRunRequest, serviceSubmission,
-  ServiceRunArgs, ServiceRunState } from '../model/PluginServiceRun';
+import { serviceEndpointLimit, serviceRunDefaults, serviceRunOptions, serviceRunRequest, serviceSubmission,
+  ServiceEndpointSelection, ServiceEndpointView, ServiceRunArgs, ServiceRunState } from '../model/PluginServiceRun';
 import { shortCredential } from '../model/PluginCredentials';
 import { PluginFormPalette } from './PluginForm';
 
@@ -28,6 +29,7 @@ function runNote(palette: PluginFormPalette) {
 export struct PluginServiceRun {
   @Prop @Watch('visibilityChanged') active: boolean = true;
   @Prop @Watch('catalogChanged') catalogRevision: string = '';
+  @Prop @Watch('catalogChanged') endpointChanges: number = 0;
   @Prop locale: string = 'zh';
   @Prop palette: PluginFormPalette = new PluginFormPalette();
   @Prop plugins: PluginEntry[] = [];
@@ -36,6 +38,9 @@ export struct PluginServiceRun {
   @State private trusted: boolean = false;
   @State private choices: RunChoice[] = [];
   @State private selected: string = '';
+  @State private endpoints: EndpointRecord[] = [];
+  @State private endpointsTrusted: boolean = false;
+  @State private outbound: ServiceEndpointSelection[] = [];
   @State private fields: string[] = serviceRunDefaults();
   @State private state: ServiceRunState = { run: null, otherSession: false, certificate: null, tlsIdentity: null };
   @State private notice: string = '';
@@ -48,12 +53,13 @@ export struct PluginServiceRun {
   private t(zh: string, en: string): string { return this.locale === 'zh' ? zh : en; }
 
   private visibilityChanged(): void {
-    if (!this.active) { this.stopPolling(); this.trusted = false; this.epoch++; }
+    if (!this.active) { this.stopPolling(); this.trusted = false; this.endpointsTrusted = false; this.epoch++; }
     else if (this.open) { this.refresh(); }
   }
 
   private catalogChanged(): void {
     this.trusted = false;
+    this.endpointsTrusted = false;
     this.epoch++;
     if (this.open && this.active) { this.refresh(); }
   }
@@ -87,6 +93,7 @@ export struct PluginServiceRun {
     this.stopPolling();
     this.busy = true;
     this.trusted = false;
+    this.endpointsTrusted = false;
     const epoch = this.epoch;
     try {
       const state = await serviceRunRequest('status');
@@ -111,8 +118,20 @@ export struct PluginServiceRun {
             config: config, authority: authority, package: pkg });
         }
       }
+      let endpoints: EndpointRecord[] = [];
+      let endpointsTrusted = true;
+      if (!state.run && choices.some((item: RunChoice): boolean => this.canUseEndpoints(item.package))) {
+        try { endpoints = await readEndpointApprovals(this.catalogRevision); }
+        catch (_) { endpointsTrusted = false; }
+      }
+      if (!this.alive || !this.open || !this.active || epoch !== this.epoch) { return; }
       this.choices = choices;
-      if (!this.choice()) { this.selected = choices[0]?.key ?? ''; }
+      if (!this.choice()) {
+        this.selected = choices[0]?.key ?? '';
+        this.outbound = [];
+      }
+      this.endpoints = endpoints;
+      this.endpointsTrusted = endpointsTrusted;
       this.trusted = true;
     } catch (_) {
       if (this.alive) { this.notice = this.t('无法读取服务审批，请刷新。', 'Could not load service approvals. Refresh to try again.'); }
@@ -129,9 +148,49 @@ export struct PluginServiceRun {
     return this.choices.find((value: RunChoice): boolean => value.key === this.selected);
   }
 
+  private canUseEndpoints(entry: PluginEntry): boolean {
+    return entry.declaredIo?.includes('http-request') === true && entry.approvedIo?.includes('http-request') === true;
+  }
+
+  private endpointLimit(): number {
+    return Math.min(serviceEndpointLimit, this.choice()?.package.serviceEndpointLimit ?? 0);
+  }
+
+  private availableEndpoints(): EndpointRecord[] {
+    const entry = this.choice()?.package;
+    if (!entry || !this.endpointsTrusted || !this.canUseEndpoints(entry)) { return []; }
+    const now = Date.now();
+    return this.endpoints.filter((endpoint: EndpointRecord): boolean => !endpoint.disabled && !endpoint.expired &&
+      Number(endpoint.expiresMs) > now && Number(endpoint.createdMs) <= now && endpoint.policy.packageId === entry.id &&
+      endpoint.policy.packageDigest === entry.digest && (!endpoint.usesCredential ||
+        (entry.declaredIo?.includes('credential-use') === true && entry.approvedIo?.includes('credential-use') === true)));
+  }
+
+  private endpointSelected(endpoint: EndpointRecord): boolean {
+    return this.outbound.some((item: ServiceEndpointSelection): boolean => item.reference === endpoint.reference &&
+      item.revision === endpoint.revision);
+  }
+
+  private outboundCurrent(): boolean {
+    return !this.outbound.length || this.availableEndpoints().filter((endpoint: EndpointRecord): boolean =>
+      this.endpointSelected(endpoint)).length === this.outbound.length;
+  }
+
+  private toggleEndpoint(endpoint: EndpointRecord, selected: boolean): void {
+    if (!this.active || !this.trusted || this.busy) { return; }
+    const other = this.outbound.filter((item: ServiceEndpointSelection): boolean => item.reference !== endpoint.reference);
+    if (selected) {
+      if (other.length >= this.endpointLimit() || !this.availableEndpoints().some((item: EndpointRecord): boolean =>
+        item.reference === endpoint.reference && item.revision === endpoint.revision)) { return; }
+      other.push({ reference: endpoint.reference, revision: endpoint.revision });
+    }
+    this.outbound = other;
+  }
+
   private canStart(): boolean {
     return this.active && this.trusted && !this.busy && !this.state.run && !this.state.otherSession && !!this.choice() &&
-      !!serviceRunOptions(this.fields) && (this.choice()?.authority.publication?.tlsRequired !== true || !!this.state.tlsIdentity);
+      this.outboundCurrent() && !!serviceRunOptions(this.fields) &&
+      (this.choice()?.authority.publication?.tlsRequired !== true || !!this.state.tlsIdentity);
   }
 
   private async chooseTls(certificate: boolean): Promise<void> {
@@ -168,21 +227,28 @@ export struct PluginServiceRun {
     const p = choice?.authority.publication;
     const options = serviceRunOptions(this.fields);
     if (!choice || !p || !options || !this.canStart()) { return; }
+    const endpoints = this.availableEndpoints().filter((endpoint: EndpointRecord): boolean => this.endpointSelected(endpoint));
+    const epoch = this.epoch;
     const args: ServiceRunArgs = {
       submission: serviceSubmission(), configId: choice.config.id, configDigest: choice.config.digest, configRevision: choice.config.revision,
       publication: choice.authority.reference, publicationRevision: choice.authority.revision, packageId: choice.package.id,
       packageDigest: choice.package.digest, registryRevision: this.catalogRevision, options: options,
-      tlsIdentity: p.tlsRequired ? this.state.tlsIdentity ?? '' : ''
+      tlsIdentity: p.tlsRequired ? this.state.tlsIdentity ?? '' : '',
+      outbound: endpoints.map((endpoint: EndpointRecord): ServiceEndpointSelection =>
+        ({ reference: endpoint.reference, revision: endpoint.revision }))
     };
     this.busy = true;
     this.notice = '';
     try {
       const fields = this.fieldLabels();
       const presented = this.fields.map((value: string, index: number): string => fields[index] + ' · ' + value).join('\n');
+      const destinations = endpoints.length ? '\n' + this.t('出站 HTTP 端点', 'Outbound HTTP endpoints') + '\n' +
+        endpoints.map((endpoint: EndpointRecord): string => this.endpointLabel(endpoint.policy.origin, endpoint.policy.methods,
+          endpoint.usesCredential)).join('\n') : '';
       const target = [choice.config.service, choice.package.digest, p.listenAddress, p.method + ' ' + p.path, p.queryPath,
-        p.tlsRequired ? args.tlsIdentity ?? '' : 'HTTP', presented].join('\n');
+        p.tlsRequired ? args.tlsIdentity ?? '' : 'HTTP', presented].join('\n') + destinations;
       if (!await this.confirm(target) || !this.alive || !this.open || !this.active || !this.trusted ||
-        this.catalogRevision !== args.registryRevision) { return; }
+        this.epoch !== epoch || this.catalogRevision !== args.registryRevision || !this.outboundCurrent()) { return; }
       const state = await serviceRunRequest('start', args);
       if (this.alive) { this.state = state; }
     } catch (_) {
@@ -203,7 +269,10 @@ export struct PluginServiceRun {
     } catch (_) {
       if (this.alive) { this.notice = this.t('服务状态待核对，请刷新。', 'Service state unconfirmed. Refresh to check.'); }
     } finally {
-      if (this.alive) { this.busy = false; this.schedule(); }
+      if (this.alive) {
+        this.busy = false;
+        if (action === 'ack') { this.refresh(); } else { this.schedule(); }
+      }
     }
   }
 
@@ -235,9 +304,42 @@ export struct PluginServiceRun {
     return this.t('请选择 TLS 证书。', 'Select a TLS certificate.');
   }
 
+  private endpointLabel(origin: string, methods: string[], credential: boolean): string {
+    return origin + ' · ' + methods.join(', ') + (credential ? this.t(' · 使用已批准凭据', ' · Uses approved credential') : '');
+  }
+
   @Builder
   note(value: string) {
     Text(value).runNote(this.palette)
+  }
+
+  @Builder
+  outboundOptions() {
+    Text(this.t('出站 HTTP 端点', 'Outbound HTTP endpoints')).fontSize(13).fontColor(this.palette.ink).width('100%')
+    if (!this.endpointsTrusted) {
+      this.note(this.t('无法读取端点审批，请刷新。', 'Could not read endpoint approvals. Refresh to try again.'))
+    } else if (!this.availableEndpoints().length) {
+      this.note(this.t('当前插件没有可用的已批准端点。', 'This plugin has no active endpoint approvals.'))
+    }
+    if (!this.outboundCurrent()) {
+      Text(this.t('已选端点审批已变更，请清除后重新选择。', 'An endpoint approval changed. Clear the selection and choose again.'))
+        .id('service-run-outbound-stale').runNote(this.palette)
+    }
+    ForEach(this.availableEndpoints(), (endpoint: EndpointRecord) => {
+      Row({ space: 8 }) {
+        Checkbox({ name: endpoint.reference, group: 'service-outbound' }).id('service-run-outbound:' + endpoint.reference)
+          .select(this.endpointSelected(endpoint)).selectedColor(this.palette.accent)
+          .enabled(this.active && this.trusted && !this.busy &&
+            (this.outbound.length < this.endpointLimit() || this.endpointSelected(endpoint)))
+          .onChange((selected: boolean): void => { if (selected !== this.endpointSelected(endpoint)) this.toggleEndpoint(endpoint, selected); })
+        Text(this.endpointLabel(endpoint.policy.origin, endpoint.policy.methods, endpoint.usesCredential))
+          .fontSize(12).fontColor(this.palette.ink).fontFamily(this.palette.fontFamily).layoutWeight(1)
+      }.width('100%').constraintSize({ minHeight: 38 })
+    }, (endpoint: EndpointRecord): string => endpoint.reference + ':' + endpoint.revision)
+    if (this.outbound.length) {
+      Button(this.t('清除端点选择', 'Clear endpoint selection'), { type: ButtonType.Normal }).id('service-run-outbound-clear')
+        .runButton(this.palette).enabled(!this.busy && this.active).onClick((): void => { this.outbound = []; })
+    }
   }
 
   @Builder
@@ -245,7 +347,10 @@ export struct PluginServiceRun {
     Select(this.choices.map((choice: RunChoice): SelectOption =>
       ({ value: choice.config.service + ' · ' + (choice.authority.publication?.listenAddress ?? '') })))
       .id('service-run-choice').value((this.choice()?.config.service ?? '') + ' · ' + (this.choice()?.authority.publication?.listenAddress ?? ''))
-      .enabled(!this.busy).width('100%').onSelect((index: number): void => { this.selected = this.choices[index].key; })
+      .enabled(!this.busy).width('100%').onSelect((index: number): void => {
+        const key = this.choices[index].key;
+        if (this.selected !== key) { this.selected = key; this.outbound = []; }
+      })
     if (this.choice()?.authority.publication?.tlsRequired) {
       Text(this.tlsStatus()).id('service-run-tls-status').runNote(this.palette)
       Flex({ wrap: FlexWrap.Wrap }) {
@@ -255,6 +360,7 @@ export struct PluginServiceRun {
           .runButton(this.palette).enabled(!this.busy && !!this.state.certificate).onClick((): void => { this.chooseTls(false); })
       }.width('100%')
     }
+    if (this.choice()?.package.approvedIo?.includes('http-request') === true || this.outbound.length) { this.outboundOptions() }
     ForEach(this.fieldLabels(), (label: string, index: number) => {
       Column({ space: 4 }) {
         this.note(label)
@@ -277,6 +383,10 @@ export struct PluginServiceRun {
     }
     Text(this.t('任务数', 'Jobs') + ' ' + (this.state.run?.jobs ?? 0) + ' · ' +
       this.t('字节数', 'Bytes') + ' ' + (this.state.run?.bytes ?? 0)).id('service-run-counts').runNote(this.palette)
+    ForEach(this.state.run?.outbound ?? [], (endpoint: ServiceEndpointView) => {
+      Text(this.endpointLabel(endpoint.origin, endpoint.methods, endpoint.usesCredential))
+        .id('service-run-active-endpoint:' + endpoint.reference).runNote(this.palette)
+    }, (endpoint: ServiceEndpointView): string => endpoint.reference + ':' + endpoint.revision)
     if (this.state.run?.fault) { this.note(this.t('监听地址绑定或关闭失败。', 'The listener could not bind or close cleanly.')) }
     if (this.state.run?.phase === 'exited') {
       Button(this.t('确认结束', 'Acknowledge'), { type: ButtonType.Normal }).id('service-run-ack')

@@ -29,6 +29,7 @@ export struct PluginEndpoints {
   @Prop plugins: PluginEntry[] = [];
   @Prop @Watch('catalogChanged') catalogRevision: string = '';
   onCatalogChanged: () => void = (): void => {};
+  onApprovalsChanged: () => void = (): void => {};
   @State private entries: EndpointRecord[] = [];
   @State private credentials: CredentialRecord[] = [];
   @State private oauthCredentials: OAuthEndpointCredential[] = [];
@@ -212,6 +213,7 @@ export struct PluginEndpoints {
     try {
       const saved = disable ? await disableEndpointApproval(disable)
         : await saveEndpointApproval(this.catalogRevision, selected!, this.draft, this.replacing);
+      if (this.alive) { this.onApprovalsChanged(); }
       if (!this.alive || current !== this.epoch) { return; }
       if (!disable && !this.replacing && this.entries.some((record: EndpointRecord): boolean => record.reference === saved.reference)) {
         throw new EndpointRequestError('PluginEndpointWriteUnknown', true);
@@ -221,6 +223,7 @@ export struct PluginEndpoints {
       this.closeForm();
       this.notice = disable ? '端点批准已停用。' : '端点批准已保存，未建立网络连接。';
     } catch (error) {
+      if (this.alive && (error as EndpointRequestError).uncertain) { this.onApprovalsChanged(); }
       if (this.alive && current === this.epoch) { this.problem(error as EndpointRequestError); }
     } finally {
       if (this.alive && current === this.epoch) { this.busy = false; }

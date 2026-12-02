@@ -1,4 +1,4 @@
-use std::{io::Cursor, path::{Path, PathBuf}, time::{Duration, Instant}};
+use std::{io::Cursor, path::{Path, PathBuf}, sync::Mutex, time::{Duration, Instant}};
 
 use morrow_core::plugin_package::Package;
 use reqwest::{Client, StatusCode};
@@ -8,6 +8,7 @@ use zeroize::Zeroizing;
 use crate::{SESSION, dispatch, hex};
 
 const LOOPBACK: &str = "127.0.0.1:0";
+static SERVICE_TEST_OWNER: Mutex<()> = Mutex::new(());
 
 struct Library;
 impl Drop for Library {
@@ -139,6 +140,7 @@ fn network_case(
 #[test]
 #[ignore = "requires the separately built Windows SDK echo package and a synthetic TLS pair"]
 fn stock_service_guest_runs_with_durable_http_and_tls() {
+    let _serial = SERVICE_TEST_OWNER.lock().unwrap_or_else(|error| error.into_inner());
     let fixture_root = PathBuf::from(std::env::var_os("MORROW_HMOS_SERVICE_TEST_ROOT").expect("test fixture directory"));
     let bytes = std::fs::read(fixture_root.join("MorrowDev96ServiceEcho.mplugin")).unwrap();
     let package = Package::decode(&bytes).unwrap();
@@ -161,5 +163,145 @@ fn stock_service_guest_runs_with_durable_http_and_tls() {
         .add_root_certificate(reqwest::Certificate::from_pem(&pem).unwrap()).build().unwrap();
     for https in [false,true] {
         network_case(https, &database, &client, &package, &approved["revision"], &fixture_root);
+    }
+}
+
+#[test]
+#[ignore = "requires the separately built Windows service resources package and its caller frames"]
+fn stock_outbound_guest_routes_exact_selection_and_interrupts_held_requests() {
+    use morrow_core::{io, io_intent::Phase};
+    use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener, time::timeout};
+
+    let _serial = SERVICE_TEST_OWNER.lock().unwrap_or_else(|error| error.into_inner());
+    let root = PathBuf::from(std::env::var_os("MORROW_HMOS_SERVICE_OUTBOUND_TEST_ROOT").expect("test fixture directory"));
+    let bytes = std::fs::read(root.join("MorrowDev98ServiceOutbound.mplugin")).unwrap();
+    let package = Package::decode(&bytes).unwrap();
+    let once = std::fs::read(root.join("MorrowDev98ServiceInput.bin")).unwrap();
+    let held = std::fs::read(root.join("MorrowDev98ServiceInput.bin.wait")).unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let database = workspace.path().join("hmos-development.sqlite");
+    let _owner = Library;
+    checked(json!({"action":"workspace_open","path":database}));
+    let catalog = checked(json!({"action":"plugin_list","plugin":{}}));
+    let id = &package.manifest().package_id;
+    let digest = hex(&package.digest());
+    let imported = file("plugin_import", json!({"id":id,"digest":digest,"revision":catalog["revision"]}), &bytes);
+    let enabled = checked(json!({"action":"plugin_enable","plugin":{
+        "id":id,"digest":digest,"revision":imported["revision"],"enabled":true
+    }}));
+    let registry = checked(json!({"action":"plugin_io_approve","plugin":{
+        "id":id,"digest":digest,"revision":enabled["revision"],"approvedIo":["http-listen","http-publish","http-request"]
+    }}))["revision"].clone();
+    let auth = admin("issue_authentication", json!({"expectedRevision":"0", "principalId":"fixture", "lifetimeDays":1}));
+    let token = Zeroizing::new(auth["token"].as_str().unwrap().to_owned());
+    let config = admin("save_configuration", json!({
+        "expectedRevision":"0", "registryRevision":registry, "packageId":id, "packageDigest":digest,
+        "service":"fixture.outbound", "handler":"application.serve", "retentionMs":"600000",
+        "principals":[{"id":"fixture","authenticationReference":auth["authority"]["reference"],"scopes":[]}]
+    }))["configuration"].clone();
+    let publication = admin("save_publication", json!({
+        "configId":config["id"], "configDigest":config["digest"], "configRevision":config["revision"],
+        "reference":config["approvalReferences"][0], "expectedRevision":"0", "registryRevision":registry,
+        "packageId":id, "lifetimeDays":1, "listenAddress":LOOPBACK, "tlsRequired":false,
+        "method":"POST", "path":"/invoke", "queryPath":"/result"
+    }))["authority"].clone();
+
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let upstream = TcpListener::bind(LOOPBACK).await.unwrap();
+        let origin = format!("http://{}", upstream.local_addr().unwrap());
+        let endpoint = checked(json!({"action":"plugin_endpoint_save","plugin":{
+            "revision":registry,"endpoint":{"expectedRevision":"0","lifetimeDays":1,"policy":{
+                "packageId":id,"packageDigest":digest,"origin":origin,"profile":2,"methods":["GET"],
+                "rootCertificate":"","credentialReference":"","maxRequestBytes":65536,"maxResponseBytes":65536,
+                "maxHeaderBytes":16384,"maxConcurrent":1,"timeoutMs":10000,"maxFrameBytes":131072
+            }}
+        }}))["record"].clone();
+        let reference = endpoint["reference"].as_str().unwrap();
+        let mut options = json!({
+            "submission":"98".repeat(32), "configId":config["id"], "configDigest":config["digest"],
+            "configRevision":config["revision"], "publication":publication["reference"],
+            "publicationRevision":publication["revision"], "packageId":id, "packageDigest":digest,
+            "registryRevision":registry,"outbound":[{"reference":reference,"revision":"9"}],
+            "options":{"lifetimeMs":60000,"maxJobs":64,"maxBytes":4194304,"maxCalls":4,
+                "maxJobBytes":1048576,"maxTotalBytes":4194304,"maxRequestBytes":65536,"maxResponseBytes":65536,
+                "maxHeaderBytes":16384,"maxConcurrent":1,"timeoutMs":10000}
+        });
+        let stale = call(json!({"action":"plugin_service_run_start","plugin":{"serviceRun":options}}));
+        assert_eq!(stale["ok"], false);
+        options["outbound"][0]["revision"] = endpoint["revision"].clone();
+        let client = Client::builder().no_proxy().timeout(Duration::from_secs(12)).build().unwrap();
+
+        for (index, stop) in [true, false].into_iter().enumerate() {
+            let submission = if stop { "98".repeat(32) } else { "99".repeat(32) };
+            options["submission"] = json!(submission);
+            run("start", options.clone());
+            let listening = wait("running", &submission);
+            assert_eq!(listening["outbound"][0]["reference"], reference);
+            let address = listening["address"].as_str().unwrap();
+            let post = |path: &str, key: &str, body: Vec<u8>| client.post(format!("http://{address}/{path}"))
+                .header("Idempotency-Key", key).header("Morrow-Service-Resources-V1", "ignored-untrusted-input")
+                .header("Morrow-Outbound-Scope", "ignored-untrusted-scope").bearer_auth(token.as_str()).body(body);
+
+            if index == 0 {
+                let response = tokio::spawn(post("invoke", "selected-resource", once.clone()).send());
+                let (mut downstream, _) = timeout(Duration::from_secs(4), upstream.accept()).await.unwrap().unwrap();
+                assert_get_value(&mut downstream).await;
+                downstream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nupstream-ok").await.unwrap();
+                let response = response.await.unwrap().unwrap();
+                assert_eq!(response.status(), StatusCode::ACCEPTED);
+                let body = response.bytes().await.unwrap();
+                let original = io::Request::decode(&once).unwrap();
+                let io::Action::SubmitHttp(mut selected) = original.action().clone() else { panic!("HTTP fixture required"); };
+                selected.endpoint = reference.as_bytes().to_vec();
+                selected.credential.clear();
+                let bound = io::Request::encode_http_submit(original.call_id(), &selected).unwrap();
+                let actual = io::Response::decode_http(&bound, &body).unwrap();
+                assert_eq!(actual.http_status, 200);
+                assert_eq!(actual.body, b"upstream-ok");
+                for path in ["invoke", "result"] {
+                    let replay = post(path, "selected-resource", once.clone()).send().await.unwrap();
+                    assert_eq!(replay.status(), StatusCode::ACCEPTED);
+                    assert_eq!(replay.bytes().await.unwrap(), body);
+                }
+                let duplicate = post("invoke", "new-inbound-same-outbound-operation", once.clone()).send().await.unwrap();
+                assert!(!duplicate.status().is_success());
+                assert!(timeout(Duration::from_millis(120), upstream.accept()).await.is_err());
+            }
+
+            let source = io::Request::decode(&held).unwrap();
+            let io::Action::SubmitHttp(mut pending) = source.action().clone() else { panic!("HTTP fixture required"); };
+            let operation = format!("outbound-held-{index}");
+            pending.operation_id = operation.as_bytes().to_vec();
+            let frame = io::Request::encode_http_submit(source.call_id(), &pending).unwrap().bytes().to_vec();
+            let waiting = tokio::spawn(post("invoke", &operation, frame).send());
+            let (mut downstream, _) = timeout(Duration::from_secs(4), upstream.accept()).await.unwrap().unwrap();
+            assert_get_value(&mut downstream).await;
+            let request = if stop {
+                json!({"action":"plugin_service_run_stop","plugin":{"serviceRun":{"submission":submission}}})
+            } else {
+                json!({"action":"plugin_endpoint_disable","plugin":{"endpoint":{"reference":reference,"expectedRevision":endpoint["revision"]}}})
+            };
+            timeout(Duration::from_secs(3), tokio::task::spawn_blocking(move || checked(request))).await.unwrap().unwrap();
+            let received = timeout(Duration::from_secs(3), waiting).await.unwrap().unwrap();
+            assert!(!received.is_ok_and(|response| response.status().is_success()));
+            wait("exited", &submission);
+            assert!(std::net::TcpStream::connect(address).is_err());
+            run("ack", json!({"submission":submission}));
+            let slot = SESSION.lock().unwrap();
+            let record = slot.as_ref().unwrap().host.store_local().lookup_io_intent(id, &operation).unwrap().unwrap();
+            assert_eq!(record.phase(), Phase::OutcomeUnknown);
+        }
+    });
+
+    async fn assert_get_value(stream: &mut tokio::net::TcpStream) {
+        let mut received = Vec::new();
+        let mut chunk = [0; 1024];
+        while !received.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+            let count = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut chunk)).await.unwrap().unwrap();
+            assert!(count > 0 && received.len() + count <= 4096);
+            received.extend_from_slice(&chunk[..count]);
+        }
+        assert!(received.starts_with(b"GET /value HTTP/1.1\r\n"));
     }
 }

@@ -1,8 +1,9 @@
-use std::time::{Duration, Instant};
+use std::{sync::Arc, time::{Duration, Instant}};
 
 use morrow_core::{
     dispatch::{Connection, HostRuntime},
     io::Header,
+    io_intent::Record,
     lifecycle::GrantKind,
     runtime::Command,
     service::{self, Invocation, Response},
@@ -13,8 +14,8 @@ use morrow_core::{
 use morrow_network_listener::{Error, HttpRequest, RawHttpResponse, Result};
 use tokio_util::sync::CancellationToken;
 
-use super::{Active, HistoryError, authority, history};
-use crate::{err, hex};
+use super::{Active, HistoryError, Options, authority, history, outbound, with_owner};
+use crate::{err, hex, pure_transform::{Runtime, ServiceImport}};
 
 pub(crate) struct Incoming {
     pub(super) request: HttpRequest,
@@ -26,17 +27,21 @@ pub(crate) struct Incoming {
 
 impl Incoming {
     pub(crate) fn check(&self) -> Result<()> {
-        if self.cancel.is_cancelled() { return Err(Error::Cancelled); }
-        if Instant::now() >= self.deadline { return Err(Error::Timeout); }
-        Ok(())
+        check_request(&self.cancel, self.deadline)
     }
+}
+
+fn check_request(cancel: &CancellationToken, deadline: Instant) -> Result<()> {
+    if cancel.is_cancelled() { return Err(Error::Cancelled); }
+    if Instant::now() >= deadline { return Err(Error::Timeout); }
+    Ok(())
 }
 
 // Preserve Windows request identity, including stable order within repeated
 // business headers, and reconstruct the invocation target for result queries.
 fn invocation(
     input: HttpRequest, principal: &authority::Principal, publication: &Publication,
-    service: &str, handler: &str, querying: bool,
+    service: &str, handler: &str, querying: bool, outbound: &outbound::Plan,
 ) -> Result<(String, Invocation)> {
     let mut keys = input.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("idempotency-key"));
     let key = keys.next().ok_or(Error::Invalid)?.1.clone();
@@ -57,6 +62,7 @@ fn invocation(
         name: "morrow-content-scope".into(),
         value: hex(&authority::scope_digest(&principal.scopes)).into_bytes(),
     });
+    headers.extend(outbound.headers());
     headers.sort_by(|a, b| a.name.cmp(&b.name));
     let target = if querying {
         match input.target.split_once('?') {
@@ -144,23 +150,59 @@ fn validity_result(
     }
 }
 
-pub(super) fn execute(host: &mut HostRuntime, start: Instant, run: &mut Active, incoming: Incoming) -> Result<RawHttpResponse> {
+pub(super) struct Context {
+    pub(super) identity: [u8; 32],
+    pub(super) live: Arc<authority::Live>,
+    pub(super) cancel: CancellationToken,
+    pub(super) deadline: Instant,
+    validity: history::Validity,
+}
+
+impl Context {
+    pub(super) fn authorize(&self) -> morrow_core::Result<()> {
+        guard(&self.live, &self.cancel, self.deadline)?;
+        self.validity.check().map_err(|_| morrow_core::Error::Invalid("service history expired"))
+    }
+
+    pub(super) fn check(&self) -> Result<()> {
+        check_request(&self.cancel, self.deadline)?;
+        self.authorize().map_err(|_| Error::Denied)
+    }
+}
+
+struct Guest {
+    context: Context,
+    request: service::Request,
+    boundary: Record,
+    connection: Connection,
+    scopes: Vec<ContentScope>,
+    runtime: Arc<Runtime>,
+    outbound: Arc<outbound::Plan>,
+    options: Options,
+}
+
+enum Prepared {
+    Reply(RawHttpResponse),
+    Guest(Guest),
+}
+
+fn prepare(host: &mut HostRuntime, start: Instant, run: &mut Active, identity: [u8; 32], incoming: Incoming) -> Result<Prepared> {
     let Incoming { request, principal, querying, cancel, deadline } = incoming;
     let live = &run.live;
     let authorize = || guard(live, &cancel, deadline);
     authorize().map_err(|_| Error::Denied)?;
     let principal = run.principals.iter().find(|item| item.id == principal).ok_or(Error::Denied)?;
     let value = run.config.value();
-    let (key, invocation) = invocation(request, principal, &run.publication, &value.service, &value.handler, querying)?;
+    let (key, invocation) = invocation(request, principal, &run.publication, &value.service, &value.handler, querying, &run.outbound)?;
     let serial = service_record::call_id(run.journal.policy(), &key, &invocation).map_err(|_| Error::Invalid)?;
     let request = service::Request::encode(serial, &invocation).map_err(|_| Error::Invalid)?;
     if !run.meter.begin(request.bytes().len(), &run.options) {
-        return Ok(state(querying, "limit", 429, "Service quota exhausted"));
+        return Ok(Prepared::Reply(state(querying, "limit", 429, "Service quota exhausted")));
     }
     let digest = run.runtime.package().digest();
     if querying {
         let result = history::query(host.store_local(), &run.journal, &key, &request, digest, authorize);
-        return match result {
+        let reply = match result {
             Ok(history::Query::Observed { reply, validity }) => validity_result(&validity, true, reply),
             Ok(history::Query::Missing) => Ok(state(true, "missing", 404, "Service request not found")),
             Ok(history::Query::Prepared { .. }) => Ok(state(true, "prepared", 202, "Service request prepared; not dispatched")),
@@ -169,60 +211,96 @@ pub(super) fn execute(host: &mut HostRuntime, start: Instant, run: &mut Active, 
             Ok(history::Query::Expired) => Ok(state(true, "expired", 410, "Service request expired")),
             Err(error) => history_failure(error, true),
         };
+        return reply.map(Prepared::Reply);
     }
     let (boundary, validity) = match history::begin(host.store_local_mut(), &run.journal, &key, &request, digest, authorize) {
         Ok(history::Begin::Execute { record, validity }) => (record, validity),
-        Ok(history::Begin::Replay { reply, validity }) => return validity_result(&validity, false, reply),
-        Ok(history::Begin::Unknown) => return Ok(state(false, "unknown", 409, "Service outcome requires reconciliation")),
-        Ok(history::Begin::Expired) => return Ok(state(false, "expired", 410, "Service request expired")),
-        Err(error) => return history_failure(error, false),
+        Ok(history::Begin::Replay { reply, validity }) => return validity_result(&validity, false, reply).map(Prepared::Reply),
+        Ok(history::Begin::Unknown) => return Ok(Prepared::Reply(state(false, "unknown", 409, "Service outcome requires reconciliation"))),
+        Ok(history::Begin::Expired) => return Ok(Prepared::Reply(state(false, "expired", 410, "Service request expired"))),
+        Err(error) => return history_failure(error, false).map(Prepared::Reply),
     };
 
-    let connection = host.connect_package_approved(run.runtime.package(), &run.approved).map_err(|_| Error::Denied)?;
-    let mut connection = connection;
+    let context = Context { identity, live: run.live.clone(), cancel, deadline, validity };
+    context.check()?;
+    let mut connection = host.connect_package_approved(run.runtime.package(), &run.approved).map_err(|_| Error::Denied)?;
     let now = clock(start);
     let remaining = deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(run.options.timeout_ms));
     let expires = now.saturating_add(remaining.as_millis() as u64);
-    let execution = (|| -> crate::Result<Vec<u8>> {
-        authorize().map_err(err)?;
-        validity.check().map_err(|_| "PluginServiceHistoryExpired")?;
-        grant_scopes(host, &mut connection, &principal.scopes, now, expires)?;
-        let mut calls = 0;
-        let mut job_bytes = request.bytes().len();
-        let completion = run.runtime.run_service(&request, &mut |wire| {
-            calls += 1;
-            if calls > run.options.max_calls || !run.meter.charge(wire.len(), &run.options) {
-                return Err("PluginServiceJobBudget".into());
-            }
-            job_bytes = job_bytes.saturating_add(wire.len());
-            if job_bytes > run.options.max_job_bytes { return Err("PluginServiceJobBudget".into()); }
-            let command = Command::decode(wire).map_err(err)?;
-            if !scoped(&command, &principal.scopes) { return Err("PluginServiceCommandScope".into()); }
-            let response = host.dispatch_guarded(&connection, wire, || clock(start), |command, _| {
-                authorize()?;
-                validity.check().map_err(|_| morrow_core::Error::Invalid("service history expired"))?;
-                if !scoped(command, &principal.scopes) {
-                    return Err(morrow_core::Error::Invalid("service content scope"));
-                }
+    if grant_scopes(host, &mut connection, &principal.scopes, now, expires).is_err() {
+        let _ = host.disconnect(&connection);
+        return Err(Error::Denied);
+    }
+    Ok(Prepared::Guest(Guest {
+        context, request, boundary, connection, scopes: principal.scopes.clone(),
+        runtime: run.runtime.clone(), outbound: run.outbound.clone(), options: run.options,
+    }))
+}
+
+impl Guest {
+    fn charge(&self, bytes: usize) -> crate::Result<usize> {
+        with_owner(self.context.identity, || self.context.check(), |_, run, _| {
+            if !run.meter.charge(bytes, &self.options) { return Err(Error::Limit); }
+            Ok((self.options.max_bytes - run.meter.bytes) as usize)
+        }).map_err(err)
+    }
+
+    fn command(&self, wire: &[u8]) -> crate::Result<Vec<u8>> {
+        let command = Command::decode(wire).map_err(err)?;
+        if !scoped(&command, &self.scopes) { return Err("PluginServiceCommandScope".into()); }
+        with_owner(self.context.identity, || self.context.check(), |host, _, start| {
+            host.dispatch_guarded(&self.connection, wire, || clock(start), |command, _| {
+                self.context.authorize()?;
+                if !scoped(command, &self.scopes) { return Err(morrow_core::Error::Invalid("service content scope")); }
                 Ok(())
-            }).map_err(err)?;
+            }).map_err(|_| Error::Denied)
+        }).map_err(err)
+    }
+
+    fn run(self, network: &tokio::runtime::Handle) -> Result<RawHttpResponse> {
+        let mut calls = 0;
+        let mut job_bytes = self.request.bytes().len();
+        let completion = self.runtime.run_service(&self.request, &mut |kind, wire| {
+            calls += 1;
+            job_bytes = job_bytes.saturating_add(wire.len());
+            if calls > self.options.max_calls || job_bytes > self.options.max_job_bytes { return Err("PluginServiceJobBudget".into()); }
+            let remaining = self.charge(wire.len())?.min(self.options.max_job_bytes - job_bytes);
+            let response = match kind {
+                ServiceImport::Command => self.command(wire)?,
+                ServiceImport::Http => self.outbound.call(&self.context, network, wire, remaining)?,
+            };
             job_bytes = job_bytes.saturating_add(response.len());
-            if job_bytes > run.options.max_job_bytes || !run.meter.charge(response.len(), &run.options) {
-                return Err("PluginServiceJobBudget".into());
-            }
+            if response.len() > remaining { return Err("PluginServiceJobBudget".into()); }
+            self.charge(response.len())?;
             Ok(response)
-        })?;
-        if job_bytes.saturating_add(completion.len()) > run.options.max_job_bytes {
-            return Err("PluginServiceJobBudget".into());
-        }
-        Ok(completion)
-    })();
-    let disconnected = host.disconnect(&connection);
-    let completion = execution.map_err(|_| Error::Transport)?;
-    disconnected.map_err(|_| Error::Transport)?;
-    let reply = Response::decode(&request, &completion).map_err(|_| Error::Transport)?;
-    // Preserve actual completion even if authorization was revoked before delivery.
-    history::finish(host.store_local_mut(), &boundary, &completion).map_err(|_| Error::Transport)?;
-    authorize().map_err(|_| Error::Denied)?;
-    validity_result(&validity, false, reply)
+        });
+        with_owner(self.context.identity, || Ok(()), |host, _, _| {
+            let disconnected = host.disconnect(&self.connection);
+            let completion = completion.map_err(|_| Error::Transport)?;
+            disconnected.map_err(|_| Error::Transport)?;
+            if job_bytes.saturating_add(completion.len()) > self.options.max_job_bytes { return Err(Error::Limit); }
+            let reply = Response::decode(&self.request, &completion).map_err(|_| Error::Transport)?;
+            // Retain the completion under the original owner even when delivery was revoked.
+            history::finish(host.store_local_mut(), &self.boundary, &completion).map_err(|_| Error::Transport)?;
+            guard(&self.context.live, &self.context.cancel, self.context.deadline).map_err(|_| Error::Denied)?;
+            validity_result(&self.context.validity, false, reply)
+        })
+    }
+}
+
+pub(super) fn execute(identity: [u8; 32], incoming: Incoming, network: &tokio::runtime::Handle) -> Result<RawHttpResponse> {
+    let cancel = incoming.cancel.clone();
+    let deadline = incoming.deadline;
+    let check = || check_request(&cancel, deadline);
+    let prepared = with_owner(identity, check, |host, run, start| prepare(host, start, run, identity, incoming))?;
+    let reply = match prepared {
+        Prepared::Reply(reply) => reply,
+        Prepared::Guest(guest) => guest.run(network)?,
+    };
+    with_owner(identity, check, |_, run, _| {
+        run.live.check().map_err(|_| Error::Denied)?;
+        let bytes = reply.headers.iter().fold(reply.body.len(), |sum, (name, value)| sum.saturating_add(name.len()).saturating_add(value.len()));
+        if !run.meter.charge(bytes, &run.options) { return Ok(state(false, "limit", 429, "Service quota exhausted")); }
+        Ok(reply)
+    })
 }

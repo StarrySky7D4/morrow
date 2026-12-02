@@ -109,6 +109,7 @@ export struct PluginLibrary {
   @Prop radius: number = 11;
   @Prop fontFamily: string = 'HarmonyOS Sans';
   @State view: PluginView = new PluginView();
+  @State private endpointChanges: number = 0;
   @State selectedId: string = '';
   @State selectedDigest: string = '';
   @State handlerIndex: number = 0;
@@ -521,9 +522,10 @@ export struct PluginLibrary {
         PluginServices({ active: this.foreground, locale: this.locale, palette: this.formPalette(),
           catalogRevision: this.view.revision, plugins: this.view.entries })
         PluginServiceRun({ active: this.foreground, locale: this.locale, palette: this.formPalette(),
-          catalogRevision: this.view.revision, plugins: this.view.entries })
+          catalogRevision: this.view.revision, plugins: this.view.entries, endpointChanges: this.endpointChanges })
         PluginEndpoints({ active: this.foreground, locale: this.locale, palette: this.formPalette(),
           catalogRevision: this.view.revision, plugins: this.view.entries,
+          onApprovalsChanged: (): void => { this.endpointChanges++; },
           onCatalogChanged: (): void => { this.workbench?.refresh(); } })
       }
       if (this.view.busy) { LoadingProgress().height(20).width(20).color(this.accent) }

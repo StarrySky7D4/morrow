@@ -57,6 +57,7 @@ export interface PluginEntry extends PluginProvider {
   supportsHttp?: boolean;
   serviceHandlers?: string[];
   supportsServiceRun?: boolean;
+  serviceEndpointLimit?: number;
   fileHandlers?: string[];
   directoryHandlers?: string[];
   watch?: PluginWatchCapability | null;

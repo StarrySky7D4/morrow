@@ -50,6 +50,9 @@ pub(crate) fn command_profile(package: &Package) -> bool {
 
 type CommandExchange<'run> = &'run mut dyn FnMut(&[u8]) -> Result<Vec<u8>>;
 
+pub(crate) enum ServiceImport { Command, Http }
+type ServiceExchange<'run> = &'run mut dyn FnMut(ServiceImport, &[u8]) -> Result<Vec<u8>>;
+
 #[derive(Clone, Copy)]
 enum IoAbi {
     Standard,
@@ -75,6 +78,7 @@ enum Imports<'run, 'registry> {
     Dependencies(DependencyCall<'run, 'registry>),
     Command(CommandExchange<'run>),
     Io(IoAbi, CommandExchange<'run>),
+    Service(ServiceExchange<'run>),
 }
 
 struct Exchange<'run, 'registry> {
@@ -176,18 +180,28 @@ fn call_command(
     mut caller: Caller<'_, Exchange<'_, '_>>, input: u32, length: u32, output: u32, capacity: u32,
 ) -> std::result::Result<i32, wasmi::Error> {
     let (memory, request) = exchange_input(&caller, input, length, output, capacity, (MAX_MESSAGE_BYTES, MAX_MESSAGE_BYTES))?;
-    let Imports::Command(dispatch) = &mut caller.data_mut().imports else { return Err(transport_error()); };
-    let response = dispatch(&request);
+    let response = match &mut caller.data_mut().imports {
+        Imports::Command(dispatch) => dispatch(&request),
+        Imports::Service(dispatch) => dispatch(ServiceImport::Command, &request),
+        _ => return Err(transport_error()),
+    };
     exchange_response(caller, memory, output, capacity, response)
 }
 
 fn call_io(
     mut caller: Caller<'_, Exchange<'_, '_>>, input: u32, length: u32, output: u32, capacity: u32,
 ) -> std::result::Result<i32, wasmi::Error> {
-    let Imports::Io(abi, _) = &caller.data().imports else { return Err(transport_error()); };
-    let (memory, request) = exchange_input(&caller, input, length, output, capacity, abi.frame_limits())?;
-    let Imports::Io(_, dispatch) = &mut caller.data_mut().imports else { return Err(transport_error()); };
-    let response = dispatch(&request);
+    let limits = match &caller.data().imports {
+        Imports::Io(abi, _) => abi.frame_limits(),
+        Imports::Service(_) => IoAbi::Standard.frame_limits(),
+        _ => return Err(transport_error()),
+    };
+    let (memory, request) = exchange_input(&caller, input, length, output, capacity, limits)?;
+    let response = match &mut caller.data_mut().imports {
+        Imports::Io(_, dispatch) => dispatch(&request),
+        Imports::Service(dispatch) => dispatch(ServiceImport::Http, &request),
+        _ => return Err(transport_error()),
+    };
     exchange_response(caller, memory, output, capacity, response)
 }
 
@@ -369,15 +383,22 @@ impl Runtime {
 
     pub(crate) fn new_service(package: Package) -> Result<Self> {
         let module = compile(&package)?;
-        let command_imports = [TASK_IMPORTS[0], TASK_IMPORTS[1], ("morrow_v1", "exchange", 4)];
-        if !exact_imports(&module, &TASK_IMPORTS) && !exact_imports(&module, &command_imports) {
+        let mut imports = TASK_IMPORTS.to_vec();
+        if imports_exchange(&module) { imports.push(("morrow_v1", "exchange", 4)); }
+        let io_namespace = IoAbi::Standard.module();
+        if package.io_capabilities().contains(&morrow_core::plugin_package::io::IoCapability::HttpRequest)
+            && module.imports().any(|item| item.module() == io_namespace && item.name() == "call")
+        {
+            imports.push((io_namespace, "call", 4));
+        }
+        if !exact_imports(&module, &imports) {
             return Err("PluginServiceGuestInvalid".into());
         }
         Ok(Self { package, module })
     }
 
-    pub(crate) fn run_service(&self, request: &morrow_core::service::Request, dispatch: CommandExchange<'_>) -> Result<Vec<u8>> {
-        self.execute_bytes(request.bytes(), Imports::Command(dispatch))
+    pub(crate) fn run_service(&self, request: &morrow_core::service::Request, dispatch: ServiceExchange<'_>) -> Result<Vec<u8>> {
+        self.execute_bytes(request.bytes(), Imports::Service(dispatch))
     }
 
     pub(crate) fn run_io(&self, request: &io::Request, dispatch: CommandExchange<'_>) -> Result<Vec<u8>> {
@@ -487,6 +508,9 @@ impl Runtime {
             linker.func_wrap(abi.module(), "call", call_io).map_err(runtime_error)?;
         } else {
             store.data_mut().input = Some(input.into());
+        }
+        if matches!(imports, Imports::Service(_)) {
+            linker.func_wrap(IoAbi::Standard.module(), "call", call_io).map_err(runtime_error)?;
         }
         let instance = linker.instantiate_and_start(&mut store, &self.module).map_err(runtime_error)?;
         if matches!(imports, Imports::Io(..)) { store.data_mut().input = Some(input.into()); }

@@ -179,6 +179,7 @@ fn entry(package: &Package, selection: Option<&Selection>, runnable: bool, depen
         "supportsHttp": plugin_http_task::supports(package),
         "serviceHandlers": plugin_service::handlers(package),
         "supportsServiceRun": plugin_service_run::supports(package),
+        "serviceEndpointLimit": plugin_service_run::endpoint_limit(package),
         "fileHandlers": plugin_file_task::handlers(package),
         "directoryHandlers": plugin_directory_task::handlers(package),
         "watch": package.fs_watch_declaration().map(|declaration| json!({
@@ -571,9 +572,7 @@ impl Workspace {
                 if !approved.contains(&IoCapability::HttpRequest) || !approved.contains(&IoCapability::CredentialUse) {
                     self.oauth.revoke(&request.id);
                 }
-                if !approved.contains(&IoCapability::HttpListen) || !approved.contains(&IoCapability::HttpPublish) {
-                    self.service.stop_for(&request.id);
-                }
+                self.service.update_approvals(&request.id, &approved);
                 self.registry.approve_io(&request.id, digest, approved, revision).map_err(|error| match error {
                     Error::Invalid(_) => "PluginIoApprovalInvalid".into(),
                     error => err(error),
@@ -683,10 +682,8 @@ impl Workspace {
         self.service.select_tls(action, input, reader)
     }
 
-    pub(crate) fn process_service(
-        &mut self, host: &mut HostRuntime, start: Instant, identity: [u8; 32], work: plugin_service_run::Incoming,
-    ) -> morrow_network_listener::Result<morrow_network_listener::RawHttpResponse> {
-        self.service.process(host, start, identity, work)
+    pub(crate) fn service_session(&mut self) -> &mut plugin_service_run::Session {
+        &mut self.service
     }
 
     pub(crate) fn http(

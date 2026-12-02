@@ -2,6 +2,7 @@
 mod authority;
 mod history;
 mod job;
+mod outbound;
 mod tls_validity;
 #[cfg(test)]
 mod tests;
@@ -10,7 +11,7 @@ use std::{
     collections::BTreeSet,
     io::Read,
     net::SocketAddr,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard, TryLockError},
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -23,7 +24,7 @@ use morrow_core::{
     service_config::Config,
 };
 use morrow_network_listener::{
-    Error as NetworkError, Limits, RawHttpResponse,
+    Error as NetworkError, Limits,
     server::{AuthorizedHandler, AuthorizedRoute, Node, Principal as HttpPrincipal, TlsIdentity},
 };
 use serde::Deserialize;
@@ -34,7 +35,7 @@ use zeroize::Zeroizing;
 use crate::{Result, draft_bridge::number, err, hex, plugin_endpoints::{fixed_digest, now_ms}, pure_transform::Runtime};
 use tls_validity::TlsValidity;
 
-pub(crate) use job::Incoming;
+use job::Incoming;
 
 type HistoryResult<T> = std::result::Result<T, HistoryError>;
 #[derive(Debug)]
@@ -64,6 +65,8 @@ pub(crate) fn supports(package: &Package) -> bool {
         && package.io_declaration().and_then(|io| io.service_run.as_ref()).and_then(|profile| profile.budget.as_ref()).is_some()
 }
 
+pub(crate) fn endpoint_limit(package: &Package) -> usize { outbound::selection_limit(package) }
+
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Request {
@@ -77,6 +80,7 @@ pub(crate) struct Request {
     package_digest: String,
     registry_revision: String,
     tls_identity: String,
+    outbound: Vec<outbound::Selected>,
     options: Option<Options>,
 }
 
@@ -172,7 +176,8 @@ struct Active {
     config: Config,
     publication: Publication,
     principals: Vec<authority::Principal>,
-    runtime: Runtime,
+    runtime: Arc<Runtime>,
+    outbound: Arc<outbound::Plan>,
     approved: BTreeSet<GrantKind>,
     journal: history::ServiceJournal,
     options: Options,
@@ -203,6 +208,7 @@ impl Active {
             "address": progress.address.map(|address| address.to_string()),
             "fault": progress.fault, "service": self.config.value().service,
             "jobs": self.meter.jobs, "bytes": self.meter.bytes,
+            "outbound": self.outbound.view(),
         })
     }
 }
@@ -213,6 +219,15 @@ impl Session {
     pub(crate) fn stop_for(&self, package_id: &str) {
         if let Some(run) = &self.active
             && run.runtime.package().manifest().package_id == package_id
+        {
+            run.live.stop.cancel();
+        }
+    }
+
+    pub(crate) fn update_approvals(&self, package_id: &str, approved: &BTreeSet<IoCapability>) {
+        if let Some(run) = &self.active
+            && run.runtime.package().manifest().package_id == package_id
+            && (!REQUIRED.iter().all(|cap| approved.contains(cap)) || !run.outbound.allows(approved))
         {
             run.live.stop.cancel();
         }
@@ -308,7 +323,7 @@ impl Session {
             configuration: &request.config_id, config_revision: number(&request.config_revision)?,
             config_digest: fixed_digest(&request.config_digest)?, publication: fixed_digest(&request.publication)?,
             publication_revision: number(&request.publication_revision)?, package_digest: digest,
-        }, Duration::from_millis(options.lifetime_ms), certificate_window)?;
+        }, Duration::from_millis(options.lifetime_ms), certificate_window, &package, &selection, &request.outbound)?;
         let config = resolved.config;
         if !crate::plugin_service::handlers(&package).contains(&config.value().handler) {
             return Err("PluginServiceHandlerNotDeclared".into());
@@ -321,7 +336,7 @@ impl Session {
             }
         }
         let address: SocketAddr = resolved.publication.listen_address.parse().map_err(err)?;
-        let runtime = Runtime::new_service(package)?;
+        let runtime = Arc::new(Runtime::new_service(package)?);
         let journal = history::ServiceJournal::new(config.policy().map_err(err)?, || now_ms().unwrap_or(0))
             .map_err(|_| "PluginServiceRunPolicyInvalid")?;
         let runtime_host = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(err)?;
@@ -353,39 +368,59 @@ impl Session {
         self.seen.insert(submission);
         self.active = Some(Active {
             native_identity, submission, config, publication, principals: resolved.principals, runtime,
+            outbound: Arc::new(resolved.outbound),
             approved: selection.approved.clone(), journal, options, live, progress, worker, meter: Meter::default(),
         });
         Ok(self.view(false))
     }
 
-    pub(crate) fn process(
-        &mut self, host: &mut HostRuntime, start: Instant, native_identity: [u8; 32], work: Incoming,
-    ) -> morrow_network_listener::Result<RawHttpResponse> {
-        let run = self.active.as_mut().filter(|run| run.native_identity == native_identity).ok_or(NetworkError::Closed)?;
-        work.check()?;
-        let reply = job::execute(host, start, run, work)?;
-        let response_bytes = reply.headers.iter().fold(reply.body.len(), |sum, (name, value)| {
-            sum.saturating_add(name.len()).saturating_add(value.len())
-        });
-        if !run.meter.charge(response_bytes, &run.options) {
-            return Ok(RawHttpResponse { status: 429, headers: vec![], body: b"Service quota exhausted".to_vec() });
+}
+
+fn wait_lock<T>(
+    lock: &Mutex<T>, check: impl Fn() -> morrow_network_listener::Result<()>,
+) -> morrow_network_listener::Result<MutexGuard<'_, T>> {
+    loop {
+        check()?;
+        match lock.try_lock() {
+            Ok(slot) => return Ok(slot),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(2)),
+            Err(TryLockError::Poisoned(_)) => return Err(NetworkError::Closed),
         }
-        Ok(reply)
     }
+}
+
+fn with_owner<T>(
+    identity: [u8; 32], check: impl Fn() -> morrow_network_listener::Result<()>,
+    use_owner: impl FnOnce(&mut HostRuntime, &mut Active, Instant) -> morrow_network_listener::Result<T>,
+) -> morrow_network_listener::Result<T> {
+    let mut slot = wait_lock(&crate::SESSION, check)?;
+    let engine = slot.as_mut().ok_or(NetworkError::Closed)?;
+    let workspace = engine.plugins.as_mut().ok_or(NetworkError::Closed)?.get().map_err(|_| NetworkError::Closed)?;
+    let run = workspace.service_session().active.as_mut()
+        .filter(|run| run.native_identity == identity).ok_or(NetworkError::Closed)?;
+    use_owner(&mut engine.host, run, engine.start)
 }
 
 fn routes(service: &str, publication: &Publication, identity: [u8; 32], timeout: Duration) -> Result<Vec<AuthorizedRoute>> {
     let mut routes = Vec::new();
+    // One guest at a time. The lane does not hold the Store while the broker waits for HTTP.
+    let lane = Arc::new(Mutex::new(()));
     for (path, querying) in [(&publication.path, false), (&publication.query_path, true)] {
         if path.is_empty() { continue; }
+        let lane = lane.clone();
         let handler: AuthorizedHandler = Arc::new(move |authorized, cancel| {
             let (request, principal) = authorized.into_parts();
             let work = Incoming {
                 request, querying, principal: principal.id().into(), cancel,
                 deadline: Instant::now() + timeout,
             };
+            let lane = lane.clone();
             Box::pin(async move {
-                tokio::task::spawn_blocking(move || crate::process_service_request(identity, work))
+                let network = tokio::runtime::Handle::current();
+                tokio::task::spawn_blocking(move || {
+                    let _guest = wait_lock(&lane, || work.check())?;
+                    job::execute(identity, work, &network)
+                })
                     .await.map_err(|_| NetworkError::Transport)?
             })
         });

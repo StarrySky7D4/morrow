@@ -2,6 +2,7 @@ use std::{sync::Mutex, time::{Duration, Instant}};
 
 use morrow_core::{
     lifecycle::GrantKind,
+    plugin_package::{Package, registry::Selection as PluginSelection},
     service_authority::proto::{Publication, record::Kind},
     service_config::{Config, proto::ContentScope},
     store::{ServiceAuthorityLease, ServiceAuthorityResource as Resource, Store},
@@ -10,6 +11,7 @@ use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use crate::{Result, err, plugin_endpoints::now_ms};
+use super::outbound;
 
 pub(super) struct Live {
     lease: ServiceAuthorityLease,
@@ -87,6 +89,7 @@ pub(super) struct Resolved {
     pub(super) publication: Publication,
     pub(super) principals: Vec<Principal>,
     pub(super) live: Live,
+    pub(super) outbound: outbound::Plan,
 }
 
 pub(super) struct Selection<'a> {
@@ -103,6 +106,9 @@ pub(super) fn resolve(
     selection: Selection<'_>,
     lifetime: Duration,
     certificate_window: Option<(u64, u64)>,
+    package: &Package,
+    plugin: &PluginSelection,
+    outbound: &[outbound::Selected],
 ) -> Result<Resolved> {
     let denied = "PluginServiceApprovalChanged";
     let lease = store.pin_service_authority().map_err(err)?;
@@ -152,6 +158,9 @@ pub(super) fn resolve(
             scopes: principal.content_scopes.clone(),
         });
     }
+    let outbound = outbound::Plan::resolve(store, package, plugin, outbound, now)?;
+    dependencies.extend(outbound.dependencies());
+    if let Some(until) = outbound.expires { expires = expires.min(until); }
     let lifetime = lifetime.min(Duration::from_millis(expires.checked_sub(now).ok_or(denied)?));
     let live = Live {
         lease: store.narrow_service_authority(&lease, &dependencies).map_err(err)?,
@@ -161,5 +170,5 @@ pub(super) fn resolve(
         stop: CancellationToken::new(),
     };
     live.check().map_err(err)?;
-    Ok(Resolved { config, publication: publication.clone(), principals, live })
+    Ok(Resolved { config, publication: publication.clone(), principals, live, outbound })
 }

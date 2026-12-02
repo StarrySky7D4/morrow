@@ -26,7 +26,19 @@ export interface ServiceRunArgs {
   packageDigest?: string;
   registryRevision?: string;
   tlsIdentity?: string;
+  outbound?: ServiceEndpointSelection[];
   options?: ServiceRunOptions;
+}
+
+export interface ServiceEndpointSelection {
+  reference: string;
+  revision: string;
+}
+
+export interface ServiceEndpointView extends ServiceEndpointSelection {
+  origin: string;
+  methods: string[];
+  usesCredential: boolean;
 }
 
 export interface ServiceRun {
@@ -37,6 +49,7 @@ export interface ServiceRun {
   service: string;
   jobs: number;
   bytes: number;
+  outbound: ServiceEndpointView[];
 }
 
 export interface ServiceRunState {
@@ -50,6 +63,8 @@ interface RunPlugin { serviceRun: ServiceRunArgs; }
 interface RunCommand { action: string; plugin: RunPlugin; }
 interface RunReply { ok: boolean; error: string; plugin?: ServiceRunState; }
 const hexId: RegExp = /^[0-9a-f]{64}$/;
+const revisionNumber: RegExp = /^[1-9][0-9]{0,19}$/;
+export const serviceEndpointLimit: number = 8;
 
 export function serviceSubmission(): string {
   return (util.generateRandomUUID(true) + util.generateRandomUUID(true)).replace(/-/g, '').toLowerCase();
@@ -80,7 +95,10 @@ export async function serviceRunRequest(action: string, args: ServiceRunArgs = {
   if (typeof state.otherSession !== 'boolean' || (state.certificate !== null && !hexId.test(state.certificate)) ||
     (state.tlsIdentity !== null && !hexId.test(state.tlsIdentity)) || (run !== null &&
       (!run || !hexId.test(run.submission) || !['starting', 'running', 'stopping', 'exited'].includes(run.phase) ||
-        !Number.isSafeInteger(run.jobs) || !Number.isSafeInteger(run.bytes)))) {
+        !Number.isSafeInteger(run.jobs) || !Number.isSafeInteger(run.bytes) || !Array.isArray(run.outbound) ||
+        run.outbound.length > serviceEndpointLimit || run.outbound.some((entry: ServiceEndpointView): boolean =>
+          !entry || !hexId.test(entry.reference) || !revisionNumber.test(entry.revision) || !entry.origin ||
+          !Array.isArray(entry.methods) || typeof entry.usesCredential !== 'boolean')))) {
     throw new Error('PluginServiceRunReplyInvalid');
   }
   if (args.submission && action !== 'ack' && run?.submission !== args.submission) {

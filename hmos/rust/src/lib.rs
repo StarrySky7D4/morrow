@@ -990,27 +990,6 @@ pub fn dispatch(input: &str) -> String {
     serde_json::to_string(&result.unwrap_or_else(Reply::failure)).expect("serializable reply")
 }
 
-fn process_service_request(
-    identity: [u8; 32],
-    work: plugin_service_run::Incoming,
-) -> morrow_network_listener::Result<morrow_network_listener::RawHttpResponse> {
-    use morrow_network_listener::Error;
-    use std::sync::TryLockError;
-
-    loop {
-        work.check()?;
-        match SESSION.try_lock() {
-            Ok(mut slot) => {
-                let engine = slot.as_mut().ok_or(Error::Closed)?;
-                let workspace = engine.plugins.as_mut().ok_or(Error::Closed)?.get().map_err(|_| Error::Closed)?;
-                return workspace.process_service(&mut engine.host, engine.start, identity, work);
-            }
-            Err(TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(2)),
-            Err(TryLockError::Poisoned(_)) => return Err(Error::Closed),
-        }
-    }
-}
-
 #[cfg(test)]
 mod query_tests;
 #[cfg(test)]
