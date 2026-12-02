@@ -1,5 +1,7 @@
 # 持续追平 Windows 工作台
 
+2026-12-02 **v71 / dev61** 工作台的「最近添加」读取 Rust 同一快照内的卡片首次保存顺序，修复随机编号导致的新旧卡片错排。收藏优先和标题排序遇到相同条件时，将后添加的卡片排在前面。[v71 验证](../reports/ui-source/v71/validation.md)
+
 2026-12-02 **v70 / dev60** 对齐从收藏页新建卡片的默认收藏行为。快捷记录和普通新建复用原有草稿及 Rust 保存流程，重启恢复后沿用创建时记录的收藏选择。[v70 验证](../reports/ui-source/v70/validation.md)
 
 2026-12-02 **v69 / dev59** 对齐分类、阶段和实验记录布局。在英文界面验证草稿重启恢复、正式保存、已保存卡片改分类及阶段变更。[v69 验证](../reports/ui-source/v69/validation.md)
@@ -207,7 +209,7 @@ dev.8 已接入原 `query_plan_v2` 的分页过滤、稳定排序和归并，复
 | 外观偏好读取、完整保存与未知结果 | v33实际Index接独立AppearancePreferences，同原namespace/key；坏/未读原值禁写、未知JSON值literal保留，preflight/put/flush/accurate readback，同namespace跨页live屏障；明确状态、显式恢复和另行保存预览。61模型/32Index及独立6交接向量限定PASS，最终全量已含 | 真实ArkData顺序/持久性、设备重启/断电NOT_RUN；进程内屏障不等于跨进程CAS或崩溃journal；不能用构建成功称数据保护已全面验收 |
 | 卡片、TaskId、分类/阶段、回收站 | v60 卡片详情接入新增、改名、排序、移除、阶段设置及批量完成。沿用 v33 的明确待确认动作、TaskId 和原修订核对。固定请求的回执异常时保留输入并等待原操作核对。[v60 验证](../reports/ui-source/v60/validation.md) · [v33 验证](../reports/ui-source/v33/validation.md) | 旧版歧义任务的设备决策、任务迁移、边缘自动滚动及物理键鼠矩阵仍待验证，保留未知字段和删除时间规则。 |
 | 字段字数、待办输入、完整未来粘贴 | Unicode16/formatter原对照保持，Index新卡多行1000/100行及create TaskId已接；v24 AFF普通字段恢复焦点门禁、83B一次性Todo初建能力已冻，B62旧native候选准确恢复公开D/13/1000与keep关闭限定PASS | 补新文字/IME/多行编辑和业务保存重启的设备闭环；SDK未交付事件/实时formatter/任意候选恢复/连续选择仍OPEN，恢复和保留关闭不代替保存验收 |
-| 查询、排序、大库加载 | v64 工作台分批传输同一快照，按卡片刷新变更。查询逐批向原 Rust 计划交付完整业务记录。读取和手动排序上限提高到 10,000，写入继续受事件预算约束。[v64 验证](../reports/ui-source/v64/validation.md) | 界面在完整快照核对后发布工作台，新版上限下的峰值内存、首屏时延、滚动帧时和正式宿主待验。默认顺序沿用反向 ID 排序。 |
+| 查询、排序、大库加载 | v64 工作台分批传输同一快照，按卡片刷新变更。读取和手动排序上限为 10,000，写入继续受事件预算约束。v71 在工作台查询中按首次保存顺序处理最近添加和同排序键的卡片。[v64 验证](../reports/ui-source/v64/validation.md) · [v71 验证](../reports/ui-source/v71/validation.md) | 界面在完整快照核对后发布工作台。新版上限下的峰值内存、首屏时延、滚动帧时和正式宿主待验。 |
 | 正式 Rust 宿主和存储会话 | 未接；当前为独立未封存开发库 | 提取平台会话接口，HUKS、稳定身份、单库所有者、审计/备份/恢复契约；禁止绕过原宿主非 Windows 拒绝规则 |
 | 持久草稿、S1/S2、未知结果核对 | v25 原请求保存、S1 close、S2/S3 source0 business handoff 保留；v27 Index 已接实际父历史/当前完整子 writer 重启恢复，读取不提交业务或生成新操作，原 Session 已知结果及各项 Unknown/wire 保留 | 新 native 保存/关闭/重启设备闭环、protected 捕获、SDK 未交付事件及跨进程全局配额资格仍 OPEN；显式核对固定退役/close，不能复活 inactive parent |
 | 严格业务、当前 V2 正文与 own 接续 | v27 ordinary CardView 已据真实 decode/Origin 分类，详情重新编辑读最新完整 source/revision 并接 current_v2，保 TaskId/元数据 bytes；active原Session仍按continued_todos接续。191库+3附件和实际两类来源/迁移/新修订Store检查通过 | 不投影 old own LF，不自动重基，不把独立 plan/child/retire/close 事务称为多对象原子；本轮事务实现未改、未重跑旧fault vectors；完整设备/任务编辑/产品资格 OPEN |

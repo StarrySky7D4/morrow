@@ -7,6 +7,7 @@ use morrow_core::{
     store::{CardReadSnapshot, FrozenCard, Store},
 };
 use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
 use std::vec::IntoIter;
 
 pub(crate) const LEGACY_CARD_LIMIT: usize = 256;
@@ -37,16 +38,18 @@ pub(crate) struct Source {
     exhausted: bool,
     count: usize,
     limit: usize,
+    creation_order: bool,
 }
 
 impl Source {
-    pub(crate) fn open(store: &Store, limit: usize) -> Result<Self> {
+    pub(crate) fn open(store: &Store, limit: usize, creation_order: bool) -> Result<Self> {
         Ok(Self {
             snapshot: store.open_card_snapshot().map_err(err)?,
             entries: Vec::new().into_iter(),
             exhausted: false,
             count: 0,
             limit,
+            creation_order,
         })
     }
 
@@ -104,6 +107,22 @@ impl query_plan_v2::Backend for Source {
     ) -> Result<query_v2::Response> {
         query_v2::execute(request).map_err(err)
     }
+
+    fn most_recent_first(&self, mut ids: Vec<String>) -> Result<Vec<String>> {
+        if !self.creation_order {
+            ids.reverse();
+            return Ok(ids);
+        }
+        let mut ranked = ids
+            .into_iter()
+            .map(|id| {
+                let sequence = self.snapshot.first_card_sequence(&id).map_err(err)?;
+                Ok((Reverse(sequence), id))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        ranked.sort_unstable_by_key(|(sequence, _)| *sequence);
+        Ok(ranked.into_iter().map(|(_, id)| id).collect())
+    }
 }
 
 #[derive(Deserialize)]
@@ -143,7 +162,7 @@ pub(crate) struct Catalog {
 impl Catalog {
     fn new(engine: &Engine, token: String) -> Result<Self> {
         Ok(Self {
-            source: Source::open(engine.host.store_local(), engine.card_limit())?,
+            source: Source::open(engine.host.store_local(), engine.card_limit(), false)?,
             pending: None,
             token,
             index: 0,
@@ -304,6 +323,67 @@ mod tests {
         reopened.workspace_mode = true;
         let query = run(&mut reopened, json!({"action":"query", "section":"概览", "filter":"仅收藏", "sort":"最近添加"}));
         assert_eq!(query.ids, ["card-100"]);
+    }
+
+    #[test]
+    fn workspace_recent_order_survives_reopening_and_later_card_revisions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hmos-development.sqlite");
+        let mut engine = Engine::open(&path).unwrap();
+        for (id, title) in [
+            ("z-oldest", "Same title"),
+            ("m-middle", "A different title"),
+            ("a-newest", "Same title"),
+        ] {
+            run(&mut engine, json!({
+                "action":"create", "id":id, "operation":format!("create-{id}"),
+                "title":title, "category":"灵感", "stage":"待整理"
+            }));
+        }
+        let query = |engine: &mut Engine, section: &str, sort: &str| {
+            run(engine, json!({
+                "action":"query", "section":section, "filter":"全部", "sort":sort
+            })).ids
+        };
+        assert_eq!(
+            query(&mut engine, "概览", "最近添加"),
+            ["z-oldest", "m-middle", "a-newest"]
+        );
+
+        drop(engine);
+        let mut engine = Engine::open(&path).unwrap();
+        engine.workspace_mode = true;
+        for id in ["a-newest", "z-oldest"] {
+            let source = engine.read_card(id).unwrap().source;
+            let reply = run(&mut engine, json!({
+                "action":"favorite", "id":id, "operation":format!("favorite-{id}"),
+                "flag":true, "source":source
+            }));
+            assert_eq!(reply.receipt_revision, "2");
+        }
+        let check_order = |engine: &mut Engine| {
+            assert_eq!(
+                query(engine, "概览", "最近添加"),
+                ["a-newest", "m-middle", "z-oldest"]
+            );
+            assert_eq!(
+                query(engine, "概览", "标题排序"),
+                ["m-middle", "a-newest", "z-oldest"]
+            );
+            assert_eq!(
+                query(engine, "概览", "收藏优先"),
+                ["a-newest", "z-oldest", "m-middle"]
+            );
+            assert_eq!(
+                query(engine, "已收藏", "最近添加"),
+                ["a-newest", "z-oldest"]
+            );
+        };
+        check_order(&mut engine);
+        drop(engine);
+        let mut reopened = Engine::open(&path).unwrap();
+        reopened.workspace_mode = true;
+        check_order(&mut reopened);
     }
 
     #[test]

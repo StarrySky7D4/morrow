@@ -369,7 +369,11 @@ impl Engine {
             conditions: conditions.clone(),
             candidates: vec![],
         }).map_err(err)?;
-        let mut source = workspace::Source::open(self.host.store_local(), self.card_limit())?;
+        let mut source = workspace::Source::open(
+            self.host.store_local(),
+            self.card_limit(),
+            self.workspace_mode,
+        )?;
         let ids = query_plan_v2::execute(&conditions, &mut source)?;
         source.finish()?;
         Ok(ids)

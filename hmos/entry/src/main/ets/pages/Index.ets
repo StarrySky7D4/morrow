@@ -4231,6 +4231,7 @@ struct Index {
     return this.orderRevision >= 0 && page && this.cardOrder.manual(page) ? '自定义顺序' : this.sort;
   }
   private localizedSort(value: string): string {
+    if (value === '默认顺序' && this.section !== '回收站') { return this.t('最近添加'); }
     return this.t(value === '标题' ? '标题排序' : value);
   }
   private canSelectSort(): boolean {

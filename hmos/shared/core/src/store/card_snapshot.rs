@@ -282,6 +282,23 @@ impl CardReadSnapshot {
     pub fn readpoint(&self) -> &ReadPoint {
         &self.point
     }
+
+    /// Read the earliest recorded card operation on this pinned snapshot.
+    pub fn first_card_sequence(&self, id: &str) -> Result<u64> {
+        if self.closed || self.poisoned {
+            return Err(Error::Invalid("invalid card snapshot"));
+        }
+        identity(id)?;
+        let mut statement = sql(self.connection.prepare_cached(
+            "SELECT min(e.sequence) FROM operations o JOIN operation_events e ON e.id=o.id WHERE o.object_kind=0 AND o.card_id=?1",
+        ))?;
+        let sequence: Option<i64> = sql(statement.query_row([id], |row| row.get(0)))?;
+        sequence
+            .and_then(|value| u64::try_from(value).ok())
+            .filter(|&value| value > 0 && value <= self.point.operation_sequence)
+            .ok_or(Error::Integrity)
+    }
+
     /// Explicitly release the transaction before successful query delivery or host writes.
     /// Drop remains a best-effort error-path fallback; a close error must not be called success.
     pub fn close(mut self) -> Result<()> {

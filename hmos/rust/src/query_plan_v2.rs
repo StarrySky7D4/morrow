@@ -23,6 +23,10 @@ pub trait Backend {
     /// Ascending unique IDs. None is final, including after skipped content types.
     fn next_candidate(&mut self) -> Result<Option<Candidate>>;
     fn invoke(&mut self, phase: Phase, request: Request) -> Result<Response>;
+    fn most_recent_first(&self, mut ids: Vec<String>) -> Result<Vec<String>> {
+        ids.reverse();
+        Ok(ids)
+    }
 }
 fn input_ids(request: &Request) -> Vec<String> {
     match request {
@@ -212,7 +216,7 @@ pub fn execute(conditions: &Conditions, backend: &mut impl Backend) -> Result<Ve
     if count(&request) != 0 || !filtered {
         found.extend(invoke(backend, Phase::Filter, request)?);
     }
-    found.reverse();
+    let found = backend.most_recent_first(found)?;
     if conditions.sort == "最近添加" {
         return Ok(found);
     }
