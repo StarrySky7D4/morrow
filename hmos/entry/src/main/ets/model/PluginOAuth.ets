@@ -1,7 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
-import { CredentialRecord, CredentialRequestError } from './PluginCredentials';
+import { activeCredential, CredentialRecord, CredentialRequestError } from './PluginCredentials';
 import { workbench } from './Workbench';
 
 export interface OAuthScope {
@@ -43,6 +43,11 @@ export interface OAuthEndpointCredential extends CredentialRecord {
   packageDigest: string;
   origin: string;
   accessExpiresMs: string;
+}
+
+export function activeOAuthCredential(record: OAuthEndpointCredential, packageDigest: string, origin: string): boolean {
+  return record.packageDigest === packageDigest && record.origin === origin &&
+    Number(record.accessExpiresMs) > Date.now() && activeCredential(record);
 }
 
 export interface OAuthJob {

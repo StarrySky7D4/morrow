@@ -1,6 +1,7 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { EndpointRecord } from '../model/PluginEndpoints';
 import { activeCredential, CredentialRecord } from '../model/PluginCredentials';
+import { activeOAuthCredential, OAuthEndpointCredential } from '../model/PluginOAuth';
 import { HttpStreamPreview, HttpTaskCommand, HttpTaskError, HttpTaskHeader, HttpTaskReceipt, HttpTaskResult, HttpTaskView,
   clearHttpPendingSubmission, controlHttpTask, httpPendingSubmission, httpTaskPlugin, prepareHttpTask,
   submitHttpTask } from '../model/PluginHttpTasks';
@@ -20,6 +21,7 @@ export struct PluginHttpTasks {
   @Prop endpoints: EndpointRecord[] = [];
   @Prop credentials: CredentialRecord[] = [];
   @Prop credentialsTrusted: boolean = false;
+  @Prop oauthCredentials: OAuthEndpointCredential[] = [];
   @Prop plugins: PluginEntry[] = [];
   @Prop catalogRevision: string = '';
   @Prop locale: string = 'zh';
@@ -122,8 +124,15 @@ export struct PluginHttpTasks {
 
   private choices(): EndpointRecord[] {
     return this.endpoints.filter((record: EndpointRecord): boolean => !!httpTaskPlugin(record, this.plugins) &&
-      (!record.usesCredential || (this.credentialsTrusted && this.credentials.some((credential: CredentialRecord): boolean =>
-        credential.reference === record.policy.credentialReference && activeCredential(credential)))));
+      (!record.usesCredential || this.credentialAvailable(record)));
+  }
+
+  private credentialAvailable(record: EndpointRecord): boolean {
+    const policy = record.policy;
+    return (this.credentialsTrusted && this.credentials.some((credential: CredentialRecord): boolean =>
+      credential.reference === policy.credentialReference && activeCredential(credential))) ||
+      this.oauthCredentials.some((credential: OAuthEndpointCredential): boolean =>
+        credential.reference === policy.credentialReference && activeOAuthCredential(credential, policy.packageDigest, policy.origin));
   }
 
   private endpointIdentity(record: EndpointRecord): string { return record.reference + ':' + record.revision; }

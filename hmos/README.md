@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-03 **v104 / dev94** 修复绑定 OAuth 账号的端点未出现在 HTTP 任务列表的问题。[v104 验证](reports/ui-source/v104/validation.md)
+
 2026-12-03 **v103 / dev93**「网络与文件访问」新增 OAuth 账号。批准服务后，可通过浏览器登录，管理令牌并把账号绑定到获批的 HTTP 端点。[v103 验证](reports/ui-source/v103/validation.md)
 
 2026-12-03 **v102 / dev92** 接入 Windows 文件变更计划、内容和回执格式，验证计划的保存、重启读回及取消。模拟器共享目录的原子发布能力仍待解决。[v102 验证](reports/ui-source/v102/validation.md)

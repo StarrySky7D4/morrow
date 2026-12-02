@@ -12,7 +12,7 @@ import { PluginHttpTasks } from './PluginHttpTasks';
 import { PluginFileTasks } from './PluginFileTasks';
 import { PluginWatchTasks } from './PluginWatchTasks';
 import { PluginCredentials } from './PluginCredentials';
-import { OAuthEndpointCredential, readOAuthEndpointChoices } from '../model/PluginOAuth';
+import { activeOAuthCredential, OAuthEndpointCredential, readOAuthEndpointChoices } from '../model/PluginOAuth';
 import { PluginOAuthAccounts } from './PluginOAuthAccounts';
 
 @Extend(Button)
@@ -69,8 +69,7 @@ export struct PluginEndpoints {
     let origin = '';
     try { origin = url.URL.parseURL(this.draft.origin.trim()).origin; } catch (_) {}
     for (const record of this.oauthCredentials) {
-      if (record.packageDigest === selected.digest && record.origin === origin &&
-        Number(record.accessExpiresMs) > Date.now() && activeCredential(record) && credentialDays(record) > 0) {
+      if (activeOAuthCredential(record, selected.digest, origin) && credentialDays(record) > 0) {
         api.push(record);
       }
     }
@@ -390,6 +389,7 @@ export struct PluginEndpoints {
       }
       PluginHttpTasks({ active: this.active, endpointsReady: this.trusted && !this.busy && !this.form,
         endpoints: this.entries, credentials: this.credentials, credentialsTrusted: this.credentialsTrusted,
+        oauthCredentials: this.oauthCredentials,
         plugins: this.plugins, catalogRevision: this.catalogRevision,
         locale: this.locale, palette: this.palette })
       PluginFileTasks({ active: this.active, plugins: this.plugins, catalogRevision: this.catalogRevision,
