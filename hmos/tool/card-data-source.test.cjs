@@ -36,11 +36,17 @@ test('moved identities invalidate positional height caches even without a conten
   const retained=s.getData(0);r.events.length=0;
   s.replace('overview',[card('b'),card('a'),card('c')]);
   assert.equal(s.getData(1),retained);assert.deepEqual(r.events,['reload',0,1]);
+  assert.equal(retained.index,1);
+  assert.equal(s.indexOf('overview','a'),1);
+  assert.equal(s.indexOf('overview','b'),0);
 });
 test('page identity separates different card presentations and empty queries clear visible data',()=>{
   const s=new CardDataSource(),r=renderer(s);s.replace('overview',[card('a')]);r.paint();
   s.replace('projects',[card('a')]);assert.deepEqual(r.paint(),[['projects:a','a']]);
+  assert.equal(s.indexOf('overview','a'),-1);
+  assert.equal(s.indexOf('projects','a'),0);
   s.replace('projects',[]);assert.deepEqual(r.paint(),[]);
+  assert.equal(s.indexOf('projects','a'),-1);
   s.replace('projects',[card('a','2','restored')]);assert.deepEqual(r.paint(),[['projects:a','restored']]);
 });
 test('identical queries do not invalidate nodes and detached views receive no events',()=>{

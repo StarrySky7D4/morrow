@@ -141,13 +141,25 @@ interface QuickCaptureRequest {
 @Component
 struct WorkspaceCardSlot {
   @ObjectLink value: WorkspaceCard;
-  @BuilderParam content: (card: CardView) => void;
+  @BuilderParam content: (card: CardView, placement: WorkspaceCard) => void;
   build() {
     // Keep the outer page/id node through sorting. Recreate only a revised
     // card's presentation so event handlers also receive the current CAS data.
     ForEach([this.value.card], (card: CardView) => {
-      this.content(card)
+      this.content(card, this.value)
     }, (card: CardView) => card.revision)
+  }
+}
+
+@Component
+struct ExperimentNumber {
+  @ObjectLink placement: WorkspaceCard;
+  @Prop fontFamily: string = 'HarmonyOS Sans';
+  @Prop accent: string = '';
+  build() {
+    Text('EXP ' + (this.placement.index + 1).toString().padStart(2, '0'))
+      .fontFamily(this.fontFamily).fontSize(11).letterSpacing(2).fontColor(this.accent)
+      .id('experiment-number:' + this.placement.card.id)
   }
 }
 
@@ -4263,8 +4275,9 @@ struct Index {
     }
   }
   private canNudge(c: CardView, delta: number): boolean {
-    const index = this.visibleCards().findIndex((v: CardView): boolean => v.id === c.id);
-    return this.canOrderCards() && this.canChangeCard(c) && index >= 0 && index + delta >= 0 && index + delta < this.visibleCards().length;
+    const index = this.workspaceCards.indexOf(this.section, c.id);
+    return this.canOrderCards() && this.canChangeCard(c) && index >= 0 &&
+      index + delta >= 0 && index + delta < this.workspaceCards.totalCount();
   }
   private async moveCard(c: CardView, target: string, after: boolean, token: string, revision: number): Promise<void> {
     if (!this.canOrderCards() || !this.canChangeCard(c) || token !== this.cardViewToken() || revision !== this.cardOrder.revision) { return; }
@@ -4279,8 +4292,9 @@ struct Index {
   }
   private nudgeCard(c: CardView, delta: number): void {
     if (!this.canNudge(c, delta)) { return; }
-    const visible = this.visibleCards(); const index = visible.findIndex((v: CardView): boolean => v.id === c.id);
-    this.moveCard(c, visible[index + delta].id, delta > 0, this.cardViewToken(), this.cardOrder.revision);
+    const index = this.workspaceCards.indexOf(this.section, c.id);
+    const target = this.workspaceCards.getData(index + delta);
+    this.moveCard(c, target.card.id, delta > 0, this.cardViewToken(), this.cardOrder.revision);
   }
   private beginCardDrag(c: CardView): DragItemInfo {
     this.endCardDrag();
@@ -5081,9 +5095,9 @@ struct Index {
     }.width('100%')
   }
   @Builder
-  WorkspaceCardContent(card: CardView) {
+  WorkspaceCardContent(card: CardView, placement: WorkspaceCard) {
     if (this.section === '概览') { this.IdeaCard(card) }
-    else { this.SpecializedCard(card) }
+    else { this.SpecializedCard(card, placement) }
   }
   @Builder
   Workspace() {
@@ -5189,7 +5203,7 @@ struct Index {
       .id('workspace-cover:' + c.id)
   }
   @Builder
-  SpecializedCard(c: CardView) {
+  SpecializedCard(c: CardView, placement: WorkspaceCard) {
     Column() {
       if (this.section === '收藏' || this.section === '回收站') {
         Row({ space: 14 }) {
@@ -5208,7 +5222,7 @@ struct Index {
       } else {
         if (this.section === '实验') {
           Row() {
-            Text('EXP ' + (this.visibleCards().findIndex((v: CardView) => v.id === c.id) + 1).toString().padStart(2, '0')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).letterSpacing(2).fontColor(this.accent())
+            ExperimentNumber({ placement: placement, fontFamily: this.fontFamily || 'HarmonyOS Sans', accent: this.accent() })
             Blank(); this.StageMenu(c); this.CardMore(c); this.Bookmark(c)
           }.width('100%').margin({ bottom: 8 })
           this.RecordText(c)

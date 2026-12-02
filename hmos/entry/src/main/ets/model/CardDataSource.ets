@@ -4,15 +4,22 @@ import { CardView } from './Workbench';
 export class WorkspaceCard {
   key: string;
   card: CardView;
-  constructor(page: string, card: CardView) { this.key = page + ':' + card.id; this.card = card; }
+  index: number;
+  constructor(page: string, card: CardView, index: number) {
+    this.key = page + ':' + card.id;
+    this.card = card;
+    this.index = index;
+  }
 }
 
 // UI virtualization only. The Rust query limit and authorization are unchanged.
 export class CardDataSource implements IDataSource {
   private items: WorkspaceCard[] = [];
+  private byKey: Map<string, WorkspaceCard> = new Map();
   private listeners: DataChangeListener[] = [];
   totalCount(): number { return this.items.length; }
   getData(index: number): WorkspaceCard { return this.items[index]; }
+  indexOf(page: string, id: string): number { return this.byKey.get(page + ':' + id)?.index ?? -1; }
   registerDataChangeListener(listener: DataChangeListener): void {
     if (!this.listeners.includes(listener)) { this.listeners.push(listener); }
   }
@@ -22,17 +29,18 @@ export class CardDataSource implements IDataSource {
   replace(page: string, cards: CardView[]): void {
     const oldRevisions: Map<string, string> = new Map();
     const oldKeys = this.items.map((item: WorkspaceCard) => item.key);
-    const retained: Map<string, WorkspaceCard> = new Map();
+    const nextByKey: Map<string, WorkspaceCard> = new Map();
     this.items.forEach((item: WorkspaceCard) => oldRevisions.set(item.key, item.card.revision));
-    this.items.forEach((item: WorkspaceCard) => retained.set(item.key, item));
-    const next = cards.map((card: CardView): WorkspaceCard => {
-      const item = retained.get(page + ':' + card.id);
-      if (!item) { return new WorkspaceCard(page, card); }
+    const next = cards.map((card: CardView, index: number): WorkspaceCard => {
+      const item = this.byKey.get(page + ':' + card.id) ?? new WorkspaceCard(page, card, index);
       if (item.card.revision !== card.revision) { item.card = card; }
+      if (item.index !== index) { item.index = index; }
+      nextByKey.set(item.key, item);
       return item;
     });
     const reordered = next.length !== this.items.length || next.some((item: WorkspaceCard, index: number) => item.key !== this.items[index].key);
     this.items = next;
+    this.byKey = nextByKey;
     if (reordered) { this.listeners.forEach((listener: DataChangeListener) => listener.onDataReloaded()); }
     // Reload retains keyed nodes but the native layout also caches sizes by
     // position. Invalidate moved indexes as well as changed content, otherwise
