@@ -885,7 +885,7 @@ fn create_child(
     )?;
     Ok(predicted)
 }
-fn handoff(engine: &mut Engine, wire: &str) -> Result<Reply> {
+pub(crate) fn handoff(engine: &mut Engine, wire: &str) -> Result<Reply> {
     let (h, c) = parse_handoff(wire)?;
     let (first, mut live) = intent::immutable(&engine.host, &h.intent)?;
     let link = link_for(&first, &h, &c, wire)?;

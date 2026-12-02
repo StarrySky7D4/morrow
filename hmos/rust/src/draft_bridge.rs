@@ -160,6 +160,28 @@ pub fn number(v: &str) -> Result<u64> {
     Ok(n)
 }
 impl Write {
+    pub(crate) fn continuation(
+        parent: &proto::WriteRequest,
+        draft_id: String,
+        operation_id: String,
+        source_revision: u64,
+    ) -> Self {
+        Self {
+            card_id: parent.card_id.clone(),
+            draft_id,
+            source_kind: 0,
+            source_revision: source_revision.to_string(),
+            expected_generation: "0".into(),
+            operation_id,
+            values: parent.values.as_ref().map(Into::into),
+            assets: parent.assets.iter().map(|asset| {
+                let mut selection = AssetSelection::from(asset);
+                selection.origin = 4;
+                selection
+            }).collect(),
+        }
+    }
+
     pub fn request(self) -> Result<proto::WriteRequest> {
         let request = self.raw_request()?;
         morrow_editor_draft_model::validate_request(&request).map_err(err)?;

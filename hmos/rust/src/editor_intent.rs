@@ -320,6 +320,9 @@ fn validate_body(raw: &[u8]) -> Result<proto::Slot> {
                 return Err("EditorIntentCloseChanged".into());
             }
         }
+        2 if crate::editor_business::recovery::is_resolution(&slot.close_disposition) => {
+            crate::editor_business::recovery::validate_resolution(&first, &slot)?;
+        }
         2 | 3 | 4 => crate::editor_handoff::validate_intent_shape(&first, &slot)?,
         _ => return Err("EditorIntentPhaseShape".into()),
     }
@@ -806,7 +809,7 @@ fn prepare(engine: &mut Engine, r: Prepare) -> Result<Reply> {
         "1".into(),
     )
 }
-fn issue(engine: &mut Engine, r: Issue) -> Result<Reply> {
+pub(crate) fn issue(engine: &mut Engine, r: Issue) -> Result<Reply> {
     if r.expected_generation != "1" {
         return Err("EditorIntentExpectedGeneration".into());
     }
@@ -850,7 +853,7 @@ fn issue(engine: &mut Engine, r: Issue) -> Result<Reply> {
         "2".into(),
     )
 }
-fn close(engine: &mut Engine, r: Close) -> Result<Reply> {
+pub(crate) fn close(engine: &mut Engine, r: Close) -> Result<Reply> {
     if r.request_json.len() > crate::LIMIT {
         return Err("EditorIntentCloseBytesLimit".into());
     }

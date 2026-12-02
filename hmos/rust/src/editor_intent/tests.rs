@@ -69,6 +69,170 @@ fn usage(e: &Engine) -> (u64, u64) {
     e.host.store_local().pending_usage().unwrap()
 }
 
+fn recovery_wire(p: Option<&Value>, step: &str, observed: &str) -> Value {
+    json!({"action":"editor_save_recovery","editor_recovery":{"step":step,"proof":p,"observed":observed}})
+}
+
+fn recovery_detail(e: &mut Engine, p: &Value, step: &str, observed: &str) -> Value {
+    run(e, recovery_wire(Some(p), step, observed))["editor_recovery"]["detail"].clone()
+}
+
+#[test]
+fn save_recovery_resumes_exactly_once_and_acknowledges_the_presented_card() {
+    let (_dir, path, mut e) = fixture();
+    let (wire, parent) = publish(&mut e, json!([]));
+    let p = prepared(&mut e, &wire)["proof"].clone();
+    let before = usage(&e);
+    let list = run(&mut e, recovery_wire(None, "list", ""));
+    assert_eq!(
+        list["editor_recovery"]["page"]["rows"][0]["status"],
+        "pending"
+    );
+    let pending = recovery_detail(&mut e, &p, "read", "");
+    assert!(pending["current"].is_null());
+    assert_eq!(usage(&e), before);
+    let observed = pending["observed"].as_str().unwrap();
+    let committed = recovery_detail(&mut e, &p, "resume", observed);
+    assert_eq!(committed["row"]["status"], "committed");
+    assert_eq!(
+        committed["current"]["description"],
+        parent["values"]["description"]["text"]
+    );
+    assert_eq!(committed["committed_revision"], "1");
+    assert_eq!(committed["can_abandon"], false);
+    assert_eq!(usage(&e).0, before.0 + 2);
+    assert_eq!(
+        e.execute(request(recovery_wire(Some(&p), "abandon", observed)))
+            .unwrap_err(),
+        "EditorRecoveryObservationChanged"
+    );
+    drop(e);
+    let mut e = Engine::open(&path).unwrap();
+    let presented = recovery_detail(&mut e, &p, "read", "");
+    let card = e.host.store_local().card(CARD).unwrap().unwrap().encode();
+    let closed = recovery_detail(
+        &mut e,
+        &p,
+        "acknowledge",
+        presented["observed"].as_str().unwrap(),
+    );
+    assert_eq!(closed["row"]["status"], "confirmed");
+    assert_eq!(
+        e.host.store_local().card(CARD).unwrap().unwrap().encode(),
+        card
+    );
+    assert!(
+        !editor_draft::draft_card(&e.host, CARD, "intent-parent")
+            .unwrap()
+            .unwrap()
+            .active
+    );
+    assert_eq!(
+        run(&mut e, recovery_wire(None, "list", ""))["editor_recovery"]["page"]["rows"],
+        json!([])
+    );
+}
+
+#[test]
+fn conflicting_issued_save_can_be_abandoned_without_touching_the_card_or_draft() {
+    let (_dir, path, mut e) = fixture();
+    let (wire, _) = publish(&mut e, json!([]));
+    let p = prepared(&mut e, &wire)["proof"].clone();
+    run(&mut e, issue_json(&p));
+    let original = read(&mut e, &p, "save")["save_request_json"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    run(
+        &mut e,
+        json!({"action":"create","id":CARD,"operation":"other-creation","title":"Separate saved card",
+        "category":"灵感","stage":"待整理"}),
+    );
+    let card = e.host.store_local().card(CARD).unwrap().unwrap().encode();
+    let draft = editor_draft::draft_card(&e.host, CARD, "intent-parent")
+        .unwrap()
+        .unwrap();
+    let conflict = recovery_detail(&mut e, &p, "read", "");
+    assert_eq!(conflict["row"]["status"], "conflict");
+    assert_eq!(conflict["can_abandon"], true);
+    let observed = conflict["observed"].as_str().unwrap();
+    assert!(
+        e.execute(request(recovery_wire(Some(&p), "resume", observed)))
+            .is_err()
+    );
+    let closed = recovery_detail(&mut e, &p, "abandon", observed);
+    assert_eq!(closed["row"]["status"], "abandoned");
+    drop(e);
+    let mut e = Engine::open(&path).unwrap();
+    let Lookup::Committed(reserved) = e.host.store_local().lookup("intent-business-op").unwrap()
+    else {
+        panic!("abandonment must reserve the original save operation");
+    };
+    assert_eq!(reserved.card_id, p["intent_id"].as_str().unwrap());
+    let before = usage(&e);
+    assert!(literal(&mut e, &original).is_err());
+    assert_eq!(usage(&e), before);
+    assert_eq!(
+        e.host.store_local().card(CARD).unwrap().unwrap().encode(),
+        card
+    );
+    assert_eq!(
+        editor_draft::draft_card(&e.host, CARD, "intent-parent")
+            .unwrap()
+            .unwrap(),
+        draft
+    );
+    assert_eq!(
+        recovery_detail(&mut e, &p, "read", "")["row"]["status"],
+        "abandoned"
+    );
+}
+
+#[test]
+fn save_recovery_preserves_newer_complete_raw_input_in_the_original_handoff() {
+    let (_dir, path, mut e) = fixture();
+    let (wire, original) = publish(&mut e, json!([]));
+    let p = prepared(&mut e, &wire)["proof"].clone();
+    run(&mut e, issue_json(&p));
+    let raw = "New S2 notes \r\n\r\n🧪";
+    let mut update = raw_draft("intent-parent", "new-draft-save", "1", raw, json!([]));
+    update["draft"]["values"]["description"]["selection_base"] = json!(5);
+    update["draft"]["values"]["description"]["selection_extent"] = json!(1);
+    update["draft"]["values"]["description"]["directional"] = json!(true);
+    let newer = run(&mut e, update)["drafts"][0].clone();
+    let row = recovery_detail(&mut e, &p, "read", "");
+    let done = recovery_detail(&mut e, &p, "resume", row["observed"].as_str().unwrap());
+    assert_eq!(
+        done["current"]["description"],
+        original["values"]["description"]["text"]
+    );
+    assert_eq!(done["newer_draft"], true);
+    let started = recovery_detail(
+        &mut e,
+        &p,
+        "acknowledge",
+        done["observed"].as_str().unwrap(),
+    );
+    assert_eq!(started["row"]["status"], "handoff");
+    drop(e);
+    let mut e = Engine::open(&path).unwrap();
+    let handoff = run(
+        &mut e,
+        json!({"action":"draft_handoff_recovery","handoff_recovery":{"step":"read","proof":p}}),
+    );
+    let detail = &handoff["handoff_recovery"]["detail"];
+    assert_eq!(detail["row"]["status"], "child_committed");
+    assert_eq!(
+        detail["values"]["description"],
+        newer["values"]["description"]
+    );
+    let parent = run(
+        &mut e,
+        json!({"action":"draft_read","id":CARD,"draft_id":"intent-parent"}),
+    );
+    assert_eq!(parent["drafts"][0]["values"], newer["values"]);
+}
+
 #[test]
 fn competing_issue_and_cancel_actual_store_transactions_cas_the_same_exact_generation() {
     for issue_wins in [true, false] {

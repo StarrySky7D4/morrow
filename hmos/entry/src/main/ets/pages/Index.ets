@@ -82,6 +82,9 @@ import { DraftHistoryCommand, DraftHistoryPage, DraftHistoryRow, copyHistoryProo
 import { HandoffDetail, HandoffOperationRejected, HandoffPage, HandoffRecoveryCommand, HandoffRow, HandoffStep, handoffActionLabel,
   handoffActionPrompt, handoffResult, handoffStatusLabel, handoffSteps, validateHandoffDetail,
   validateHandoffPage } from '../model/DraftHandoffRecovery';
+import { SaveRecoveryCommand, SaveRecoveryDetail, SaveRecoveryPage, SaveRecoveryRow, SaveRecoveryStep, saveRecoveryActionLabel,
+  saveRecoveryResult, saveRecoveryStatusLabel, saveRecoverySteps, validateSaveRecoveryDetail,
+  validateSaveRecoveryPage } from '../model/EditorSaveRecovery';
 import { EditorBusinessFields, EditorBusinessSubmission } from '../model/EditorBusiness';
 import { EditorBusinessSessionCoordinator, EditorBusinessSessionHooks, EditorBusinessSessionReply, EditorBusinessSessionOwnerHooks,
   EditorIntentView, EditorIntentProof, sameEditorIntentProof } from '../model/EditorBusinessSession';
@@ -296,6 +299,12 @@ struct Index {
   @State handoffRecoveryAfter: string = '';
   @State handoffRecoveryNotice: string = '';
   @State handoffRecoveryReadRequired: boolean = false;
+  @State saveRecoveryOpen: boolean = false;
+  @State saveRecoveryPage: SaveRecoveryPage | undefined = undefined;
+  @State saveRecoveryDetail: SaveRecoveryDetail | undefined = undefined;
+  @State saveRecoveryAfter: string = '';
+  @State saveRecoveryNotice: string = '';
+  @State saveRecoveryReadRequired: boolean = false;
   @State importDecisionOpen: boolean = false;
   @State importDecisionBusy: boolean = false;
   @State importDecisions: ImportDecision[] = [];
@@ -958,6 +967,11 @@ struct Index {
   }
   private closeDrafts(): void {
     if (!this.draftsOpen || this.draftActionBusy || this.attachmentWorking || this.studioClosing) { return; }
+    if (this.saveRecoveryOpen) {
+      if (this.saveRecoveryDetail) { this.saveRecoveryDetail = undefined; this.saveRecoveryNotice = ''; return; }
+      this.saveRecoveryOpen = false;
+      return;
+    }
     if (this.handoffRecoveryOpen) {
       if (this.handoffRecoveryDetail && !this.handoffRecoverySplit()) {
         this.handoffRecoveryDetail = undefined; this.handoffRecoveryNotice = ''; return;
@@ -979,6 +993,7 @@ struct Index {
     this.draftReview = undefined;
     this.draftHistoryOpen = false;
     this.handoffRecoveryOpen = false;
+    this.saveRecoveryOpen = false;
     this.draftsOpen = true;
     this.loadBusinessIntents();
     this.refreshDraftList();
@@ -1266,6 +1281,110 @@ struct Index {
         this.handoffRecoveryReadRequired = true;
         this.handoffRecoveryNotice = error instanceof HandoffOperationRejected ?
           '无法完成操作，请刷新并核对记录。' : '交接结果尚未确认，请刷新核对原记录。';
+      }
+    } finally { this.draftActionBusy = false; }
+  }
+  private saveRecoveryCurrent(): boolean {
+    return this.pageAlive && this.foreground && this.draftsOpen && this.saveRecoveryOpen;
+  }
+  private openSaveRecovery(): void {
+    if (!this.draftActionsAvailable()) { return; }
+    this.saveRecoveryOpen = true; this.saveRecoveryPage = undefined; this.saveRecoveryDetail = undefined;
+    this.saveRecoveryAfter = ''; this.saveRecoveryNotice = ''; this.saveRecoveryReadRequired = false;
+    this.refreshSaveRecovery('');
+  }
+  private async readSaveRecoveryPage(after: string): Promise<void> {
+    const reply = await workbench.send(JSON.stringify(new SaveRecoveryCommand('list', after)));
+    const page = reply.editor_recovery?.page;
+    if (!reply.ok || reply.effect !== 'not_committed' || !page || reply.editor_recovery?.detail !== null) {
+      throw new Error('Incomplete editor save recovery page');
+    }
+    validateSaveRecoveryPage(page, after);
+    if (this.saveRecoveryCurrent()) { this.saveRecoveryPage = page; this.saveRecoveryAfter = after; }
+  }
+  private async readSaveRecoveryDetail(row: SaveRecoveryRow, step: string = 'read', observed: string = ''): Promise<SaveRecoveryDetail> {
+    const command = new SaveRecoveryCommand(step, '', row.proof, observed);
+    const reply = await workbench.send(JSON.stringify(command));
+    const detail = reply.editor_recovery?.detail;
+    if (!reply.ok) { throw new DraftSaveFailure(reply.effect === 'not_committed', reply.error); }
+    if (reply.effect !== (step === 'read' ? 'not_committed' : 'committed') ||
+      !detail || reply.editor_recovery?.page !== null) { throw new Error('Incomplete editor save recovery detail'); }
+    validateSaveRecoveryDetail(detail, row);
+    return detail;
+  }
+  private async refreshSaveRecovery(after: string, row?: SaveRecoveryRow): Promise<void> {
+    if (!this.saveRecoveryCurrent() || !this.draftActionsAvailable()) { return; }
+    this.draftActionBusy = true; this.saveRecoveryNotice = '';
+    try {
+      await this.readSaveRecoveryPage(after);
+      const detail = row && this.saveRecoveryCurrent() ? await this.readSaveRecoveryDetail(row) : undefined;
+      if (this.saveRecoveryCurrent()) {
+        this.saveRecoveryDetail = detail; this.saveRecoveryReadRequired = false;
+      }
+    } catch (_) {
+      if (this.saveRecoveryCurrent()) {
+        this.saveRecoveryReadRequired = true;
+        this.saveRecoveryNotice = '未能完成核对，原提案仍保留。请刷新后重试。';
+      }
+    } finally { this.draftActionBusy = false; }
+  }
+  private async selectSaveRecovery(row: SaveRecoveryRow): Promise<void> {
+    if (!this.saveRecoveryCurrent() || !this.draftActionsAvailable()) { return; }
+    this.draftActionBusy = true; this.saveRecoveryNotice = '';
+    try {
+      const detail = await this.readSaveRecoveryDetail(row);
+      if (this.saveRecoveryCurrent()) {
+        this.saveRecoveryDetail = detail; this.saveRecoveryReadRequired = false;
+      }
+    } catch (_) {
+      if (this.saveRecoveryCurrent()) {
+        this.saveRecoveryDetail = undefined;
+        this.saveRecoveryNotice = '未能完成核对，原提案仍保留。请刷新后重试。';
+      }
+    } finally { this.draftActionBusy = false; }
+  }
+  private canActOnSaveRecovery(detail: SaveRecoveryDetail, step: SaveRecoveryStep): boolean {
+    const session = this.businessSession, current = this.saveRecoveryDetail;
+    return this.saveRecoveryCurrent() && this.draftActionsAvailable() && this.editorIdleForRead() &&
+      !this.saveRecoveryReadRequired && !this.businessHandoff && !!current && current.observed === detail.observed &&
+      saveRecoverySteps(detail).includes(step) && (!this.businessPending() ||
+        !!session?.proof && !session.saving && sameEditorIntentProof(session.proof, detail.row.proof));
+  }
+  private requestSaveRecoveryStep(detail: SaveRecoveryDetail, step: SaveRecoveryStep): void {
+    if (!this.canActOnSaveRecovery(detail, step)) { return; }
+    if (step !== 'abandon') { this.actOnSaveRecovery(detail, step); return; }
+    this.getUIContext().showAlertDialog({
+      title: this.t('放弃旧编辑'), message: this.t('放弃原保存请求，保留草稿和当前卡片。'),
+      primaryButton: { value: this.t('返回'), action: () => {} },
+      secondaryButton: { value: this.t('放弃旧编辑'), action: () => { this.actOnSaveRecovery(detail, step); } }
+    });
+  }
+  private async actOnSaveRecovery(detail: SaveRecoveryDetail, step: SaveRecoveryStep): Promise<void> {
+    if (!this.canActOnSaveRecovery(detail, step)) { return; }
+    this.draftActionBusy = true; this.saveRecoveryNotice = '';
+    try {
+      const updated = await this.readSaveRecoveryDetail(detail.row, step, detail.observed);
+      if (updated.row.status !== saveRecoveryResult(step, detail.newer_draft)) { throw new Error('Editor recovery result changed'); }
+      const original = this.businessSession?.proof;
+      if (original && sameEditorIntentProof(original, detail.row.proof)) {
+        this.businessRecovery?.dispose(); this.businessRecovery = undefined; this.businessRecoverySession = undefined;
+        this.businessSession = undefined; this.businessBinding = undefined; this.businessChanged();
+      }
+      if (!this.pageAlive || !this.saveRecoveryOpen) { return; }
+      this.saveRecoveryDetail = updated;
+      if (!this.saveRecoveryCurrent()) { return; }
+      try {
+        if (updated.current) { await this.refreshAfterBusiness(detail.row.card_id); }
+        else { await this.loadDrafts(); await this.loadBusinessIntents(); }
+        await this.readSaveRecoveryPage(this.saveRecoveryAfter);
+      } catch (_) {
+        if (this.saveRecoveryCurrent()) { this.saveRecoveryNotice = '操作已确认，但列表尚未刷新。请刷新查看最新状态。'; }
+      }
+    } catch (error) {
+      if (this.pageAlive && this.saveRecoveryOpen) {
+        this.saveRecoveryReadRequired = true;
+        this.saveRecoveryNotice = error instanceof DraftSaveFailure && error.knownRejected ?
+          '未能完成核对，原提案仍保留。请刷新后重试。' : '操作结果尚未确认，请刷新核对原记录。';
       }
     } finally { this.draftActionBusy = false; }
   }
@@ -3170,6 +3289,8 @@ struct Index {
     const session = this.businessSession;
     if (!session) { this.businessStatus = ''; return; }
     if (session.view?.close_disposition === 'handoff_cancelled') { this.businessStatus = this.t('交接已取消'); return; }
+    if (session.view?.close_disposition === 'abandoned_issued') { this.businessStatus = this.t('旧编辑已放弃'); return; }
+    if (session.view?.close_disposition === 'acknowledged_saved') { this.businessStatus = this.t('保存已确认'); return; }
     this.businessStatus = this.businessHandoff?.unknown ? '卡片已保存，草稿接续或关闭尚未确认；请核对原步骤，完整输入仍保留。' :
       session.qualified ? '卡片已确认保存；草稿关闭或后续输入接续以各自回执为准。' :
       session.committed ? '已收到保存事实，完整结果尚待核对；当前输入仍保留。' :
@@ -6859,7 +6980,8 @@ struct Index {
     if (this.businessStatus.length > 0) {
       Column({ space: 8 }) {
         Text(this.businessStatus).fontSize(11).fontColor(this.muted()).width('100%')
-        if ((this.businessSession || this.businessHandoff) && this.businessSession?.view?.close_disposition !== 'handoff_cancelled') {
+        if ((this.businessSession || this.businessHandoff) &&
+          !['handoff_cancelled', 'abandoned_issued', 'acknowledged_saved'].includes(this.businessSession?.view?.close_disposition ?? '')) {
           Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
             if (!this.editorOpen) {
               Button('恢复原草稿', { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
@@ -6908,6 +7030,8 @@ struct Index {
         Text(this.t(this.draftDrawerStatus)).fontSize(12).fontColor(this.accent()).width('100%').id('draft-archive-status')
       }
       Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+        Button(this.t('待核对编辑'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
+          .enabled(this.draftActionsAvailable()).onClick(() => this.openSaveRecovery()).id('draft-list-save-recovery')
         Button(this.t('草稿历史'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
           .enabled(this.draftActionsAvailable()).onClick(() => this.openDraftHistory()).id('draft-list-history')
         Button(this.t('草稿交接恢复'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
@@ -6982,7 +7106,10 @@ struct Index {
   @Builder
   DraftsSurface() {
     Stack() {
-      if (this.handoffRecoveryOpen) {
+      if (this.saveRecoveryOpen) {
+        this.Rim('', 28, 'editor-save-recovery-panel')
+        this.SaveRecoveryPanel()
+      } else if (this.handoffRecoveryOpen) {
         this.Rim('', 28, 'draft-handoff-panel')
         this.HandoffRecoveryPanel()
       } else if (this.draftHistoryOpen) {
@@ -7220,6 +7347,106 @@ struct Index {
     }.padding(24).width(this.studioDialogWidth(668)).height(Math.min(620, this.studioDialogHeight()))
       .studioSurface().onAreaChange((_, area: Area) => this.rememberSurface('draft-handoff-panel', 28, area))
       .onClick((): void => {}).id('draft-handoff-panel')
+  }
+  @Builder
+  SaveRecoveryRows() {
+    Scroll() {
+      Column({ space: 8 }) {
+        if (this.saveRecoveryPage && this.saveRecoveryPage.rows.length === 0) {
+          Text(this.t('没有需要核对的持久编辑提案。')).fontSize(13).fontColor(this.muted()).width('100%')
+        }
+        ForEach(this.saveRecoveryPage?.rows ?? [], (row: SaveRecoveryRow) => {
+          Button({ type: ButtonType.Normal }) {
+            Column({ space: 6 }) {
+              Text(row.title || row.card_id).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+                .fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.ink())
+                .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+              Text(this.t(saveRecoveryStatusLabel(row.status))).fontSize(12).fontColor(this.accent()).width('100%')
+            }.width('100%').alignItems(HorizontalAlign.Start)
+          }.width('100%').padding(12).borderRadius(this.round(12)).backgroundColor(alpha(this.accent(), .05))
+            .accessibilityText(this.t('查看与核对') + ' · ' + (row.title || row.card_id) + ' · ' + this.t(saveRecoveryStatusLabel(row.status)))
+            .enabled(this.draftActionsAvailable()).onClick(() => this.selectSaveRecovery(row))
+            .id('editor-save-recovery-row:' + row.proof.intent_id)
+        }, (row: SaveRecoveryRow): string => row.proof.intent_id + ':' + row.status)
+      }.width('100%').alignItems(HorizontalAlign.Start)
+    }.layoutWeight(1).width('100%').align(Alignment.TopStart).scrollBar(BarState.Off).id('editor-save-recovery-list')
+  }
+  @Builder
+  SaveRecoveryPreview(detail: SaveRecoveryDetail) {
+    Scroll() {
+      Column({ space: 14 }) {
+        Text(detail.values.title.text || this.t('还没起名字的想法')).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+          .fontSize(20).fontWeight(FontWeight.Medium).fontColor(this.ink()).copyOption(CopyOptions.LocalDevice)
+          .width('100%').id('editor-save-recovery-name')
+        Text(this.t(saveRecoveryStatusLabel(detail.row.status))).fontSize(13).fontColor(this.accent())
+          .width('100%').id('editor-save-recovery-status')
+        if (detail.current) {
+          this.DraftReviewField('当前卡片', detail.current.title + (detail.current.deleted ? ' · ' + this.t('已删除') : ''), 'editor-save-recovery-current-title')
+          Text(detail.current.description).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).lineHeight(23)
+            .fontColor(this.ink()).copyOption(CopyOptions.LocalDevice).width('100%').id('editor-save-recovery-current-body')
+        }
+        if (!detail.current || detail.current.description !== detail.values.description.text) {
+          this.DraftReviewField('原始草稿内容', detail.values.description.text, 'editor-save-recovery-original-body')
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start)
+    }.layoutWeight(1).width('100%').align(Alignment.TopStart).scrollBar(BarState.Off).id('editor-save-recovery-detail')
+  }
+  @Builder
+  SaveRecoveryPanel() {
+    Column({ space: 12 }) {
+      this.StudioHeader(0xf4a1, this.t('待核对编辑'), 'editor-save-recovery-title', 'editor-save-recovery-back',
+        this.saveRecoveryDetail ? '返回待核对列表' : '返回草稿列表', this.draftActionsAvailable(), () => this.closeDrafts())
+      if (this.draftActionBusy) {
+        LoadingProgress().width(20).height(20).color(this.accent()).id('editor-save-recovery-busy')
+      }
+      if (this.saveRecoveryNotice) {
+        Text(this.t(this.saveRecoveryNotice)).fontSize(12).fontColor(this.accent()).width('100%').id('editor-save-recovery-notice')
+      }
+      if (this.saveRecoveryDetail) {
+        ForEach([this.saveRecoveryDetail], (detail: SaveRecoveryDetail) => {
+          this.SaveRecoveryPreview(detail)
+        }, (detail: SaveRecoveryDetail): string => detail.observed)
+      } else {
+        this.SaveRecoveryRows()
+      }
+      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, justifyContent: FlexAlign.End }) {
+        if (!this.saveRecoveryDetail) {
+          if (this.saveRecoveryAfter) {
+            Button(this.t('第一页'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
+              .enabled(this.draftActionsAvailable()).onClick(() => this.refreshSaveRecovery('')).id('editor-save-recovery-first')
+          }
+          if (this.saveRecoveryPage?.next_after) {
+            Button(this.t('下一页'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
+              .enabled(this.draftActionsAvailable()).onClick(() => this.refreshSaveRecovery(this.saveRecoveryPage?.next_after ?? ''))
+              .id('editor-save-recovery-next')
+          }
+        }
+        Button(this.t('刷新列表'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
+          .enabled(this.draftActionsAvailable()).onClick(() => this.refreshSaveRecovery(this.saveRecoveryAfter, this.saveRecoveryDetail?.row))
+          .id('editor-save-recovery-refresh')
+        if (this.saveRecoveryDetail?.row.status === 'handoff') {
+          Button(this.t('草稿交接恢复'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent())
+            .backgroundColor(alpha(this.accent(), .14)).borderRadius(this.round(12))
+            .enabled(this.draftActionsAvailable()).onClick(() => {
+              this.saveRecoveryOpen = false; this.openHandoffRecovery();
+            }).id('editor-save-recovery-handoff')
+        }
+        if (this.saveRecoveryDetail) {
+          ForEach(saveRecoverySteps(this.saveRecoveryDetail), (step: SaveRecoveryStep) => {
+            Button(this.t(saveRecoveryActionLabel(step, this.saveRecoveryDetail?.newer_draft ?? false)), { type: ButtonType.Normal })
+              .fontSize(12).fontColor(this.accent())
+              .backgroundColor(step === 'abandon' ? Color.Transparent : alpha(this.accent(), .14)).borderRadius(this.round(12))
+              .enabled(!!this.saveRecoveryDetail && this.canActOnSaveRecovery(this.saveRecoveryDetail, step))
+              .onClick(() => {
+                const detail = this.saveRecoveryDetail;
+                if (detail) { this.requestSaveRecoveryStep(detail, step); }
+              }).id('editor-save-recovery-action:' + step)
+          }, (step: SaveRecoveryStep): string => step + ':' + String(this.saveRecoveryDetail?.newer_draft ?? false))
+        }
+      }.width('100%')
+    }.padding(24).width(this.studioDialogWidth(488)).height(Math.min(560, this.studioDialogHeight()))
+      .studioSurface().onAreaChange((_, area: Area) => this.rememberSurface('editor-save-recovery-panel', 28, area))
+      .onClick((): void => {}).id('editor-save-recovery-panel')
   }
   @Builder
   DraftReviewPanel(record: DraftRecord) {

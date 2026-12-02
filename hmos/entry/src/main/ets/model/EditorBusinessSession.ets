@@ -108,7 +108,7 @@ function validateView(view: EditorIntentView, part: string): void {
     typeof view.repeated !== 'boolean' || !validGeneration(view.current_generation) ||
     (view.phase === 'prepared' ? view.current_generation !== '1' : view.phase === 'issued' ? view.current_generation !== '2' :
       view.phase === 'handoff_planned' ? view.current_generation !== '3' : view.phase === 'close_planned' ?
-        !['3', '4'].includes(view.current_generation) : !['2', '4', '5'].includes(view.current_generation)) ||
+        !['3', '4'].includes(view.current_generation) : !['2', '3', '4', '5'].includes(view.current_generation)) ||
     view.current_active !== (view.phase !== 'closed')) { throw new Error('Intent phase/current generation differs'); }
   for (const text of [view.request_json, view.save_request_json, view.inspect_request_json, view.close_request_json,
     view.close_disposition, view.issue_operation, view.handoff_request_json ?? '', view.retirement_request_json ?? '']) { scalar(text); }
@@ -118,8 +118,11 @@ function validateView(view: EditorIntentView, part: string): void {
     (view.retirement_request_json ?? '') !== '' && part !== 'retirement') { throw new Error('Intent reply mixes payload parts'); }
   // This domain-derived identity is present even before issue or after cancel.
   id(view.issue_operation);
-  if (view.phase === 'closed' ? !['cancel_prepared', 'saved_exact', 'handoff_retired', 'handoff_cancelled'].includes(view.close_disposition) ||
-    view.current_generation !== (view.close_disposition === 'cancel_prepared' ? '2' : view.close_disposition === 'handoff_retired' ? '5' : '4') :
+  const recoveryClose = ['abandoned_issued', 'acknowledged_saved'].includes(view.close_disposition);
+  if (view.phase === 'closed' ? !recoveryClose &&
+    !['cancel_prepared', 'saved_exact', 'handoff_retired', 'handoff_cancelled'].includes(view.close_disposition) ||
+    view.current_generation !== (recoveryClose ? '3' :
+      view.close_disposition === 'cancel_prepared' ? '2' : view.close_disposition === 'handoff_retired' ? '5' : '4') :
     view.phase === 'close_planned' ? !['saved_exact', 'handoff_retired'].includes(view.close_disposition) ||
       view.current_generation !== (view.close_disposition === 'saved_exact' ? '3' : '4') : view.close_disposition !== '') {
     throw new Error('Unsupported intent close disposition');
@@ -395,7 +398,8 @@ export class EditorBusinessSessionCoordinator {
       if (close.schema_version !== 1 || !proofEqual(close.intent, view.proof) || close.disposition !== view.close_disposition) {
         throw new Error('Original intent close differs');
       }
-      if ([view.proof.prepare_operation, view.business_operation, model.publication.operation_id, view.issue_operation].includes(close.operation_id)) {
+      if (close.disposition === 'abandoned_issued' ? close.operation_id !== view.business_operation :
+        [view.proof.prepare_operation, view.business_operation, model.publication.operation_id, view.issue_operation].includes(close.operation_id)) {
         throw new Error('Original close operation is not independent');
       }
       if (close.disposition === 'cancel_prepared') {
@@ -408,7 +412,8 @@ export class EditorBusinessSessionCoordinator {
         this.cancelWire = JSON.stringify(command); budget(this.cancelWire);
       } else {
         exactKeys(close, ['schema_version', 'intent', 'expected_generation', 'operation_id', 'disposition', 'parent', 'plan_operation']);
-        if (close.expected_generation !== (close.disposition === 'saved_exact' ? '2' : '3')) { throw new Error('Original close generation differs'); }
+        const issuedClose = ['saved_exact', 'abandoned_issued', 'acknowledged_saved'].includes(close.disposition);
+        if (close.expected_generation !== (issuedClose ? '2' : '3')) { throw new Error('Original close generation differs'); }
         const extended = close as ExtendedCloseBody; scalar(extended.plan_operation);
         if (close.disposition === 'saved_exact') {
           if (!extended.parent || extended.plan_operation !== '') { throw new Error('Saved-exact close lacks its exact parent'); }

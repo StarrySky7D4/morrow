@@ -23,6 +23,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) mod recovery;
+
 /// Fresh source inventory checked before registration: no shared or adapter
 /// Rust/proto used 50003. 50001 and every unrelated field remain untouched.
 const MARKER_FIELD: u32 = 50_003;
@@ -987,6 +989,7 @@ fn reply(commit: CommitView, effect: &'static str) -> Result<Reply> {
         draft_history: None,
         handoff_recovery: None,
         editor_commit: Some(commit),
+        editor_recovery: None,
         editor_intents: None,
         intent_next_after: None, music: None, font: None, workspace: None,
     };
@@ -1021,6 +1024,7 @@ fn committed_reply(
 pub fn reject_other_envelope(r: &Request) -> Result<()> {
     if r.editor_save.is_some() && r.action != "editor_save"
         || r.editor_commit.is_some() && r.action != "editor_commit_inspect"
+        || r.editor_recovery.is_some() && r.action != "editor_save_recovery"
     {
         return Err("EditorEnvelopeActionMismatch".into());
     }
@@ -1060,6 +1064,7 @@ pub(crate) fn route_is_empty(r: &Request) -> bool {
         && crate::editor_intent::envelopes_empty(r)
         && r.business_handoff.is_none() && r.business_retirement.is_none()
         && r.handoff_recovery.is_none()
+        && r.editor_recovery.is_none()
 }
 pub(crate) struct IntentCandidate {
     pub publication: Publication,
