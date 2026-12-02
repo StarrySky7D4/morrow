@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-02 **v63 / dev53** 对齐 Flutter 工作台筛选、排序和搜索状态。ArkUI 预编辑文字由输入框保留，搜索只使用确认的文字。筛选按钮随宽度换行，右侧排序按钮打开带当前选项标记的菜单。[v63 验证](../reports/ui-source/v63/validation.md)
+
 2026-12-02 **v62 / dev52** 对齐 Flutter 卡片附件摘要、收藏缩略图和导入按钮。缩略图沿用 Rust 按当前卡片修订读取附件的能力，复核原件长度和 SHA-256 后才显示。[v62 验证](../reports/ui-source/v62/validation.md)
 
 2026-12-02 **v61 / dev51** 按 Flutter 的长按排序对齐卡片拖动预览、前后插入线和边缘滚动。沿用分区顺序存储及按卡片身份移动的规则。[v61 验证](../reports/ui-source/v61/validation.md)
@@ -164,7 +166,7 @@ dev.15 历史源码交付 `0.1.0-hmos-dev.15` / `1000015`：文件选择器按�
 | 卡片 V2、类别/阶段、收藏、删除与限时撤销 | `plugins/workbench/cards_v2.rs` | 直接复用；UI 接入；共享 5 项专项测试在 Windows 通过，设备 UI 建卡保存通过 |
 | TaskId 待办、同名独立、历史歧义 | `plugins/workbench/tasks_v2.rs`，Flutter `versioned_task_panel.dart` | v60 在卡片详情接入新增、改名、菜单和拖动排序、按原身份移除及批量完成和阶段事务。窄屏验证两条同名任务、移除后保留另一条及重启状态。保留 v33 对 completion=2 的两向明确决定。回执异常时保留同一 TaskId、卡片修订和原请求。[v60 验证](../reports/ui-source/v60/validation.md) · [v33 验证](../reports/ui-source/v33/validation.md) |
 | 字段字数、完整选区粘贴与业务准入 | Flutter `main.dart` / `tip_list_editor.dart` / `characters 1.4.1`，`editor_field.rs` / `editor_input.rs` | Unicode16/Windows formatter原真实对照保持，Index新卡多行1000/100行及一次create真实TaskId保持。v24 AFF普通字段焦点门禁与83B一次性初建回声能力修复已冻；B62旧native UI候选恢复`first 汉字 🧪 é.`并显示13/1000、keep关闭各限定PASS，业务提交0。新的文字/IME、多行编辑、业务保存/重启全闭环未由该流程验收；SDK实时输入、全篇连续选择与既有V2全文编辑仍OPEN，见 [实际阶段](../reports/ui-source/v24/device-fixed/progress-clipboard.json) |
-| 搜索和查询 | `query_v2` / `workbench_host/query_plan_v2.rs` | dev.8 接入单次完整 WAL 快照、原分页筛选/排序归并及 128 项 / 64 KiB 真实帧预算；标题/正文/假设/结论/附件名语义、UTF-16 和稳定收藏排序复用原实现。ArkTS 去抖、串行/coalesce、旧回包丢弃和显式失败；开发库仍 256 张，无 UI 响应分页、大库资格和生产 guest/捕获证据。回收站为独立既有视图 |
+| 搜索和查询 | Flutter `searchField`、`collectionHeader`、`cardSortMenu`，Rust `query_v2` / `query_plan_v2` | v63 候选阶段暂停查询，丢弃过期回复。筛选按钮独立换行，排序菜单标记当前选项，查询中、失败和无结果分别显示。沿用 dev.8 单次 WAL 快照和 Rust 筛选、排序。回收站继续使用独立的搜索和恢复路径。开发库 256 张，界面分页、大库和正式宿主待验证。[v63 验证](../reports/ui-source/v63/validation.md) |
 | 阅读详情、卡片菜单、每页手动排序 | Flutter `openIdea` / `component_menus` / `card_order_preferences` / `hold_reorder` | v61 补齐工作台卡片的插入线和边缘滚动，沿用触屏拖动柄。五页的自定义顺序独立保存，筛选时保留隐藏卡片的槽位。v42 接通右键和键盘菜单。Markdown 阅读、待办和草稿编辑沿用原入口。[v61 验证](../reports/ui-source/v61/validation.md) · [v42 验证](../reports/ui-source/v42/validation.md) |
 | 卡片附件摘要和收藏缩略图 | Flutter `ideaCard`、`attachmentHint`、`TrackCover` | v62 以首个附件名生成摘要，按原附件顺序找第一张图片或 GIF 作收藏缩略图。只为可见收藏卡片请求原件，通过现有 Rust 附件读取和临时预览释放。纯文本和其他文件使用各自的图标。[v62 验证](../reports/ui-source/v62/validation.md) |
 | ArkUI 原生节点 | 新 `entry/src/main/cpp/bridge.cpp` | 实际 NativeNode Column/Text 外观预览，NodeContent 挂载和销毁；编辑控件/导航为 ArkTS，非全 NDK UI |

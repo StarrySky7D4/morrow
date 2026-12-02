@@ -16,6 +16,7 @@ export class QueryState {
 }
 export class QueryCoordinator {
   private conditions: QueryConditions | undefined = undefined;
+  private deferred: boolean = false;
   private state: QueryState = new QueryState();
   private serial: number = 0;
   private timer: number = -1;
@@ -30,13 +31,13 @@ export class QueryCoordinator {
     this.request = request; this.changed = changed; this.debounce = debounce;
   }
 
-  select(conditions: QueryConditions): void {
+  select(conditions: QueryConditions, deferred: boolean = false): void {
     if (this.disposed) { return; }
     const previous = this.conditions;
     const sameView = previous !== undefined && previous.section === conditions.section &&
       previous.filter === conditions.filter && previous.text === conditions.text && previous.sort === conditions.sort;
-    if (sameView && previous !== undefined && previous.generation === conditions.generation) { return; }
-    const retain = sameView && (this.state.phase === 'ready' || this.state.refreshing);
+    if (sameView && previous !== undefined && previous.generation === conditions.generation && this.deferred === deferred) { return; }
+    const retain = sameView && !deferred && (this.state.phase === 'ready' || this.state.refreshing);
     const ids = retain ? this.state.ids : [];
     const typing = previous !== undefined && previous.text !== conditions.text;
     this.reset();
@@ -45,9 +46,10 @@ export class QueryCoordinator {
     this.conditions.generation = conditions.generation;
     this.conditions.section = conditions.section; this.conditions.filter = conditions.filter;
     this.conditions.text = conditions.text; this.conditions.sort = conditions.sort;
+    this.deferred = deferred;
     this.state.phase = 'loading'; this.state.ids = ids; this.state.refreshing = retain;
     this.changed(this.state);
-    this.schedule(typing ? this.debounce : 0);
+    if (!deferred) { this.schedule(typing ? this.debounce : 0); }
   }
   retry(): void {
     if (this.disposed || this.state.phase !== 'failed' || this.conditions === undefined) { return; }
@@ -63,7 +65,7 @@ export class QueryCoordinator {
   private reset(): void {
     this.serial++;
     if (this.timer !== -1) { clearTimeout(this.timer); this.timer = -1; }
-    this.conditions = undefined; this.due = false; this.state = new QueryState();
+    this.conditions = undefined; this.deferred = false; this.due = false; this.state = new QueryState();
   }
   private schedule(delay: number): void {
     this.timer = setTimeout(() => { this.timer = -1; this.due = true; this.drain(); }, delay);

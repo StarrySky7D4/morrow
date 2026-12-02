@@ -12,7 +12,7 @@ function drag(){
  for(let i=0;i<3;i++)f.nodes();f.card(f.names[2],true);assert.deepEqual(f.order(),[f.names[2],f.names[1],f.names[0]]);f.capture('after-drag');pass('native long-hold drag inserts B after C and saves manual order');
  f.restart();f.search(f.prefix);f.card(f.names[2],false);assert.deepEqual(f.order(),[f.names[2],f.names[1],f.names[0]]);pass('native drag order survives process restart');
 }
-function pages(){nav('灵感收件箱');assert.ok(sortText().includes('默认顺序'),'inbox starts with its own nonmanual choice');f.sort('标题');f.action(f.names[0],'后移卡片');assert.ok(sortText().includes('自定义顺序'));
+function pages(){nav('灵感收件箱');assert.ok(sortText().includes('默认顺序'),'inbox starts with its own nonmanual choice');f.sort('标题排序');f.action(f.names[0],'后移卡片');assert.ok(sortText().includes('自定义顺序'));
  nav('概览');assert.ok(sortText().includes('自定义顺序'));f.card(f.names[2],false);assert.deepEqual(f.order(),[f.names[2],f.names[1],f.names[0]]);pass('inbox manual selection and order do not overwrite overview preferences');
  const title=f.seek(n=>n.type==='Text'&&n.text===f.names[2],'long-press title',true);const [l,t,r,b]=title.bounds;
  f.d.run('longclick',String(Math.round((l+r)/2)),String(Math.round((t+b)/2)));assert.ok(f.text('查看详情'));assert.ok(f.text('前移卡片'));f.capture('longpress-menu');

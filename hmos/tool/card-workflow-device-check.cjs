@@ -38,8 +38,8 @@ function readOnly(){dismissNotice();search('HMOS-markdown-20261005-A');click(see
  click(id('detail-close'));assertNoDraft('HMOS-markdown-20261005-A');restart();assertNoDraft('HMOS-markdown-20261005-A');pass('Markdown reading and native copy create no journal, including restart');}
 function seed(){search(prefix);assert.equal(cards().length,0,'no replay of named fixtures');assertNoDraft(names[0]);
  for(const name of names){click(text('新建灵感'));input('draft-title',name);input('draft-description','# '+name+'\n\nNative **reading** body.');click(text('保存灵感'));assert.ok(!id('draft-title'));}
- search(prefix);sort('标题');assert.deepEqual(order(),names);pass('three unique fixtures saved and title-sorted through actual editor');}
-function ordering(){sort('标题');action(names[0],'后移卡片');card(names[1]);assert.deepEqual(order(),[names[1],names[0],names[2]]);capture('custom-order');pass('card-menu nudge enables manual order');
+ search(prefix);sort('标题排序');assert.deepEqual(order(),names);pass('three unique fixtures saved and title-sorted through actual editor');}
+function ordering(){sort('标题排序');action(names[0],'后移卡片');card(names[1]);assert.deepEqual(order(),[names[1],names[0],names[2]]);capture('custom-order');pass('card-menu nudge enables manual order');
  action(names[0],'收藏');action(names[2],'收藏');click(seek(n=>n.text==='仅收藏','favorites filter',true));
  action(names[2],'前移卡片');click(seek(n=>n.text==='全部','all filter',true));card(names[1]);assert.deepEqual(order(),[names[1],names[2],names[0]]);pass('filtered nudge retains the hidden B card slot');
  restart();search(prefix);card(names[1],false);assert.deepEqual(order(),[names[1],names[2],names[0]]);pass('per-page manual order survives process restart');
@@ -54,7 +54,7 @@ if(require.main===module) {
  else if(process.argv.includes('--seed')){seed();ordering();detailEditing();result();}
  else if(process.argv.includes('--continue-seeded')){
   const prior=JSON.parse(fs.readFileSync(path.join(out,'progress.json')));assert.equal(prior.prefix,prefix);assert.equal(prior.checks.length,1);checks.push(...prior.checks);
-  search(prefix);sort('标题');assert.deepEqual(order(),names);ordering();detailEditing();result();
+  search(prefix);sort('标题排序');assert.deepEqual(order(),names);ordering();detailEditing();result();
  }
  else if(process.argv.includes('--continue-revised')){
   const prior=JSON.parse(fs.readFileSync(path.join(out,'progress.json')));assert.equal(prior.prefix,prefix);assert.equal(prior.checks.length,4);checks.push(...prior.checks);

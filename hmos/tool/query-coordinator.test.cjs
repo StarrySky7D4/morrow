@@ -2,6 +2,7 @@
 // cover races and pending-work coalescing, not ArkUI/device rendering.
 const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path'),assert=require('node:assert/strict');
 const {test}=require('node:test');
+const {member}=require('./index-appearance-test-harness.cjs');
 const ts=require(process.env.HMOS_TYPESCRIPT||'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
 const source=fs.readFileSync(path.resolve(__dirname,'../entry/src/main/ets/model/QueryCoordinator.ets'),'utf8');
 const exportsObject={};
@@ -15,6 +16,28 @@ function harness(debounce=20){
   const q=new QueryCoordinator(c=>new Promise((resolve,reject)=>calls.push({c,resolve,reject})),
     s=>states.push({phase:s.phase,ids:[...s.ids],refreshing:s.refreshing,error:s.error}),debounce);
   return {q,calls,states,last:()=>states.at(-1)};
+}
+
+const indexExports = {};
+const searchMethods = ['workspaceSearchChanged', 'clearWorkspaceSearch', 'workspaceConditionsChanged'];
+vm.runInNewContext(ts.transpileModule(
+  'export class ActualSearch {\n' + searchMethods.map(name => member(name)).join('\n') + '\n}',
+  {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText,
+  {exports:indexExports,QueryConditions});
+
+function searchPage(queries, text = '') {
+  const page = Object.assign(new indexExports.ActualSearch(), {
+    queries, searchComposing: false, section: '概览', filter: '全部', sort: '默认顺序', ready: true,
+    contentGeneration: 0, refreshWorkspaceCovers: () => {}
+  });
+  Object.defineProperty(page, 'search', {
+    get: () => text,
+    set: value => { text = value; page.workspaceConditionsChanged(); }
+  });
+  page.workspaceSearchController = {
+    clearPreviewText: () => page.workspaceSearchChanged(text, { value: '', offset: 0 })
+  };
+  return page;
 }
 test('obsolete reply is discarded and only latest pending page reaches the owner',async()=>{
   const h=harness();h.q.select(conditions());await turn();assert.equal(h.calls.length,1);
@@ -54,4 +77,71 @@ test('selection owns conditions and an unchanged view does not duplicate request
   const h=harness(),c=conditions();h.q.select(c);c.section='external-change';await turn();
   assert.equal(h.calls[0].c.section,'概览');h.q.select(conditions());await turn();assert.equal(h.calls.length,1);
   h.calls[0].resolve(['a']);await turn();h.q.select(conditions());await turn();assert.equal(h.calls.length,1);h.q.dispose();
+});
+
+test('Index defers queries through IME replacement, filter changes and late replies', async t => {
+  const h = harness(0);
+  t.after(() => h.q.dispose());
+  const page = searchPage(h.q, '原来的关键词');
+  page.workspaceConditionsChanged();
+  await turn();
+  assert.equal(h.calls[0].c.text, '原来的关键词');
+
+  page.workspaceSearchChanged('', { value: 'xiang', offset: 0 });
+  assert.equal(page.search, '原来的关键词');
+  assert.equal(page.searchComposing, true);
+  page.section = '收藏';
+  page.filter = '音视频';
+  page.workspaceConditionsChanged();
+  page.workspaceSearchChanged('', { value: 'xiangfa', offset: 0 });
+  h.calls[0].resolve(['obsolete']);
+  await turn();
+  assert.equal(h.calls.length, 1);
+  assert.deepEqual(h.last().ids, []);
+
+  page.workspaceSearchChanged('想法', { value: '', offset: 0 });
+  await turn();
+  assert.equal(h.calls.length, 2);
+  assert.equal(h.calls[1].c.text, '想法');
+  assert.equal(h.calls[1].c.section, '已收藏');
+  assert.equal(h.calls[1].c.filter, '音视频');
+  h.calls[1].resolve(['current']);
+  await turn();
+  assert.deepEqual(h.last().ids, ['current']);
+});
+
+test('composition cancels a pending debounce and resumes with an unchanged committed value', async t => {
+  const h = harness(20);
+  t.after(() => h.q.dispose());
+  const page = searchPage(h.q);
+  page.workspaceConditionsChanged();
+  await turn();
+  h.calls[0].resolve(['all']);
+  await turn();
+  page.workspaceSearchChanged('想法');
+  page.workspaceSearchChanged('想法', { value: 'x', offset: 2 });
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(h.calls.length, 1);
+  page.workspaceSearchChanged('想法');
+  await turn();
+  assert.equal(h.calls.length, 2);
+  assert.equal(h.calls[1].c.text, '想法');
+  assert.equal(page.searchComposing, false);
+});
+
+test('clearing the search while composing issues just one unfiltered text read', async t => {
+  const h = harness(0);
+  t.after(() => h.q.dispose());
+  const page = searchPage(h.q, '原词');
+  page.workspaceConditionsChanged();
+  await turn();
+  h.calls[0].resolve(['matching']);
+  await turn();
+  page.workspaceSearchChanged('', { value: 'weishangping', offset: 0 });
+  page.clearWorkspaceSearch();
+  await turn();
+  assert.equal(h.calls.length, 2);
+  assert.equal(h.calls[1].c.text, '');
+  assert.equal(page.search, '');
+  assert.equal(page.searchComposing, false);
 });

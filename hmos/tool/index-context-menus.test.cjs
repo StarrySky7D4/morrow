@@ -10,7 +10,8 @@ const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEc
 const methods = [
   'foregroundSurfaceAvailable', 'workbenchShortcutAvailable', 'contextMenuAvailable', 'showKeyboardMenu',
   'keyboardMenuDismissed', 'menuItem', 'canUseSurfaceAction', 'setDailyCompletion', 'dailyTaskMenu',
-  'surfaceMenu', 'cardMenu', 'canCaptureIdea', 'beginMaterial', 'finishMaterial', 'backSettings', 'materialTitle',
+  'surfaceMenu', 'cardMenu', 'workspaceSearchChanged', 'clearWorkspaceSearch', 'canCaptureIdea',
+  'beginMaterial', 'finishMaterial', 'backSettings', 'materialTitle',
   'escapeForegroundFromShortcut', 'material', 'materialIds', 'materialSource', 'followIds', 'previewMaterials',
   'previewMaterial', 'applyMaterial', 'statLabel', 'statCount', 'loadTipDraft', 'dailyTipIds'
 ];

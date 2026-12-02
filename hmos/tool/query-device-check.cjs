@@ -10,7 +10,7 @@ function input(n,text){assert.ok(n,'observed input');d.run('text',text,String(Ma
 function swipeScroll(last=false,up=true){const scrolls=nodes().filter(n=>n.type==='Scroll'),b=scrolls.at(last?-1:0)?.bounds;assert.ok(b);const x=Math.round((b[0]+b[2])/2),top=Math.round(b[1]+(b[3]-b[1])*.2),bottom=Math.round(b[1]+(b[3]-b[1])*.8);d.run('swipe',String(x),String(up?bottom:top),String(x),String(up?top:bottom));}
 function capture(name){const tree=d.layout();fs.writeFileSync(path.join(out,name+'.json'),JSON.stringify(tree,null,2)+'\n');d.run('screenshot','--path',path.join(out,name+'.png'));return tree;}
 function search(text){const n=nodes().filter(n=>n.type==='TextInput').sort((a,b)=>a.bounds[1]-b.bounds[1])[0];input(n,text);}
-function clear(){const n=nodes().find(n=>n.text==='×');assert.ok(n,'clear query');d.click(n);}
+function clear(){const n=nodes().find(n=>n.id==='workbench-clear-search');assert.ok(n,'clear query');d.click(n);}
 function navigate(label){const t=d.layout(),all=d.flatten(t).map(x=>x.n),header=all.filter(n=>n.type==='Button'&&n.bounds[1]<t[0].bounds[3]*.15).sort((a,b)=>a.bounds[0]-b.bounds[0])[0];assert.ok(header);d.click(header);d.click(nodes().find(n=>n.text===label));}
 function matched(){const c=cards().find(n=>d.flatten([n]).some(x=>x.n.text===title));assert.ok(c,'hypothesis/conclusion result resolves actual card identity');return c;}
 if(process.argv.includes('--seed')||process.argv.includes('--continue-fixture')){
@@ -39,7 +39,7 @@ const original=icon(matched());d.click(button(matched()));assert.notEqual(icon(m
 navigate('已收藏');assert.equal(matched().id,identity);capture('favorite-query');
 navigate('实验室');assert.equal(matched().id,identity);assert.ok(nodes().some(n=>n.text===hypothesis));capture('lab-query');
 navigate('概览');d.click(button(matched()));assert.equal(icon(matched()),original);
-clear();search('Dev8NoSuchResult');assert.equal(cards().length,0);assert.ok(nodes().some(n=>n.text==='没有找到匹配的想法'));capture('empty');
+clear();search('Dev8NoSuchResult');assert.equal(cards().length,0);assert.ok(nodes().some(n=>n.id==='query-empty'));capture('empty');
 clear();search(hypothesis);assert.equal(matched().id,identity);
 cp.execFileSync(hdc,['-t',device,'shell','aa','force-stop','dev.morrow.hmos']);
 cp.execFileSync(hdc,['-t',device,'shell','aa','start','-a','EntryAbility','-b','dev.morrow.hmos']);

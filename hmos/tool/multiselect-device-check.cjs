@@ -256,7 +256,7 @@ function seed() {
   return mutation('seed', () => {
     assert.ok(!f.id('draft-title') && !f.id('card-detail'), 'workspace required'); f.dismissNotice();
     assert.ok(f.text('最近的念头'), 'root must first observe unfiltered Overview'); f.search(name);
-    assert.equal(f.cards().length, 0); assert.ok(f.text('没有找到匹配的想法'), 'completed zero-result query');
+    assert.equal(f.cards().length, 0); assert.ok(f.text('这里还没有匹配的想法'), 'completed zero-result query');
     const oldRows = draftRows(openDrafts());
     assert.ok(!oldRows.some(row => f.d.flatten([row]).some(x => (x.n.text || '').includes(name))), 'no same raw fixture');
     f.click(f.text('关闭'));

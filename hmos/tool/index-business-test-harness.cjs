@@ -58,7 +58,8 @@ for (const name of ['editorInputChanged', 'draftTextChanged', 'restoreSelection'
   'leaseUncaptured', 'revokeEditorView', 'remountEditorView', 'studioDialogsAnimate', 'releaseStudioInput', 'bindInputRules', 'retryInputRules', 'captureTodoRows',
   'closeSavedEditor', 'retireDraft', 'focusDraftField', 'blurDraftField', 'todoDragPosition', 'directInputChanged']) if (!names.includes(name)) names.push(name);
 names.push('captureChanged', 'canCaptureIdea', 'captureInputMatches', 'captureIdea', 'completeQuickCapture',
-  'newCard', 'attachDraft', 'foregroundSurfaceAvailable', 'contextMenuAvailable', 'canUseSurfaceAction');
+  'workspaceSearchChanged', 'clearWorkspaceSearch', 'newCard', 'attachDraft', 'foregroundSurfaceAvailable',
+  'contextMenuAvailable', 'canUseSurfaceAction');
 // Root may introduce another business predicate while wiring Index. Include
 // its actual method rather than substituting a hand-written truthy helper.
 for (const match of source.matchAll(/^  private (?:async )?(business\w+)\(/gm)) {

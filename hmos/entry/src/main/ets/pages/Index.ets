@@ -148,6 +148,7 @@ struct Index {
   @State @Watch('workspaceContentChanged') cards: CardView[] = [];
   @State @Watch('workspaceConditionsChanged') section: string = '概览';
   @State @Watch('workspaceConditionsChanged') search: string = '';
+  @State searchComposing: boolean = false;
   @State queryIds: string[] = [];
   @State queryPhase: string = 'idle';
   @State queryRefreshing: boolean = false;
@@ -337,6 +338,7 @@ struct Index {
   private draftCaptureBlocked: Set<string> = new Set();
   @State draftCaptureIncomplete: boolean = false;
   private titleController: TextInputController = new TextInputController();
+  private workspaceSearchController: TextInputController = new TextInputController();
   private descriptionController: TextAreaController = new TextAreaController();
   private hypothesisController: TextAreaController = new TextAreaController();
   private conclusionController: TextAreaController = new TextAreaController();
@@ -517,10 +519,25 @@ struct Index {
     const conditions = new QueryConditions(); conditions.generation = this.contentGeneration;
     conditions.section = this.section === '灵感' ? '灵感收件箱' : this.section === '进行中' ? '小项目' :
       this.section === '实验' ? '实验室' : this.section === '收藏' ? '已收藏' : '概览';
-    conditions.filter = this.filter === '图片' ? '图像' : this.filter === '影音' ? '音视频' : this.filter;
+    conditions.filter = this.filter;
     conditions.text = this.search;
     conditions.sort = this.sort === '标题' ? '标题排序' : this.sort === '收藏优先' ? '收藏优先' : '最近添加';
-    this.queries.select(conditions);
+    this.queries.select(conditions, this.searchComposing);
+  }
+  private workspaceSearchChanged(value: string, preview?: PreviewText): void {
+    const composing = !!preview?.value.length;
+    const changed = composing !== this.searchComposing;
+    this.searchComposing = composing;
+    if (!composing && value !== this.search) {
+      // The search watcher reads the committed text and the new composition state together.
+      this.search = value;
+    } else if (changed) {
+      this.workspaceConditionsChanged();
+    }
+  }
+  private clearWorkspaceSearch(): void {
+    if (this.searchComposing) { this.workspaceSearchController.clearPreviewText(); }
+    this.workspaceSearchChanged('');
   }
   private workspaceOffsets: Map<string, number> = new Map();
   private workspaceRestoreTimer: number = -1;
@@ -3373,7 +3390,8 @@ struct Index {
     if (this.section === '灵感') { return ['全部', '待整理', '已整理']; }
     if (this.section === '进行中') { return ['全部', '计划中', '推进中', '已完成']; }
     if (this.section === '实验') { return ['全部', '待验证', '验证中', '已记录']; }
-    if (this.section === '收藏') { return ['全部', '图片', '影音', '文件', '文字']; }
+    if (this.section === '收藏') { return ['全部', '图像', '音视频', '文件', '文字']; }
+    if (this.section === '回收站') { return []; }
     return ['全部', '有待办', '含附件', '仅收藏'];
   }
   private tone(color: string, amount: number = .08): string {
@@ -4106,6 +4124,9 @@ struct Index {
     const page = cardOrderPage(this.section);
     return this.orderRevision >= 0 && page && this.cardOrder.manual(page) ? '自定义顺序' : this.sort;
   }
+  private localizedSort(value: string): string {
+    return this.t(value === '标题' ? '标题排序' : value);
+  }
   private canSelectSort(): boolean {
     return this.section === '回收站' ? this.pageAlive && this.ready && !this.busy && !this.pending && !this.editorOpen &&
       !this.detailId && !this.cardOrder.busy && !this.cardOrder.loading : this.canOrderCards();
@@ -4448,8 +4469,8 @@ struct Index {
     if (!quick || quick.draftId !== draftId) { return false; }
     this.captureRequest = undefined;
     if (this.captureInputMatches(quick)) { this.captureChanged(''); }
-    if (this.section === quick.section && this.search === quick.search && this.filter === quick.filter) {
-      this.filter = '全部'; this.search = '';
+    if (this.section === quick.section && !this.searchComposing && this.search === quick.search && this.filter === quick.filter) {
+      this.filter = '全部'; this.clearWorkspaceSearch();
     }
     return true;
   }
@@ -4507,7 +4528,8 @@ struct Index {
       items.push(this.menuItem('新建灵感', writable, () => { this.newCard(); }));
     }
     if (id === 'search' || summary) {
-      items.push(this.menuItem('清空搜索', () => current() && this.search.length > 0, () => { this.search = ''; }));
+      items.push(this.menuItem('清空搜索', () => current() && (this.search.length > 0 || this.searchComposing),
+        () => this.clearWorkspaceSearch()));
     }
     if (id === 'quick') {
       items.push(this.menuItem('新建灵感', () => this.canCaptureIdea(), () => { this.captureIdea(); }));
@@ -4647,13 +4669,19 @@ struct Index {
       }
       Row({ space: 8 }) {
         this.Glyph(() => 0xe567,  17, () => this.muted())
-        TextInput({ text: this.search, placeholder: this.t('搜索你的奇思妙想…') }).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).placeholderFont({ size: 11 }).fontColor(this.ink())
+        TextInput({ controller: this.workspaceSearchController, text: this.search, placeholder: this.t('搜索你的奇思妙想…') })
+          .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).placeholderFont({ size: 11 }).fontColor(this.ink())
           .placeholderColor(this.muted()).backgroundColor(Color.Transparent).padding(0).height(38).layoutWeight(1)
           .id('workbench-search')
           .onKeyPreIme((event: KeyEvent) => this.showKeyboardMenu(event, 'search'))
-          .onChange((s: string) => { this.search = s; })
-        if (this.search.length === 0) { Text(this.t('Ctrl K')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).fontColor(this.muted()) }
-        else { Text(this.t('×')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(18).fontColor(this.muted()).onClick(() => { this.search = ''; }) }
+          .onChange((value: string, preview?: PreviewText) => this.workspaceSearchChanged(value, preview))
+        if (this.search.length === 0 && !this.searchComposing) {
+          Text(this.t('Ctrl K')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).fontColor(this.muted())
+        } else {
+          Button('×', { type: ButtonType.Normal }).width(32).height(32).padding(0)
+            .fontSize(18).fontColor(this.muted()).backgroundColor(Color.Transparent)
+            .id('workbench-clear-search').accessibilityText(this.t('清空搜索')).onClick(() => this.clearWorkspaceSearch())
+        }
       }.padding({ left: 12, right: 12 }).height(38).width(this.viewportWidth >= 760 ? 246 : undefined)
         .layoutWeight(this.viewportWidth >= 760 ? 0 : 1).borderRadius(this.round(12, 'search')).backgroundColor(this.glass())
         .backdropBlur(this.glassPaint('panel:search').blur).linearGradient(this.glassPaint('panel:search').gradient).overlay(this.Rim('search', 12))
@@ -4766,30 +4794,47 @@ struct Index {
         { onDisappear: () => this.keyboardMenuDismissed(id) })
   }
   @Builder
+  CardSortOptions() {
+    Menu() {
+      ForEach(['自定义顺序', '默认顺序', '收藏优先', '标题'], (value: string) => {
+        MenuItem({ content: this.localizedSort(value) }).selectIcon(true).selected(this.sortLabel() === value)
+          .enabled(value !== '自定义顺序' || this.canOrderCards())
+          .onClick(() => { this.selectCardSort(value); })
+      }, (value: string) => value)
+    }
+  }
+  @Builder
   CollectionHeader() {
-    Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start, alignItems: ItemAlign.Center }) {
+    Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
+      space: { main: LengthMetrics.vp(4), cross: LengthMetrics.vp(4) } }) {
       Row({ space: 8 }) {
-        Text(this.section === '概览' ? this.t('最近的念头') : this.label(this.section)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.ink())
-        Text(this.queryPhase === 'loading' && !this.queryRefreshing ? '…' : this.visibleCards().length.toString().padStart(2, '0')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted())
-      }.margin({ right: 12, bottom: 12 })
-      Row({ space: 4 }) {
-        ForEach(this.pageFilters(), (f: string) => {
-          Text(this.t(f)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.filter === f ? this.accent() : this.muted())
-            .padding({ left: 11, right: 11, top: 7, bottom: 7 }).borderRadius(this.round(8))
-            .backgroundColor(this.filter === f ? '#217662BA' : Color.Transparent)
-            .onClick(() => { this.filter = f; })
-        })
-      }.margin({ bottom: 12 })
-    }.width('100%')
-    Row({ space: 5 }) {
+        Text(this.section === '概览' ? this.t('最近的念头') : this.label(this.section)).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+          .fontSize(15).fontWeight(600).fontColor(this.ink())
+        Text(this.section !== '回收站' && this.queryPhase !== 'ready' && !this.queryRefreshing ? '…' :
+          this.visibleCards().length.toString().padStart(2, '0')).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+          .fontSize(10).fontColor(this.muted()).id('workspace-result-count')
+      }.margin({ right: 8 })
+      ForEach(this.pageFilters(), (f: string) => {
+        Button(this.t(f), { type: ButtonType.Normal }).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+          .fontSize(10).fontWeight(FontWeight.Normal).fontColor(this.filter === f ? this.accent() : this.muted())
+          .height(30).padding({ left: 11, right: 11 }).borderRadius(this.round(8))
+          .backgroundColor(this.filter === f ? alpha(this.accent(), .13) : Color.Transparent)
+          .id('workspace-filter:' + f).accessibilitySelected(this.filter === f)
+          .onClick(() => { this.filter = f; })
+      }, (f: string) => f)
+    }.width('100%').margin({ bottom: 6 })
+    Row({ space: 8 }) {
       if (this.orderWorking) { Text('正在保存顺序…').fontSize(10).fontColor(this.muted()) }
-      Blank(); this.Glyph(() => 0xf01a8,  13, () => this.muted()); Text(this.t(this.sortLabel())).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted())
-    }.padding(6).width('100%').id('card-sort').bindMenu([
-      { value: this.t('默认顺序'), enabled: this.canSelectSort(), action: () => { this.selectCardSort('默认顺序'); } },
-      { value: this.t('收藏优先'), enabled: this.canSelectSort(), action: () => { this.selectCardSort('收藏优先'); } },
-      { value: this.t('标题'), enabled: this.canSelectSort(), action: () => { this.selectCardSort('标题'); } },
-      { value: '自定义顺序', enabled: this.canOrderCards(), action: () => { this.selectCardSort('自定义顺序'); } }
-    ])
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: 5 }) {
+          this.Glyph(() => this.sortLabel() === '自定义顺序' ? 0xf6e3 : 0xf01a8, 13, () => this.muted())
+          Text(this.localizedSort(this.sortLabel())).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+            .fontSize(10).fontColor(this.muted())
+        }
+      }.padding(6).height(28).backgroundColor(Color.Transparent).id('card-sort').enabled(this.canSelectSort())
+        .accessibilityText(this.t('排序') + ' · ' + this.localizedSort(this.sortLabel()))
+        .bindMenu(this.CardSortOptions, { placement: Placement.BottomRight })
+    }.width('100%').justifyContent(FlexAlign.End)
     if (this.orderError) { Text('卡片顺序未能保存 · ' + this.orderError).fontSize(11).fontColor(this.muted()).width('100%') }
     if (this.sortLabel() === '自定义顺序') { Text('长按拖动柄调整顺序，或在卡片菜单中前移、后移。').fontSize(10).fontColor(this.muted()).width('100%') }
   }
@@ -4880,18 +4925,29 @@ struct Index {
   @Builder
   WorkspaceFooter() {
     Column() {
-      if (this.queryPhase === 'loading' && !this.queryRefreshing) {
-        Text(this.t('正在查找…')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.muted())
-          .width('100%').height(160).textAlign(TextAlign.Center)
-      } else if (this.queryPhase === 'failed') {
+      if ((this.queryPhase === 'loading' && !this.queryRefreshing) || this.queryPhase === 'failed') {
         Column({ space: 12 }) {
-          Text(this.t('查询未完成')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.muted())
-          Text(this.t('重试')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent()).onClick(() => this.queries.retry())
-        }.width('100%').height(160).justifyContent(FlexAlign.Center)
+          if (this.queryPhase === 'loading') {
+            LoadingProgress().width(24).height(24).color(this.accent()).enableLoading(!this.searchComposing)
+            Text(this.t('正在筛选…')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.muted())
+              .id('query-loading')
+          } else {
+            Text(this.t('尚未确认筛选结果')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.muted())
+              .id('query-error')
+            Button(this.t('重试筛选'), { type: ButtonType.Normal }).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+              .fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
+              .id('query-retry').onClick(() => this.queries.retry())
+          }
+        }.width('100%').height(160).justifyContent(FlexAlign.Center).backgroundColor(this.glass())
+          .borderRadius(this.round(20, 'query-status')).backdropBlur(this.glassPaint('panel:query-status').blur)
+          .linearGradient(this.glassPaint('panel:query-status').gradient).border(this.glassBorder('query-status'))
       } else if (this.visibleCards().length === 0) {
         Column({ space: 12 }) {
-          this.Glyph(() => 0xf013c,  24, () => this.muted()); Text(this.t('没有找到匹配的想法')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.muted())
-          Text(this.t('查看全部')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent()).onClick(() => { this.search = ''; this.navigate('概览'); })
+          this.Glyph(() => 0xf013c, 24, () => this.muted())
+          Text(this.t('这里还没有匹配的想法')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.muted()).id('query-empty')
+          Button(this.t('查看全部'), { type: ButtonType.Normal }).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+            .fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent).id('workbench-show-all')
+            .onClick(() => { this.clearWorkspaceSearch(); this.navigate('概览'); })
         }.width('100%').height(160).justifyContent(FlexAlign.Center).backgroundColor(this.glass()).borderRadius(this.round(20, 'empty'))
           .backdropBlur(this.glassPaint('panel:empty').blur).linearGradient(this.glassPaint('panel:empty').gradient)
           .overlay(this.Rim('empty', 20))
