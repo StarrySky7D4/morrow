@@ -3,6 +3,66 @@ import { PluginDependency, PluginDependencyPicker, PluginEntry, PluginHandler, P
   PluginView, PluginWorkbench } from '../model/PluginWorkbench';
 import { PluginForm, PluginFormPalette } from './PluginForm';
 
+function permissionLabel(permission: string, zh: boolean): string {
+  switch (permission) {
+    case 'rename': return zh ? '重命名卡片' : 'Rename cards';
+    case 'summary': return zh ? '读取卡片摘要' : 'Read card summaries';
+    case 'operation': return zh ? '查询操作结果' : 'Look up operation results';
+    case 'attachment': return zh ? '读取附件' : 'Read attachments';
+    case 'create-content': return zh ? '创建卡片内容' : 'Create card content';
+    case 'edit-content': return zh ? '编辑卡片内容' : 'Edit card content';
+    case 'read-content': return zh ? '读取卡片内容' : 'Read card content';
+    default: return permission;
+  }
+}
+
+@Component
+struct PluginPermissions {
+  @Prop pluginId: string = '';
+  @Prop pluginEnabled: boolean = false;
+  @Prop editable: boolean = false;
+  @Prop locale: string = 'zh';
+  @Prop declared: string[] = [];
+  @Prop approved: string[] = [];
+  @Prop palette: PluginFormPalette = new PluginFormPalette();
+  @State selected: string[] = [];
+  onApprove: (approved: string[]) => void = (): void => {};
+
+  aboutToAppear(): void { this.selected = this.approved.slice(); }
+
+  private text(zh: string, en: string): string { return this.locale === 'zh' ? zh : en; }
+
+  private update(permission: string, checked: boolean): void {
+    if (!this.editable || this.selected.includes(permission) === checked) { return; }
+    this.selected = checked ? this.selected.concat(permission) : this.selected.filter((item: string): boolean => item !== permission);
+  }
+
+  build() {
+    Column({ space: 5 }) {
+      Text(this.text('工作台权限', 'Workbench permissions')).fontFamily(this.palette.fontFamily)
+        .fontSize(12).fontWeight(FontWeight.Medium).fontColor(this.palette.ink).width('100%')
+      Text(this.text('这些选项限定插件可申请的权限。访问具体对象时仍需单独授权。',
+        'These choices limit the permissions the plugin can request. Access to an individual item requires a separate grant.'))
+        .fontFamily(this.palette.fontFamily).fontSize(11).fontColor(this.palette.muted).width('100%')
+      ForEach(this.declared, (permission: string) => {
+        Row({ space: 8 }) {
+          Checkbox({ name: permission, group: this.pluginId }).id('plugin-permission:' + this.pluginId + ':' + permission)
+            .width(20).height(20).selectedColor(this.palette.accent).select(this.selected.includes(permission))
+            .enabled(this.editable).onChange((checked: boolean): void => this.update(permission, checked))
+          Text(permissionLabel(permission, this.locale === 'zh')).fontFamily(this.palette.fontFamily).fontSize(12)
+            .fontColor(this.palette.ink).layoutWeight(1).enabled(this.editable)
+            .onClick((): void => this.update(permission, !this.selected.includes(permission)))
+        }.height(34).width('100%')
+      }, (permission: string): string => permission)
+      Button(this.pluginEnabled ? this.text('保存权限', 'Save permissions') : this.text('批准并启用', 'Approve and enable'),
+        { type: ButtonType.Normal }).id('plugin-approve:' + this.pluginId).width('100%').height(38)
+        .fontSize(11).fontColor(this.palette.accent).backgroundColor(Color.Transparent)
+        .border({ width: 1, radius: this.palette.radius, color: this.palette.line }).enabled(this.editable)
+        .onClick((): void => this.onApprove(this.selected.slice()))
+    }.alignItems(HorizontalAlign.Start).width('100%').padding({ top: 3 })
+  }
+}
+
 @Component
 export struct PluginLibrary {
   @Prop foreground: boolean = true;
@@ -91,6 +151,8 @@ export struct PluginLibrary {
       case 'PluginPackageInvalid': return this.text('无法读取这个 Morrow 插件包。', 'Could not read this Morrow plugin package.');
       case 'PluginTransformInputLimit': return this.text('输入超出此转换工具的字节限制。', 'The input exceeds this tool’s byte limit.');
       case 'PluginLibraryRevisionChanged': return this.text('插件列表已更新，请核对当前版本后重试。', 'The plugin list changed. Review the current version and retry.');
+      case 'PluginApprovalInvalid': return this.text('权限选择与当前插件版本不符。', 'The permissions do not match the selected plugin version.');
+      case 'PluginApprovalSavedEnableFailed': return this.text('权限已保存，插件启用未完成。', 'Permissions were saved. Plugin activation is incomplete.');
       case 'PluginDependencyUnavailable': return this.text('插件调用的依赖还未绑定或已停用。', 'A dependency requested by this plugin is unbound or disabled.');
       case 'PluginDependencyIncompatible': return this.text('这个版本不满足依赖要求，或绑定会形成必需依赖循环。', 'This version does not match the requirement, or the binding creates a required dependency cycle.');
       case 'PluginDependencyCycle': return this.text('插件调用形成依赖循环。', 'Plugin calls form a dependency cycle.');
@@ -113,7 +175,8 @@ export struct PluginLibrary {
   private entryKey(entry: PluginEntry): string {
     const providers = entry.dependencies.map((dependency: PluginDependency): string =>
       (dependency.provider?.digest ?? '') + ':' + (dependency.provider?.enabled ?? false).toString());
-    return entry.id + ':' + entry.digest + ':' + entry.enabled.toString() + ':' + entry.runnable.toString() + ':' + providers.join(',');
+    return entry.id + ':' + entry.digest + ':' + entry.enabled.toString() + ':' + entry.runnable.toString() +
+      ':' + entry.approved.join(',') + ':' + providers.join(',');
   }
 
   @Builder
@@ -194,6 +257,11 @@ export struct PluginLibrary {
       if (entry.name !== entry.id) { Text(entry.id).fontFamily(this.fontFamily).fontSize(11).fontColor(this.muted).width('100%') }
       Text(entry.digest).fontFamily('monospace').fontSize(10).fontColor(this.muted).width('100%')
         .wordBreak(WordBreak.BREAK_ALL).copyOption(CopyOptions.LocalDevice)
+      if (entry.declared.length > 0) {
+        Text(this.text('声明的工作台权限 · ', 'Declared workbench permissions · ') +
+          entry.declared.map((permission: string): string => permissionLabel(permission, this.locale === 'zh')).join(' · '))
+          .fontSize(11).fontFamily(this.fontFamily).fontColor(this.muted).width('100%')
+      }
       ForEach(entry.handlers, (handler: PluginHandler) => {
         Text(handler.name + ' · ' + handler.inputType + ' → ' + handler.outputType).fontSize(11)
           .fontFamily(this.fontFamily).fontColor(this.ink).width('100%')
@@ -271,14 +339,23 @@ export struct PluginLibrary {
           Text(entry.version + (entry.enabled ? this.text(' · 已启用', ' · Enabled') : this.text(' · 已停用', ' · Disabled')))
             .id('plugin-state:' + entry.id).fontSize(11).fontColor(this.muted)
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        Button(entry.enabled ? this.text('停用', 'Disable') : this.text('启用', 'Enable'), { type: ButtonType.Normal })
-          .id('plugin-enable:' + entry.id).height(36).fontSize(11).fontColor(this.accent).backgroundColor(Color.Transparent)
-          .enabled(this.available() && !this.view.preview)
-          .onClick((): void => { this.workbench?.configure(entry, 'plugin_enable', !entry.enabled); })
+        if (entry.enabled || entry.declared.length === 0) {
+          Button(entry.enabled ? this.text('停用', 'Disable') : this.text('启用', 'Enable'), { type: ButtonType.Normal })
+            .id('plugin-enable:' + entry.id).height(36).fontSize(11).fontColor(this.accent).backgroundColor(Color.Transparent)
+            .enabled(this.available() && !this.view.preview)
+            .onClick((): void => { this.workbench?.configure(entry, 'plugin_enable', !entry.enabled); })
+        }
         Button(this.text('移除', 'Remove'), { type: ButtonType.Normal }).id('plugin-remove:' + entry.id).height(36)
           .fontSize(11).fontColor(this.muted).backgroundColor(Color.Transparent)
           .enabled(this.available() && !this.view.preview).onClick((): void => this.remove(entry))
       }.width('100%')
+      if (entry.declared.length > 0) {
+        PluginPermissions({
+          pluginId: entry.id, pluginEnabled: entry.enabled, editable: this.available() && !this.view.preview,
+          locale: this.locale, declared: entry.declared, approved: entry.approved, palette: this.formPalette(),
+          onApprove: (permissions: string[]): void => { this.workbench?.configure(entry, 'plugin_enable', true, permissions); }
+        })
+      }
       ForEach(entry.dependencies, (dependency: PluginDependency) => { this.Dependency(entry, dependency) },
         (dependency: PluginDependency): string => dependency.slot)
       if (entry.enabled && !entry.runnable) {

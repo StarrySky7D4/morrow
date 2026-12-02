@@ -3,7 +3,9 @@ use std::{collections::BTreeSet, io::Read, path::{Path, PathBuf}};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use morrow_core::{
     Error,
-    plugin_package::{MAX_PACKAGE_BYTES, Package, catalog::Catalog, registry::Registry},
+    dispatch::HostRuntime,
+    lifecycle::GrantKind,
+    plugin_package::{MAX_PACKAGE_BYTES, Package, catalog::Catalog, registry::{Registry, Selection}},
     task::{MAX_VALUE_BYTES, Transform, TransformResult},
 };
 use serde::Deserialize;
@@ -13,6 +15,15 @@ use crate::{Result, err, hex, plugin_form::{self, Form}, pure_transform::{self, 
 
 const PAGE_SIZE: usize = 12;
 const MAX_INPUT_BASE64: usize = MAX_VALUE_BYTES.div_ceil(3) * 4;
+const PERMISSIONS: [(GrantKind, &str); 7] = [
+    (GrantKind::Rename, "rename"),
+    (GrantKind::ReadSummary, "summary"),
+    (GrantKind::QueryOperation, "operation"),
+    (GrantKind::ReadAttachment, "attachment"),
+    (GrantKind::CreateContent, "create-content"),
+    (GrantKind::EditContent, "edit-content"),
+    (GrantKind::ReadContent, "read-content"),
+];
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -22,6 +33,7 @@ pub(crate) struct Request {
     digest: String,
     after: String,
     enabled: bool,
+    approved: Option<Vec<String>>,
     handler: String,
     input: String,
     form: plugin_form::Request,
@@ -62,7 +74,20 @@ fn provider_entry(package: &Package, enabled: bool) -> Value {
         "digest": hex(&package.digest()), "enabled": enabled})
 }
 
-fn entry(package: &Package, enabled: bool, runnable: bool, dependencies: Vec<Value>) -> Value {
+fn permission_names(permissions: &BTreeSet<GrantKind>) -> Vec<&'static str> {
+    PERMISSIONS.iter().filter_map(|(kind, name)| permissions.contains(kind).then_some(*name)).collect()
+}
+
+fn parse_permissions(names: &[String]) -> Result<BTreeSet<GrantKind>> {
+    let mut approved = BTreeSet::new();
+    for name in names {
+        let kind = PERMISSIONS.iter().find(|(_, label)| *label == name).ok_or("PluginApprovalInvalid")?.0;
+        if !approved.insert(kind) { return Err("PluginApprovalInvalid".into()); }
+    }
+    Ok(approved)
+}
+
+fn entry(package: &Package, selection: Option<&Selection>, runnable: bool, dependencies: Vec<Value>) -> Value {
     let manifest = package.manifest();
     let handlers: Vec<Value> = manifest.transform_handlers.iter().map(|handler| json!({
         "name": handler.handler,
@@ -76,8 +101,10 @@ fn entry(package: &Package, enabled: bool, runnable: bool, dependencies: Vec<Val
         "name": manifest.display_name,
         "version": manifest.package_version,
         "digest": hex(&package.digest()),
-        "enabled": enabled,
+        "enabled": selection.is_some_and(|selection| selection.enabled),
         "runnable": runnable,
+        "declared": permission_names(package.capabilities()),
+        "approved": selection.map_or_else(Vec::new, |selection| permission_names(&selection.approved)),
         "supportsForm": plugin_form::supports(package),
         "handlers": handlers,
         "dependencies": dependencies,
@@ -146,7 +173,7 @@ impl Workspace {
                 package.manifest().dependencies.iter().all(|requirement| requirement.optional)
                     || self.registry.resolve_enabled(&selection.package_id).is_ok()
             );
-            entries.push(entry(&package, selection.enabled, runnable, self.dependencies(&package, true)?));
+            entries.push(entry(&package, Some(selection), runnable, self.dependencies(&package, true)?));
             after = Some(selection.package_id.as_str());
         }
         let next = if remaining.next().is_some() { after } else { None };
@@ -188,6 +215,28 @@ impl Workspace {
             })
     }
 
+    fn configure(&mut self, request: &Request, digest: [u8; 32], revision: u64) -> Result<Option<&'static str>> {
+        let approved = request.approved.as_deref().map(parse_permissions).transpose()?;
+        if request.enabled {
+            let runtime = Runtime::new(self.catalog.load(digest).map_err(err)?)?;
+            if let Some(approved) = approved {
+                if !approved.is_subset(runtime.package().capabilities()) {
+                    return Err("PluginApprovalInvalid".into());
+                }
+                self.registry.approve(&request.id, digest, approved, revision).map_err(err)?;
+            }
+        } else if let Some(approved) = approved {
+            let current = self.registry.selection(&request.id).ok_or("PluginSelectionChanged")?;
+            if approved != current.approved { return Err("PluginApprovalInvalid".into()); }
+        }
+        let approval_revision = self.registry.revision();
+        match self.registry.set_enabled(&request.id, digest, request.enabled, approval_revision) {
+            Ok(()) => Ok(None),
+            Err(_) if approval_revision != revision => Ok(Some("PluginApprovalSavedEnableFailed")),
+            Err(error) => Err(err(error)),
+        }
+    }
+
     pub(crate) fn import(&mut self, action: &str, request: Request, reader: &mut impl Read) -> Result<Value> {
         let revision = self.revision(&request)?;
         let mut bytes = Vec::new();
@@ -196,7 +245,7 @@ impl Workspace {
         validate_tool(&package)?;
         if action == "plugin_inspect" {
             let dependencies = self.dependencies(&package, false)?;
-            return Ok(json!({"revision": request.revision, "preview": entry(&package, false, false, dependencies)}));
+            return Ok(json!({"revision": request.revision, "preview": entry(&package, None, false, dependencies)}));
         }
         if request.id != package.manifest().package_id || request.digest != hex(&package.digest()) {
             return Err("PluginSelectionChanged".into());
@@ -216,7 +265,7 @@ impl Workspace {
         Ok(package)
     }
 
-    fn transform(&self, request: Request, digest: [u8; 32]) -> Result<Value> {
+    fn transform(&self, host: &mut HostRuntime, request: Request, digest: [u8; 32]) -> Result<Value> {
         if matches!(request.handler.as_str(), plugin_form::OPEN | plugin_form::EDIT) { return Err("PluginFormRequired".into()); }
         let package = self.enabled_package(&request.id, digest)?;
         let handler = package.manifest().transform_handlers.iter()
@@ -230,7 +279,7 @@ impl Workspace {
             handler: handler.handler.clone(), input_type: handler.input_type.clone(),
             output_type: handler.output_type.clone(), input,
         };
-        let result = Runtime::new(package)?.invoke_registered(&self.registry, "plugin-transform", transform, MAX_VALUE_BYTES)?;
+        let result = Runtime::new(package)?.invoke_registered(host, &self.registry, "plugin-transform", transform, MAX_VALUE_BYTES)?;
         let TransformResult::Output(output) = result else { return Err("PureTransformResultInvalid".into()); };
         Ok(json!({"id": request.id, "digest": request.digest, "handler": request.handler,
             "revision": request.revision, "output": STANDARD.encode(&output.bytes), "bytes": output.bytes.len()}))
@@ -264,13 +313,13 @@ impl Workspace {
         false
     }
 
-    fn submit_form(&mut self, request: Request) -> Result<Value> {
+    fn submit_form(&mut self, host: &mut HostRuntime, request: Request) -> Result<Value> {
         let digest = self.selected(&request)?;
         let form = self.form.as_mut().ok_or("PluginFormChanged")?;
         if form.package().manifest().package_id != request.id || form.package().digest() != digest {
             return Err("PluginFormChanged".into());
         }
-        let reply = form.submit(&self.registry, request.form)?;
+        let reply = form.submit(host, &self.registry, request.form)?;
         Ok(json!({"revision": self.registry.revision().to_string(), "form": reply}))
     }
 
@@ -284,10 +333,10 @@ impl Workspace {
         Ok(json!({"revision": self.registry.revision().to_string()}))
     }
 
-    pub(crate) fn execute(&mut self, action: &str, request: Request) -> Result<Value> {
+    pub(crate) fn execute(&mut self, host: &mut HostRuntime, action: &str, request: Request) -> Result<Value> {
         match action {
             "plugin_list" => return self.list(&request),
-            "plugin_ui_event" => return self.submit_form(request),
+            "plugin_ui_event" => return self.submit_form(host, request),
             "plugin_ui_close" => return self.close_form(request),
             _ => {}
         }
@@ -295,33 +344,60 @@ impl Workspace {
         let digest = self.selected(&request)?;
         match action {
             "plugin_dependency_candidates" => return self.candidates(&request, digest),
-            "plugin_transform" => return self.transform(request, digest),
+            "plugin_transform" => return self.transform(host, request, digest),
             "plugin_ui_open" => {
-                let (form, reply) = Form::open(&self.registry, self.enabled_package(&request.id, digest)?, request.input)?;
+                let (form, reply) = Form::open(host, &self.registry, self.enabled_package(&request.id, digest)?, request.input)?;
                 self.form = Some(form);
                 return Ok(json!({"revision": revision.to_string(), "form": reply}));
             }
             _ => {}
         }
         let close_form = self.form_uses(&request.id);
-        match action {
-            "plugin_enable" => {
-                if request.enabled { Runtime::new(self.catalog.load(digest).map_err(err)?)?; }
-                self.registry.set_enabled(&request.id, digest, request.enabled, revision).map_err(err)?;
+        let configuration_failure = match action {
+            "plugin_enable" => self.configure(&request, digest, revision)?,
+            "plugin_remove" => {
+                self.registry.remove(&request.id, revision).map_err(err)?;
+                None
             }
-            "plugin_remove" => self.registry.remove(&request.id, revision).map_err(err)?,
-            "plugin_dependency_bind" => self.bind_dependency(&request, digest, revision)?,
-            "plugin_dependency_unbind" => self.registry.remove_dependency(&request.id, &request.slot, revision).map_err(err)?,
+            "plugin_dependency_bind" => {
+                self.bind_dependency(&request, digest, revision)?;
+                None
+            }
+            "plugin_dependency_unbind" => {
+                self.registry.remove_dependency(&request.id, &request.slot, revision).map_err(err)?;
+                None
+            }
             _ => return Err("UnknownPluginAction".into()),
-        }
-        if close_form { self.form = None; }
-        Ok(json!({"revision": self.registry.revision().to_string()}))
+        };
+        if close_form && revision != self.registry.revision() { self.form = None; }
+        Ok(json!({"revision": self.registry.revision().to_string(), "configurationFailure": configuration_failure}))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use morrow_core::{plugin_package::proto::Capability, store::{EventBudget, Store}};
+
+    struct Fixture {
+        workspace: Workspace,
+        host: HostRuntime,
+    }
+
+    impl Fixture {
+        fn open(root: &Path) -> Result<Self> {
+            let store = Store::open(&root.join("workbench"), EventBudget::default()).map_err(err)?;
+            Ok(Self { workspace: Workspace::open(root)?, host: HostRuntime::new(store).map_err(err)? })
+        }
+
+        fn execute(&mut self, action: &str, request: Request) -> Result<Value> {
+            self.workspace.execute(&mut self.host, action, request)
+        }
+
+        fn import(&mut self, action: &str, request: Request, reader: &mut impl Read) -> Result<Value> {
+            self.workspace.import(action, request, reader)
+        }
+    }
 
     const GUESTS: [&[u8]; 3] = [
         include_bytes!("../tests/fixtures/transforms/rust-transform.mplugin"),
@@ -336,34 +412,80 @@ mod tests {
     const PROVIDER_ARCHIVE: &[u8] = include_bytes!("../tests/fixtures/dependencies/rust-provider.mplugin");
     const WRAP: &str = "bytes.dependency-wrap";
 
-    fn selected(workspace: &Workspace, package: &Package) -> Request {
+    fn selected(workspace: &Fixture, package: &Package) -> Request {
         Request {
-            revision: workspace.registry.revision().to_string(),
+            revision: workspace.workspace.registry.revision().to_string(),
             id: package.manifest().package_id.clone(),
             digest: hex(&package.digest()),
             ..Request::default()
         }
     }
 
-    fn input(workspace: &Workspace, package: &Package, handler: &str, bytes: &[u8]) -> Request {
+    fn input(workspace: &Fixture, package: &Package, handler: &str, bytes: &[u8]) -> Request {
         Request { handler: handler.into(), input: STANDARD.encode(bytes), ..selected(workspace, package) }
     }
 
-    fn install_enabled(workspace: &mut Workspace, package: &Package) {
+    fn install_enabled(workspace: &mut Fixture, package: &Package) {
         workspace.import("plugin_import", selected(workspace, package), &mut package.archive()).unwrap();
         workspace.execute("plugin_enable", Request { enabled: true, ..selected(workspace, package) }).unwrap();
     }
 
-    fn binding(workspace: &Workspace, caller: &Package, provider: &Package) -> Request {
+    fn binding(workspace: &Fixture, caller: &Package, provider: &Package) -> Request {
         Request { slot: "reverse".into(), provider_id: provider.manifest().package_id.clone(),
             provider_digest: hex(&provider.digest()), ..selected(workspace, caller) }
+    }
+
+    #[test]
+    fn approvals_are_exact_version_subsets_that_survive_disable_and_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let mut workspace = Fixture::open(root.path()).unwrap();
+        let sample = Package::decode(GUESTS[0]).unwrap();
+        let mut manifest = sample.manifest().clone();
+        manifest.requested_capabilities = vec![Capability::ReadContent as i32, Capability::EditContent as i32];
+        let package = Package::build(manifest.clone(), sample.module()).unwrap();
+        let preview = workspace.import("plugin_inspect", selected(&workspace, &package), &mut package.archive()).unwrap();
+        assert_eq!(preview["preview"]["declared"], json!(["edit-content", "read-content"]));
+        assert_eq!(preview["preview"]["approved"], json!([]));
+        workspace.import("plugin_import", selected(&workspace, &package), &mut package.archive()).unwrap();
+        let revision = workspace.workspace.registry.revision();
+        for names in [vec!["rename"], vec!["read-content", "read-content"], vec!["local-files"]] {
+            assert_eq!(workspace.execute("plugin_enable", Request { enabled: true,
+                approved: Some(names.into_iter().map(str::to_owned).collect()), ..selected(&workspace, &package)
+            }).unwrap_err(), "PluginApprovalInvalid");
+            assert_eq!(workspace.workspace.registry.revision(), revision);
+        }
+        let stale = selected(&workspace, &package);
+        workspace.execute("plugin_enable", Request { enabled: true,
+            approved: Some(vec!["read-content".into()]), ..selected(&workspace, &package)
+        }).unwrap();
+        assert_eq!(workspace.execute("plugin_enable", stale).unwrap_err(), "PluginLibraryRevisionChanged");
+        let output = workspace.execute("plugin_transform", input(&workspace, &package, "bytes.reverse", b"abc")).unwrap();
+        assert_eq!(output["output"], STANDARD.encode(b"cba"));
+        assert_eq!(workspace.execute("plugin_enable", Request {
+            approved: Some(vec![]), ..selected(&workspace, &package)
+        }).unwrap_err(), "PluginApprovalInvalid");
+        workspace.execute("plugin_enable", selected(&workspace, &package)).unwrap();
+        drop(workspace);
+
+        let mut workspace = Fixture::open(root.path()).unwrap();
+        let list = workspace.execute("plugin_list", Request::default()).unwrap();
+        assert_eq!(list["entries"][0]["enabled"], false);
+        assert_eq!(list["entries"][0]["approved"], json!(["read-content"]));
+        manifest.package_version = "1.1.0".into();
+        manifest.requested_capabilities = vec![Capability::EditContent as i32];
+        let upgraded = Package::build(manifest, sample.module()).unwrap();
+        workspace.import("plugin_import", selected(&workspace, &upgraded), &mut upgraded.archive()).unwrap();
+        assert_eq!(workspace.execute("plugin_enable", selected(&workspace, &package)).unwrap_err(), "PluginSelectionChanged");
+        let list = workspace.execute("plugin_list", Request::default()).unwrap();
+        assert_eq!(list["entries"][0]["approved"], json!([]));
+        assert_eq!(list["entries"][0]["enabled"], false);
     }
 
     #[test]
     fn stock_dependency_guests_use_only_the_approved_version_and_restore_the_binding() {
         for caller_archive in DEPENDENCY_GUESTS {
             let root = tempfile::tempdir().unwrap();
-            let mut workspace = Workspace::open(root.path()).unwrap();
+            let mut workspace = Fixture::open(root.path()).unwrap();
             let caller = Package::decode(caller_archive).unwrap();
             let provider = Package::decode(PROVIDER_ARCHIVE).unwrap();
             install_enabled(&mut workspace, &caller);
@@ -389,7 +511,7 @@ mod tests {
             assert_eq!(outcome["output"], STANDARD.encode([b'A', b'[', b'B', b':', b'Z', 255, 0, b'A', b']']));
             drop(workspace);
 
-            let mut workspace = Workspace::open(root.path()).unwrap();
+            let mut workspace = Fixture::open(root.path()).unwrap();
             let list = workspace.execute("plugin_list", Request::default()).unwrap();
             let entry = list["entries"].as_array().unwrap().iter()
                 .find(|entry| entry["id"] == caller.manifest().package_id).unwrap();
@@ -408,7 +530,7 @@ mod tests {
     #[test]
     fn optional_graph_routes_nested_calls_and_stops_on_cycles_and_provider_replacement() {
         let root = tempfile::tempdir().unwrap();
-        let mut workspace = Workspace::open(root.path()).unwrap();
+        let mut workspace = Fixture::open(root.path()).unwrap();
         let package = Package::decode(DEPENDENCY_GUESTS[0]).unwrap();
         let mut manifest = package.manifest().clone();
         manifest.dependencies[0].optional = true;
@@ -432,7 +554,7 @@ mod tests {
         manifest.dependencies[0].handler = WRAP.into();
         let upgraded = Package::build(manifest, middle.module()).unwrap();
         install_enabled(&mut workspace, &upgraded);
-        assert!(workspace.registry.dependency(&caller.manifest().package_id, "reverse").is_none());
+        assert!(workspace.workspace.registry.dependency(&caller.manifest().package_id, "reverse").is_none());
         assert_eq!(workspace.execute("plugin_transform", input(&workspace, &caller, WRAP, b"abc")).unwrap_err(),
             "PluginDependencyUnavailable");
         workspace.execute("plugin_dependency_bind", binding(&workspace, &caller, &upgraded)).unwrap();
@@ -444,14 +566,14 @@ mod tests {
     #[test]
     fn windows_guest_packages_require_confirmation_and_enable_before_returning_exact_bytes() {
         let root = tempfile::tempdir().unwrap();
-        let mut workspace = Workspace::open(root.path()).unwrap();
+        let mut workspace = Fixture::open(root.path()).unwrap();
         for (index, archive) in GUESTS.into_iter().enumerate() {
             let package = Package::decode(archive).unwrap();
-            let expected_revision = workspace.registry.revision();
+            let expected_revision = workspace.workspace.registry.revision();
             let preview = workspace.import("plugin_inspect", selected(&workspace, &package), &mut &archive[..]).unwrap();
             assert_eq!(preview["preview"]["digest"], hex(&package.digest()));
-            assert_eq!(workspace.registry.revision(), expected_revision);
-            assert_eq!(workspace.registry.selections().count(), index);
+            assert_eq!(workspace.workspace.registry.revision(), expected_revision);
+            assert_eq!(workspace.workspace.registry.selections().count(), index);
             let stale = Request { revision: (expected_revision + 1).to_string(), ..selected(&workspace, &package) };
             assert!(workspace.import("plugin_import", stale, &mut &archive[..]).is_err());
             let changed = Request { digest: "00".repeat(32), ..selected(&workspace, &package) };
@@ -467,7 +589,7 @@ mod tests {
         }
         drop(workspace);
 
-        let mut workspace = Workspace::open(root.path()).unwrap();
+        let mut workspace = Fixture::open(root.path()).unwrap();
         let entries = workspace.execute("plugin_list", Request::default()).unwrap();
         assert_eq!(entries["entries"].as_array().unwrap().len(), 3);
         assert!(entries["entries"].as_array().unwrap().iter().all(|entry| entry["enabled"] == true));
@@ -475,13 +597,13 @@ mod tests {
         workspace.execute("plugin_enable", selected(&workspace, &package)).unwrap();
         assert!(workspace.execute("plugin_transform", input(&workspace, &package, "bytes.reverse", b"abc")).is_err());
         workspace.execute("plugin_remove", selected(&workspace, &package)).unwrap();
-        assert_eq!(workspace.registry.selections().count(), 2);
+        assert_eq!(workspace.workspace.registry.selections().count(), 2);
     }
 
     #[test]
     fn catalog_pages_bind_the_same_revision_and_keep_themes_in_their_existing_workspace() {
         let root = tempfile::tempdir().unwrap();
-        let mut workspace = Workspace::open(root.path()).unwrap();
+        let mut workspace = Fixture::open(root.path()).unwrap();
         let theme = include_bytes!("../tests/fixtures/theme/morrow-mid-autumn-1.0.0.morrowplugin");
         let package = Package::decode(theme).unwrap();
         let error = workspace.import("plugin_inspect", selected(&workspace, &package), &mut &theme[..]).unwrap_err();
@@ -515,12 +637,13 @@ mod tests {
     #[test]
     fn form_is_revoked_when_its_bound_provider_changes() {
         let root = tempfile::tempdir().unwrap();
-        let mut workspace = Workspace::open(root.path()).unwrap();
+        let mut workspace = Fixture::open(root.path()).unwrap();
         let form = Package::decode(include_bytes!("../tests/fixtures/forms/rust-ui.mplugin")).unwrap();
         let caller = Package::decode(DEPENDENCY_GUESTS[0]).unwrap();
         let mut manifest = form.manifest().clone();
         manifest.required_features.push("dependencies-v1".into());
         manifest.dependencies = caller.manifest().dependencies.clone();
+        manifest.requested_capabilities = vec![Capability::ReadContent as i32];
         let form = Package::build(manifest, form.module()).unwrap();
         let provider = Package::decode(PROVIDER_ARCHIVE).unwrap();
         let unrelated = Package::decode(GUESTS[1]).unwrap();
@@ -529,9 +652,15 @@ mod tests {
         let open = workspace.execute("plugin_ui_open", selected(&workspace, &form)).unwrap();
         assert_eq!(open["form"]["revision"], "1");
         workspace.execute("plugin_enable", selected(&workspace, &unrelated)).unwrap();
-        assert!(workspace.form.is_some());
+        assert!(workspace.workspace.form.is_some());
+        workspace.execute("plugin_enable", Request { enabled: true,
+            approved: Some(vec!["read-content".into()]), ..selected(&workspace, &form)
+        }).unwrap();
+        assert!(workspace.workspace.form.is_none());
+        let open = workspace.execute("plugin_ui_open", selected(&workspace, &form)).unwrap();
+        assert_eq!(open["form"]["revision"], "1");
         workspace.execute("plugin_enable", selected(&workspace, &provider)).unwrap();
-        assert!(workspace.form.is_none());
+        assert!(workspace.workspace.form.is_none());
         assert_eq!(workspace.execute("plugin_ui_event", Request {
             form: form_event(&open, "1", "editText", "title", "edit", "new"), ..selected(&workspace, &form)
         }).unwrap_err(), "PluginFormChanged");
@@ -540,7 +669,7 @@ mod tests {
     #[test]
     fn original_windows_form_packages_edit_and_reject_with_authoritative_counters() {
         let root = tempfile::tempdir().unwrap();
-        let mut workspace = Workspace::open(root.path()).unwrap();
+        let mut workspace = Fixture::open(root.path()).unwrap();
         let packages: [&[u8]; 3] = [include_bytes!("../tests/fixtures/forms/rust-ui.mplugin"),
             include_bytes!("../tests/fixtures/forms/c-ui.mplugin"), include_bytes!("../tests/fixtures/forms/cpp-ui.mplugin")];
         for archive in packages {

@@ -92,7 +92,9 @@ fn request(handler: &str, input: Vec<u8>) -> Transform {
 
 pub(crate) fn validate_profile(package: &Package) -> Result<()> {
     let manifest = package.manifest();
-    if !manifest.dependencies.is_empty() || manifest.required_features.iter().any(|feature| feature == DEPENDENCY_CALLS_FEATURE) {
+    if !package.capabilities().is_empty() || !manifest.dependencies.is_empty()
+        || manifest.required_features.iter().any(|feature| feature == DEPENDENCY_CALLS_FEATURE)
+    {
         return Err("ThemePackageProfile".into());
     }
     pure_transform::validate_profile(package).map_err(|_| "ThemePackageProfile")?;

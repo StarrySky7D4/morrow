@@ -2,6 +2,8 @@ use std::collections::BTreeSet;
 
 use morrow_core::{
     dependency_call::{MAX_FRAME_BYTES, MAX_PAYLOAD_BYTES, Request},
+    dispatch::HostRuntime,
+    lifecycle::{GrantKind, InstancePhase},
     plugin_package::{DEPENDENCY_CALLS_FEATURE, Package, registry::Registry},
     task::{Invocation, MAX_TASK_BYTES, Transform, TransformResult},
 };
@@ -24,7 +26,6 @@ pub(crate) fn validate_profile(package: &Package) -> Result<()> {
     if manifest.guest_abi_version != 2
         || manifest.transform_handlers.is_empty()
         || manifest.budget.as_ref().is_none_or(|budget| budget.host_calls < 2 && !dynamic)
-        || (!dynamic && !package.capabilities().is_empty())
         || !package.io_capabilities().is_empty()
         || package.io_declaration().is_some()
     {
@@ -102,16 +103,26 @@ fn call_dependency(
 
 struct Graph<'registry> {
     registry: &'registry Registry,
+    host: &'registry mut HostRuntime,
     active: Vec<String>,
     calls: usize,
 }
 
 impl Graph<'_> {
-    fn invoke(&mut self, runtime: &Runtime, task: &str, transform: Transform, limit: usize) -> Result<TransformResult> {
+    fn invoke(
+        &mut self, runtime: &Runtime, approved: &BTreeSet<GrantKind>, task: &str,
+        transform: Transform, limit: usize,
+    ) -> Result<TransformResult> {
+        let connection = self.host.connect_package_approved(runtime.package(), approved).map_err(crate::err)?;
         self.active.push(runtime.package().manifest().package_id.clone());
         let result = runtime.run(task, transform, limit, Some(self));
         self.active.pop();
-        result
+        let live = self.host.connection_phase(&connection) == Ok(InstancePhase::Ready);
+        let closed = self.host.disconnect(&connection);
+        let result = result?;
+        closed.map_err(crate::err)?;
+        if !live { return Err("PluginInstanceClosed".into()); }
+        Ok(result)
     }
 }
 
@@ -136,7 +147,7 @@ impl DependencyCall<'_, '_> {
             return Err("PluginDependencyRequestInvalid".into());
         }
         let requirement = self.caller.dependency(request.slot()).map_err(|_| "PluginDependencyRequestInvalid")?;
-        let (lock, package, _) = self.graph.registry
+        let (lock, package, selection) = self.graph.registry
             .resolve_dependency(&self.caller.manifest().package_id, request.slot())
             .map_err(|_| "PluginDependencyUnavailable")?;
         if lock.caller_digest != self.caller.digest() {
@@ -153,7 +164,7 @@ impl DependencyCall<'_, '_> {
             output_type: requirement.output_type.clone(),
             input: request.input().to_vec(),
         };
-        let result = self.graph.invoke(&runtime, &task_id, transform, MAX_PAYLOAD_BYTES)?;
+        let result = self.graph.invoke(&runtime, &selection.approved, &task_id, transform, MAX_PAYLOAD_BYTES)?;
         let TransformResult::Output(output) = result else {
             return Err("PluginDependencyProviderFailed".into());
         };
@@ -188,12 +199,13 @@ impl Runtime {
     }
 
     pub(crate) fn invoke_registered(
-        &self, registry: &Registry, task_id: &str, transform: Transform, limit: usize,
+        &self, host: &mut HostRuntime, registry: &Registry, task_id: &str, transform: Transform, limit: usize,
     ) -> Result<TransformResult> {
-        if !dependency_abi(&self.package) {
-            return self.run(task_id, transform, limit, None);
-        }
-        Graph { registry, active: Vec::new(), calls: 0 }.invoke(self, task_id, transform, limit)
+        let selection = registry.selection(&self.package.manifest().package_id)
+            .filter(|selection| selection.enabled && selection.digest == self.package.digest())
+            .ok_or("PluginSelectionChanged")?;
+        Graph { host, registry, active: Vec::new(), calls: 0 }
+            .invoke(self, &selection.approved, task_id, transform, limit)
     }
 
     fn run<'run, 'registry>(
@@ -213,11 +225,13 @@ impl Runtime {
         let mut linker = Linker::new(self.module.engine());
         linker.func_wrap("morrow_task_v1", "read_input", read_input).map_err(runtime_error)?;
         linker.func_wrap("morrow_task_v1", "complete", complete).map_err(runtime_error)?;
-        let dependency = if dependency_abi(&self.package) {
-            // Dynamic transforms can declare workbench permissions. This task mode issues none.
+        if graph.is_some() {
+            // This task mode never issues the object grants needed for a workbench exchange.
             linker.func_wrap("morrow_v1", "exchange", |_: u32, _: u32, _: u32, _: u32| {
                 Err::<i32, _>(transport_error())
             }).map_err(runtime_error)?;
+        }
+        let dependency = if dependency_abi(&self.package) {
             linker.func_wrap("morrow_dependency_v1", "call", call_dependency).map_err(runtime_error)?;
             Some(DependencyCall {
                 graph: graph.ok_or("PluginDependencyUnavailable")?,

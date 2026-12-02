@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use morrow_core::{
+    dispatch::HostRuntime,
     plugin_package::{Package, registry::Registry},
     task::{Transform, TransformResult},
     ui::{self, Document, Event, EventKind, Kind, Tone},
@@ -85,7 +86,7 @@ pub(crate) struct Form {
 }
 
 impl Form {
-    pub(crate) fn open(registry: &Registry, package: Package, seed: String) -> Result<(Self, Value)> {
+    pub(crate) fn open(host: &mut HostRuntime, registry: &Registry, package: Package, seed: String) -> Result<(Self, Value)> {
         if !supports(&package) { return Err("PluginFormUnavailable".into()); }
         if seed.len() > SEED_LIMIT { return Err("PluginFormInputLimit".into()); }
         let generation = GENERATION.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
@@ -98,7 +99,7 @@ impl Form {
             generation,
             serial: 0,
         };
-        let reply = form.render(registry, OPEN, OPEN_TYPE, seed.into_bytes());
+        let reply = form.render(host, registry, OPEN, OPEN_TYPE, seed.into_bytes());
         Ok((form, reply))
     }
 
@@ -108,20 +109,20 @@ impl Form {
         request.view == self.view && counter(&request.generation) == Some(self.generation)
     }
 
-    pub(crate) fn submit(&mut self, registry: &Registry, request: Request) -> Result<Value> {
+    pub(crate) fn submit(&mut self, host: &mut HostRuntime, registry: &Registry, request: Request) -> Result<Value> {
         if !self.matches(&request) { return Err("PluginFormChanged".into()); }
         let Some(bytes) = request.event().and_then(|event| event.encode().ok()) else {
             return Ok(self.failure("rejected", ""));
         };
         let Ok(event) = self.session.accept(&bytes) else { return Ok(self.failure("rejected", "")); };
         self.serial = event.serial;
-        Ok(self.render(registry, EDIT, EDIT_TYPE, bytes))
+        Ok(self.render(host, registry, EDIT, EDIT_TYPE, bytes))
     }
 
-    fn render(&mut self, registry: &Registry, handler: &str, input_type: &str, input: Vec<u8>) -> Value {
+    fn render(&mut self, host: &mut HostRuntime, registry: &Registry, handler: &str, input_type: &str, input: Vec<u8>) -> Value {
         let transform = Transform { handler: handler.into(), input_type: input_type.into(), output_type: DOCUMENT_TYPE.into(), input };
         let task = format!("{}-{}", self.view, self.serial);
-        let outcome = self.runtime.invoke_registered(registry, &task, transform, ui::MAX_BYTES);
+        let outcome = self.runtime.invoke_registered(host, registry, &task, transform, ui::MAX_BYTES);
         let output = match outcome {
             Ok(TransformResult::Output(output)) => output,
             Ok(TransformResult::Failure(failure)) => return self.failure("plugin", &failure.message),

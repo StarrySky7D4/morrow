@@ -41,6 +41,8 @@ export interface PluginDependencyPicker {
 export interface PluginEntry extends PluginProvider {
   runnable: boolean;
   supportsForm: boolean;
+  declared: string[];
+  approved: string[];
   handlers: PluginHandler[];
   dependencies: PluginDependency[];
 }
@@ -64,6 +66,7 @@ interface PluginBody {
   bytes?: number;
   activeForm?: string | null;
   candidates?: PluginProvider[];
+  configurationFailure?: string | null;
 }
 interface PluginReply { ok: boolean; error: string; plugin?: PluginBody; }
 interface PluginArgs {
@@ -72,6 +75,7 @@ interface PluginArgs {
   digest?: string;
   after?: string;
   enabled?: boolean;
+  approved?: string[];
   handler?: string;
   input?: string;
   slot?: string;
@@ -207,6 +211,7 @@ export class PluginWorkbench {
         const entry = body.preview;
         if (!entry || !entry.id || !entry.name || !entry.version || !/^[0-9a-f]{64}$/.test(entry.digest) ||
           !Array.isArray(entry.handlers) || entry.handlers.length === 0 || !Array.isArray(entry.dependencies) ||
+          !Array.isArray(entry.declared) || !Array.isArray(entry.approved) ||
           body.revision !== this.revision) {
           throw new Error('PluginPreviewInvalid');
         }
@@ -236,11 +241,12 @@ export class PluginWorkbench {
     }, true);
   }
 
-  configure(entry: PluginEntry, action: string, enabled: boolean = false): Promise<void> {
+  configure(entry: PluginEntry, action: string, enabled: boolean = false, approved?: string[]): Promise<void> {
     return this.run(async (): Promise<void> => {
       this.output = undefined;
-      await this.call(action, { revision: this.revision, id: entry.id, digest: entry.digest, enabled });
+      const body = await this.call(action, { revision: this.revision, id: entry.id, digest: entry.digest, enabled, approved });
       await this.read();
+      if (body.configurationFailure) { this.error = body.configurationFailure; }
     }, true);
   }
 

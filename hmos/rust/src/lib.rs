@@ -447,7 +447,8 @@ impl Engine {
         if plugin_workspace::is_package_action(&r.action) { return Err("PluginFileDescriptorRequired".into()); }
         if r.action.starts_with("plugin_") {
             if r.theme.is_some() { return Err("UnexpectedThemeRequest".into()); }
-            let value = self.plugin_workspace()?.execute(&r.action, r.plugin.ok_or("PluginRequestRequired")?)?;
+            let workspace = self.plugins.as_mut().ok_or("PluginLibraryUnavailable")?.get()?;
+            let value = workspace.execute(&mut self.host, &r.action, r.plugin.ok_or("PluginRequestRequired")?)?;
             if matches!(r.action.as_str(), "plugin_enable" | "plugin_remove" | "plugin_dependency_bind" | "plugin_dependency_unbind") {
                 self.effect = "committed";
             }
