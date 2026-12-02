@@ -64,6 +64,14 @@ export function moveRelative(values: string[], source: string, target: string, a
 export interface CardDragPoint { x: number; y: number; }
 export interface CardDragBounds { left: number; top: number; right: number; bottom: number; }
 export type CardDropSide = 'before' | 'after';
+export interface DragInsertion { target: string; side: CardDropSide; }
+interface DragExtra { extraInfo?: string; }
+
+export function dragPayloadMatches(extra: string | undefined, nonce: string): boolean {
+  if (!extra) { return false; }
+  try { return (JSON.parse(extra) as DragExtra).extraInfo === nonce; }
+  catch (_) { return false; }
+}
 
 export function cardDropSide(point: CardDragPoint, bounds: CardDragBounds): CardDropSide | undefined {
   if (!Number.isFinite(point.x) || !Number.isFinite(point.y) ||

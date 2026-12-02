@@ -22,6 +22,7 @@ import { EditorInputPolicy } from '../model/EditorInputPolicy';
 import { editorInputHash } from '../model/EditorInputHash';
 import { EditorDirectInput, EditorDirectInputProposal } from '../model/EditorDirectInput';
 import { EditorTodos } from './EditorTodos';
+import { componentDragBounds, ReorderLine, ReorderPreview } from './ReorderUi';
 import { EditorViewLease } from './EditorViewLease';
 import { SettingsPageTransition } from './SettingsPageTransition';
 import { AppearanceSlider } from './AppearanceSlider';
@@ -64,8 +65,8 @@ import { CardView, Command, Reply, TaskView, workbench } from '../model/Workbenc
 import { mergeWorkspaceCard } from '../model/WorkspaceCatalog';
 import { CardDataSource, WorkspaceCard } from '../model/CardDataSource';
 import { cardAttachmentLabel, cardCoverKey, cardCoverTargets, firstCardImage } from '../model/CardAttachments';
-import { CardDragBounds, CardDragPoint, CardDropSide, CardOrderPreferences, cardDragScrollDelta, cardDropSide,
-  cardOrderPage, moveRelative } from '../model/CardOrder';
+import { CardDragBounds, CardDragPoint, CardOrderPreferences, DragInsertion, cardDragScrollDelta, cardDropSide,
+  cardOrderPage, dragPayloadMatches, moveRelative } from '../model/CardOrder';
 import { ATTACHMENT_EXPORT_LIMIT, AttachmentFiles, PreparedAttachment, VerifiedPreview, AttachmentRecoveryDiagnostic,
   ClipboardConversion } from '../model/AttachmentFiles';
 import { AssetView, ImportRecord, ImportCommand, attachmentKind, attachmentSize, attachmentIcon, attachmentDetails,
@@ -106,8 +107,6 @@ class CardDrag {
     this.card = card; this.token = token; this.revision = revision; this.nonce = nonce;
   }
 }
-interface DragExtra { extraInfo?: string; }
-interface DragInsertion { target: string; side: CardDropSide; }
 interface SettingsSliderOptions {
   min?: number;
   step?: number;
@@ -357,8 +356,6 @@ struct Index {
   private taskController: TextInputController = new TextInputController();
   private taskRenameController: TextInputController = new TextInputController();
   private editorScroller: Scroller = new Scroller();
-  private todoDragY: number = 0;
-  private todoDragTimer: number = -1;
   @State mode: string = '磨砂';
   @State visualStyle: string = 'flat';
   @State styleDepth: number = 1;
@@ -733,7 +730,7 @@ struct Index {
     this.textureKey = '';
     this.appearanceEpoch++;
     this.appearancePreferences?.dispose();
-    this.directInput.stop(); this.inputPolicy.stop(); this.todoDragPosition('', 0, false);
+    this.directInput.stop(); this.inputPolicy.stop();
     this.fieldPolicy.stop(); this.editorInputEpoch++;
     this.clipboardPaste?.stop();
     this.attachmentSelection?.stop();
@@ -790,7 +787,7 @@ struct Index {
       this.music?.background().catch((): void => {});
     }
     else { this.music?.foreground(); }
-    if (!this.foreground) { this.directInput.stop(); this.inputPolicy.stop(); this.todoDragPosition('', 0, false); this.fieldPolicy.stop(); this.editorInputEpoch++; this.clipboardPaste?.stop(); this.mediaPlayback.pauseForBackground(); this.exitMediaFullscreen(); }
+    if (!this.foreground) { this.directInput.stop(); this.inputPolicy.stop(); this.fieldPolicy.stop(); this.editorInputEpoch++; this.clipboardPaste?.stop(); this.mediaPlayback.pauseForBackground(); this.exitMediaFullscreen(); }
     else { this.fileOpen?.reconcile(); if (this.editorOpen) { this.bindInputRules(); this.refreshFieldCounts(); } }
   }
   private async musicAction(action: string, trackId: string = '', value: number = 0, spoolId: string = ''): Promise<void> {
@@ -1074,27 +1071,6 @@ struct Index {
     this.todoBusinessReady = status.business_ready; this.todoFormatPending = status.format_pending;
     if (status.raw_capture_complete) { this.draftCaptureBlocked.delete('todos'); } else { this.draftCaptureBlocked.add('todos'); }
     this.draftCaptureIncomplete = this.draftCaptureBlocked.size > 0;
-  }
-  private todoDragPosition(owner: string, windowY: number, active: boolean): void {
-    if (!active || owner !== this.attachmentEditorIdentity || !this.editorOpen || !this.foreground) {
-      if (this.todoDragTimer !== -1) { clearTimeout(this.todoDragTimer); this.todoDragTimer = -1; } return;
-    }
-    this.scrollTaskDrag(this.editorScroller, 'editor-scroll', windowY, (): boolean => this.ownsEditorView(owner) && this.foreground);
-  }
-  private scrollTaskDrag(scroller: Scroller, element: string, windowY: number, owned: () => boolean): void {
-    if (!Number.isFinite(windowY)) { return; }
-    this.todoDragY = windowY;
-    if (this.todoDragTimer !== -1) { return; }
-    const tick = (): void => {
-      this.todoDragTimer = -1;
-      if (!owned()) { return; }
-      const bounds = this.verticalBounds(element);
-      const y = this.todoDragY;
-      const delta = bounds.length !== 2 || y < bounds[0] - 24 || y > bounds[1] + 24 ? 0 : y < bounds[0] + 48 ? -8 : y > bounds[1] - 48 ? 8 : 0;
-      if (delta) { try { scroller.scrollBy(0, delta); } catch (_) { return; } }
-      this.todoDragTimer = setTimeout(tick, 16);
-    };
-    this.todoDragTimer = setTimeout(tick, 16);
   }
   private verticalBounds(element: string): number[] {
     try {
@@ -1501,7 +1477,6 @@ struct Index {
     // while a view with this lease can submit another accepted SDK capture.
     this.editorViewRevoked = true;
     this.directInput.stop(); this.inputPolicy.stop(); this.fieldPolicy.stop();
-    this.todoDragPosition('', 0, false);
     const resolve = this.editorDetachResolve; this.editorDetachResolve = undefined;
     if (resolve) { resolve(); }
   }
@@ -3994,7 +3969,7 @@ struct Index {
   }
   private matchingSavedTaskDrag(owner: string, extra: string | undefined): SavedTaskDrag | undefined {
     const held = this.savedTaskDrag;
-    return held && held.owner === owner && this.dragPayloadMatches(extra, held.nonce) && this.ownsSavedTaskDrag(held)
+    return held && held.owner === owner && dragPayloadMatches(extra, held.nonce) && this.ownsSavedTaskDrag(held)
       ? held : undefined;
   }
   private savedTaskRowId(task: TaskView, owner: string): string { return (owner ? 'editor-task-row:' : 'detail-task-row:') + task.id; }
@@ -4291,25 +4266,10 @@ struct Index {
   }
   private matchingCardDrag(extra: string | undefined): CardDrag | undefined {
     const held = this.heldCard;
-    return held && this.dragPayloadMatches(extra, held.nonce) && this.ownsCardDrag(held) ? held : undefined;
-  }
-  private dragPayloadMatches(extra: string | undefined, nonce: string): boolean {
-    if (!extra) { return false; }
-    try { return (JSON.parse(extra) as DragExtra).extraInfo === nonce; }
-    catch (_) { return false; }
+    return held && dragPayloadMatches(extra, held.nonce) && this.ownsCardDrag(held) ? held : undefined;
   }
   private dragBounds(id: string): CardDragBounds | undefined {
-    try {
-      const context = this.getUIContext();
-      const rect = context.getComponentUtils().getRectangleById(id);
-      const left = context.px2vp(rect.windowOffset.x), top = context.px2vp(rect.windowOffset.y);
-      const right = left + context.px2vp(rect.size.width), bottom = top + context.px2vp(rect.size.height);
-      if (Number.isFinite(left) && Number.isFinite(top) && Number.isFinite(right) && Number.isFinite(bottom) &&
-        right > left && bottom > top) {
-        return { left, top, right, bottom };
-      }
-    } catch (_) { /* A drag row may leave the component tree between frames. */ }
-    return undefined;
+    return componentDragBounds(this.getUIContext(), id);
   }
   private scrollAtDragEdge(point: CardDragPoint | undefined, viewportId: string, scroller: Scroller): boolean {
     const viewport = this.dragBounds(viewportId);
@@ -4952,19 +4912,11 @@ struct Index {
   }
   @Builder
   DragPreview(label: string) {
-    Row({ space: 8 }) {
-      this.Glyph(() => 0xf6e3, 18, () => this.accent())
-      Text(label).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).fontColor(this.ink())
-        .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-    }.width(240).padding({ left: 16, right: 16, top: 12, bottom: 12 })
-      .backgroundColor(this.surface()).border({ width: 1, color: this.accent(), radius: this.round(14) })
+    ReorderPreview(label, this.fontFamily || 'HarmonyOS Sans', this.ink(), this.accent(), this.surface(), this.round(14))
   }
   @Builder
   ReorderGuide(prefix: string, insertion: DragInsertion) {
-    Divider().color(this.accent()).strokeWidth(3).id(prefix + insertion.side + ':' + insertion.target)
-      .position({ left: 0, right: 0, top: insertion.side === 'before' ? 0 : undefined,
-        bottom: insertion.side === 'after' ? 0 : undefined })
-      .hitTestBehavior(HitTestMode.None)
+    ReorderLine(prefix + insertion.side + ':' + insertion.target, insertion.side, this.accent())
   }
   private cardMenu(c: CardView): MenuElement[] {
     const current = (): boolean => this.workbenchShortcutAvailable() &&
@@ -6418,6 +6370,7 @@ struct Index {
           if (this.newCardTodos()) {
             EditorTodos({ ownerKey: owner, revision: this.todoInputRevision, source: this.todoInputValue, focusIntent: this.editorFocusIntent,
               editingEnabled: !this.attachmentWorking && !this.pasteWorking && !this.draftRestoreInput && !this.draftRetiring && !this.draftRetirementUnknown,
+              dragViewportId: 'editor-scroll', dragEnabled: this.foreground, previewSurface: this.surface(),
               title: this.t('待办事项'), ink: this.ink(), muted: this.muted(), accent: this.accent(), surface: this.glass(),
               line: this.line(), radius: this.round(12), family: this.fontFamily || 'HarmonyOS Sans', locale: this.locale, controlInk: this.muted(),
               onCapture: (value: DraftTextValue, owner: string): number | undefined => this.ownsEditorView(owner) ? this.captureTodoRows(value, owner) : undefined,
@@ -6435,7 +6388,8 @@ struct Index {
                 if (this.ownsEditorView(owner)) { this.editorFocusIntent++; this.lastDraftField = 'todos'; this.draftFocusedFields.clear(); this.draftFocusedFields.add('todos'); }
               },
               onRevealRow: (owner: string, _row: string, element: string): void => { if (this.ownsEditorView(owner)) { this.revealTodoRow(owner, element); } },
-              onDragPosition: (owner: string, y: number, active: boolean): void => { if (this.ownsEditorView(owner)) { this.todoDragPosition(owner, y, active); } }
+              onScrollDrag: (owner: string, point: CardDragPoint): boolean =>
+                this.foreground && this.ownsEditorView(owner) && this.scrollAtDragEdge(point, 'editor-scroll', this.editorScroller)
             })
           } else if (this.current()) {
             Divider().color(this.line())

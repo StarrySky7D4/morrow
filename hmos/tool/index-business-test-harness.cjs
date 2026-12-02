@@ -53,14 +53,14 @@ names.push('sameTaskRows', 'taskCardCurrent', 'taskWriteReady', 'canSubmitTask',
   'removeSelectedTask', 'startSavedTaskDrag', 'ownsSavedTaskDrag', 'matchingSavedTaskDrag', 'savedTaskRowId',
   'savedTaskViewport', 'rememberSavedTaskRow', 'savedTaskInsertionAt', 'showSavedTaskInsertion', 'hoverSavedTasks',
   'scrollHeldTask', 'savedTasksScrolled', 'dropSavedTasks', 'stopSavedTaskDragScroll', 'leaveSavedTaskViewport',
-  'finishSavedTaskDrag', 'dragPayloadMatches', 'dragBounds', 'scrollAtDragEdge');
+  'finishSavedTaskDrag', 'dragBounds', 'scrollAtDragEdge');
 // Shared current Save entrypoint for the existing field/todo integration
 // suites. Every helper here is extracted verbatim from the same freeze.
 for (const name of ['editorInputChanged', 'draftTextChanged', 'restoreSelection', 'fieldCountIndex', 'setFieldCount', 'fieldCountLabel',
   'refreshFieldCount', 'refreshFieldCounts', 'inputReadyFor', 'taskRenameChanged', 'mutate', 'renameTask', 'canEditTasks',
   'foregroundChanged', 'refreshFont', 'editorLeaseMounted', 'editorLeaseRevoked', 'leaseTextChanged', 'leaseSelectionChanged', 'leaseFocusChanged',
   'leaseUncaptured', 'revokeEditorView', 'remountEditorView', 'studioDialogsAnimate', 'releaseStudioInput', 'bindInputRules', 'retryInputRules', 'captureTodoRows',
-  'closeSavedEditor', 'retireDraft', 'focusDraftField', 'blurDraftField', 'todoDragPosition', 'directInputChanged']) if (!names.includes(name)) names.push(name);
+  'closeSavedEditor', 'retireDraft', 'focusDraftField', 'blurDraftField', 'directInputChanged']) if (!names.includes(name)) names.push(name);
 names.push('captureChanged', 'canCaptureIdea', 'captureInputMatches', 'captureIdea', 'completeQuickCapture',
   'workspaceSearchChanged', 'clearWorkspaceSearch', 'newCard', 'attachDraft', 'foregroundSurfaceAvailable',
   'contextMenuAvailable', 'canUseSurfaceAction');

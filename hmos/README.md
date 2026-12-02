@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-02 **v67 / dev57** 新建卡片的待办支持拖动预览、插入线和边缘滚动。修复待办输入被旧行文字覆盖的问题。[v67 验证](reports/ui-source/v67/validation.md)
+
 2026-12-02 **v66 / dev56** 已保存卡片的待办支持长按跨屏排序。详情和编辑器在拖动时显示任务预览与插入线，松手后按原任务身份保存。[v66 验证](reports/ui-source/v66/validation.md)
 
 2026-12-02 **v65 / dev55** 卡片详情和编辑器补齐 Markdown 表格、正文图片顺序与附件操作。表格行按最高单元格对齐，附件名称可直接进入预览。[v65 验证](reports/ui-source/v65/validation.md)

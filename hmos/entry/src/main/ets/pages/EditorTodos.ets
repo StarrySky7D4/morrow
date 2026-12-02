@@ -1,7 +1,10 @@
+import { util } from '@kit.ArkTS';
 import { TextValue, copyText } from '../model/EditorDraft';
 import { samePasteTarget } from '../model/EditorPaste';
 import { EditorTodosDraft, EditorTodoRow, EditorTodoTicket, EditorTodoDrag, EditorTodosView, EditorTodosStatus, EditorTodoFormatResult } from '../model/EditorTodos';
+import { CardDragBounds, CardDragPoint, DragInsertion, cardDragScrollDelta, cardDropSide, dragPayloadMatches } from '../model/CardOrder';
 import { uiText } from '../model/UiStrings';
+import { componentDragBounds, ReorderLine, ReorderPreview } from './ReorderUi';
 
 class TodoRowArea {
   incarnation: number = 0;
@@ -10,6 +13,11 @@ class TodoRowArea {
 }
 interface TodoUncapturedInput { kind: string; text: string; preview?: PreviewText; }
 interface TodoUncapturedSelection { kind: string; base: number; extent: number; }
+interface DraftTodoDrag {
+  row: EditorTodoDrag;
+  nonce: string;
+  point?: CardDragPoint;
+}
 interface TodoInitialDisplayEcho {
   controller: TextAreaController;
   ticket: EditorTodoTicket;
@@ -34,6 +42,8 @@ export struct EditorTodos {
   @Prop @Watch('sourceChanged') source: TextValue = new TextValue();
   @Prop @Watch('availabilityChanged') editingEnabled: boolean = true;
   @Prop @Watch('focusIntentChanged') focusIntent: number = 0;
+  @Prop @Watch('dragAvailabilityChanged') dragEnabled: boolean = true;
+  @Prop dragViewportId: string = '';
   @Prop title: string = '待办';
   @Prop ink: string = '#302D43';
   @Prop muted: string = '#81798F';
@@ -42,6 +52,7 @@ export struct EditorTodos {
   @Prop controlInk: string = '';
   @Prop accent: string = '#7662BA';
   @Prop surface: string = '#FFFFFF';
+  @Prop previewSurface: string = '#FFFFFF';
   @Prop line: string = '#DDD8E8';
   @Prop radius: number = 18;
   @Prop family: string = 'HarmonyOS Sans';
@@ -55,12 +66,15 @@ export struct EditorTodos {
   onUncaptured: (owner: string, row: string, event: string) => void = (): void => {};
   onRowFocused: (owner: string, row: string) => void = (): void => {};
   onRevealRow: (owner: string, row: string, element: string) => void = (): void => {};
-  onDragPosition: (owner: string, windowY: number, active: boolean) => void = (): void => {};
+  onScrollDrag: (owner: string, point: CardDragPoint) => boolean = (): boolean => false;
   @State private state: EditorTodosView = new EditorTodosView();
-  @State private renderRevision: number = 0;
+  @State private insertion: DragInsertion | undefined = undefined;
+  @State private reordering: boolean = false;
   private alive: boolean = false;
   private serial: number = 0;
-  private drag: EditorTodoDrag | undefined = undefined;
+  private drag: DraftTodoDrag | undefined = undefined;
+  private dragTimer: number = -1;
+  private visibleRows: Map<string, number> = new Map();
   private areas: Map<string, TodoRowArea> = new Map<string, TodoRowArea>();
   private focusTicket: EditorTodoTicket | undefined = undefined;
   private focusTimer: number = -1;
@@ -79,15 +93,21 @@ export struct EditorTodos {
   });
 
   aboutToAppear(): void { this.alive = true; this.sourceChanged(); }
-  aboutToDisappear(): void { this.focusIntentChanged(); this.finishDrag(); this.alive = false; this.areas.clear(); this.model.stop(); }
+  aboutToDisappear(): void {
+    this.focusIntentChanged(); this.finishDrag(); this.alive = false;
+    this.areas.clear(); this.visibleRows.clear(); this.model.stop();
+  }
   private t(value: string): string { return uiText(value, this.locale); }
   private sourceChanged(): void {
+    if (this.drag && !this.ownsDrag(this.drag)) { this.finishDrag(); }
     if (!this.alive || !this.ownerKey) { return; }
     const value: TextValue = copyText(this.source);
     // Prop watchers may deliver revision and source separately. Only the full
     // parent-owned snapshot can replace rows or cancel an in-flight formatter.
     if (!this.isCurrent(this.ownerKey, this.revision, value)) { return; }
-    if (this.state.owner !== this.ownerKey) { this.focusIntentChanged(); this.finishDrag(); this.areas.clear(); }
+    if (this.state.owner !== this.ownerKey) {
+      this.focusIntentChanged(); this.finishDrag(); this.areas.clear(); this.visibleRows.clear();
+    }
     try { this.model.bind(this.ownerKey, this.revision, value); if (!this.editingEnabled) { this.model.stop(); } }
     catch (error) {
       // Do not borrow a previous owner's status when this source cannot bind.
@@ -97,10 +117,12 @@ export struct EditorTodos {
     }
   }
   private availabilityChanged(): void { if (this.editingEnabled) { this.sourceChanged(); } else { this.focusIntentChanged(); this.finishDrag(); this.model.stop(); } }
+  private dragAvailabilityChanged(): void { if (!this.dragEnabled) { this.finishDrag(); } }
   private focusIntentChanged(): void { this.focusIntentEpoch++; this.cancelFocus(); }
   private syncView(): void {
     if (!this.alive) { return; }
-    this.state = this.model.view(); this.renderRevision++;
+    this.state = this.model.view();
+    if (this.drag && !this.ownsDrag(this.drag)) { this.finishDrag(); }
     if (this.state.owner === this.ownerKey) {
       this.onStatus(this.model.status());
     }
@@ -181,20 +203,104 @@ export struct EditorTodos {
   }
   private removeFor(ticket: EditorTodoTicket): void { if (this.owns(ticket)) { this.model.remove(ticket); } }
   private moveFor(ticket: EditorTodoTicket, delta: number): void { if (this.owns(ticket)) { this.model.move(ticket, delta); } }
+  private canDragRows(): boolean {
+    return this.dragEnabled && this.editingEnabled && this.state.rows.length > 1 && this.model.canChangeRows();
+  }
   private startDrag(ticket: EditorTodoTicket): DragItemInfo {
-    this.drag = this.owns(ticket) ? this.model.beginDrag(ticket) : undefined;
-    // No external payload is admitted on drop; the private owner ticket is the authority.
-    return { extraInfo: '' };
+    this.finishDrag();
+    if (!this.canDragRows() || !this.owns(ticket)) { return {}; }
+    const row = this.model.row(ticket.id), drag = this.model.beginDrag(ticket);
+    if (!row || !drag) { return {}; }
+    const nonce = util.generateRandomUUID(true);
+    this.drag = { row: drag, nonce };
+    this.reordering = true;
+    this.getUIContext().getFocusController().clearFocus();
+    return { extraInfo: nonce, builder: (): void => { this.TodoDragPreview(row.display_text); } };
+  }
+  private ownsDrag(held: DraftTodoDrag): boolean {
+    return this.drag === held && this.alive && this.dragEnabled && this.editingEnabled &&
+      held.row.owner === this.ownerKey && this.model.ownsDrag(held.row);
+  }
+  private matchingDrag(extra: string | undefined): DraftTodoDrag | undefined {
+    const held = this.drag;
+    return held && dragPayloadMatches(extra, held.nonce) && this.ownsDrag(held) ? held : undefined;
+  }
+  private listId(): string { return 'editor-todo-list:' + encodeURIComponent(this.ownerKey); }
+  private rowId(id: string, owner: string): string { return 'editor-todo-row:' + encodeURIComponent(owner) + ':' + id; }
+  private rowIndex(id: string): number { return this.state.rows.findIndex((row: EditorTodoRow): boolean => row.id === id); }
+  private rowSnapshot(row: EditorTodoRow): EditorTodoRow {
+    // A keyed row keeps the argument from its first build. Read the latest
+    // projection for that same native input before updating its text.
+    const live = this.state.rows[this.rowIndex(row.id)];
+    return live?.incarnation === row.incarnation ? live : row;
+  }
+  private viewport(): CardDragBounds | undefined {
+    return componentDragBounds(this.getUIContext(), this.dragViewportId || this.listId());
+  }
+  private rememberVisibleRow(ticket: EditorTodoTicket, visible: boolean): void {
+    if (visible && this.ownsIdentity(ticket)) { this.visibleRows.set(ticket.id, ticket.incarnation); }
+    else if (this.visibleRows.get(ticket.id) === ticket.incarnation) { this.visibleRows.delete(ticket.id); }
+  }
+  private insertionAt(held: DraftTodoDrag, point: CardDragPoint, viewport: CardDragBounds | undefined): DragInsertion | undefined {
+    if (!viewport || !cardDropSide(point, viewport)) { return undefined; }
+    for (const row of this.state.rows) {
+      if (row.id === held.row.id || this.visibleRows.get(row.id) !== row.incarnation) { continue; }
+      const bounds = componentDragBounds(this.getUIContext(), this.rowId(row.id, held.row.owner));
+      const side = bounds ? cardDropSide(point, bounds) : undefined;
+      if (side) { return { target: row.id, side }; }
+    }
+    return undefined;
+  }
+  private showInsertion(insertion: DragInsertion | undefined): void {
+    if (this.insertion?.target !== insertion?.target || this.insertion?.side !== insertion?.side) { this.insertion = insertion; }
+  }
+  private hoverRows(event: DragEvent, extra: string | undefined): void {
+    if (!this.drag) { return; }
+    const held = this.matchingDrag(extra);
+    if (!held) { event.setResult(DragResult.DROP_DISABLED); return; }
+    const point: CardDragPoint = { x: event.getWindowX(), y: event.getWindowY() };
+    const viewport = this.viewport();
+    held.point = point;
+    this.showInsertion(this.insertionAt(held, point, viewport));
+    // The parent can scroll a different row under a stationary pointer.
+    // The list receives the drop and checks the current geometry.
+    event.setResult(DragResult.DROP_ENABLED);
+    event.dragBehavior = DragBehavior.MOVE;
+    if (this.dragViewportId && viewport && cardDragScrollDelta(point, viewport) && this.dragTimer === -1) {
+      this.dragTimer = setInterval((): void => this.scrollHeldRow(held), 16);
+    }
+  }
+  private scrollHeldRow(held: DraftTodoDrag): void {
+    if (this.drag !== held) { return; }
+    if (!this.ownsDrag(held)) { this.finishDrag(); return; }
+    const point = held.point;
+    if (!point) { this.stopDragScroll(); return; }
+    this.showInsertion(this.insertionAt(held, point, this.viewport()));
+    if (!this.onScrollDrag(held.row.owner, point)) { this.stopDragScroll(); }
+  }
+  private dropRows(event: DragEvent, extra: string | undefined): void {
+    if (!this.drag) { return; }
+    const held = this.matchingDrag(extra);
+    if (!held) { event.setResult(DragResult.DRAG_FAILED); return; }
+    const point: CardDragPoint = { x: event.getWindowX(), y: event.getWindowY() };
+    const insertion = this.insertionAt(held, point, this.viewport());
+    const target = insertion ? this.model.ticket(insertion.target) : undefined;
+    event.setResult(target ? DragResult.DRAG_SUCCESSFUL : DragResult.DRAG_FAILED);
+    this.finishDrag();
+    if (target && insertion) { this.model.drop(held.row, target, insertion.side === 'after'); }
+  }
+  private stopDragScroll(): void {
+    if (this.dragTimer !== -1) { clearInterval(this.dragTimer); this.dragTimer = -1; }
+  }
+  private leaveRows(): void {
+    if (this.drag) { this.drag.point = undefined; }
+    this.stopDragScroll();
+    this.showInsertion(undefined);
   }
   private finishDrag(): void {
-    const drag = this.drag; this.drag = undefined;
-    if (drag) { this.onDragPosition(drag.owner, 0, false); }
-  }
-  private dragMoved(event: DragEvent): void {
-    const drag = this.drag, y: number = event.getWindowY();
-    if (!drag) { return; }
-    if (!this.alive || !this.editingEnabled || drag.owner !== this.ownerKey || !this.model.ownsDrag(drag)) { this.finishDrag(); return; }
-    if (Number.isFinite(y)) { this.onDragPosition(drag.owner, y, true); }
+    this.leaveRows();
+    this.drag = undefined;
+    this.reordering = false;
   }
   private areaFor(ticket: EditorTodoTicket, area: Area): void {
     if (!this.owns(ticket)) { return; }
@@ -202,12 +308,6 @@ export struct EditorTodos {
       !Number.isFinite(area.globalPosition.y) || !Number.isFinite(area.height) || area.height <= 0) { this.areas.delete(ticket.id); return; }
     const result = new TodoRowArea(); result.incarnation = ticket.incarnation; result.top = area.globalPosition.y; result.height = area.height;
     this.areas.set(ticket.id, result);
-  }
-  private dropFor(ticket: EditorTodoTicket, event: DragEvent): void {
-    const drag = this.drag; this.finishDrag();
-    const area = this.areas.get(ticket.id), y: number = event.getWindowY();
-    if (!drag || !this.owns(ticket) || !area || area.incarnation !== ticket.incarnation || !Number.isFinite(y)) { return; }
-    this.model.drop(drag, ticket, y >= area.top + area.height / 2);
   }
   private actionPath(action: string): string {
     if (action === 'up') { return 'M4.6 11.3Q4 12 4.7 12.7Q5.4 13.4 6.1 12.7L11 7.8V20H13V7.8L17.9 12.7Q18.6 13.4 19.3 12.7Q20 12 19.4 11.3L12 4Z'; }
@@ -224,44 +324,58 @@ export struct EditorTodos {
       .enabled(this.editingEnabled && allowed).accessibilityText(this.t(description)).onClick(run)
   }
   @Builder
+  private TodoDragPreview(label: string) {
+    ReorderPreview(label, this.family, this.ink, this.accent, this.previewSurface, this.radius)
+  }
+  @Builder
   private dragHandle(ticket: EditorTodoTicket) {
     Button({ type: ButtonType.Normal }) {
       Shape() {
         Path().commands('M8 3A2 2 0 1 1 8 7A2 2 0 1 1 8 3ZM16 3A2 2 0 1 1 16 7A2 2 0 1 1 16 3ZM8 10A2 2 0 1 1 8 14A2 2 0 1 1 8 10ZM16 10A2 2 0 1 1 16 14A2 2 0 1 1 16 10ZM8 17A2 2 0 1 1 8 21A2 2 0 1 1 8 17ZM16 17A2 2 0 1 1 16 21A2 2 0 1 1 16 17Z').fill(this.muted)
       }.viewPort({ x: 0, y: 0, width: 24, height: 24 }).width(19).height(19)
-        .opacity(this.editingEnabled && this.model.canChangeRows() ? 1 : 0.3)
+        .opacity(this.canDragRows() ? 1 : 0.3)
     }.backgroundColor(Color.Transparent).padding(0).borderRadius(12).height(40).width(36)
-      .accessibilityText(this.t('拖拽排序'))
-      .draggable(this.editingEnabled && this.model.canChangeRows()).onDragStart((): DragItemInfo => this.startDrag(ticket))
-      .onDragMove((event: DragEvent): void => this.dragMoved(event)).onDragEnd((): void => this.finishDrag())
+      .id('editor-todo-drag:' + encodeURIComponent(ticket.owner) + ':' + ticket.id)
+      .accessibilityText(this.t('拖拽排序')).enabled(this.canDragRows())
+      .draggable(this.canDragRows()).onDragStart((): DragItemInfo => this.startDrag(ticket))
+      .onDragEnd((): void => this.finishDrag())
   }
   @Builder
-  private rowEditor(row: EditorTodoRow, index: number, ticket: EditorTodoTicket) {
-    Column() {
-      Row() {
-        Text(this.t('提示') + ' ' + (index + 1).toString().padStart(2, '0')).fontSize(11).fontColor(this.accent).fontWeight(600).layoutWeight(1)
-        this.dragHandle(ticket)
-        this.action('up', '上移', this.model.canChangeRows() && index > 0, (): void => this.moveFor(ticket, -1))
-        this.action('down', '下移', this.model.canChangeRows() && index < this.state.rows.length - 1, (): void => this.moveFor(ticket, 1))
-        this.action('delete', '删除', this.model.canChangeRows(), (): void => this.removeFor(ticket))
-      }.width('100%')
-      EditorTodoRowInput({ row, owner: ticket.owner, elementId: this.element(row.id), renderRevision: this.renderRevision,
-        editingEnabled: this.editingEnabled && this.model.canEdit(row.id), ink: this.ink, muted: this.muted, accent: this.accent, family: this.family, locale: this.locale,
-        onInput: (captured: EditorTodoTicket, text: string, preview?: PreviewText): Promise<void> => this.inputFor(captured, text, preview),
-        onSelection: (captured: EditorTodoTicket, base: number, extent: number): Promise<void> => this.selectionFor(captured, base, extent),
-        onUncaptured: (captured: EditorTodoTicket, event: string): void => this.uncapturedFor(captured, event),
-        onRowFocus: (captured: EditorTodoTicket): void => this.focusFor(captured)
-      })
-      if (row.pending) { Text(this.t('正在检查…')).fontSize(11).fontColor(this.muted).width('100%') }
-      if (this.state.retry_row_id === row.id) {
-        Button(this.t('重新检查'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent)
-          .backgroundColor(this.surface).borderRadius(12)
-          .enabled(this.editingEnabled && this.model.canRetry(ticket)).onClick((): void => { this.retryFor(ticket); })
+  private rowEditor(row: EditorTodoRow, ticket: EditorTodoTicket) {
+    Stack() {
+      Column() {
+        Row() {
+          Text(this.t('提示') + ' ' + (this.rowIndex(row.id) + 1).toString().padStart(2, '0'))
+            .fontSize(11).fontColor(this.accent).fontWeight(600).layoutWeight(1)
+          this.dragHandle(ticket)
+          this.action('up', '上移', this.model.canChangeRows() && this.rowIndex(row.id) > 0, (): void => this.moveFor(ticket, -1))
+          this.action('down', '下移', this.model.canChangeRows() && this.rowIndex(row.id) < this.state.rows.length - 1,
+            (): void => this.moveFor(ticket, 1))
+          this.action('delete', '删除', this.model.canChangeRows(), (): void => this.removeFor(ticket))
+        }.width('100%')
+        EditorTodoRowInput({ row: this.rowSnapshot(row), owner: ticket.owner, elementId: this.element(row.id),
+          editingEnabled: this.editingEnabled && this.model.canEdit(row.id), ink: this.ink, muted: this.muted, accent: this.accent, family: this.family, locale: this.locale,
+          reordering: this.reordering,
+          onInput: (captured: EditorTodoTicket, text: string, preview?: PreviewText): Promise<void> => this.inputFor(captured, text, preview),
+          onSelection: (captured: EditorTodoTicket, base: number, extent: number): Promise<void> => this.selectionFor(captured, base, extent),
+          onUncaptured: (captured: EditorTodoTicket, event: string): void => this.uncapturedFor(captured, event),
+          onRowFocus: (captured: EditorTodoTicket): void => this.focusFor(captured)
+        })
+        if (this.rowSnapshot(row).pending) { Text(this.t('正在检查…')).fontSize(11).fontColor(this.muted).width('100%') }
+        if (this.state.retry_row_id === row.id) {
+          Button(this.t('重新检查'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent)
+            .backgroundColor(this.surface).borderRadius(12)
+            .enabled(this.editingEnabled && this.model.canRetry(ticket)).onClick((): void => { this.retryFor(ticket); })
+        }
+      }.width('100%').padding({ left: 16, right: 12, top: 6, bottom: 14 }).alignItems(HorizontalAlign.Start)
+        .backgroundColor(this.surface).border({ width: 1, color: this.line, radius: this.radius })
+      if (this.insertion?.target === row.id) {
+        ReorderLine('editor-todo-insert:' + this.insertion!.side + ':' + row.id, this.insertion!.side, this.accent)
       }
-    }.width('100%').padding({ left: 16, right: 12, top: 6, bottom: 14 }).alignItems(HorizontalAlign.Start)
-      .backgroundColor(this.surface).borderRadius(this.radius).border({ width: 1, color: this.line })
-      .onDrop((event: DragEvent): void => this.dropFor(ticket, event))
+    }.width('100%').id(this.rowId(row.id, ticket.owner))
       .onAreaChange((_old: Area, next: Area): void => this.areaFor(ticket, next))
+      .onVisibleAreaChange([0], (visible: boolean): void => this.rememberVisibleRow(ticket, visible))
+      .onDisAppear((): void => this.rememberVisibleRow(ticket, false))
   }
   build() {
     Column({ space: 12 }) {
@@ -279,12 +393,16 @@ export struct EditorTodos {
           .fontSize(12).fontColor(this.muted)
       }.width('100%')
       if (!this.state.rows.length) { Text(this.t('还没有文案。添加一条，或直接保存以恢复默认。')).fontSize(13).fontColor(this.muted).padding(16).width('100%') }
-      ForEach(this.state.rows, (row: EditorTodoRow, index: number): void => { this.rowEditor(row, index, this.ticket(row)); },
-        (row: EditorTodoRow): string => this.state.owner + ':' + row.id)
+      ForEach(this.state.rows, (row: EditorTodoRow): void => { this.rowEditor(row, this.ticket(row)); },
+        (row: EditorTodoRow): string => this.state.owner + ':' + row.id + ':' + row.incarnation.toString())
       if (this.state.notice) { Text(this.t(this.state.notice)).fontSize(12).fontColor(this.muted).width('100%') }
       if (this.state.error) { Text(this.t(this.state.error)).fontSize(12).fontColor(this.accent).width('100%') }
       Text(this.t('空白条目会忽略 · 保存后生效')).fontSize(11).fontColor(this.muted).width('100%')
-    }.width('100%').alignItems(HorizontalAlign.Start)
+    }.width('100%').alignItems(HorizontalAlign.Start).id(this.listId())
+      .onDragEnter((event: DragEvent, extra?: string): void => this.hoverRows(event, extra))
+      .onDragMove((event: DragEvent, extra?: string): void => this.hoverRows(event, extra))
+      .onDragLeave((): void => this.leaveRows())
+      .onDrop((event: DragEvent, extra?: string): void => this.dropRows(event, extra))
   }
 }
 
@@ -293,8 +411,8 @@ struct EditorTodoRowInput {
   @Prop @Watch('rowChanged') row: EditorTodoRow = new EditorTodoRow();
   @Prop owner: string = '';
   @Prop elementId: string = '';
-  @Prop @Watch('rowChanged') renderRevision: number = 0;
   @Prop editingEnabled: boolean = true;
+  @Prop reordering: boolean = false;
   @Prop ink: string = '#302D43';
   @Prop muted: string = '#81798F';
   @Prop accent: string = '#7662BA';
@@ -312,6 +430,9 @@ struct EditorTodoRowInput {
   private serial: number = 0;
   private expectedBase: number = -1;
   private expectedExtent: number = -1;
+  private nativeBase: number = -1;
+  private nativeExtent: number = -1;
+  private awaitingNativeSelection: boolean = false;
   private mountedOnce: boolean = false;
   private everFocused: boolean = false;
   private initialEcho: TodoInitialDisplayEcho | undefined = undefined;
@@ -334,10 +455,18 @@ struct EditorTodoRowInput {
     this.initialEcho = undefined;
     if (!this.alive) { return; }
     const fresh = new EditorTodoTicket(); fresh.owner = this.owner; fresh.id = this.row.id; fresh.incarnation = this.row.incarnation;
+    const replaced = this.session.owner !== fresh.owner || this.session.id !== fresh.id || this.session.incarnation !== fresh.incarnation;
+    const textChanged = this.text !== this.row.display_text;
     this.session = fresh; this.text = this.row.display_text;
-    this.expectedBase = -1; this.expectedExtent = -1;
+    if (replaced || textChanged) { this.expectedBase = -1; this.expectedExtent = -1; }
+    if (replaced) { this.nativeBase = -1; this.nativeExtent = -1; this.awaitingNativeSelection = false; }
     const serial: number = ++this.serial, value = copyText(this.row.value);
     if (this.row.pending || value.composing_start !== -1 || value.composing_end !== -1 || value.selection_base < 0 || value.selection_extent < 0) { return; }
+    // During ordinary typing the control owns the moving caret. The journal's
+    // previous selection can arrive before the native selection callback.
+    if (!textChanged && (this.awaitingNativeSelection ||
+      (value.selection_base === this.nativeBase && value.selection_extent === this.nativeExtent))) { return; }
+    if (value.selection_base === this.expectedBase && value.selection_extent === this.expectedExtent) { return; }
     setTimeout((): void => {
       if (this.owns(fresh) && serial === this.serial && this.focused) {
         this.expectedBase = value.selection_base; this.expectedExtent = value.selection_extent;
@@ -359,6 +488,7 @@ struct EditorTodoRowInput {
     if (!this.editingEnabled) {
       this.onUncaptured(ticket, todoInputEvent(text, preview)); return;
     }
+    this.serial++; this.awaitingNativeSelection = true;
     this.text = text; this.expectedBase = -1; this.expectedExtent = -1;
     this.onInput(ticket, text, preview);
   }
@@ -366,6 +496,7 @@ struct EditorTodoRowInput {
     // Unfocused construction callbacks describe the native control, not a new
     // raw selection. A disabled focused row can still deliver a real event.
     if (!this.ownsIdentity(ticket) || !this.focused) { return; }
+    this.serial++; this.awaitingNativeSelection = false; this.nativeBase = base; this.nativeExtent = extent;
     if (this.expectedBase >= 0 && this.expectedExtent >= 0 && base === this.expectedBase && extent === this.expectedExtent) {
       this.expectedBase = -1; this.expectedExtent = -1; return;
     }
@@ -377,7 +508,10 @@ struct EditorTodoRowInput {
     if (!this.ownsIdentity(ticket)) { return; }
     this.initialEcho = undefined;
     if (focused) { this.everFocused = true; }
-    if (!focused) { this.focused = false; this.expectedBase = -1; this.expectedExtent = -1; return; }
+    if (!focused) {
+      this.focused = false; this.serial++; this.awaitingNativeSelection = false;
+      this.expectedBase = -1; this.expectedExtent = -1; return;
+    }
     if (!this.editingEnabled) { return; }
     this.focused = true; this.onRowFocus(ticket);
   }
@@ -385,6 +519,7 @@ struct EditorTodoRowInput {
   private field(ticket: EditorTodoTicket) {
     TextArea({ text: this.text, placeholder: uiText('写下一句话…', this.locale), controller: this.controller })
       .barState(BarState.Off)
+      .focusable(!this.reordering).enableKeyboardOnFocus(!this.reordering)
       .id(this.elementId).enabled(this.editingEnabled).fontFamily(this.family).fontSize(14).fontColor(this.ink).placeholderColor(this.muted)
       .backgroundColor(Color.Transparent).borderRadius(0).borderWidth({ bottom: this.focused ? 1 : 0 }).borderColor(this.accent)
       .padding({ top: 8, bottom: 8 }).width('100%').lineHeight('23.1fp')

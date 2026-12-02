@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-02 **v67 / dev57** 对齐 Flutter 新卡草稿的待办跨屏排序。行仍写入现有换行草稿字段，输入框按当前行内容刷新，保留已接受文字。[v67 验证](../reports/ui-source/v67/validation.md)
+
 2026-12-02 **v66 / dev56** 详情和编辑器中的已保存待办共用长按预览和边缘滚动。落点使用滚动后的行边界，继续沿用原 TaskId 和卡片修订保存。[v66 验证](../reports/ui-source/v66/validation.md)
 
 2026-12-02 **v65 / dev55** 对照 Flutter Markdown 和附件组件，等宽表格随行内最长内容撑高，图片保留在正文中的位置，详情和草稿共用附件行。附件预览沿用按卡片修订或草稿身份校验原件的链路。[v65 验证](../reports/ui-source/v65/validation.md)

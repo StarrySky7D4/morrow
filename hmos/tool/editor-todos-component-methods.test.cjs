@@ -4,7 +4,7 @@ const fs = require('node:fs'), path = require('node:path'), vm = require('node:v
 const ts = require('C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
 const { load, createPolicy, deferred } = require('./editor-field-test-harness.cjs');
 const { createInputWorker } = require('./editor-todos-retry-test-harness.cjs');
-const draft = load('EditorDraft'), model = load('EditorTodos'), paste = load('EditorPaste');
+const draft = load('EditorDraft'), model = load('EditorTodos'), paste = load('EditorPaste'), order = load('CardOrder');
 const sourcePath = path.resolve(__dirname, '../entry/src/main/ets/pages/EditorTodos.ets');
 const source = fs.readFileSync(sourcePath, 'utf8').replace(/\r\n/g, '\n');
 const childStart = source.indexOf('\n@Component\nstruct EditorTodoRowInput');
@@ -24,12 +24,22 @@ const compiled = ts.transpileModule(methods, { reportDiagnostics: true,
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } });
 assert.deepEqual((compiled.diagnostics || []).filter(x => x.category === ts.DiagnosticCategory.Error), []);
 const exportsObject = {};
-vm.runInNewContext(compiled.outputText, { exports: exportsObject, setTimeout, clearTimeout, encodeURIComponent,
+const reorderUiSource = fs.readFileSync(path.join(path.dirname(sourcePath), 'ReorderUi.ets'), 'utf8').split('@Builder')[0];
+const reorderUiExports = {};
+vm.runInNewContext(ts.transpileModule(reorderUiSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
+}).outputText, { exports: reorderUiExports });
+vm.runInNewContext(compiled.outputText, { exports: exportsObject, setTimeout, clearTimeout, setInterval, clearInterval, encodeURIComponent,
+  DragResult: { DROP_ENABLED: 'enabled', DROP_DISABLED: 'disabled', DRAG_SUCCESSFUL: 'moved', DRAG_FAILED: 'failed' },
+  DragBehavior: { MOVE: 'move' },
   TextAreaController: Controller, require(name) {
+    if (name === '@kit.ArkTS') return { util: { generateRandomUUID: () => crypto.randomUUID() } };
     if (name === '../model/EditorDraft') return draft;
     if (name === '../model/EditorPaste') return paste;
     if (name === '../model/EditorTodos') return model;
+    if (name === '../model/CardOrder') return order;
     if (name === '../model/UiStrings') return { uiText: text => text };
+    if (name === './ReorderUi') return reorderUiExports;
     throw new Error('Unexpected dependency: ' + name);
   } });
 const { EditorTodos, EditorTodoRowInput } = exportsObject;
@@ -42,6 +52,7 @@ function text(value, patch = {}) { return Object.assign(new draft.TextValue(), {
 function fixture(initial = 'a\nb', options = {}) {
   const view = new EditorTodos(), policy = createPolicy().policy, captures = [], statuses = [], focuses = [], reveals = [], requestedFocus = [];
   let owner = 'owner-A', revision = 0, raw = text(initial);
+  let focusClearances = 0;
   view.ownerKey = owner; view.revision = revision; view.source = draft.copyText(raw);
   view.onCapture = (value, capturedOwner) => {
     if (capturedOwner !== owner) return undefined;
@@ -53,9 +64,11 @@ function fixture(initial = 'a\nb', options = {}) {
   view.count = async (value, guard) => (await policy.checkField('todos', value, guard)).grapheme_count;
   view.format = options.format || (async (_, value) => ({ action: 'accepted', value: draft.copyText(value) }));
   view.onStatus = status => statuses.push(JSON.parse(JSON.stringify(status)));  view.onRowFocused = (...args) => focuses.push(args); view.onRevealRow = (...args) => reveals.push(args);
-  view.getUIContext = () => ({ getFocusController: () => ({ requestFocus: element => requestedFocus.push(element) }) });
+  view.getUIContext = () => ({ getFocusController: () => ({ requestFocus: element => requestedFocus.push(element),
+    clearFocus: () => { focusClearances++; } }) });
   view.aboutToAppear();
   return { view, captures, statuses, focuses, reveals, requestedFocus, get raw() { return raw; }, get revision() { return revision; }, get owner() { return owner; },
+    get focusClearances() { return focusClearances; },
     ticket(index = 0) { return view.ticket(view.state.rows[index]); },
     echo() { view.sourceChanged(); },
     deliver(prop) {
@@ -294,40 +307,125 @@ test('readonly count failure keeps full rows visible with unconfirmed counter', 
   assert.equal(f.view.state.rows.length, 2); assert.equal(f.view.state.count, -1); assert.equal(f.raw.text, 'full\nsource');
 });
 
-test('drop uses matching private drag token and measured window geometry to insert after target', () => {
+const dragEvent = (x, y) => ({ getWindowX: () => x, getWindowY: () => y, setResult(result) { this.result = result; } });
+const dragPayload = (view, ticket) => JSON.stringify({ extraInfo: view.startDrag(ticket).extraInfo });
+function rowGeometry(view, target, bounds = { left: 40, top: 100, right: 260, bottom: 180 }) {
+  const viewport = { left: 5, top: 10, right: 300, bottom: 310 };
+  const previous = view.getUIContext;
+  const targetId = view.rowId(target.id, target.owner);
+  view.getUIContext = () => ({ ...previous(), px2vp: value => value, getComponentUtils: () => ({
+    getRectangleById: id => {
+      const value = id === targetId ? bounds : viewport;
+      return { windowOffset: { x: value.left, y: value.top }, size: { width: value.right - value.left, height: value.bottom - value.top } };
+    }
+  }) });
+  view.rememberVisibleRow(target, true);
+  return bounds;
+}
+
+test('a mounted row receives live text updates without adopting a replacement input', async () => {
+  const f = fixture();
+  const mounted = f.view.state.rows[0], ticket = f.ticket();
+  await f.view.inputFor(ticket, 'inserted text');
+  assert.equal(f.view.rowSnapshot(mounted).display_text, 'inserted text');
+  assert.equal(f.view.rowSnapshot(mounted).incarnation, mounted.incarnation);
+  f.external(text('different source\nb'));
+  f.deliver('revision');
+  f.deliver('source');
+  assert.equal(f.view.state.rows[0].id, mounted.id);
+  assert.notEqual(f.view.state.rows[0].incarnation, mounted.incarnation);
+  assert.equal(f.view.rowSnapshot(mounted), mounted);
+  await f.view.inputFor(ticket, 'stale native echo');
+  assert.equal(f.raw.text, 'different source\nb');
+});
+
+test('the current gesture token and the current row bounds determine the draft drop', () => {
   const f = fixture('a\nb\nc'), first = f.ticket(), target = f.ticket(2);
-  f.view.areaFor(target, { globalPosition: { y: 100 }, height: 80 }); f.view.startDrag(first);
-  f.view.dropFor(target, { getWindowY: () => 145 }); assert.equal(f.raw.text, 'b\nc\na');
+  const bounds = rowGeometry(f.view, target);
+  const preview = [];
+  f.view.TodoDragPreview = label => preview.push(label);
+  const drag = f.view.startDrag(first);
+  assert.equal(f.focusClearances, 1);
+  assert.equal(f.view.reordering, true);
+  drag.builder();
+  assert.deepEqual(preview, ['a']);
+  const payload = JSON.stringify({ extraInfo: drag.extraInfo });
+  const hover = dragEvent(80, 130);
+  f.view.hoverRows(hover, payload);
+  assert.equal(hover.result, 'enabled');
+  assert.equal(f.view.insertion.side, 'before');
+  bounds.top = 60; bounds.bottom = 140;
+  const drop = dragEvent(80, 130);
+  f.view.dropRows(drop, payload);
+  assert.equal(drop.result, 'moved');
+  assert.equal(f.raw.text, 'b\nc\na');
+  assert.equal(f.view.insertion, undefined);
+  assert.equal(f.view.reordering, false);
 });
 
 test('drop before midpoint preserves moved row identity', () => {
   const f = fixture('a\nb\nc'), sourceTicket = f.ticket(2), target = f.ticket();
-  f.view.areaFor(target, { globalPosition: { y: 100 }, height: 80 }); f.view.startDrag(sourceTicket);
-  f.view.dropFor(target, { getWindowY: () => 110 }); assert.equal(f.raw.text, 'c\na\nb');
+  rowGeometry(f.view, target);
+  f.view.dropRows(dragEvent(80, 110), dragPayload(f.view, sourceTicket));
+  assert.equal(f.raw.text, 'c\na\nb');
   assert.equal(f.view.state.rows[0].id, sourceTicket.id);
+  assert.equal(f.view.rowIndex(sourceTicket.id), 0);
 });
 
-test('foreign drop, malformed geometry and drag-end leave raw unchanged', () => {
+test('foreign, clipped and cancelled drops leave the raw journal unchanged', () => {
   const f = fixture(), target = f.ticket(1);
-  f.view.areaFor(target, { globalPosition: { y: 100 }, height: 80 }); f.view.dropFor(target, { getWindowY: () => 200 });
-  assert.equal(f.raw.text, 'a\nb'); f.view.startDrag(f.ticket());
-  f.view.areaFor(target, { globalPosition: { y: '100vp' }, height: 80 }); f.view.dropFor(target, { getWindowY: () => 200 });
-  assert.equal(f.raw.text, 'a\nb'); f.view.startDrag(f.ticket()); f.view.finishDrag();
-  f.view.dropFor(target, { getWindowY: () => 200 }); assert.equal(f.raw.text, 'a\nb');
+  rowGeometry(f.view, target);
+  let payload = dragPayload(f.view, f.ticket());
+  const wrongNonce = dragEvent(80, 150);
+  f.view.dropRows(wrongNonce, '{"extraInfo":"earlier gesture"}');
+  assert.equal(wrongNonce.result, 'failed');
+  const outside = dragEvent(275, 150);
+  f.view.dropRows(outside, payload);
+  assert.equal(outside.result, 'failed');
+  payload = dragPayload(f.view, f.ticket());
+  f.view.rememberVisibleRow(target, false);
+  const clipped = dragEvent(80, 150);
+  f.view.dropRows(clipped, payload);
+  assert.equal(clipped.result, 'failed');
+  payload = dragPayload(f.view, f.ticket());
+  f.view.finishDrag();
+  f.view.dropRows(dragEvent(80, 150), payload);
+  assert.equal(f.raw.text, 'a\nb');
+  assert.deepEqual(f.captures, []);
 });
 
 test('drag frozen before selection change cannot reorder on late drop', async () => {
-  const f = fixture(), target = f.ticket(1); f.view.areaFor(target, { globalPosition: { y: 100 }, height: 80 });
-  f.view.startDrag(f.ticket()); await f.view.selectionFor(f.ticket(), 1, 1); f.view.dropFor(target, { getWindowY: () => 200 });
+  const f = fixture(), target = f.ticket(1);
+  rowGeometry(f.view, target);
+  const payload = dragPayload(f.view, f.ticket());
+  await f.view.selectionFor(f.ticket(), 1, 1);
+  f.view.dropRows(dragEvent(80, 150), payload);
   assert.equal(f.raw.text, 'a\nb');
+  assert.equal(f.view.drag, undefined);
 });
 
-test('drag-position callback forwards only a current drag and cancels a stale revision', async () => {
-  const f = fixture(), positions = []; f.view.onDragPosition = (...args) => positions.push(args);
-  f.view.startDrag(f.ticket()); f.view.dragMoved({ getWindowY: () => 120 });
-  assert.equal(positions[0][1], 120); assert.equal(positions[0][2], true);
-  await f.view.selectionFor(f.ticket(), 1, 1); f.view.dragMoved({ getWindowY: () => 200 });
-  assert.equal(positions.at(-1)[2], false); assert.equal(positions.filter(x => x[2]).length, 1);
+test('a draft edge drag updates the guide after scrolling and stops when its view leaves', () => {
+  const f = fixture(), target = f.ticket(1);
+  f.view.dragViewportId = 'editor-scroll';
+  const bounds = rowGeometry(f.view, target, { left: 40, top: 270, right: 260, bottom: 305 });
+  f.view.onScrollDrag = (owner, point) => {
+    assert.equal(owner, f.owner);
+    assert.equal(point.y, 267);
+    bounds.top -= 12; bounds.bottom -= 12;
+    return true;
+  };
+  const payload = dragPayload(f.view, f.ticket());
+  f.view.hoverRows(dragEvent(80, 267), payload);
+  assert.equal(f.view.insertion, undefined);
+  assert.notEqual(f.view.dragTimer, -1);
+  f.view.scrollHeldRow(f.view.drag);
+  f.view.scrollHeldRow(f.view.drag);
+  assert.equal(f.view.insertion.side, 'before');
+  f.view.aboutToDisappear();
+  assert.equal(f.view.dragTimer, -1);
+  assert.equal(f.view.insertion, undefined);
+  f.view.dropRows(dragEvent(80, 267), payload);
+  assert.equal(f.raw.text, 'a\nb');
 });
 
 test('actual child forwards committed string plus exact SDK preview separately', () => {
@@ -347,6 +445,25 @@ test('child controllers are stable through refresh and restore confirmed selecti
   f.view.row.value = text('abc', { selection_base: 2, selection_extent: 0 }); f.view.rowChanged(); await tick();
   assert.equal(f.view.controller, controller); assert.deepEqual(controller.selections, [[2, 0]]);
   f.view.selectionFor(f.view.session, 2, 0); assert.equal(f.selections.length, 0);
+});
+
+test('a stale selection refresh cannot move the caret during ordinary native typing', async () => {
+  const f = rowFixture(), controller = f.view.controller;
+  f.view.focusFor(f.ticket, true);
+  f.view.row.value = text('abc', { selection_base: 1, selection_extent: 1 });
+  f.view.rowChanged();
+  f.view.changeFor(f.ticket, 'abcd');
+  f.view.row.value = text('abcd', { selection_base: 1, selection_extent: 1 });
+  f.view.row.display_text = 'abcd';
+  f.view.rowChanged();
+  await tick();
+  assert.deepEqual(controller.selections, []);
+  f.view.selectionFor(f.ticket, 4, 4);
+  f.view.row.value = text('abcd', { selection_base: 4, selection_extent: 4 });
+  f.view.rowChanged();
+  await tick();
+  assert.deepEqual(controller.selections, []);
+  assert.equal(f.selections.at(-1)[1], 4);
 });
 
 test('child does not attempt arbitrary composition restore or confirmed cursor during pending', async () => {
