@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-02 **v87 / dev77** 空间外观支持导入、启用、停用和移除 Windows 同格式主题插件。启用后应用主题配色、概览插画和题词，材质与背景可独立切换。[v87 验证](reports/ui-source/v87/validation.md)
+
 2026-12-02 **v86 / dev76** 随身听可导入 NCM、QMC、KWM 等音频容器。单文件与文件夹导入共用解码路径，并保留与原文件同名的歌词。[v86 验证](reports/ui-source/v86/validation.md)
 
 2026-12-02 **v85 / dev75** 修复玻璃面板阴影在外侧形成的硬直线。概览、搜索、分区摘要、卡片详情和草稿弹层通过宽窄屏对照。[v85 验证](reports/ui-source/v85/validation.md)

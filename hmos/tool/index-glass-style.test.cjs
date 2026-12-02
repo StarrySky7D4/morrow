@@ -36,7 +36,7 @@ const motionMethods = (motionSource.slice(motionSource.indexOf('const duration')
 const motion = {};
 vm.runInNewContext(compile(motionMethods, motionFile), { exports: motion, GradientDirection: { RightBottom: 'right-bottom' },
   curves: { cubicBezierCurve(...controls) { assert.deepEqual(controls, [.645, .045, .355, 1]); return { interpolate: t => t }; } } });
-const methods = ['surfaceShadow', 'surfaceHighlight', 'depthFor', 'material', 'modeFor', 'round', 'surface', 'tone', 'baseColor', 'ink',
+const methods = ['themePalette', 'themeOverridesMaterials', 'surfaceShadow', 'surfaceHighlight', 'depthFor', 'material', 'modeFor', 'round', 'surface', 'tone', 'baseColor', 'ink',
   'muted', 'accent', 'line', 'glassEdge', 'glassBorder', 'materialBlur', 'gradient', 'materialGradient', 'hasLiquidRim',
   'liquidMotionEnabled', 'dialogGradient', 'canvasBackgroundColorValue', 'studioDialogHeight', 'studioDialogWidth',
   'studioBarrierColor', 'editorTitleBorder', 'leaseFocusChanged', 'glassPaintTarget', 'captureGlassPaint', 'finishGlassPaint', 'animateGlass', 'glassPaint'];
@@ -65,6 +65,38 @@ function page(density = 1) {
     rememberSurface() {}, previewMode: () => p.mode, previewRadius: () => p.round(20), previewDepth: () => p.styleDepth, previewMaterial: () => undefined });
   return { p, nodes, pxCalls, animations, material: (id, values) => Object.assign(new appearance.MaterialChoice(), { id, enabled: true }, values) };
 }
+
+test('theme plugin tokens follow light and dark while material override is independently reversible', () => {
+  const { p, material } = page();
+  const own = material('hero', { opacity: 48, radius: 8 });
+  p.materials = [own];
+  p.mode = '液体玻璃';
+  p.canvasBackground = '纯色';
+  p.solid = '#F0E3D8';
+  const light = { background: '#FFF5E8', surface: '#FFF8EF', ink: '#332117', muted: '#725544',
+    accent: '#995171', secondary: '#C58F53', line: '#EDD4BC', radius: 24 };
+  const dark = { ...light, background: '#1D1418', surface: '#322329', ink: '#F4DECE' };
+  const entry = { overrideMaterials: false };
+  p.themeView = { presentation: { entry, description: { light, dark } } };
+  assert.equal(p.ink(), light.ink);
+  assert.equal(p.accent(), light.accent);
+  assert.equal(p.line(), light.line);
+  assert.equal(p.canvasBackgroundColorValue(), p.solid);
+  assert.equal(p.round(20, 'hero'), own.radius);
+  entry.overrideMaterials = true;
+  assert.equal(p.modeFor('hero'), '磨砂');
+  assert.equal(p.material('hero'), undefined);
+  assert.equal(p.round(20, 'hero'), light.radius);
+  assert.equal(p.canvasBackgroundColorValue(), light.background);
+  assert.equal(p.gradient('hero').colors[0][0], '#f2FFF8EF');
+  p.dark = true;
+  assert.equal(p.ink(), dark.ink);
+  assert.equal(p.canvasBackgroundColorValue(), dark.background);
+  entry.overrideMaterials = false;
+  assert.equal(p.canvasBackgroundColorValue(), p.solid);
+  assert.equal(p.round(20, 'hero'), own.radius);
+  assert.equal(p.modeFor('hero'), '液体玻璃');
+});
 
 test('actual Glass primary cast converts Flutter logical radius and offsets to SDK physical px', () => {
   const expected = { neumorphism: [5, 1.5, 1.5], paper: [1, 0, 2], clay: [4, 1, 2], fluent: [4, 0, 1.5], brutalist: [0, 2.5, 2.5], industrial: [1, 0, 2] };
@@ -373,7 +405,7 @@ test('only the focused title of the current editor gets the accented border', ()
 
 test('shared liquid canvas has a tint and blur behind content only on opaque backgrounds', () => {
   const h = page();
-  assert.match(source, /if \(this\.canvasLiquid\) \{ this\.CanvasGlass\(\) \}[\s\S]*?SettingsPageTransition\(/);
+  assert.match(source, /if \(!this\.themeOverridesMaterials\(\) && this\.canvasLiquid\) \{ this\.CanvasGlass\(\) \}[\s\S]*?SettingsPageTransition\(/);
   h.p.visualStyle = 'brutalist'; h.p.radius = 2; h.p.mode = '超透';
   for (const background of ['默认', '纯色', '纹理', '透明']) {
     h.nodes.length = 0;

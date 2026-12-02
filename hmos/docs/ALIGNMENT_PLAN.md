@@ -1,5 +1,7 @@
 # 持续追平 Windows 工作台
 
+2026-12-02 **v87 / dev77** 对齐 Windows 主题选择、概览主题插画、主题材质与背景开关。HMOS 从「空间外观」导入主题包，导入确认后可单独启用。[v87 验证](../reports/ui-source/v87/validation.md)
+
 2026-12-02 **v86 / dev76** 对齐 Windows 随身听的音频容器准备流程。导入前解码为可播放的音频，同名歌词继续按原文件名匹配，缺少额外密钥时显示对应提示。[v86 验证](../reports/ui-source/v86/validation.md)
 
 2026-12-02 **v85 / dev75** 按 Flutter 圆角轮廓修正共享玻璃阴影。实际截图对照覆盖概览、搜索、五个分区摘要、卡片详情和草稿弹层，窄屏设置页可打开并返回。[v85 验证](../reports/ui-source/v85/validation.md)

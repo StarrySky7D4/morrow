@@ -36,7 +36,7 @@ const fieldNames=['appearanceStatus','appearanceView','preferenceStore','appeara
   'tipChanged','useDefaultTips','useDefaultCaption','materialDraft','materialReturnPage','tipRowAreas','draggedTip'];
 const methodNames=['appearanceOwner','appearanceOwned','appearanceStore','appearanceModel','refreshAppearanceState','waitAppearanceForeground','applyAppearance','restoreAppearance',
   'appearanceUiValue','previewAppearanceInput','persistAppearance','recoverAppearance','saveAppearancePreview','revokeFontRoute',
-  'revokeTextureRoute','backgroundModeChanged','textureShouldPlay','textureRouteOpen','canEditTexture','openTextureLink','applyTextureLink',
+  'revokeTextureRoute','backgroundModeChanged','themeOverridesMaterials','textureShouldPlay','textureRouteOpen','canEditTexture','openTextureLink','applyTextureLink',
   'closeTextureLink','studioDialogsAnimate','beginStudioExit','finishStudioExit','releaseStudioInput',
   'importTexture','syncTextureCanvas','texturePlaybackFailed',
   'aboutToAppear','aboutToDisappear','foregroundChanged','t','tipSettingsRoute','canEditTipDraft','canApplyTipSettings','saveTipSettings',
@@ -75,13 +75,14 @@ function harness(options={}) {
   };
   class MusicWorkbench{constructor(){events.push({kind:'sibling-music-create'});}dispose(){events.push({kind:'sibling-music-dispose'});return Promise.resolve();}
     background(){return Promise.resolve();}foreground(){} }
+  class ThemeWorkbench{dispose(){} refresh(){} }
   class AttachmentFiles{previewCleanupPending(){return false;}}
   class AttachmentOpen{snapshot(){return{};}reconcile(){}}
   class TextureFiles {
     async pick(context,wait,owns) { return options.pickTexture?.(context,wait,owns); }
     async resolve(source,owns) { return options.resolveTexture?.(source,owns) ?? 'file://test/' + source.asset; }
   }
-  const globals={exports:{},...actual,preferences,accessibility,util:{generateRandomUUID(){return'appearance-page-'+(++uuid);}},MusicWorkbench,AttachmentFiles,AttachmentOpen,TextureFiles,
+  const globals={exports:{},...actual,preferences,accessibility,util:{generateRandomUUID(){return'appearance-page-'+(++uuid);}},MusicWorkbench,ThemeWorkbench,AttachmentFiles,AttachmentOpen,TextureFiles,
     applicationFontFiles:()=>({settings:{subscribe:()=>()=>{}}}),
     $rawfile:value=>value,native:{releasePreview(){events.push({kind:'sibling-preview-release'});}},clearTimeout(){},
     Color:{Transparent:'transparent'},ButtonType:{Normal:'normal'},HorizontalAlign:{Start:'start'},

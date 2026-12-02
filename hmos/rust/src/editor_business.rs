@@ -991,7 +991,7 @@ fn reply(commit: CommitView, effect: &'static str) -> Result<Reply> {
         editor_commit: Some(commit),
         editor_recovery: None,
         editor_intents: None,
-        intent_next_after: None, music: None, font: None, workspace: None,
+        intent_next_after: None, music: None, theme: None, font: None, workspace: None,
     };
     if serde_json::to_vec(&result).map_err(err)?.len() > crate::LIMIT {
         return Err("EditorReplyBytesLimit".into());

@@ -43,6 +43,8 @@ import { AppearancePreferences, AppearancePreferenceView, appearancePreferenceSt
   appearancePreferenceKey, validateAppearanceCandidate } from '../model/AppearancePreferences';
 import { FontChoice, FontView } from '../model/FontWorkbench';
 import { FontFiles, applicationFontFiles } from '../model/FontFiles';
+import { ThemeEntry, ThemePresentation, ThemeTokens, ThemeView, ThemeWorkbench } from '../model/ThemeWorkbench';
+import { ThemeArtwork } from './ThemeArtwork';
 import { OnlineTextureSource, ResolvedTexture, TextureSelection, TextureSource, onlineTexture,
   textureAssetName } from '../model/TextureSource';
 import { TextureFiles } from '../model/TextureFiles';
@@ -435,6 +437,8 @@ struct Index {
   @State textureUnavailable: boolean = false;
   @State textureVideoView: TextureVideoView = new TextureVideoView();
   @State textureLinkOpen: boolean = false;
+  @State themeView: ThemeView = new ThemeView();
+  private themeWorkbench: ThemeWorkbench | undefined;
   @State studioClosing: string = '';
   private studioExitFinish: (() => void) | undefined;
   private textureFiles: TextureFiles | undefined;
@@ -673,6 +677,7 @@ struct Index {
       });
     }
     this.unsubscribeFont = this.fontFiles.settings.subscribe((): void => this.refreshFont());
+    this.themeWorkbench = new ThemeWorkbench(context, (view: ThemeView): void => this.applyThemeView(view));
     if (!this.music) {
       this.music = new MusicWorkbench(context, {
         owned: (): boolean => this.pageAlive,
@@ -708,6 +713,7 @@ struct Index {
     if (this.draftsOpen) { this.closeDrafts(); return true; }
     if (this.editorOpen) { this.closeEditor(); return true; }
     if (this.detailId) { this.closeDetail(); return true; }
+    if (this.themeView?.preview) { this.themeWorkbench?.cancel(); return true; }
     if (this.settingsOpen) { this.backSettings(); return true; }
     return this.settingsTransitionBusy;
   }
@@ -783,6 +789,7 @@ struct Index {
     this.textureKey = '';
     this.appearanceEpoch++;
     this.appearancePreferences?.dispose();
+    this.themeWorkbench?.dispose();
     this.directInput.stop(); this.inputPolicy.stop();
     this.fieldPolicy.stop(); this.editorInputEpoch++;
     this.clipboardPaste?.stop();
@@ -828,6 +835,7 @@ struct Index {
       this.texturePickerReturn = undefined;
       textureReturn?.(true);
       this.refreshFont();
+      if (this.ready) { this.themeWorkbench?.refresh(); }
     }
     if (this.appearancePreferences && this.pageAlive && this.foreground) {
       this.refreshAppearanceState();
@@ -953,6 +961,7 @@ struct Index {
       if (!result.ok) { this.message = result.error; return; }
       this.cards = result.cards; this.ready = true; this.message = ''; this.workspaceConditionsChanged();
       this.refreshFont();
+      this.themeWorkbench?.refresh();
       await this.loadDrafts();
       await this.loadBusinessIntents();
       await this.music?.load();
@@ -3880,12 +3889,12 @@ struct Index {
   }
 
   private textureShouldPlay(): boolean {
-    return this.foreground && !this.textureMotionReduced && this.canvasBackground === '纹理' &&
+    return !this.themeOverridesMaterials() && this.foreground && !this.textureMotionReduced && this.canvasBackground === '纹理' &&
       this.appearanceView.current?.mediaPlaying === true;
   }
 
   private textureRouteOpen(): boolean {
-    return this.pageAlive && this.canvasBackground === '纹理' &&
+    return !this.themeOverridesMaterials() && this.pageAlive && this.canvasBackground === '纹理' &&
       (this.settingsOpen ? this.settingsPage === '设置' : this.viewportWidth >= 1050 && this.showAppearance);
   }
 
@@ -3952,7 +3961,7 @@ struct Index {
   private async syncTextureCanvas(): Promise<void> {
     const files = this.textureFiles;
     if (!files || !this.pageAlive) { return; }
-    const source = this.canvasBackground === '纹理' ? this.appearanceView.current?.texture : null;
+    const source = this.canvasBackground === '纹理' && !this.themeOverridesMaterials() ? this.appearanceView.current?.texture : null;
     const linked = source ? onlineTexture(source) : undefined;
     const local = source && !linked ? source as TextureSource : undefined;
     const key = linked ? linked.kind + ':' + linked.url : local ? textureAssetName(local) + ':' + local.byteLength : '';
@@ -4065,16 +4074,56 @@ struct Index {
     if (this.section === '回收站') { return []; }
     return ['全部', '有待办', '含附件', '仅收藏'];
   }
+  private applyThemeView(view: ThemeView): void {
+    if (!this.pageAlive) { return; }
+    const before = this.themeView.presentation?.entry;
+    const after = view.presentation?.entry;
+    if (before?.digest === after?.digest && before?.overrideMaterials === after?.overrideMaterials) {
+      this.themeView = view;
+    } else {
+      this.animateGlass((): void => { this.themeView = view; });
+      this.syncTextureCanvas();
+    }
+  }
+  private themePalette(): ThemeTokens | undefined {
+    const theme = this.themeView?.presentation?.description;
+    return this.dark ? theme?.dark : theme?.light;
+  }
+  private themeOverridesMaterials(): boolean {
+    return this.themeView?.presentation?.entry.overrideMaterials === true;
+  }
+  private themeControlsReady(): boolean {
+    return this.foreground && this.themeView.ready && !this.themeView.busy;
+  }
+  private removeTheme(entry: ThemeEntry): void {
+    const zh = this.locale === 'zh';
+    this.getUIContext().showAlertDialog({ title: zh ? '移除主题？' : 'Remove theme?', message: entry.name,
+      primaryButton: { value: this.t('取消'), action: () => {} },
+      secondaryButton: { value: zh ? '移除' : 'Remove', action: () => {
+        if (this.themeControlsReady() && !this.themeView.preview) { this.themeWorkbench?.change('theme_remove', entry); }
+      } } });
+  }
   private tone(color: string, amount: number = .08): string {
+    const theme = this.themePalette();
+    if (theme) { return mix(color, theme.accent, amount); }
     return themeTint(color, this.themeColor, this.theme === '自定义' ? this.toneGray : undefined, amount);
   }
   private baseColor(): string {
+    const theme = this.themePalette();
+    if (theme) { return theme.background; }
     if (this.theme === '自定义') { const c = Math.round(this.lightness * 2.55).toString(16).padStart(2, '0'); return this.tone('#' + c + c + c, .04); }
     return this.tone(this.dark ? '#181720' : '#F9F8FC');
   }
-  private canvasBackgroundColorValue(): string { return this.canvasBackground === '纯色' && this.solid.length > 0 ? this.solid : this.baseColor(); }
-  private surface(): string { return this.theme === '自定义' ? mix(this.baseColor(), this.dark ? '#FFFFFF' : '#000000', this.dark ? .065 : .015) : this.tone(this.dark ? '#292634' : '#FFFFFF'); }
-  private material(id: string): MaterialChoice | undefined { return resolveMaterial(this.materials, id); }
+  private canvasBackgroundColorValue(): string {
+    return !this.themeOverridesMaterials() && this.canvasBackground === '纯色' && this.solid.length > 0 ? this.solid : this.baseColor();
+  }
+  private surface(): string {
+    return this.themePalette()?.surface ?? (this.theme === '自定义'
+      ? mix(this.baseColor(), this.dark ? '#FFFFFF' : '#000000', this.dark ? .065 : .015) : this.tone(this.dark ? '#292634' : '#FFFFFF'));
+  }
+  private material(id: string): MaterialChoice | undefined {
+    return this.themeOverridesMaterials() ? undefined : resolveMaterial(this.materials, id);
+  }
   private depthFor(id: string = ''): number { const depth = this.material(id)?.depth ?? -1; return depth < 0 ? this.styleDepth : depth; }
   private surfaceShadow(id: string = '', style: string = this.visualStyle, depth: number = this.depthFor(id), mode: string = this.modeFor(id)): ShadowOptions {
     // Flutter's footer and sidebar hint only cast shadows with an explicit material.
@@ -4115,18 +4164,21 @@ struct Index {
       default: return undefined;
     }
   }
-  private modeFor(id: string = ''): string { const m = this.material(id); return m && m.mode !== '跟随主题' ? m.mode : this.mode; }
+  private modeFor(id: string = ''): string {
+    if (this.themeOverridesMaterials()) { return '磨砂'; }
+    const m = this.material(id); return m && m.mode !== '跟随主题' ? m.mode : this.mode;
+  }
   private materialBlur(id: string = ''): number { return this.material(id)?.blur ?? (this.modeFor(id) === '磨砂' ? 22 : this.modeFor(id) === '超透' ? 1 : 5); }
   private gradient(id: string = '', readable: boolean = false): LinearGradientOptions {
     return this.materialGradient(this.material(id), this.modeFor(id), readable);
   }
   private dialogGradient(): LinearGradientOptions {
-    const tint = this.canvasBackground === '纯色' ? this.canvasBackgroundColorValue() : this.surface();
-    return this.materialGradient(undefined, this.mode, true, tint);
+    const tint = !this.themeOverridesMaterials() && this.canvasBackground === '纯色' ? this.canvasBackgroundColorValue() : this.surface();
+    return this.materialGradient(undefined, this.modeFor(), true, tint);
   }
   private materialGradient(m: MaterialChoice | undefined, mode: string, readable: boolean = false,
-    tint: string = m?.color || this.surface()): LinearGradientOptions {
-    const opacity = m ? Math.max(readable ? .8 : 0, m.opacity / 100) : this.glassOpacity / 100;
+    tint: string = this.themePalette() ? this.surface() : (m?.color || this.surface())): LinearGradientOptions {
+    const opacity = this.themeOverridesMaterials() ? .95 : m ? Math.max(readable ? .8 : 0, m.opacity / 100) : this.glassOpacity / 100;
     if (m || mode === '磨砂') {
       const color = alpha(tint, opacity);
       return { direction: GradientDirection.RightBottom, colors: [[color, 0], [color, .5], [color, 1]] };
@@ -5097,9 +5149,15 @@ struct Index {
     next[key] = [w, h]; this.surfaceAreas = next;
   }
 
-  private ink(): string { return this.tone(this.theme === '自定义' ? (this.dark ? '#FFFFFF' : '#000000') : this.dark ? '#F0EDF8' : '#302D43'); }
-  private muted(): string { return this.theme === '自定义' ? mix(this.ink(), this.baseColor(), .12) : this.tone(this.dark ? '#B4AEC5' : '#777184'); }
+  private ink(): string {
+    return this.themePalette()?.ink ?? this.tone(this.theme === '自定义' ? (this.dark ? '#FFFFFF' : '#000000') : this.dark ? '#F0EDF8' : '#302D43');
+  }
+  private muted(): string {
+    return this.themePalette()?.muted ?? (this.theme === '自定义' ? mix(this.ink(), this.baseColor(), .12) : this.tone(this.dark ? '#B4AEC5' : '#777184'));
+  }
   private accent(): string {
+    const theme = this.themePalette();
+    if (theme) { return theme.accent; }
     if (!this.themeColor) { return this.tone(this.dark ? '#C0AFFA' : '#7662BA', 0); }
     const selected = this.tone(this.themeColor, 0); const base = this.baseColor();
     if (contrast(selected, base) >= 4.5) { return selected; }
@@ -5109,8 +5167,10 @@ struct Index {
     return mix(selected, target, high);
   }
   private glass(): string { return '#00FFFFFF'; }
-  private line(): string { return alpha(this.ink(), this.dark ? .13 : .075); }
+  private line(): string { return this.themePalette()?.line ?? alpha(this.ink(), this.dark ? .13 : .075); }
   private glassEdge(): string {
+    const theme = this.themePalette();
+    if (theme) { return theme.line; }
     if (this.mode === '超透') { return alpha(mix(this.surface(), '#FFFFFF', .75), this.dark ? .28 : .50); }
     const tint: string = this.canvasBackground === '纯色' ? this.canvasBackgroundColorValue() : this.surface();
     return alpha(mix(tint, this.ink(), .18), .32 * Math.max(.2, Math.min(1, this.glassOpacity / 100)));
@@ -5128,7 +5188,9 @@ struct Index {
   }
   private styleEdgeWidth(): number { return this.visualStyle === 'brutalist' ? 1.8 : 1; }
   private round(value: number, id: string = ''): number {
-    const local = this.material(id); return value * (local ? local.radius : this.radius * styleRadiusScale(this.visualStyle)) / 20;
+    const local = this.material(id);
+    const radius = this.themeOverridesMaterials() ? this.themePalette()?.radius ?? this.radius : this.radius;
+    return value * (local ? local.radius : radius * styleRadiusScale(this.visualStyle)) / 20;
   }
   private label(section: string): string {
     return this.t(section === '灵感' ? '灵感收件箱' : section === '进行中' ? '小项目' : section === '实验' ? '实验室' : section === '收藏' ? '已收藏' : section);
@@ -5473,21 +5535,34 @@ struct Index {
   @Builder
   Hero() {
     Stack({ alignContent: Alignment.TopStart }) {
-      Stack({ alignContent: Alignment.TopStart }) {
-        IdeaOrb({ themeColor: this.themeColor, toneGray: this.theme === '自定义' ? this.toneGray : undefined,
-          accent: this.accent() }).position({ right: this.contentWidth < 520 ? -145 : -20, top: -70 }).opacity(this.contentWidth < 520 ? .24 : 1)
+      Stack({ alignContent: Alignment.End }) {
+        if (this.themeView.presentation) {
+          ForEach([this.themeView.presentation], (theme: ThemePresentation) => {
+            if (theme.artwork && theme.description.artwork) {
+              ThemeArtwork({ picture: theme.artwork, sourceWidth: theme.description.artwork.width,
+                sourceHeight: theme.description.artwork.height }).id('theme-hero-artwork')
+                .width(this.contentWidth < 520 ? '100%' : Math.min(this.contentWidth * .57, 381))
+                .height('100%').opacity(this.contentWidth < 520 ? .18 : 1)
+            }
+          }, (theme: ThemePresentation): string => theme.entry.digest)
+        } else {
+          IdeaOrb({ themeColor: this.themeColor, toneGray: this.theme === '自定义' ? this.toneGray : undefined,
+            accent: this.accent() }).position({ right: this.contentWidth < 520 ? -145 : -20, top: -70 }).opacity(this.contentWidth < 520 ? .24 : 1)
+        }
       }.width('100%').height('100%').borderRadius(this.round(23, 'hero')).clip(true).hitTestBehavior(HitTestMode.None)
       Column() {
         Row({ space: 7 }) {
           Circle().width(5).height(5).fill(this.accent())
-          Text(this.t('让可能性发生')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(8).letterSpacing(1.6).fontColor(this.accent())
+          Text(this.themeView.presentation?.description.caption[this.locale] ??
+            this.themeView.presentation?.description.caption['en'] ?? this.t('让可能性发生'))
+            .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(8).letterSpacing(1.6).fontColor(this.accent())
         }
         Text(this.t('还没成形，也没关系。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(21).fontWeight(FontWeight.Medium).fontColor(this.ink()).margin({ top: 20 })
         Text(this.t('一个念头、一件小事、一个「万一呢」。\n这里是它们开始的地方。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).lineHeight(20.35).fontColor(this.muted()).margin({ top: 10 })
         Row({ space: 10 }) { Text(this.t('记录此刻的想法')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontWeight(FontWeight.Medium).fontColor(this.accent()); this.Glyph(() => 0xe09b,  15, () => this.accent()) }
           .padding({ top: 5, bottom: 5 }).margin({ top: 20 }).onClick(() => this.newCard())
       }.alignItems(HorizontalAlign.Start).padding(25).width('100%')
-    }.width('100%').height(214).borderRadius(this.round(23, 'hero'))
+    }.width('100%').height(this.themeView.presentation ? 254 : 214).borderRadius(this.round(23, 'hero'))
       .backgroundColor(this.glass()).backdropBlur(this.glassPaint('panel:hero').blur).linearGradient(this.glassPaint('panel:hero').gradient)
       .overlay(this.Rim('hero', 23))
       .onAreaChange((_, area: Area) => this.rememberSurface('hero', 23, area))
@@ -6021,6 +6096,85 @@ struct Index {
     }.width('100%').margin({ top: 16 })
   }
   @Builder
+  ThemePluginRow(entry: ThemeEntry) {
+    Row({ space: 8 }) {
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: 8 }) {
+          this.Glyph(() => this.themeView.active === entry.id ? 0xe86c : 0xe40a, 16, () => this.accent())
+          Text(entry.name).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.ink())
+            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+        }.width('100%')
+      }.layoutWeight(1).constraintSize({ minHeight: 38 }).padding({ left: 10, right: 10, top: 6, bottom: 6 })
+        .backgroundColor(this.themeView.active === entry.id ? alpha(this.accent(), .12) : Color.Transparent)
+        .border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(10) })
+        .id('theme-plugin:' + entry.id).accessibilityText(entry.name)
+        .enabled(this.themeControlsReady() && !this.themeView.preview && this.themeView.active !== entry.id)
+        .onClick((): void => { this.themeWorkbench?.activate(entry); })
+      Button(this.locale === 'zh' ? '移除' : 'Remove', { type: ButtonType.Normal })
+        .id('theme-plugin-remove:' + entry.id).height(36).fontSize(11).fontColor(this.muted()).backgroundColor(Color.Transparent)
+        .enabled(this.themeControlsReady() && !this.themeView.preview).onClick((): void => this.removeTheme(entry))
+    }.width('100%')
+    if (this.themeView.active === entry.id) {
+      Row({ space: 10 }) {
+        Column({ space: 4 }) {
+          Text(this.locale === 'zh' ? '主题材质与背景' : 'Theme materials & backdrop').fontSize(11).fontColor(this.ink())
+          Text(this.locale === 'zh' ? '关闭时沿用自选材质和背景。' : 'Turn off to use your own materials and backdrop.')
+            .fontSize(10).fontColor(this.muted())
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+        Toggle({ type: ToggleType.Switch, isOn: entry.overrideMaterials }).id('theme-plugin-full-override')
+          .accessibilityText(this.locale === 'zh' ? '主题材质与背景' : 'Theme materials & backdrop').selectedColor(this.accent())
+          .enabled(this.themeControlsReady() && !this.themeView.preview).onChange((value: boolean): void => {
+            if (this.themeControlsReady() && value !== entry.overrideMaterials) {
+              this.themeWorkbench?.change('theme_override', entry, value);
+            }
+          })
+      }.width('100%')
+      Button(this.locale === 'zh' ? '停用主题' : 'Disable theme', { type: ButtonType.Normal })
+        .id('theme-plugin-deactivate').width('100%').height(36).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
+        .enabled(this.themeControlsReady() && !this.themeView.preview)
+        .onClick((): void => { this.themeWorkbench?.change('theme_deactivate', entry); })
+    }
+  }
+  @Builder
+  ThemeSettings() {
+    Column({ space: 8 }) {
+      Row({ space: 8 }) {
+        Text(this.locale === 'zh' ? '主题插件' : 'Theme plugins').fontSize(11).fontWeight(FontWeight.Medium)
+          .fontColor(this.ink()).layoutWeight(1)
+        Button(this.locale === 'zh' ? '导入主题' : 'Import theme', { type: ButtonType.Normal }).id('theme-import')
+          .height(36).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
+          .border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(10) })
+          .enabled(this.themeControlsReady() && !this.themeView.preview).onClick((): void => { this.themeWorkbench?.choose(); })
+      }.width('100%')
+      if (this.themeView.preview) {
+        Column({ space: 6 }) {
+          Text(this.themeView.preview.name + ' · ' + this.themeView.preview.version).id('theme-import-preview')
+            .fontSize(11).fontColor(this.ink()).width('100%')
+          Row({ space: 8 }) {
+            Button(this.t('取消'), { type: ButtonType.Normal }).id('theme-import-cancel').layoutWeight(1).height(36)
+              .fontSize(11).fontColor(this.muted()).backgroundColor(Color.Transparent)
+              .enabled(this.themeControlsReady()).onClick((): void => { this.themeWorkbench?.cancel(); })
+            Button(this.locale === 'zh' ? '确认导入' : 'Confirm import', { type: ButtonType.Normal }).id('theme-import-confirm')
+              .layoutWeight(1).height(36).fontSize(11).fontColor(this.accent()).backgroundColor(alpha(this.accent(), .12))
+              .enabled(this.themeControlsReady()).onClick((): void => { this.themeWorkbench?.install(); })
+          }.width('100%')
+        }.width('100%').padding(8).border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(10) })
+      }
+      ForEach(this.themeView.entries, (entry: ThemeEntry) => { this.ThemePluginRow(entry) },
+        (entry: ThemeEntry): string => entry.id + ':' + entry.digest + ':' + entry.overrideMaterials.toString())
+      if (this.themeView.busy) { LoadingProgress().width(19).height(19).color(this.accent()) }
+      if (this.themeView.error) {
+        Row({ space: 8 }) {
+          Text(this.locale === 'zh' ? this.themeView.error : 'Theme operation failed. Refresh and check the theme list.')
+            .id('theme-plugin-error').fontSize(11).fontColor(this.muted()).layoutWeight(1)
+          Button(this.locale === 'zh' ? '刷新' : 'Refresh', { type: ButtonType.Normal }).id('theme-refresh')
+            .height(36).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
+            .enabled(this.foreground && !this.themeView.busy).onClick((): void => { this.themeWorkbench?.refresh(); })
+        }.width('100%')
+      }
+    }.alignItems(HorizontalAlign.Start).width('100%').margin({ top: 8 })
+  }
+  @Builder
   Appearance() {
     Column() {
       Row({ space: 8 }) {
@@ -6029,6 +6183,7 @@ struct Index {
         Text(this.t('打造你的风格')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(7).letterSpacing(1).fontColor(this.muted())
         if (!this.settingsOpen) { Text(this.t('⤢')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(18).fontColor(this.muted()).padding(8).onClick(() => this.openSettings('设置')) }
       }.width('100%')
+      this.ThemeSettings()
       this.StylePicker()
       Column({ space: 4 }) {
         Text(this.t('界面语言')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()).width('100%')
@@ -7968,11 +8123,15 @@ struct Index {
 
   build() {
     Stack() {
-      if (this.canvasBackground === '默认') {
-        AmbientBackdrop({ dark: this.dark, clear: this.mode === '超透', themeColor: this.themeColor,
+      if (this.themePalette() && (this.canvasBackground === '默认' || this.themeOverridesMaterials())) {
+        Rect().width('100%').height('100%').fill(Color.Transparent).linearGradient({ direction: GradientDirection.RightBottom,
+          colors: [[this.baseColor(), 0], [mix(this.baseColor(), this.themePalette()?.secondary ?? this.accent(), .05), 1]] })
+          .hitTestBehavior(HitTestMode.None).id('theme-plugin-canvas')
+      } else if (this.canvasBackground === '默认') {
+        AmbientBackdrop({ dark: this.dark, clear: this.modeFor() === '超透', themeColor: this.themePalette()?.accent ?? this.themeColor,
           toneGray: this.theme === '自定义' ? this.toneGray : undefined, accent: this.accent() })
       }
-      if (this.canvasBackground === '纹理') {
+      if (!this.themeOverridesMaterials() && this.canvasBackground === '纹理') {
         if (this.dark) { PaperBackdrop({ dark: true }) } else { PaperBackdrop({ dark: false }) }
         if (this.textureCanvas) {
           ForEach([this.textureCanvas], (view: ResolvedTexture) => {
@@ -7986,8 +8145,8 @@ struct Index {
           }, (view: ResolvedTexture): string => view.token.toString())
         }
       }
-      if (this.canvasBackground === '透明') { Rect().width('100%').height('100%').fill(alpha(this.surface(), this.canvasOpacity / 100)).backdropBlur(this.canvasBlur).hitTestBehavior(HitTestMode.None) }
-      if (this.canvasLiquid) { this.CanvasGlass() }
+      if (!this.themeOverridesMaterials() && this.canvasBackground === '透明') { Rect().width('100%').height('100%').fill(alpha(this.surface(), this.canvasOpacity / 100)).backdropBlur(this.canvasBlur).hitTestBehavior(HitTestMode.None) }
+      if (!this.themeOverridesMaterials() && this.canvasLiquid) { this.CanvasGlass() }
       SettingsPageTransition({ showSettings: this.settingsOpen, animate: this.foreground && !this.textureMotionReduced,
         workspace: (): void => { this.WorkspacePane(); },
         settings: (): void => { this.Settings(); },

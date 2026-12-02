@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-02 **v87 / dev77** 主题插件复用 Rust 的 Morrow 包解码、摘要目录与任务结果校验。ArkUI 使用系统选择器确认导入，按 Windows 主题协议读取明暗配色和概览插画，恢复上次启用的主题及材质选项。[v87 验证](../reports/ui-source/v87/validation.md)
+
 2026-12-02 **v86 / dev76** 随身听接入 test.58 随附的音频容器解码模块。Rust 从获授权的文件描述符解码，验证后的标准音频字节沿用原曲库的摘要、原请求和恢复流程。[v86 验证](../reports/ui-source/v86/validation.md)
 
 2026-12-02 **v85 / dev75** 共享玻璃阴影按 Flutter 的原圆角轮廓排除面板内部，并在 6 vp 绘制范围内淡出。产品包两种架构的 Morrow 原生库与 dev.74 逐字节一致。[v85 验证](../reports/ui-source/v85/validation.md)

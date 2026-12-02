@@ -12,7 +12,7 @@ const methods = [
   'keyboardMenuDismissed', 'menuItem', 'canUseSurfaceAction', 'setDailyCompletion', 'dailyTaskMenu',
   'surfaceMenu', 'cardMenu', 'workspaceSearchChanged', 'clearWorkspaceSearch', 'canCaptureIdea',
   'beginMaterial', 'finishMaterial', 'backSettings', 'materialTitle',
-  'escapeForegroundFromShortcut', 'material', 'materialIds', 'materialSource', 'followIds', 'previewMaterials',
+  'escapeForegroundFromShortcut', 'themeOverridesMaterials', 'material', 'materialIds', 'materialSource', 'followIds', 'previewMaterials',
   'previewMaterial', 'applyMaterial', 'statLabel', 'statCount', 'loadTipDraft', 'dailyTipIds'
 ];
 const KeyCode = { KEYCODE_MENU: 2067, KEYCODE_F10: 2099 };

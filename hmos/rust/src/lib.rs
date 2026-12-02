@@ -37,6 +37,8 @@ mod music_bridge;
 #[cfg(any(unix, test))]
 mod music_container;
 mod music_metadata;
+mod theme_runtime;
+mod theme_workspace;
 mod font;
 mod workspace;
 pub mod markdown;
@@ -95,6 +97,7 @@ pub struct Request {
     business_retirement: Option<editor_handoff::Envelope>,
     handoff_recovery: Option<editor_handoff::recovery::Command>,
     music: Option<music_bridge::Command>,
+    theme: Option<theme_workspace::ThemeRequest>,
     font: Option<font::Save>,
     workspace: Option<workspace::PageRequest>,
     #[serde(skip)]
@@ -194,6 +197,8 @@ pub struct Reply {
     #[serde(skip_serializing_if = "Option::is_none")]
     music: Option<music_bridge::View>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    theme: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     font: Option<font::View>,
     #[serde(skip_serializing_if = "Option::is_none")]
     workspace: Option<workspace::Projection>,
@@ -215,7 +220,7 @@ impl Reply {
             profile: "development-unsealed",
             effect: "unknown",
             imports: vec![], import_decisions: None, import_decision_next_after: None, draft_history: None,
-            handoff_recovery: None, editor_commit: None, editor_recovery: None, editor_intents: None, intent_next_after: None, music: None, font: None, workspace: None,
+            handoff_recovery: None, editor_commit: None, editor_recovery: None, editor_intents: None, intent_next_after: None, music: None, theme: None, font: None, workspace: None,
         }
     }
 }
@@ -226,8 +231,12 @@ pub struct Engine {
     effect: &'static str,
     workspace_mode: bool,
     catalog: Option<workspace::Catalog>,
+    themes: Option<theme_workspace::Session>,
 }
 impl Engine {
+    fn theme_workspace(&mut self) -> Result<&mut theme_workspace::ThemeWorkspace> {
+        self.themes.as_mut().ok_or("ThemeWorkspaceUnavailable")?.get()
+    }
     fn published_assets(&mut self, request: &Request) -> Result<Option<editor_draft::PublishedAssets>> {
         if request.draft_id.is_empty() {
             if !request.generation.is_empty() || !request.draft_operation.is_empty() { return Err("IncompleteDraftPublication".into()); }
@@ -259,6 +268,12 @@ impl Engine {
         editor_business::reject_other_envelope(&request)?;
         editor_intent::reject_other_envelope(&request)?;
         editor_handoff::reject_other_envelope(&request)?;
+        if matches!(request.action.as_str(), "theme_inspect" | "theme_import") {
+            let value = self.theme_workspace()?.import(&request.action, request.theme.ok_or("ThemeRequestRequired")?, reader)?;
+            if request.action == "theme_import" { self.effect = "committed"; }
+            return Ok(Reply { theme: Some(value), ..Reply::empty(self.effect) });
+        }
+        if request.theme.is_some() { return Err("UnexpectedThemeRequest".into()); }
         if request.action == "music_import" {
             let music_bridge::Command::ImportFile { request } = music_bridge::take_command(request)? else { return Err("MusicImportCommand".into()); };
             return music_bridge::import_from(self, &request, reader);
@@ -271,6 +286,7 @@ impl Engine {
     }
     pub fn export_to(&mut self, request: Request, writer: &mut impl std::io::Write) -> Result<file_stream::FileMetadata> {
         self.effect = "not_committed";
+        if request.theme.is_some() { return Err("UnexpectedThemeRequest".into()); }
         font::reject_other_envelope(&request)?;
         music_bridge::reject_other_envelope(&request)?;
         editor_business::reject_other_envelope(&request)?;
@@ -339,6 +355,7 @@ impl Engine {
             effect: "not_committed",
             workspace_mode: false,
             catalog: None,
+            themes: Some(theme_workspace::Session::new(path.with_file_name("hmos-themes"))),
         })
     }
     fn ids(&self) -> Result<Vec<String>> {
@@ -407,6 +424,15 @@ impl Engine {
         editor_business::reject_other_envelope(&r)?;
         editor_intent::reject_other_envelope(&r)?;
         editor_handoff::reject_other_envelope(&r)?;
+        if matches!(r.action.as_str(), "theme_inspect" | "theme_import") { return Err("ThemeFileDescriptorRequired".into()); }
+        if r.action.starts_with("theme_") {
+            let value = self.theme_workspace()?.execute(&r.action, r.theme.ok_or("ThemeRequestRequired")?)?;
+            if matches!(r.action.as_str(), "theme_activate" | "theme_deactivate" | "theme_override" | "theme_remove") {
+                self.effect = "committed";
+            }
+            return Ok(Reply { theme: Some(value), ..Reply::empty(self.effect) });
+        }
+        if r.theme.is_some() { return Err("UnexpectedThemeRequest".into()); }
         if matches!(r.action.as_str(), "workspace_page" | "workspace_cancel") {
             return self.workspace_request(r.action == "workspace_cancel", r.workspace.ok_or("WorkspacePageRequired")?);
         }
@@ -1009,6 +1035,11 @@ pub unsafe extern "C" fn morrow_hmos_import(input: *const c_char, owned_fd: i32)
         if request.action == "music_import" {
             use std::io::Seek;
             if !file.metadata().map_err(err)?.is_file() { return Err("MusicRegularFileRequired".into()); }
+            file.rewind().map_err(err)?;
+        }
+        if matches!(request.action.as_str(), "theme_inspect" | "theme_import") {
+            use std::io::Seek;
+            if !file.metadata().map_err(err)?.is_file() { return Err("ThemeRegularFileRequired".into()); }
             file.rewind().map_err(err)?;
         }
         let mut slot = SESSION.lock().map_err(|_| "SessionUnavailable")?;
