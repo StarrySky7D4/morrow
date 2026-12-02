@@ -1,5 +1,7 @@
 # 持续追平 Windows 工作台
 
+2026-12-02 **v77 / dev67** 对齐 Flutter 歌词全文和查找窗口的标题区、玻璃材质、宽度与底部操作。搜索窗口关闭时立即取消查询，表单保留至淡出完成。[v77 验证](../reports/ui-source/v77/validation.md)
+
 2026-12-02 **v76 / dev66** 本地附件预览对齐 Flutter 弹窗的 460 vp 宽度上限、标题、副标题和底部操作。空间不足时缩小媒体区域，让滚轮、双指手势和播放器直接接收输入。[v76 验证](../reports/ui-source/v76/validation.md)
 
 2026-12-02 **v75 / dev65** 按 Flutter 图片预览补齐指针缩放和拖动惯性。原有双指缩放及附件预览入口完成窄屏和宽屏操作验证。[v75 验证](../reports/ui-source/v75/validation.md)

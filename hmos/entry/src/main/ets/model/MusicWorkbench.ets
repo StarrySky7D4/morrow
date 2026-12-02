@@ -532,6 +532,14 @@ export class MusicWorkbench {
     return this.run(async (owner: string): Promise<void> => { this.requireWrite(); await this.library.reorder(ids, this.operation()); this.guard(owner); });
   }
   action(action: string, trackId: string = '', value: number = 0, spoolId: string = ''): Promise<void> {
+    if (action === 'lyrics_search_close') {
+      this.closeLyricsSearch();
+      return Promise.resolve();
+    }
+    if (action === 'lyrics_close') {
+      this.lyricsOpen = false; this.lyricsTrack = ''; this.notify();
+      return Promise.resolve();
+    }
     return this.run(async (owner: string): Promise<void> => {
       if (action === 'add' || action === 'add_with_lyrics' || action === 'add_folder') { owner = await this.add(owner, action); }
       else if (action === 'cover_choose') { await this.chooseCover(owner); return; }
@@ -589,8 +597,6 @@ export class MusicWorkbench {
           this.closeLyricsSearch();
           await this.storeOnlineLyrics(selection.track, match, owner);
         }
-      } else if (action === 'lyrics_search_close') {
-        this.closeLyricsSearch();
       } else if (action === 'lyrics_import') {
         this.requireWrite(); const identity = this.library.identity(trackId || this.library.view().selected_track_id);
         if (!identity) { throw new Error('请选择歌词所属曲目。'); }
@@ -614,8 +620,7 @@ export class MusicWorkbench {
         if (!this.lyrics.has(target) && this.unsavedLyricsTrack !== target) { this.requireWrite(); await this.readLyrics(target, owner); }
         this.lyricsTrack = target;
         this.guard(owner); this.lyricsOpen = true;
-      } else if (action === 'lyrics_close') { this.lyricsOpen = false; this.lyricsTrack = ''; }
-      else if (action === 'read_retry') {
+      } else if (action === 'read_retry') {
         await this.library.retryRead(); this.guard(owner);
         await this.reconcilePlayer(owner); this.guard(owner);
         const lyrics = this.library.view().lyrics, identity = lyrics ? this.library.identity(lyrics.track_id) : undefined;

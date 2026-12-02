@@ -21,7 +21,7 @@ function actualComponent(name, content, end) {
   assert.ok(start >= 0, 'actual component exists: ' + name);
   const bodyStart = start + marker.length, bodyEnd = content.indexOf(end, bodyStart);
   assert.ok(bodyEnd > bodyStart, 'actual component method boundary: ' + name);
-  const body = content.slice(bodyStart, bodyEnd).replace(/@(Prop|State|Watch\('[^']*'\))\s*/g, '');
+  const body = content.slice(bodyStart, bodyEnd).replace(/@(BuilderParam|Prop|State|Watch\('[^']*'\))\s*/g, '');
   return 'export class ' + name + ' {\n' + body + '\n}';
 }
 function harness() {
@@ -40,11 +40,16 @@ function harness() {
   }
   const ui = load('MusicUi'), strings = load('UiStrings');
   const panelSource = source('MusicPanel'), footerSource = source('MusicFooter'), tipSource = source('RotatingTip');
+  const searchSource = source('MusicLyricsSearchDialog');
   const helperStart = panelSource.indexOf('class MusicDragTicket {'), helperEnd = panelSource.indexOf('@Component', helperStart);
   assert.ok(helperStart >= 0 && helperEnd > helperStart, 'actual drag helper classes');
   const components = panelSource.slice(helperStart, helperEnd) + '\n' + actualComponent('MusicPanelContent', panelSource, '\n  @Builder') + '\n' +
-    actualComponent('MusicFooterContent', footerSource, '\n  build()') + '\n' + actualComponent('LyricsDialogContent', footerSource, '\n  build()');
-  vm.runInNewContext(compile(components, path.join(pageRoot, 'MusicPanel.ets')), { ...globals, MusicUiView: ui.MusicUiView, uiText: strings.uiText });
+    actualComponent('MusicFooterContent', footerSource, '\n  build()') + '\n' + actualComponent('LyricsDialogContent', footerSource, '\n  build()') + '\n' +
+    actualComponent('MusicLyricsSearchDialog', searchSource, '\n  @Builder');
+  vm.runInNewContext(compile(components, path.join(pageRoot, 'MusicPanel.ets')), {
+    ...globals, MusicUiView: ui.MusicUiView, MusicLyricsSearchView: ui.MusicLyricsSearchView,
+    uiText: strings.uiText, KeyboardAvoidMode: { OFFSET: 0, RESIZE: 1, NONE: 2 }
+  });
   const page = new globals.exports.MusicPanelContent(), footer = new globals.exports.MusicFooterContent(), dialog = new globals.exports.LyricsDialogContent();
   const callbacks = { action: (...args) => calls.push(args), reorder: ids => reorders.push([...ids]) };
   const view = new ui.MusicUiView(); Object.assign(view, { controlsEnabled: true, canWrite: true });
@@ -52,9 +57,10 @@ function harness() {
   view.library.tracks = view.library.order.map((id, index) => ({ track_id: id, library_revision: '7', import_operation: 'import-' + id,
     sha256: String(index + 1).repeat(64), title: 'Title ' + id, name: id + '.wav', phase: 'Ready' }));
   view.library.records = [...view.library.tracks]; Object.assign(view.playback, { trackId: 'track-b', phase: 'prepared', durationMs: 120000, positionMs: 1000 });
-  for (const component of [page, footer, dialog]) { component.view = view; component.callbacks = callbacks; }
+  for (const component of [page, footer]) { component.view = view; component.callbacks = callbacks; }
+  dialog.view = view;
   page.aboutToAppear();
-  return { page, footer, dialog, view, calls, reorders, timers, panelSource, footerSource, tipSource,
+  return { page, footer, dialog, search: new globals.exports.MusicLyricsSearchDialog(), view, calls, reorders, timers, panelSource, footerSource, tipSource,
     tick: () => { for (const callback of [...timers.values()]) callback(); },
     area: (top, height = 40) => ({ globalPosition: { x: 0, y: top }, height }),
     event: y => ({ fingerList: [{ globalY: y }] }) };

@@ -7,7 +7,7 @@ import { AttachmentImagePreview } from './AttachmentImagePreview';
 import { AttachmentMediaPreview, createAttachmentPlayer } from './AttachmentMediaPreview';
 import { AttachmentPlayback, PlaybackSource, PlaybackView } from '../model/AttachmentPlayback';
 import { MusicWorkbench } from '../model/MusicWorkbench';
-import { MusicUiCallbacks, MusicUiView } from '../model/MusicUi';
+import { MusicLyricsSearchView, MusicUiCallbacks, MusicUiView } from '../model/MusicUi';
 import { MusicPanelContent } from './MusicPanel';
 import { MusicFooterContent, LyricsDialogContent } from './MusicFooter';
 import { MusicLyricsSearchDialog } from './MusicLyricsSearchDialog';
@@ -309,6 +309,8 @@ struct Index {
     });
   @StorageLink('hmos-foreground') @Watch('foregroundChanged') foreground: boolean = true;
   @State musicView: MusicUiView = new MusicUiView();
+  @State lyricsSearchExitView: MusicLyricsSearchView | undefined = undefined;
+  private readonly inactiveLyricsSearch = new MusicLyricsSearchView();
   private music: MusicWorkbench | undefined = undefined;
   private musicPage: string = util.generateRandomUUID(true);
   private musicEpoch: number = 0;
@@ -661,8 +663,8 @@ struct Index {
   onBackPress(): boolean {
     if (this.studioClosing || this.attachmentPreviewClosing) { return true; }
     if (this.textureLinkOpen) { this.closeTextureLink(); return true; }
-    if (this.musicView.lyricsSearch) { this.musicAction('lyrics_search_close'); return true; }
-    if (this.musicView.lyricsOpen) { this.musicAction('lyrics_close'); return true; }
+    if (this.musicView.lyricsSearch) { this.requestMusicLyricsSearchClose(); return true; }
+    if (this.musicView.lyricsOpen) { this.requestMusicLyricsClose(); return true; }
     if (this.attachmentPreviewOpen && this.mediaFullscreen) { this.exitMediaFullscreen(); return true; }
     if (this.attachmentPreviewOpen) { this.requestAttachmentPreviewClose(); return true; }
     if (this.draftsOpen) { this.draftsOpen = false; return true; }
@@ -674,7 +676,7 @@ struct Index {
   private foregroundSurfaceAvailable(): boolean {
     return this.pageAlive && this.foreground && this.ready && !this.settingsTransitionBusy &&
       !this.editorOpen && !this.detailId && !this.draftsOpen && !this.attachmentPreviewOpen &&
-      !this.musicView.lyricsOpen && !this.textureLinkOpen;
+      !this.musicView.lyricsOpen && !this.musicView.lyricsSearch && !this.textureLinkOpen;
   }
   private workbenchShortcutAvailable(): boolean {
     return !this.settingsOpen && this.foregroundSurfaceAvailable();
@@ -711,7 +713,7 @@ struct Index {
   }
   private escapeForegroundFromShortcut(): void {
     if (!this.pageAlive || !this.foreground || this.keyboardMenuAnchor) { return; }
-    if (this.textureLinkOpen || this.musicView.lyricsOpen || this.attachmentPreviewOpen ||
+    if (this.textureLinkOpen || this.musicView.lyricsOpen || this.musicView.lyricsSearch || this.attachmentPreviewOpen ||
       this.editorOpen || this.detailId || this.draftsOpen) {
       this.onBackPress();
       return;
@@ -809,8 +811,21 @@ struct Index {
     if (this.pageAlive) { this.musicView = this.music.view(); }
   }
   private async searchMusicLyrics(title: string, artist: string): Promise<void> {
-    if (!this.pageAlive || !this.foreground || !this.music) { return; }
+    if (!this.pageAlive || !this.foreground || !this.music || this.studioClosing === 'lyrics-search') { return; }
     await this.music.searchLyrics(title, artist);
+  }
+  private requestMusicLyricsClose(): void {
+    if (!this.musicView.lyricsOpen || this.studioClosing) { return; }
+    this.beginStudioExit('lyrics', (): void => { this.musicAction('lyrics_close'); });
+  }
+  private requestMusicLyricsSearchClose(): void {
+    const view = this.musicView.lyricsSearch;
+    if (!view || this.studioClosing) { return; }
+    // Hold the rendered form through the exit while the controller cancels its request.
+    this.lyricsSearchExitView = view;
+    this.beginStudioExit('lyrics-search', (): void => { this.lyricsSearchExitView = undefined; });
+    this.releaseStudioInput();
+    this.musicAction('lyrics_search_close');
   }
   private async musicReorder(trackIds: string[]): Promise<void> {
     if (!this.pageAlive || !this.foreground || !this.music) { return; }
@@ -5991,6 +6006,10 @@ struct Index {
   private studioDialogWidth(cap: number): number { return Math.min(cap, Math.max(1, this.viewportWidth - 40)); }
   private studioBarrierColor(): string { return alpha('#000000', this.canvasBackground === '纹理' ? .12 : .20); }
   private studioDialogsAnimate(): boolean { return this.pageAlive && this.foreground && !this.textureMotionReduced; }
+  private lyricsDialogBodyHeight(): number {
+    // Reserve space for the shared heading, subtitle, actions and surface padding.
+    return Math.max(32, this.studioDialogHeight() - 244);
+  }
   private attachmentPreviewIsMedia(): boolean { return ['audio', 'video'].includes(this.attachmentPreviewKind); }
   private attachmentPreviewContentWidth(): number {
     if (this.mediaFullscreen) { return Math.max(1, this.viewportWidth - 36); }
@@ -6894,19 +6913,16 @@ struct Index {
           onExitComplete: (): void => { this.finishStudioExit('attachment'); } }).id('attachment-preview-dialog')
       }
       if (this.musicView.lyricsOpen) {
-        Stack() {
-          Rect().width('100%').height('100%').fill('#80302D43').onClick(() => this.musicAction('lyrics_close'))
-          LyricsDialogContent({ view: this.musicView, callbacks: this.musicCallbacks, fontFamily: this.fontFamily,
-            locale: this.locale, ink: this.ink(), muted: this.muted(), accent: this.accent() })
-            .width(Math.max(180, Math.min(660, this.viewportWidth - 24)))
-            .height(Math.max(160, Math.min(760, this.viewportHeight - 40)))
-            .backgroundColor(this.surface()).borderRadius(this.round(18)).clip(true)
-        }.width('100%').height('100%').id('music-lyrics-dialog')
+        StudioDialogLayer({ animate: this.studioDialogsAnimate(), closing: this.studioClosing === 'lyrics',
+          dimColor: this.studioBarrierColor(), content: (): void => { this.MusicLyricsPanel('music-lyrics-panel'); },
+          onDismiss: (): void => { this.requestMusicLyricsClose(); },
+          onExitComplete: (): void => { this.finishStudioExit('lyrics'); } }).id('music-lyrics-dialog')
       }
-      if (this.musicView.lyricsSearch) {
-        StudioDialogLayer({ animate: this.studioDialogsAnimate(), dimColor: this.studioBarrierColor(),
-          content: (): void => { this.MusicLyricsSearchBody(); },
-          onDismiss: (): void => { this.musicAction('lyrics_search_close'); } }).id('music-lyrics-search-dialog')
+      if (this.musicView.lyricsSearch || this.lyricsSearchExitView) {
+        StudioDialogLayer({ animate: this.studioDialogsAnimate(), closing: this.studioClosing === 'lyrics-search',
+          dimColor: this.studioBarrierColor(), content: (): void => { this.MusicLyricsPanel('music-lyrics-search-panel'); },
+          onDismiss: (): void => { this.requestMusicLyricsSearchClose(); },
+          onExitComplete: (): void => { this.finishStudioExit('lyrics-search'); } }).id('music-lyrics-search-dialog')
       }
       if (this.textureLinkOpen) {
         StudioDialogLayer({ animate: this.studioDialogsAnimate(), closing: this.studioClosing === 'texture',
@@ -6924,13 +6940,37 @@ struct Index {
       })
   }
   @Builder
-  private MusicLyricsSearchBody() {
-    MusicLyricsSearchDialog({ view: this.musicView.lyricsSearch!, fontFamily: this.fontFamily,
-      locale: this.locale, ink: this.ink(), muted: this.muted(), accent: this.accent(), line: this.line(),
-      bodyHeight: Math.max(100, Math.min(460, this.viewportHeight - 220)),
-      onSearch: (title: string, artist: string): void => { this.searchMusicLyrics(title, artist); },
-      onChoose: (id: string): void => { this.musicAction('lyrics_search_apply', id); },
-      onClose: (): void => { this.musicAction('lyrics_search_close'); } })
-      .width(Math.max(180, Math.min(508, this.viewportWidth - 32))).backgroundColor(this.surface()).borderRadius(this.round(18)).clip(true)
+  MusicLyricsHeader(title: string, subtitle: string, search: boolean) {
+    this.StudioHeader(0xeea9, title, search ? 'music-lyrics-search-title' : 'music-lyrics-title',
+      search ? 'music-lyrics-search-header-close' : 'music-lyrics-header-close', '关闭', !this.studioClosing,
+      () => { if (search) { this.requestMusicLyricsSearchClose(); } else { this.requestMusicLyricsClose(); } })
+    this.StudioSubtitle(subtitle)
+  }
+  @Builder
+  MusicLyricsPanel(panelId: string) {
+    Stack() {
+      this.Rim('', 28, panelId)
+      Column() {
+        if (panelId === 'music-lyrics-search-panel') {
+          this.MusicLyricsHeader(this.t('查找歌词'), '按歌名和歌手查询 LRCLIB，选择对应版本。', true)
+          MusicLyricsSearchDialog({ view: this.lyricsSearchExitView ?? this.musicView.lyricsSearch ?? this.inactiveLyricsSearch,
+            fontFamily: this.fontFamily,
+            locale: this.locale, ink: this.ink(), muted: this.muted(), accent: this.accent(), line: this.line(),
+            fieldFill: alpha(this.surface(), .13), fieldRadius: this.round(13), bodyHeight: this.lyricsDialogBodyHeight(),
+            onSearch: (title: string, artist: string): void => { this.searchMusicLyrics(title, artist); },
+            onChoose: (id: string): void => {
+              if (!this.studioClosing) { this.musicAction('lyrics_search_apply', id); }
+            },
+            onClose: (): void => { this.requestMusicLyricsSearchClose(); } })
+        } else {
+          LyricsDialogContent({ view: this.musicView, fontFamily: this.fontFamily, locale: this.locale,
+            ink: this.ink(), muted: this.muted(), accent: this.accent(), line: this.line(), bodyHeight: this.lyricsDialogBodyHeight(),
+            header: (title: string, subtitle: string): void => { this.MusicLyricsHeader(title, subtitle, false); },
+            onClose: (): void => { this.requestMusicLyricsClose(); } })
+        }
+      }.padding(24).width(this.studioDialogWidth(460)).constraintSize({ maxHeight: this.studioDialogHeight() })
+        .studioSurface().onClick((): void => {})
+        .onAreaChange((_, area: Area) => this.rememberSurface(panelId, 28, area)).id(panelId)
+    }
   }
 }

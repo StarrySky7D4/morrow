@@ -1,3 +1,4 @@
+import { KeyboardAvoidMode } from '@kit.ArkUI';
 import { MusicLyricsSearchView } from '../model/MusicUi';
 import { MusicLyricOption } from '../model/MusicLyricsSearch';
 import { uiText } from '../model/UiStrings';
@@ -11,18 +12,37 @@ export struct MusicLyricsSearchDialog {
   @Prop muted: string = '#787181';
   @Prop accent: string = '#AE85AB';
   @Prop line: string = '#33787181';
+  @Prop fieldFill: string = '#16FFFFFF';
+  @Prop fieldRadius: number = 13;
   @Prop bodyHeight: number = 380;
   onSearch: (title: string, artist: string) => void = (): void => {};
   onChoose: (id: string) => void = (): void => {};
   onClose: () => void = (): void => {};
   @State private title: string = '';
   @State private artist: string = '';
+  private previousKeyboardMode: KeyboardAvoidMode | undefined = undefined;
 
-  aboutToAppear(): void { this.title = this.view.title; this.artist = this.view.artist; }
+  aboutToAppear(): void {
+    this.title = this.view.title; this.artist = this.view.artist;
+    const context = this.getUIContext();
+    this.previousKeyboardMode = context.getKeyboardAvoidMode();
+    context.setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
+  }
+  aboutToDisappear(): void {
+    const context = this.getUIContext();
+    if (this.previousKeyboardMode !== undefined && context.getKeyboardAvoidMode() === KeyboardAvoidMode.RESIZE) {
+      context.setKeyboardAvoidMode(this.previousKeyboardMode);
+    }
+    this.previousKeyboardMode = undefined;
+  }
   private t(value: string): string { return uiText(value, this.locale); }
   private family(): string { return this.fontFamily || 'HarmonyOS Sans'; }
   private canSearch(): boolean { return this.view.phase !== 'loading' && !!this.title.trim(); }
-  private search(): void { if (this.canSearch()) { this.onSearch(this.title, this.artist); } }
+  private search(): void {
+    if (!this.canSearch()) { return; }
+    this.getUIContext().getFocusController().clearFocus();
+    this.onSearch(this.title, this.artist);
+  }
   private subtitle(option: MusicLyricOption): string {
     const labels: string[] = [this.t(option.synced ? '同步歌词' : '纯文本歌词')];
     if (option.album) { labels.unshift(option.album); }
@@ -52,23 +72,22 @@ export struct MusicLyricsSearchDialog {
   }
 
   build() {
-    Column({ space: 10 }) {
-      Text(this.t('查找歌词')).fontFamily(this.family()).fontSize(18).fontWeight(FontWeight.Medium).fontColor(this.ink)
-        .width('100%').id('music-lyrics-search-title')
-      Text(this.t('按歌名和歌手查询 LRCLIB，选择对应版本。')).fontFamily(this.family()).fontSize(11).lineHeight(18.7)
-        .fontColor(this.muted).width('100%')
+    Column() {
       Scroll() {
         Column({ space: 7 }) {
           Text(this.t('歌名')).fontFamily(this.family()).fontSize(11).fontColor(this.muted).width('100%')
           TextInput({ text: this.title }).id('music-lyrics-query-title').fontFamily(this.family()).fontColor(this.ink)
             .height(42).width('100%').maxLength(1024).enterKeyType(EnterKeyType.Search)
+            .backgroundColor(this.fieldFill).border({ width: 1, color: this.line, radius: this.fieldRadius })
             .accessibilityText(this.t('歌名')).onSubmit((): void => this.search()).onChange((value: string): void => { this.title = value; })
           Text(this.t('歌手（可选）')).fontFamily(this.family()).fontSize(11).fontColor(this.muted).width('100%').margin({ top: 5 })
           TextInput({ text: this.artist }).id('music-lyrics-query-artist').fontFamily(this.family()).fontColor(this.ink)
             .height(42).width('100%').maxLength(1024).enterKeyType(EnterKeyType.Search)
+            .backgroundColor(this.fieldFill).border({ width: 1, color: this.line, radius: this.fieldRadius })
             .accessibilityText(this.t('歌手（可选）')).onSubmit((): void => this.search()).onChange((value: string): void => { this.artist = value; })
           if (this.view.phase === 'loading') {
-            LoadingProgress().width(22).height(22).color(this.accent).accessibilityText(this.t('正在读取歌词…'))
+            LoadingProgress().width(22).height(22).color(this.accent)
+              .margin({ top: 12, bottom: 8 }).accessibilityText(this.t('正在读取歌词…'))
           } else if (this.view.phase === 'failed' || this.view.phase === 'results' && !this.view.options.length) {
             Text(this.t(this.view.phase === 'failed' ? '无法连接歌词服务，请稍后重试或导入本地歌词。' : '没有找到歌词，试试调整歌名或歌手。'))
               .fontFamily(this.family()).fontSize(11).fontColor(this.muted).width('100%').margin({ top: 6 })
@@ -78,14 +97,17 @@ export struct MusicLyricsSearchDialog {
             }, (option: MusicLyricOption): string => option.id)
           }
         }.width('100%').alignItems(HorizontalAlign.Start)
-      }.width('100%').constraintSize({ maxHeight: this.bodyHeight }).align(Alignment.TopStart).scrollBar(BarState.Auto)
+      }.height('auto').width('100%').constraintSize({ maxHeight: this.bodyHeight }).align(Alignment.TopStart)
+        .scrollBar(BarState.Auto).id('music-lyrics-search-scroll')
+      Divider().color(this.line).margin({ top: 20, bottom: 16 })
       Row({ space: 8 }) {
         Button(this.t('取消'), { type: ButtonType.Normal }).fontFamily(this.family()).fontSize(12).fontColor(this.muted)
-          .height(36).borderRadius(18).backgroundColor(Color.Transparent).onClick((): void => this.onClose())
+          .height(40).borderRadius(20).backgroundColor(Color.Transparent).onClick((): void => this.onClose())
+          .id('music-lyrics-search-cancel')
         Button(this.t('搜索'), { type: ButtonType.Normal }).id('music-lyrics-search-submit').fontFamily(this.family()).fontSize(12)
-          .height(36).borderRadius(18).padding({ left: 16, right: 16 }).backgroundColor(this.accent)
+          .height(40).borderRadius(20).padding({ left: 16, right: 16 }).backgroundColor(this.accent)
           .fontColor(Color.White).enabled(this.canSearch()).onClick((): void => this.search())
       }.width('100%').justifyContent(FlexAlign.End)
-    }.width('100%').padding(22).alignItems(HorizontalAlign.Start)
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
 }

@@ -81,7 +81,6 @@ test('actual full unsaved lyrics remain viewable while mutation is Unknown', () 
   h.view.unsavedLyrics = '[00:01.00]汉字 🧪 é\n' + 'full uncropped text\n'.repeat(5000);
   h.page.issue('lyrics_import'); assert.equal(h.calls.length, 0); h.page.issue('lyrics_view'); assert.deepEqual(h.calls, [['lyrics_view', '', 0, '']]);
   assert.equal(h.dialog.lyricsText(), h.view.unsavedLyrics); h.view.lyricsText = 'persisted text'; assert.equal(h.dialog.lyricsText(), h.view.unsavedLyrics);
-  h.dialog.close(); assert.deepEqual(h.calls.at(-1), ['lyrics_close', '', 0, '']);
 });
 test('actual unsaved original lyrics entry keeps its real track id and original title', () => {
   const h = harness(); h.view.unsavedLyricsTrackId = 'track-c'; h.view.unsavedLyricsTitle = 'Original track C';
@@ -203,6 +202,30 @@ test('actual dialog preserves complete Unicode and 1 MiB candidate text without 
   assert.equal(h.dialog.lyricsText(), value); assert.equal(h.dialog.lyricsText().length, value.length);
   assert.match(h.footerSource, /Text\(this\.lyricsText\(\)\)/); const dialog = h.footerSource.slice(h.footerSource.indexOf('export struct LyricsDialogContent'));
   assert.doesNotMatch(dialog, /maxLines\(|substring\(|slice\(|textOverflow\(/); assert.match(dialog, /copyOption\(CopyOptions\.InApp\)/);
+});
+test('lyrics search restores the keyboard mode and submits the edited fields after clearing focus', () => {
+  const { search } = harness();
+  const events = [];
+  let mode = 0;
+  search.getUIContext = () => ({
+    getKeyboardAvoidMode: () => mode,
+    setKeyboardAvoidMode(value) { events.push(['keyboard', value]); mode = value; },
+    getFocusController: () => ({ clearFocus: () => events.push(['blur']) })
+  });
+  Object.assign(search.view, { title: 'Original title', artist: 'Original artist' });
+  search.onSearch = (title, artist) => events.push(['search', title, artist]);
+  search.aboutToAppear();
+  assert.equal(search.title, 'Original title');
+  assert.equal(search.artist, 'Original artist');
+  search.title = '   ';
+  search.search();
+  search.title = 'Edited title';
+  search.view.phase = 'loading';
+  search.search();
+  search.view.phase = 'results';
+  search.search();
+  search.aboutToDisappear();
+  assert.deepEqual(events, [['keyboard', 1], ['blur'], ['search', 'Edited title', 'Original artist'], ['keyboard', 0]]);
 });
 test('actual component source aligns Flutter scales and retained playlist layout', () => {
   const h = harness(); assert.match(h.panelSource, /duration: 380/); assert.match(h.panelSource, /width\(36\)\.height\(40\)/);

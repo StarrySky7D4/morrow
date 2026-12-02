@@ -7,7 +7,7 @@ const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEc
 
 const methods = ['foregroundSurfaceAvailable', 'workbenchShortcutAvailable', 'focusWorkbenchSearch', 'newCardFromShortcut',
   'focusShortcutTitle', 'escapeForegroundFromShortcut', 'onBackPress', 'closeTextureLink', 'studioDialogsAnimate',
-  'beginStudioExit', 'finishStudioExit'];
+  'beginStudioExit', 'finishStudioExit', 'requestMusicLyricsClose', 'requestMusicLyricsSearchClose'];
 const code = ts.transpileModule('export class ActualShortcuts {\n' + methods.map(name => member(name)).join('\n') + '\n}', {
   reportDiagnostics: true,
   compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS }
@@ -31,7 +31,11 @@ function page(patch = {}) {
     closeDetail() { actions.push(['close-detail']); this.detailId = ''; },
     closeEditor() { actions.push(['close-editor']); this.editorOpen = false; },
     releaseStudioInput() {},
-    musicAction(action) { actions.push([action]); this.musicView.lyricsOpen = false; }
+    musicAction(action) {
+      actions.push([action]);
+      if (action === 'lyrics_search_close') { this.musicView.lyricsSearch = undefined; }
+      if (action === 'lyrics_close') { this.musicView.lyricsOpen = false; }
+    }
   }, patch);
   return { view, actions };
 }
@@ -50,7 +54,7 @@ test('the shortcuts use the normal search component and new-card entry point', (
 test('Ctrl+K and Ctrl+N leave the actual foreground modal or inactive page in control', () => {
   for (const state of [
     { settingsOpen: true }, { editorOpen: true }, { draftsOpen: true }, { detailId: 'a' },
-    { attachmentPreviewOpen: true }, { textureLinkOpen: true }, { musicView: { lyricsOpen: true } },
+    { attachmentPreviewOpen: true }, { textureLinkOpen: true }, { musicView: { lyricsOpen: true } }, { musicView: { lyricsSearch: {} } },
     { foreground: false }, { ready: false }, { pageAlive: false }
   ]) {
     const { view, actions } = page(state);
@@ -79,6 +83,22 @@ test('Esc still closes the top overlay first when settings is underneath', () =>
   view.escapeForegroundFromShortcut();
   assert.equal(view.settingsOpen, false);
   assert.deepEqual(actions, [['lyrics_close'], ['clear-focus']]);
+});
+
+test('Esc cancels an in-flight lyrics query at the start of the exit and retains the form until the animation finishes', () => {
+  const query = { phase: 'loading', title: 'Selected track' };
+  const { view, actions } = page({ settingsOpen: true, musicView: { lyricsSearch: query }, textureMotionReduced: false });
+  view.escapeForegroundFromShortcut();
+  assert.equal(view.studioClosing, 'lyrics-search');
+  assert.equal(view.lyricsSearchExitView, query);
+  assert.equal(view.musicView.lyricsSearch, undefined);
+  assert.deepEqual(actions, [['lyrics_search_close']]);
+  assert.equal(view.onBackPress(), true);
+  view.finishStudioExit('lyrics');
+  assert.equal(view.lyricsSearchExitView, query);
+  view.finishStudioExit('lyrics-search');
+  assert.equal(view.lyricsSearchExitView, undefined);
+  assert.equal(view.settingsOpen, true);
 });
 
 test('settings retains its route if the page has left the foreground', () => {

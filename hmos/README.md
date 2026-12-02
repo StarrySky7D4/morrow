@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-02 **v77 / dev67** 随身听的歌词全文和查找窗口使用统一的工作台弹窗。搜索区域随软键盘收缩，底部保留取消和搜索操作。[v77 验证](reports/ui-source/v77/validation.md)
+
 2026-12-02 **v76 / dev66** 图片、音频和视频附件使用统一的预览弹窗。标题、玻璃底色和关闭操作按 Windows Flutter 源码对齐，保留图片缩放、进度拖动和视频全屏。[v76 验证](reports/ui-source/v76/validation.md)
 
 2026-12-02 **v75 / dev65** 附件图片预览支持围绕鼠标位置滚轮缩放，快速拖动释放后按惯性平移。窄屏和宽屏模拟器验证了缩放、双指手势、复位和重新打开。[v75 验证](reports/ui-source/v75/validation.md)
