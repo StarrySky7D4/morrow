@@ -83,6 +83,51 @@ test('quick capture directly saves a project through the original draft and inte
   assert.equal(h.page.message, '灵感已收好。');
 });
 
+test('the new-card category selector preserves experiment input and writes the Flutter draft stage', async t => {
+  const h = workbench(t, '进行中'), page = h.page;
+  page.locale = 'en';
+  assert.equal(page.newCard(), true);
+  const owner = page.editorViewOwner;
+  page.editorLeaseMounted(owner);
+  assert.deepEqual(Array.from(page.categoryOptions(), option => option.value), ['Inbox', 'Projects', 'Lab']);
+  assert.equal(page.editorDraft.current.category, '进行中');
+  assert.equal(page.editorDraft.current.stage, '推进中');
+  page.chooseDraftCategory('previous-editor', 2);
+  page.chooseDraftCategory(owner, 9);
+  assert.equal(page.editorDraft.current.category, '进行中');
+  page.chooseDraftCategory(owner, 2);
+  assert.equal(page.editorDraft.current.stage, '待验证');
+  h.adopt('hypothesis', 'Test hypothesis 🧪');
+  h.adopt('conclusion', 'An observation');
+  page.chooseDraftCategory(owner, 1);
+  assert.equal(page.editorDraft.current.stage, '推进中');
+  assert.equal(await page.flushDraft(), true);
+  const values = requests(h, 'draft_save').at(-1).draft.values;
+  assert.equal(values.category, '进行中');
+  assert.equal(values.stage, '推进中');
+  assert.equal(values.hypothesis.text, 'Test hypothesis 🧪');
+  assert.equal(values.conclusion.text, 'An observation');
+});
+
+test('translated stage choices dispatch the canonical stage and keep the original card revision', t => {
+  const h = workbench(t, '进行中'), page = h.page;
+  page.locale = 'en';
+  const card = { id: 'localized-stage-card', source: 'source-1', category: '进行中', stage: '计划中', deleted: false };
+  page.cards = [card];
+  const submitted = [];
+  page.submit = command => submitted.push(command);
+  assert.deepEqual(Array.from(page.stageOptions(card.category), option => option.value), ['Planned', 'In progress', 'Completed']);
+  page.chooseCardStage(card, 0);
+  page.chooseCardStage(card, -1);
+  page.chooseCardStage(card, 1);
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0].stage, '推进中');
+  assert.equal(submitted[0].source, card.source);
+  page.cards = [{ ...card, source: 'source-2' }];
+  page.chooseCardStage(card, 2);
+  assert.equal(submitted.length, 1);
+});
+
 test('uncertain favorite save retains its original request and opens its existing draft for review', async t => {
   const h = workbench(t, '收藏');
   h.setIntercept((wire, request, route) => request.action === 'editor_save'

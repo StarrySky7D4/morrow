@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-02 **v69 / dev59** 新项目以「推进中」开始，已有卡片移入项目以「计划中」开始。九语选项仍通过既有分类和阶段标识接入原 Rust 保存事务。[v69 验证](../reports/ui-source/v69/validation.md)
+
 2026-12-02 **v68 / dev58** 对齐正文编辑与预览的自适应高度和宽屏双列。继续使用既有正文草稿、授权粘贴和 Rust Markdown 解析。[v68 验证](../reports/ui-source/v68/validation.md)
 
 2026-12-02 **v67 / dev57** 对齐 Flutter 新卡草稿的待办跨屏排序。行仍写入现有换行草稿字段，输入框按当前行内容刷新，保留已接受文字。[v67 验证](../reports/ui-source/v67/validation.md)

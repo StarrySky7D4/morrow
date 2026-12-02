@@ -1706,7 +1706,7 @@ struct Index {
       values.title.text = this.title; values.description.text = this.description;
       values.hypothesis.text = this.hypothesis; values.conclusion.text = this.conclusion;
       values.todos.text = this.taskText; values.category = this.category;
-      values.stage = card?.stage ?? (this.category === '进行中' ? '计划中' : this.category === '实验' ? '待验证' : '待整理');
+      values.stage = card?.stage ?? this.newDraftStage(this.category);
       values.assets = (card?.assets ?? []).map((asset: AssetView): AssetSelection => {
         const selected = new AssetSelection(); selected.asset_id = asset.id; selected.origin = 0; return selected;
       });
@@ -2354,6 +2354,26 @@ struct Index {
       !this.businessPending() && !this.rawFork && !this.rawForkWorking && !this.editorBoundary && !this.pasteWorking &&
       !this.draftWorking && !this.attachmentWorking && !this.draftRetiring && !this.draftRetirementUnknown && !this.draftRestoreInput;
   }
+  private cardCategories(): string[] { return ['灵感', '进行中', '实验']; }
+  private categoryOptionLabel(category: string): string {
+    return this.t(category === '灵感' ? '灵感收件箱' : category === '进行中' ? '小项目' : category === '实验' ? '实验室' : category);
+  }
+  private categoryOptions(): SelectOption[] {
+    return this.cardCategories().map((category: string): SelectOption => ({ value: this.categoryOptionLabel(category) }));
+  }
+  private newDraftStage(category: string): string {
+    return category === '进行中' ? '推进中' : category === '实验' ? '待验证' : '待整理';
+  }
+  private chooseDraftCategory(owner: string, index: number): void {
+    const category = this.cardCategories()[index];
+    if (!category || category === this.category || !this.editorMetadataReady(owner) || this.busy || this.pending) { return; }
+    this.editorInputEpoch++;
+    this.category = category;
+    this.dirty = true;
+    this.editorValues.category = category;
+    this.editorValues.stage = this.newDraftStage(category);
+    this.editorDraft?.update(copyValues(this.editorValues));
+  }
   private newCard(quick?: QuickCaptureRequest): boolean {
     if (this.businessWorking || this.businessPending()) { this.message = '请先核对原保存请求，当前编辑器仍保留。'; return false; }
     if (this.editorOpen || this.busy || this.draftWorking || this.draftRetiring || this.draftRetirementUnknown || this.pending.length > 0) { return false; }
@@ -2361,11 +2381,8 @@ struct Index {
     this.taskEditId = ''; this.taskText = ''; this.taskRenameText = '';
     this.selected = ''; this.title = quick?.title ?? ''; this.description = quick ? '从一个小小的念头开始。' : '';
     this.hypothesis = ''; this.conclusion = '';
-    this.category = ['灵感', '进行中', '实验'].includes(this.section) ? this.section : '灵感'; this.previewBody = false; this.editorOpen = true; this.message = ''; this.refreshPreview();
+    this.category = this.cardCategories().includes(this.section) ? this.section : '灵感'; this.previewBody = false; this.editorOpen = true; this.message = ''; this.refreshPreview();
     this.attachDraft();
-    if (quick && this.category === '进行中') {
-      this.editorValues.stage = '推进中'; this.editorDraft?.update(copyValues(this.editorValues));
-    }
     return true;
   }
   private command(action: string): Command {
@@ -3045,9 +3062,7 @@ struct Index {
           this.canEditTasks() && this.selected === cmd.id && this.current()?.source === cmd.source) { this.submit(cmd); }
       } } });
   }
-  private stages(): SelectOption[] {
-    return this.taskStages(this.current()?.category ?? this.category).map((s: string): SelectOption => { return { value: s }; });
-  }
+
 
   private appearanceOwner(): string { return this.appearancePage + ':' + this.appearanceEpoch.toString(); }
   private appearanceOwned(owner: string): boolean { return this.pageAlive && this.foreground && this.appearanceOwner() === owner; }
@@ -3763,6 +3778,13 @@ struct Index {
   private taskStages(category: string): string[] {
     return category === '进行中' ? ['计划中', '推进中', '已完成'] : category === '实验' ? ['待验证', '验证中', '已记录'] : ['待整理', '已整理'];
   }
+  private stageOptions(category: string): SelectOption[] {
+    return this.taskStages(category).map((stage: string): SelectOption => ({ value: this.t(stage) }));
+  }
+  private chooseCardStage(c: CardView, index: number): void {
+    const stage = this.taskStages(c.category)[index];
+    if (stage && stage !== c.stage) { this.cardAction(c, 'stage', stage); }
+  }
   private taskExpectedRows(c: CardView, cmd: Command): TaskView[] | undefined {
     const rows = c.tasks;
     const target = rows.find((task: TaskView): boolean => task.id === cmd.task_id);
@@ -4144,7 +4166,7 @@ struct Index {
             (input: DetailTaskInput): string => input.incarnation.toString())
         }
         Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-          Select(this.taskStages(c.category).map((stage: string): SelectOption => ({ value: this.t(stage) })))
+          Select(this.stageOptions(c.category))
             .value(this.t(this.detailTaskStageValue(c))).font({ size: 12 }).fontColor(this.ink()).backgroundColor(Color.Transparent)
             .id('detail-stage').accessibilityText(this.t('项目阶段')).enabled(this.detailTaskReady(c, epoch))
             .onSelect((index: number): void => this.chooseDetailTaskStage(c, epoch, this.taskStages(c.category)[index]))
@@ -5113,9 +5135,9 @@ struct Index {
   }
   @Builder
   StageMenu(c: CardView) {
-    Select((c.category === '进行中' ? ['计划中', '推进中', '已完成'] : ['待验证', '验证中', '已记录']).map((s: string): SelectOption => { return { value: s }; }))
-      .value(c.stage).font({ size: 11 }).fontColor(this.accent()).backgroundColor(Color.Transparent)
-      .enabled(!this.busy && this.pending.length === 0).onSelect((_: number, value: string) => this.cardAction(c, 'stage', value))
+    Select(this.stageOptions(c.category)).selected(this.taskStages(c.category).indexOf(c.stage))
+      .value(this.t(c.stage)).font({ size: 11 }).fontColor(this.accent()).backgroundColor(Color.Transparent)
+      .enabled(this.canChangeCard(c)).onSelect((index: number) => this.chooseCardStage(c, index))
   }
   @Builder
   Bookmark(c: CardView) {
@@ -6039,17 +6061,17 @@ struct Index {
           }
           if (!c.deleted) {
             Row({ space: 12 }) {
-              Select(['灵感', '进行中', '实验'].map((s: string): SelectOption => { return { value: this.t(s) }; }))
-                .value(this.t(c.category)).font({ size: 12 }).fontColor(this.accent()).backgroundColor(Color.Transparent).id('detail-category')
+              Select(this.categoryOptions()).selected(this.cardCategories().indexOf(c.category))
+                .value(this.categoryOptionLabel(c.category)).font({ size: 12 }).fontColor(this.accent()).backgroundColor(Color.Transparent).id('detail-category')
                 .enabled(this.canChangeCard(c)).onSelect((index: number) => {
-                  const value = ['灵感', '进行中', '实验'][index]; if (value && value !== c.category) { this.cardAction(c, 'category', value); }
+                  const value = this.cardCategories()[index]; if (value && value !== c.category) { this.cardAction(c, 'category', value); }
                 })
               Blank()
               if (c.content_kind === 'v2') { Text(this.t(c.stage)).fontSize(12).fontColor(this.muted()) }
               else {
-                Select(this.taskStages(c.category).map((stage: string): SelectOption => ({ value: stage })))
-                  .value(c.stage).font({ size: 12 }).fontColor(this.muted()).backgroundColor(Color.Transparent).id('detail-stage')
-                  .enabled(this.canChangeCard(c)).onSelect((_: number, value: string) => { if (value !== c.stage) { this.cardAction(c, 'stage', value); } })
+                Select(this.stageOptions(c.category)).selected(this.taskStages(c.category).indexOf(c.stage))
+                  .value(this.t(c.stage)).font({ size: 12 }).fontColor(this.muted()).backgroundColor(Color.Transparent).id('detail-stage')
+                  .enabled(this.canChangeCard(c)).onSelect((index: number) => this.chooseCardStage(c, index))
               }
             }.width('100%')
           }
@@ -6263,7 +6285,7 @@ struct Index {
       .border(this.glassBorder())
   }
   @Builder
-  EditorAttachments() {
+  EditorAttachmentNotices() {
     Column({ space: 9 }) {
       this.PreviewCleanupNotice()
       this.FileOpenNotice()
@@ -6277,10 +6299,6 @@ struct Index {
               .onClick(() => this.attachmentSelection?.stop()).id('attachment-import-stop')
           }
         }.width('100%').padding(8).id('attachment-import-progress')
-      }
-      if (this.editorAssets.length > 0) {
-        Text('草稿附件').fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.ink()).width('100%')
-        ForEach(this.editorAssets, (asset: AssetView) => { this.AttachmentTile(asset) }, (asset: AssetView): string => asset.id)
       }
       ForEach(this.importRecords.filter((item: ImportRecord): boolean => !this.editorAssets.some((asset: AssetView): boolean => asset.id === item.asset_id)), (item: ImportRecord) => {
         Column({ space: 7 }) {
@@ -6333,6 +6351,22 @@ struct Index {
       .onAreaChange((_, area: Area) => this.rememberSurface('studio-editor', 28, area)).id('studio-editor')
   }
   @Builder
+  ExperimentField(owner: string, name: string, label: string, maxLines: number) {
+    Column({ space: 6 }) {
+      Text(this.t(label)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.muted()).width('100%')
+      TextArea({ text: name === 'hypothesis' ? this.hypothesis : this.conclusion,
+        controller: name === 'hypothesis' ? this.hypothesisController : this.conclusionController })
+        .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.ink()).backgroundColor(this.glass())
+        .width('100%').lineHeight('22.1fp').minLines(2).maxLines(maxLines, { overflowMode: MaxLinesMode.SCROLL })
+        .textOverflow(TextOverflow.None).barState(BarState.Off).accessibilityText(this.t(label)).id('draft-' + name)
+        .enabled(!this.attachmentWorking && !this.pasteWorking && !this.draftRetiring && !this.draftRetirementUnknown)
+        .onChange((s: string, preview?: PreviewText) => this.leaseTextChanged(owner, name, s, preview))
+        .onTextSelectionChange((start: number, end: number) => this.leaseSelectionChanged(owner, name, start, end))
+        .onFocus(() => this.leaseFocusChanged(owner, name, true)).onBlur(() => this.leaseFocusChanged(owner, name, false))
+      this.FieldCounter(name)
+    }.alignItems(HorizontalAlign.Start).width('100%')
+  }
+  @Builder
   EditorContents(owner: string) {
     Column() {
       Column() {
@@ -6366,7 +6400,7 @@ struct Index {
           }.justifyContent(FlexAlign.Center).width('100%')
           Text(this.attachmentWorking ? '正在处理附件…' : this.pasteWorking ? '正在读取粘贴内容…' : '粘贴至' + this.pasteTargetName() + ' · 附件从文件选择器导入。')
             .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).lineHeight(18).fontColor(this.muted()).width('100%')
-          this.EditorAttachments()
+          this.EditorAttachmentNotices()
           Column({ space: 10 }) {
             Row({ space: 8 }) {
               this.Glyph(() => 0xf0023,  18, () => this.accent()); Text(this.t('正文 · Markdown')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.ink()); Blank()
@@ -6393,33 +6427,24 @@ struct Index {
             }.width('100%').alignItems(VerticalAlign.Top).id(this.previewBody && this.bodyPreviewCanSplit() ? 'draft-body-split' : 'draft-body-content')
           }.padding(16).width('100%').backgroundColor(alpha(this.ink(), .025)).borderRadius(this.round(16)).border({ width: 1, color: this.line() })
           if (this.editorDraft?.scope.source_kind === 1) {
-          Row({ space: 12 }) {
-            Text(this.t('放在哪里')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.muted())
-            Select([{ value: '灵感' }, { value: '进行中' }, { value: '实验' }]).value(this.current()?.category ?? this.category)
-              .font({ size: 12 }).fontColor(this.ink()).backgroundColor('#147662BA').borderRadius(this.round(10))
-              .enabled(this.editorMetadataReady(owner) && !this.busy && this.pending.length === 0)
-              .onSelect((_: number, value: string) => {
-                if (!this.editorMetadataReady(owner) || !['灵感', '进行中', '实验'].includes(value)) { return; }
-                this.editorInputEpoch++; this.category = value; this.dirty = true; this.editorValues.category = value;
-                this.editorValues.stage = value === '进行中' ? '计划中' : value === '实验' ? '待验证' : '待整理';
-                this.editorDraft?.update(copyValues(this.editorValues));
-              })
-            Blank()
-          }.width('100%')
+            Column({ space: 5 }) {
+              Text(this.t('放在哪里')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.muted()).width('100%')
+              Select(this.categoryOptions()).selected(this.cardCategories().indexOf(this.category))
+                .value(this.categoryOptionLabel(this.category)).font({ size: 13 }).fontColor(this.ink())
+                .backgroundColor(this.glass()).borderRadius(this.round(12)).width('100%').id('draft-category')
+                .enabled(this.editorMetadataReady(owner) && !this.busy && this.pending.length === 0)
+                .onSelect((index: number) => this.chooseDraftCategory(owner, index))
+            }.width('100%')
+          }
+          if (this.editorAssets.length > 0) {
+            Column({ space: 9 }) {
+              Text(this.t('附件')).fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.accent()).width('100%')
+              ForEach(this.editorAssets, (asset: AssetView) => { this.AttachmentTile(asset) }, (asset: AssetView): string => asset.id)
+            }.width('100%').id('draft-attachments')
           }
           if (this.category === '实验') {
-            TextArea({ text: this.hypothesis, placeholder: this.t('假设'), controller: this.hypothesisController }).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).placeholderFont({ size: 12 }).fontColor(this.ink()).backgroundColor(this.glass()).height(96)
-              .barState(BarState.Off)
-              .enabled(!this.attachmentWorking && !this.pasteWorking && !this.draftRetiring && !this.draftRetirementUnknown).id('draft-hypothesis')
-              .onChange((s: string, preview?: PreviewText) => this.leaseTextChanged(owner, 'hypothesis', s, preview))
-              .onTextSelectionChange((start: number, end: number) => this.leaseSelectionChanged(owner, 'hypothesis', start, end)).onFocus(() => this.leaseFocusChanged(owner, 'hypothesis', true)).onBlur(() => this.leaseFocusChanged(owner, 'hypothesis', false))
-            this.FieldCounter('hypothesis')
-            TextArea({ text: this.conclusion, placeholder: this.t('结论'), controller: this.conclusionController }).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).placeholderFont({ size: 12 }).fontColor(this.ink()).backgroundColor(this.glass()).height(116)
-              .barState(BarState.Off)
-              .enabled(!this.attachmentWorking && !this.pasteWorking && !this.draftRetiring && !this.draftRetirementUnknown).id('draft-conclusion')
-              .onChange((s: string, preview?: PreviewText) => this.leaseTextChanged(owner, 'conclusion', s, preview))
-              .onTextSelectionChange((start: number, end: number) => this.leaseSelectionChanged(owner, 'conclusion', start, end)).onFocus(() => this.leaseFocusChanged(owner, 'conclusion', true)).onBlur(() => this.leaseFocusChanged(owner, 'conclusion', false))
-            this.FieldCounter('conclusion')
+            this.ExperimentField(owner, 'hypothesis', '想验证的假设', 4)
+            this.ExperimentField(owner, 'conclusion', '观察、过程与结论', 5)
           }
           if (this.newCardTodos()) {
             EditorTodos({ ownerKey: owner, revision: this.todoInputRevision, source: this.todoInputValue, focusIntent: this.editorFocusIntent,
@@ -6449,7 +6474,7 @@ struct Index {
             Divider().color(this.line())
             Row() {
               Text(this.t('待办事项')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.ink()); Blank()
-              Text(this.current()?.stage ?? '').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted())
+              Text(this.t(this.current()?.stage ?? '')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted())
             }.width('100%')
             ForEach([this.current()!], (taskCard: CardView) => {
             ForEach([this.editorInputEpoch], (epoch: number) => {

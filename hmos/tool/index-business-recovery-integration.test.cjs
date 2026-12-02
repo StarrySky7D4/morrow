@@ -81,7 +81,7 @@ test('actual fresh reopen installs latest full source, empty LF and a real write
   h.mount(); assert.equal(h.page.ownsEditorView(h.page.editorViewOwner), true);
   assert.equal(h.page.inputReadyFor('edit'), true); assert.equal(h.page.editorMetadataReady(h.page.editorViewOwner), false);
   assert.equal(h.page.newCardTodos(), false); assert.equal(h.page.detailId, '');
-  const full = h.page.editorDraft.current; h.page.actualEditorCategorySelect(h.page.editorViewOwner, 0, '灵感');
+  const full = h.page.editorDraft.current; h.page.chooseDraftCategory(h.page.editorViewOwner, 0);
   assert.deepEqual(plain(h.page.editorDraft.current), plain(full)); assert.equal(h.calls.length, 2);
 });
 
@@ -147,13 +147,15 @@ test('actual metadata eligibility is restricted to mounted new-card scope, both 
   const h = context(t); h.page.newCard();
   assert.equal(h.page.editorMetadataReady(h.page.editorViewOwner), false); h.mount();
   assert.equal(h.page.editorMetadataReady(h.page.editorViewOwner), true);
-  h.page.actualEditorCategorySelect(h.page.editorViewOwner, 1, '实验');
+  h.page.chooseDraftCategory(h.page.editorViewOwner, 2);
   assert.equal(h.page.editorDraft.current.category, '实验'); assert.equal(h.page.editorDraft.current.stage, '待验证');
   h.page.draftRestoreInput = true;
   assert.equal(h.page.editorMetadataReady(h.page.editorViewOwner), false);
-  h.page.actualEditorCategorySelect(h.page.editorViewOwner, 0, '灵感'); assert.equal(h.page.editorDraft.current.category, '实验');
+  h.page.chooseDraftCategory(h.page.editorViewOwner, 0); assert.equal(h.page.editorDraft.current.category, '实验');
   assert.ok(/\.enabled\(this\.editorMetadataReady\(owner\)/.test(source), 'actual UI enabled uses metadata guard');
-  assert.ok(/if \(!this\.editorMetadataReady\(owner\)/.test(source), 'actual callback uses the same metadata guard');
+  const selection = source.slice(source.indexOf('  private chooseDraftCategory('), source.indexOf('  private newCard('));
+  assert.ok(selection.includes('!this.editorMetadataReady(owner)'), 'category handler uses the same metadata guard');
+  assert.ok(source.includes('.onSelect((index: number) => this.chooseDraftCategory(owner, index))'), 'the selector uses that handler');
 });
 
 test('actual Index restart reads fixed S2 history and advanced current child, installs the same real paused writer without any active parent', async t => {
@@ -179,7 +181,7 @@ test('actual Index restart reads fixed S2 history and advanced current child, in
   h.mount(); await h.runTimers(); assert.equal(h.page.newCardTodos(), true); assert.equal(h.page.todoBusinessReady, false);
   const todos = bindTodoComponent(h); await settle(); assert.equal(todos.status().business_ready, true);
   assert.equal(h.page.inputReadyFor('edit'), true); assert.equal(h.page.editorMetadataReady(h.page.editorViewOwner), false);
-  const full = h.page.editorDraft.current; h.page.actualEditorCategorySelect(h.page.editorViewOwner, 0, '实验');
+  const full = h.page.editorDraft.current; h.page.chooseDraftCategory(h.page.editorViewOwner, 2);
   assert.deepEqual(plain(h.page.editorDraft.current), plain(full)); todos.stop();
   assert.equal(h.calls.every(w => ['editor_intent_read', 'editor_commit_inspect', 'list', 'draft_read_history', 'draft_read'].includes(JSON.parse(w).action)), true);
   assert.equal(h.calls.filter(w => JSON.parse(w).action === 'draft_read_history').length, 1);

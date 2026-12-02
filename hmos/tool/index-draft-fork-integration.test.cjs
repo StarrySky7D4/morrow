@@ -148,7 +148,10 @@ function harness(options = {}) {
 test('actual Index/lease and installed compiler identities are emitted', () => {
   console.log(JSON.stringify({ index_sha256: sha(source), lease_sha256: sha(leaseSource), compiler: ts.version, scope: 'controlled actual methods; no SDK queue/Store/device' }));
   assert.ok(source.includes('EditorViewLease({ owner: owner'));
-  for (const field of ['title', 'description', 'hypothesis', 'conclusion', 'todos']) assert.ok(source.includes("this.leaseTextChanged(owner, '" + field + "'"));
+  for (const field of ['title', 'description', 'todos']) assert.ok(source.includes("this.leaseTextChanged(owner, '" + field + "'"));
+  const experimentFields = source.slice(source.indexOf('  ExperimentField('), source.indexOf('  EditorContents('));
+  assert.ok(experimentFields.includes('this.leaseTextChanged(owner, name, s, preview)'));
+  for (const field of ['hypothesis', 'conclusion']) assert.ok(source.includes("this.ExperimentField(owner, '" + field + "'"));
   assert.ok(source.includes('this.leaseTaskRenameChanged(owner, task.id, renameOwner'));
   assert.ok(source.includes('focusIntent: this.editorFocusIntent'));
 });

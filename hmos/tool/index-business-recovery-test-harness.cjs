@@ -30,7 +30,8 @@ function actualMethod(name) {
 function compile(input, filename) {
   const output = ts.transpileModule(input, { fileName: filename, reportDiagnostics: true,
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } });
-  assert.deepEqual((output.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error), [], 'TS source extraction parses');
+  const errors = (output.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error);
+  assert.equal(errors.length, 0, errors.map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n')).join('\n'));
   return output.outputText;
 }
 const names = [...source.matchAll(/^  private (?:async )?(\w+)\(/gm)].map(m => m[1]);
@@ -38,14 +39,8 @@ const first = source.indexOf('class BusinessEditorBinding {'), last = source.ind
 assert.ok(first >= 0 && last > first, 'current actual binding declarations');
 const metadataStart = source.indexOf('.enabled(this.editorMetadataReady(owner)');
 assert.ok(metadataStart > 0, 'actual metadata builder qualification');
-const callbackStart = source.indexOf('.onSelect(', metadataStart) + '.onSelect('.length;
-const callbackPrefix = 'const callback = ', callbackSource = callbackPrefix + source.slice(callbackStart);
-const callbackParsed = ts.createSourceFile('callback.ts', callbackSource, ts.ScriptTarget.ES2020, true, ts.ScriptKind.TS);
-const categoryCallback = callbackParsed.statements[0].declarationList.declarations[0].initializer;
-assert.ok(ts.isArrowFunction(categoryCallback), 'actual editor category callback');
-const categoryBody = categoryCallback.body.getText(callbackParsed);
 const pageCode = compile(source.slice(first, last) + '\nexport class ActualIndexRecovery {\n' +
-  names.map(actualMethod).join('\n') + '\nactualEditorCategorySelect(owner: string, _: number, value: string): void ' + categoryBody + '\n}', sourcePath);
+  names.map(actualMethod).join('\n') + '\n}', sourcePath);
 const readonly = value => ({ ok: true, error: '', effect: 'not_committed', receipt_revision: '', cards: [], drafts: [], imports: [],
   editor_intents: [], intent_next_after: '', ...plain(value) });
 
