@@ -1,3 +1,4 @@
+import { FrameCallback } from '@kit.ArkUI';
 import { VerifiedPreview } from '../model/AttachmentFiles';
 import { AttachmentImageGestures, ImageGestureScope, ImageGestureTicket } from '../model/AttachmentImageGestures';
 import { uiText } from '../model/UiStrings';
@@ -9,6 +10,8 @@ export struct AttachmentImagePreview {
   @Prop @Watch('previewChanged') preview: VerifiedPreview | undefined = undefined;
   @Prop @Watch('availabilityChanged') loading: boolean = false;
   @Prop @Watch('availabilityChanged') failure: string = '';
+  @Prop @Watch('availabilityChanged') foreground: boolean = true;
+  @Prop motionEnabled: boolean = true;
   @Prop @Watch('geometryChanged') contentWidth: number = 620;
   @Prop @Watch('geometryChanged') contentHeight: number = 320;
   @Prop ink: string = '#302D43';
@@ -59,7 +62,7 @@ export struct AttachmentImagePreview {
       session.token === this.preview?.token && session.uri === this.preview?.uri;
   }
   private canInteract(): boolean {
-    return this.alive && this.canvasVisible && this.decoded && !this.decodeFailed && !this.loading &&
+    return this.alive && this.foreground && this.canvasVisible && this.decoded && !this.decodeFailed && !this.loading &&
       this.failure.length === 0 && !!this.preview?.token && !!this.preview?.uri;
   }
   private admitted(session: ImagePreviewSession): boolean { return this.ownsSession(session) && this.canInteract(); }
@@ -68,6 +71,12 @@ export struct AttachmentImagePreview {
   }
   private zoomFor(session: ImagePreviewSession, delta: number): void {
     if (this.admitted(session) && this.gestures.zoomBy(session.scope, delta)) { this.syncView(); }
+  }
+  private wheelFor(session: ImagePreviewSession, event: AxisEvent): void {
+    if (this.admitted(session) && event.action === AxisAction.UPDATE && event.sourceTool === SourceTool.MOUSE &&
+      event.hasAxis(AxisType.VERTICAL_AXIS) && this.gestures.zoomWheel(session.scope, event.getVerticalAxisValue(), event.x, event.y)) {
+      this.syncView();
+    }
   }
   private visibilityFor(session: ImagePreviewSession, visible: boolean): void {
     if (!this.ownsSession(session) || this.canvasVisible === visible) { return; }
@@ -112,8 +121,24 @@ export struct AttachmentImagePreview {
       event.offsetX, event.offsetY)) { this.syncView(); }
   }
   private panEnd(session: ImagePreviewSession, fingers: number, event: GestureEvent): void {
-    if (this.acceptsPanEvent(session, fingers, event) && this.gestures.endPan(fingers === 1 ? session.panOne : session.panTwo,
-      event.offsetX, event.offsetY)) { this.syncView(); }
+    if (!this.acceptsPanEvent(session, fingers, event) || !this.gestures.endPan(fingers === 1 ? session.panOne : session.panTwo,
+      event.offsetX, event.offsetY)) { return; }
+    this.syncView();
+    if (!this.motionEnabled) { return; }
+    const ticket = this.gestures.startPanInertia(session.scope, event.velocityX, event.velocityY);
+    if (ticket) { this.animatePan(session, ticket); }
+  }
+  private animatePan(session: ImagePreviewSession, ticket: ImageGestureTicket): void {
+    const context = this.getUIContext();
+    let firstFrame: number | undefined = undefined;
+    const callback = new ImagePanFrame((timestamp: number): void => {
+      if (!this.admitted(session) || !this.motionEnabled) { return; }
+      if (firstFrame === undefined) { firstFrame = timestamp; }
+      const continuing = this.gestures.advancePanInertia(ticket, (timestamp - firstFrame) / 1000000);
+      this.syncView();
+      if (continuing) { context.postFrameCallback(callback); }
+    });
+    context.postFrameCallback(callback);
   }
   private panCancel(session: ImagePreviewSession, fingers: number, event: GestureEvent): void {
     if (event && this.acceptsPanEvent(session, fingers, event)) {
@@ -163,6 +188,7 @@ export struct AttachmentImagePreview {
     }.width(this.contentWidth).height(this.contentHeight).clip(true).hitTestBehavior(HitTestMode.Block)
       .id('attachment-image-gesture-canvas')
       .onVisibleAreaChange([0], (visible: boolean, _ratio: number): void => { this.visibilityFor(session, visible); })
+      .onAxisEvent((event: AxisEvent): void => { this.wheelFor(session, event); })
       .gesture(GestureGroup(GestureMode.Parallel,
         PinchGesture({ fingers: 2, isFingerCountLimited: true })
           .onActionStart((event: GestureEvent): void => { this.pinchStart(session, event); })
@@ -235,6 +261,15 @@ class ImagePreviewSession {
   panTwoTime: number = -1;
   pinchTime: number = -1;
   key(): string { return this.token + ':' + this.epoch + ':' + this.scope.generation + ':' + this.identity; }
+}
+
+class ImagePanFrame extends FrameCallback {
+  private callback: (timestamp: number) => void;
+  constructor(callback: (timestamp: number) => void) {
+    super(); this.callback = callback;
+  }
+  onFrame(timestamp: number): void { this.callback(timestamp); }
+  onIdle(_remaining: number): void {}
 }
 
 interface ImageLoadResult {

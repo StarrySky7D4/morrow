@@ -6810,6 +6810,7 @@ struct Index {
                 onFullscreen: (token: string): void => { this.switchMediaFullscreen(token); } })
             } else {
               AttachmentImagePreview({ preview: this.attachmentPreview, loading: this.attachmentPreviewLoading, failure: this.attachmentPreviewFailure,
+                foreground: this.foreground, motionEnabled: !this.textureMotionReduced,
                 contentWidth: Math.min(660, this.viewportWidth - 24) - 36, contentHeight: Math.max(160, this.viewportHeight - 270),
                 ink: this.ink(), muted: this.muted(), accent: this.accent(), family: this.fontFamily || 'HarmonyOS Sans', locale: this.locale })
             }

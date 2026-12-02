@@ -1,5 +1,7 @@
 # 持续追平 Windows 工作台
 
+2026-12-02 **v75 / dev65** 按 Flutter 图片预览补齐指针缩放和拖动惯性。原有双指缩放及附件预览入口完成窄屏和宽屏操作验证。[v75 验证](../reports/ui-source/v75/validation.md)
+
 2026-12-02 **v74 / dev64** 随身听对齐 Windows 的同目录歌词匹配。支持目录选择的设备可一次授权一个文件夹，导入其中的音频和同名 LRC。[v74 验证](../reports/ui-source/v74/validation.md)
 
 2026-12-02 **v73 / dev63** 实验卡编号以前台列表位置更新，卡片菜单按同一顺序定位前后卡片。宽屏验证项目单双列切换、跨列落位、空白落点和重启读回。[v73 验证](../reports/ui-source/v73/validation.md)

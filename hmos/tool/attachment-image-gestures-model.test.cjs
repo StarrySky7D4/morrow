@@ -5,12 +5,12 @@ const modelPath = path.resolve(__dirname, '../entry/src/main/ets/model/Attachmen
 const previewPath = path.resolve(__dirname, '../entry/src/main/ets/pages/AttachmentImagePreview.ets');
 const modelSource = fs.readFileSync(modelPath, 'utf8');
 const previewSource = fs.readFileSync(previewPath, 'utf8').replace(/\r\n/g, '\n');
-function compile(source, dependencies = {}) {
+function compile(source, dependencies = {}, globals = {}) {
   const compiled = ts.transpileModule(source, { reportDiagnostics: true,
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } });
   assert.deepEqual((compiled.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error), []);
   const exports = {};
-  vm.runInNewContext(compiled.outputText, { exports, Error, require: name => dependencies[name] || {} });
+  vm.runInNewContext(compiled.outputText, { exports, Error, require: name => dependencies[name] || {}, ...globals });
   return exports;
 }
 const api = compile(modelSource);
@@ -21,7 +21,9 @@ const methods = previewSource.slice(0, previewSource.indexOf('\n  @Builder\n'))
   .replace('@Component\n', '').replace('export struct ', 'export class ')
   .replace(/@(?:Prop|State)(?:\s+@Watch\('[^']+'\))?\s*/g, '');
 const component = compile(methods + '\n}\n' + previewSource.slice(previewSource.indexOf('\nclass ImagePreviewSession')),
-  { '../model/AttachmentImageGestures': api, '../model/UiStrings': { uiText: value => value } });
+  { '@kit.ArkUI': { FrameCallback: class {} }, '../model/AttachmentImageGestures': api,
+    '../model/UiStrings': { uiText: value => value } },
+  { AxisAction: { BEGIN: 1, UPDATE: 2, END: 3 }, AxisType: { VERTICAL_AXIS: 0 }, SourceTool: { MOUSE: 7, TOUCHPAD: 9 } });
 const plain = value => JSON.parse(JSON.stringify(value));
 const expected = (scale = 1, x = 0, y = 0) => ({ scale, x, y });
 const event = (values = {}) => ({ timestamp: 10, offsetX: 0, offsetY: 0, scale: 1,
@@ -32,11 +34,13 @@ function fixture(token = 'A', width = 620, height = 320) {
 }
 function componentFixture() {
   const view = new component.AttachmentImagePreview();
+  const frames = [];
+  view.getUIContext = () => ({ postFrameCallback: callback => frames.push(callback) });
   view.preview = { token: 'A', uri: 'file://verified/A.png', name: 'original-A.png' };
   view.aboutToAppear();
   const decode = view.completeFor(view.preview.token, view.preview.uri, view.epoch);
   decode({ loadingStatus: 1, width: 2000, height: 1000 });
-  return { view, decode, get session() { return view.imageSession; } };
+  return { view, decode, frames, get session() { return view.imageSession; } };
 }
 function transform(view) { return expected(view.zoom, view.offsetX, view.offsetY); }
 
@@ -182,6 +186,102 @@ test('invalid gesture numbers and unusable viewport sizes cannot publish a corru
 test('returned view and scope snapshots cannot mutate the owned transform', () => {
   const f = fixture(), view = f.model.view(), scope = f.model.scope(); view.scale = 99; view.x = 99; scope.token = 'B';
   assert.deepEqual(plain(f.model.view()), expected()); assert.equal(f.model.scope().token, 'A');
+});
+
+test('mouse wheel uses exponential scaling about the pointer and respects the existing viewport bounds', () => {
+  const f = fixture();
+  const scale = Math.exp(20 / 200);
+  assert.ok(f.model.zoomWheel(f.scope, -20, 410, 110));
+  let v = f.model.view();
+  assert.equal(v.scale, scale);
+  assert.ok(Math.abs((100 - v.x) / v.scale - 100) < 1e-9);
+  assert.ok(Math.abs((-50 - v.y) / v.scale + 50) < 1e-9);
+  assert.ok(f.model.zoomWheel(f.scope, 20, 410, 110));
+  assert.deepEqual(plain(f.model.view()), expected());
+  assert.ok(f.model.zoomWheel(f.scope, -20000, 620, 0));
+  v = f.model.view();
+  assert.deepEqual(plain(v), expected(2.5, -465, 240));
+  assert.equal(f.model.zoomWheel(f.scope, -20, 621, 100), false);
+  assert.equal(f.model.zoomWheel(f.scope, NaN, 310, 160), false);
+  assert.deepEqual(plain(f.model.view()), plain(v));
+});
+
+test('released pan reaches Flutter friction endpoint with deceleration and viewport clipping', () => {
+  const f = fixture();
+  assert.equal(f.model.startPanInertia(f.scope, 800, 0), undefined, 'identity has no panning range');
+  f.model.zoomBy(f.scope, 1);
+  assert.equal(f.model.startPanInertia(f.scope, 49, 0), undefined, 'slow release does not fling');
+  const ticket = f.model.startPanInertia(f.scope, 800, -400);
+  assert.ok(ticket);
+  const duration = Math.round(1000 * Math.log(10 / Math.hypot(800, 400)) / Math.log(0.0000135 / 100));
+  const endX = 800 / -Math.log(0.0000135);
+  const endY = -400 / -Math.log(0.0000135);
+  assert.ok(f.model.advancePanInertia(ticket, duration / 2));
+  assert.ok(Math.abs(f.model.view().x - endX * .75) < 1e-9);
+  assert.ok(Math.abs(f.model.view().y - endY * .75) < 1e-9);
+  assert.equal(f.model.advancePanInertia(ticket, duration), false);
+  assert.ok(Math.abs(f.model.view().x - endX) < 1e-9);
+  assert.ok(Math.abs(f.model.view().y - endY) < 1e-9);
+  const boundary = f.model.startPanInertia(f.scope, 0, 8000);
+  assert.ok(boundary);
+  assert.equal(f.model.advancePanInertia(boundary, 500), false);
+  assert.equal(f.model.view().y, 160);
+  assert.equal(f.model.startPanInertia(f.scope, 0, 500), undefined);
+});
+
+test('a fresh gesture, reset, wheel or preview invalidation supersedes a released pan', () => {
+  for (const stop of [
+    f => f.model.beginPan(f.scope, 2, 0, 0),
+    f => f.model.beginPinch(f.scope, 1, 310, 160),
+    f => f.model.reset(f.scope),
+    f => f.model.zoomWheel(f.scope, -20, 310, 160),
+    f => f.model.setReady(f.scope.token, false),
+    f => f.model.resize(f.scope.token, 400, 250),
+  ]) {
+    const f = fixture();
+    f.model.zoomBy(f.scope, 1);
+    const old = f.model.startPanInertia(f.scope, 1200, -100);
+    assert.ok(old);
+    f.model.advancePanInertia(old, 16);
+    stop(f);
+    const latest = plain(f.model.view());
+    assert.equal(f.model.advancePanInertia(old, 80), false);
+    assert.deepEqual(plain(f.model.view()), latest);
+  }
+});
+
+test('the image canvas applies mouse update events and advances a released pan only while its owner is foreground', () => {
+  const f = componentFixture();
+  const wheel = { action: 2, sourceTool: 7, x: 310, y: 160, hasAxis: axis => axis === 0,
+    getVerticalAxisValue: () => -20 };
+  f.view.wheelFor(f.session, { ...wheel, action: 1 });
+  f.view.wheelFor(f.session, { ...wheel, sourceTool: 9 });
+  assert.deepEqual(transform(f.view), expected());
+  f.view.wheelFor(f.session, wheel);
+  assert.equal(f.view.zoom, Math.exp(.1));
+  f.view.zoomFor(f.session, .75);
+  f.view.panStart(f.session, 1, event());
+  f.view.panEnd(f.session, 1, event({ timestamp: 11, offsetX: 20, velocityX: 900, velocityY: 0 }));
+  assert.equal(f.view.offsetX, 20);
+  assert.equal(f.frames.length, 1);
+  f.frames.shift().onFrame(1000000000);
+  f.frames.shift().onFrame(1080000000);
+  assert.ok(f.view.offsetX > 20);
+  const frame = f.frames.shift();
+  const stopped = transform(f.view), oldOwner = f.session;
+  f.view.foreground = false;
+  f.view.availabilityChanged();
+  frame.onFrame(1160000000);
+  f.view.wheelFor(oldOwner, wheel);
+  assert.deepEqual(transform(f.view), stopped);
+  assert.equal(f.frames.length, 0);
+  f.view.foreground = true;
+  f.view.availabilityChanged();
+  f.view.motionEnabled = false;
+  f.view.panStart(f.session, 1, event());
+  f.view.panEnd(f.session, 1, event({ timestamp: 11, offsetX: -5, velocityX: -500, velocityY: 0 }));
+  assert.equal(f.view.offsetX, stopped.x - 5);
+  assert.equal(f.frames.length, 0);
 });
 
 test('actual component only admits status-1 decoded, finite, current exact token and URI', () => {
