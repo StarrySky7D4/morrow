@@ -116,6 +116,7 @@ interface SettingsSliderOptions {
 }
 interface RawForkRetirementIdentity { operation_id: string; }
 interface RawForkRetirementCommand { fork_retirement: RawForkRetirementIdentity; }
+interface BodyPreviewPress { owner: string; source: SourceType; value: DraftTextValue; }
 interface DetailTaskInput { incarnation: number; taskId: string; source: string; text: string; composing: boolean; }
 interface SavedTaskDrag {
   card: CardView;
@@ -1241,8 +1242,8 @@ struct Index {
             this.adoptExternalInput('title', values.title); await draft.flush();
           }
         }
-        if (name === 'description' && result.text_inserted) { this.previewBody = true; this.updateMarkdown(); }
-        if (result.text_inserted && (name !== 'description' || Math.min(820, this.viewportWidth - 40) - 80 >= 590)) { this.restoreSelection(name); }
+        if (name === 'description' && result.text_inserted) { this.setBodyPreview(true); this.updateMarkdown(); }
+        if (result.text_inserted && (name !== 'description' || this.bodyInputVisible())) { this.restoreSelection(name); }
         const count = result.selected.toString() + '/' + result.total.toString();
         this.message = result.phase === 'complete' ?
           (result.warnings.length > 0 ? '内容已保留 · 附件 ' + count + '\n' + result.warnings.join('\n') :
@@ -1437,7 +1438,7 @@ struct Index {
     // focused this field; native controllers cannot restore the old IME session.
     setTimeout(() => {
       if (!this.ownsEditorView(owner) || !draft || draft.disposed || this.draftRetiring || this.draftRetirementUnknown || this.editorDraft !== draft) { return; }
-      if (!this.draftSelectionPending.has(name)) { return; }
+      if (!this.draftFocusedFields.has(name) || !this.draftSelectionPending.has(name)) { return; }
       if (!samePasteTarget(value, this.draftField(name))) { this.draftSelectionPending.delete(name); return; }
       this.draftSelectionPending.delete(name);
       const low = Math.min(start, end), high = Math.max(start, end);
@@ -6108,13 +6109,57 @@ struct Index {
           imageError: (id: string, path: string): void => this.inlineImages.decodeFailed(id, path),
           openLink: (href: string): void => { this.openMarkdownLink(href); } })
       }.alignItems(HorizontalAlign.Start).width('100%').padding(8)
-    }.height(250).width('100%').scrollBar(BarState.Off).align(Alignment.TopStart).id('markdown-preview')
+    }.height(LayoutPolicy.wrapContent).constraintSize({ minHeight: 160, maxHeight: 350 }).width('100%')
+      .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
+      .scrollBar(BarState.Off).align(Alignment.TopStart).id('markdown-preview')
+  }
+  private bodyPreviewPress: BodyPreviewPress | undefined = undefined;
+  private bodyPreviewCanSplit(): boolean { return this.studioDialogWidth(820) - 80 >= 590; }
+  private bodyInputVisible(): boolean { return !this.previewBody || this.bodyPreviewCanSplit(); }
+  private rememberBodyPreviewPress(owner: string, source: SourceType): void {
+    this.bodyPreviewPress = undefined;
+    if (!this.ownsEditorView(owner) || this.previewBody || this.bodyPreviewCanSplit() ||
+      !this.draftFocusedFields.has('description')) { return; }
+    const value = copyText(this.draftField('description'));
+    if (value.selection_base >= 0 && value.selection_extent >= 0 && value.selection_base !== value.selection_extent) {
+      this.bodyPreviewPress = { owner, source, value };
+    }
+  }
+  private toggleBodyPreview(owner: string, source: SourceType): void {
+    const press = this.bodyPreviewPress;
+    this.bodyPreviewPress = undefined;
+    if (!this.ownsEditorView(owner)) { return; }
+    if (press?.owner === owner && press.source === source && !this.previewBody && !this.bodyPreviewCanSplit()) {
+      // Touching the preview button dismisses the native selection overlay before onClick.
+      const current = copyText(this.draftField('description'));
+      if (current.selection_base === current.selection_extent) {
+        current.selection_base = press.value.selection_base; current.selection_extent = press.value.selection_extent;
+        if (samePasteTarget(current, press.value)) {
+          this.draftSelectionChanged('description', current.selection_base, current.selection_extent);
+        }
+      }
+    }
+    this.setBodyPreview(!this.previewBody);
+  }
+  private dismissHiddenBodyFocus(): void {
+    if (this.editorOpen && this.foreground && !this.bodyInputVisible() && this.draftFocusedFields.has('description')) {
+      this.draftSelectionPending.add('description');
+      // ArkUI can collapse the selection as it clears focus, before onBlur.
+      this.blurDraftField('description');
+      this.getUIContext().getFocusController().clearFocus();
+    }
+  }
+  private setBodyPreview(visible: boolean): void {
+    this.previewBody = visible;
+    this.dismissHiddenBodyFocus();
   }
   @Builder
   BodyInput(owner: string) {
     TextArea({ text: this.description, placeholder: this.t('写下思路，或粘贴一段内容…'), controller: this.descriptionController })
       .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).placeholderFont({ size: 13 }).fontColor(this.ink()).placeholderColor(this.muted())
-      .backgroundColor(Color.Transparent).borderWidth(0).barState(BarState.Off).height(180)
+      .backgroundColor(Color.Transparent).borderWidth(0).barState(BarState.Off).width('100%')
+      .padding({ left: 0, right: 0, top: 12, bottom: 12 }).lineHeight('22.1fp')
+      .minLines(4).maxLines(8, { overflowMode: MaxLinesMode.SCROLL }).textOverflow(TextOverflow.None)
       .enabled(!this.attachmentWorking && !this.pasteWorking && !this.draftRetiring && !this.draftRetirementUnknown).id('draft-description')
       .onChange((s: string, preview?: PreviewText) => this.leaseTextChanged(owner, 'description', s, preview))
       .onTextSelectionChange((start: number, end: number) => this.leaseSelectionChanged(owner, 'description', start, end))
@@ -6326,17 +6371,26 @@ struct Index {
             Row({ space: 8 }) {
               this.Glyph(() => 0xf0023,  18, () => this.accent()); Text(this.t('正文 · Markdown')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.ink()); Blank()
               Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf4a1,  19, () => this.previewBody ? this.accent() : this.muted()) }
-                .width(32).height(32).backgroundColor(Color.Transparent).accessibilityText(this.previewBody ? '隐藏预览' : '实时预览')
-                .enabled(!this.pasteWorking && !this.attachmentWorking).onClick(() => { this.previewBody = !this.previewBody; })
+                .width(32).height(32).backgroundColor(Color.Transparent).focusOnTouch(false).id('draft-preview-toggle')
+                .accessibilityText(this.t(this.previewBody ? '隐藏预览' : '实时预览'))
+                .enabled(!this.pasteWorking && !this.attachmentWorking)
+                .onTouchIntercept((event: TouchEvent): HitTestMode => {
+                  if (event.type === TouchType.Down) { this.rememberBodyPreviewPress(owner, event.source); }
+                  return HitTestMode.Default;
+                })
+                .onTouch((event: TouchEvent): void => {
+                  if (event.type === TouchType.Cancel && this.bodyPreviewPress?.owner === owner) { this.bodyPreviewPress = undefined; }
+                })
+                .onClick((event: ClickEvent) => this.toggleBodyPreview(owner, event.source))
             }.width('100%').height(32)
             Divider().color(this.line())
-            if (this.previewBody && Math.min(820, this.viewportWidth - 40) - 80 >= 590) {
-              Row({ space: 24 }) {
-                Column() { this.BodyInput(owner) }.layoutWeight(1)
-                Column() { this.BodyPreview() }.layoutWeight(1)
-              }.width('100%').alignItems(VerticalAlign.Top).id('draft-body-split')
-            } else if (this.previewBody) { this.BodyPreview() }
-            else { this.BodyInput(owner) }
+            Row({ space: this.previewBody && this.bodyPreviewCanSplit() ? 24 : 0 }) {
+              Column() { this.BodyInput(owner) }.layoutWeight(1)
+                .visibility(this.bodyInputVisible() ? Visibility.Visible : Visibility.None)
+              if (this.previewBody) {
+                Column() { this.BodyPreview() }.layoutWeight(1).padding({ top: this.bodyPreviewCanSplit() ? 12 : 0 })
+              }
+            }.width('100%').alignItems(VerticalAlign.Top).id(this.previewBody && this.bodyPreviewCanSplit() ? 'draft-body-split' : 'draft-body-content')
           }.padding(16).width('100%').backgroundColor(alpha(this.ink(), .025)).borderRadius(this.round(16)).border({ width: 1, color: this.line() })
           if (this.editorDraft?.scope.source_kind === 1) {
           Row({ space: 12 }) {
@@ -6718,6 +6772,7 @@ struct Index {
       .onAreaChange((_, area: Area) => {
         this.viewportWidth = Number(area.width);
         this.viewportHeight = Number(area.height);
+        this.dismissHiddenBodyFocus();
         if (this.textureLinkOpen && !this.textureRouteOpen()) { this.textureLinkOpen = false; }
       })
   }

@@ -21,10 +21,14 @@ function section(from, to) {
 const methods = [
   section('  private businessPending():', '  private businessImportsReady():'),
   section('  private pasteTargetName():', '  private async openMarkdownLink('),
+  section('  private studioDialogWidth(', '  private studioBarrierColor('),
+  section('  private bodyPreviewCanSplit():', '  @Builder'),
   section('  private current():', '  private refreshPreview('),
   section('  private draftField(', '  private updateMarkdown('),
   section('  private draftTextChanged(', '  private draftSelectionChanged('),
   section('  private draftSelectionChanged(', '  private restoreSelection('),
+  section('  private blurDraftField(', '  private ownsEditorView('),
+  section('  private ownsEditorView(', '  private editorLeaseMounted('),
   section('  private editorInputChanged(', '  private select('),
   section('  private async loadImports():', '  private importBoundary('),
   section('  private async acceptPreparedImport(', '  private async retryAttachment('),
@@ -113,7 +117,7 @@ function harness(records, options = {}) {
   });
   Object.assign(page, { ready: true, pageAlive: true, foreground: true, editorOpen: true, editorDraft: draft, editorValues: api.copyValues(values),
     finishGlassPaint() {},
-    editorViewVisible: true, editorViewRevoked: false, editorBoundary: '',
+    editorViewOwner: 'editor-clipboard', editorViewVisible: true, editorViewRevoked: false, editorBoundary: '',
     fieldPolicy, editorInputEpoch: 0, fieldCountEpochs: new Map(), fieldCountLabels: [], fieldValidationWorking: false,
     // Preserve existing paste assertions; only the new direct-input platform
     // readiness dependency is synthetic in this integration harness.
@@ -203,6 +207,45 @@ test('actual DirectInput remains current after paste adopts complete selection m
     h.page.todoBusinessReady = true; // Controlled row readiness, as at initial harness mounting.
     assert.equal(h.page.inputReadyFor('edit'), true);
   } finally { h.page.directInput.stop(); h.close(); }
+});
+test('automatic body preview on a narrow editor releases focus and retains the accepted range', async () => {
+  const h = harness([{ 'text/plain': '粘贴😀' }]);
+  try {
+    let focusClears = 0;
+    h.page.getUIContext = () => ({ getFocusController: () => ({ clearFocus() { focusClears++; h.page.draftFocusedFields.delete('description'); } }) });
+    h.page.viewportWidth = 709;
+    const result = await h.paste();
+    assert.equal(result.values.description.text, 'before 粘贴😀');
+    assert.equal(result.values.description.selection_base, result.values.description.text.length);
+    assert.equal(h.page.previewBody, true);
+    assert.equal(h.page.bodyInputVisible(), false);
+    assert.equal(h.page.draftSelectionPending.has('description'), true);
+    assert.equal(focusClears, 1);
+    h.page.viewportWidth = 710;
+    assert.equal(h.page.bodyInputVisible(), true);
+    h.page.dismissHiddenBodyFocus();
+    assert.equal(focusClears, 1);
+  } finally { h.close(); }
+});
+test('touching and opening narrow preview preserves the selected range for paste', async () => {
+  const h = harness([{ 'text/plain': 'new text' }]);
+  try {
+    const oldText = h.page.editorValues.description.text;
+    h.page.viewportWidth = 440;
+    h.page.draftSelectionChanged('description', 0, oldText.length);
+    const owner = h.page.editorViewOwner, touch = 2;
+    h.page.rememberBodyPreviewPress(owner, touch);
+    h.page.draftSelectionChanged('description', oldText.length, oldText.length);
+    h.page.getUIContext = () => ({ getFocusController: () => ({ clearFocus() {
+      h.page.draftSelectionChanged('description', oldText.length, oldText.length);
+    } }) });
+    h.page.toggleBodyPreview(owner, touch);
+    assert.equal(h.page.bodyPreviewPress, undefined);
+    assert.equal(h.page.editorValues.description.selection_base, 0);
+    assert.equal(h.page.editorValues.description.selection_extent, oldText.length);
+    const result = await h.paste();
+    assert.equal(result.values.description.text, 'new text');
+  } finally { h.close(); }
 });
 test('paste and selected-import automatic titles hand complete raw/selection to actual DirectInput', async () => {
   for (const mode of ['paste', 'selected-import']) {

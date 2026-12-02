@@ -322,3 +322,21 @@ test('rename incarnation and selection restoration timer cannot borrow a replace
     assert.equal(h.actions('restore-caret').length, 0);
   } finally { h.close(); }
 });
+test('a hidden body does not restore its selection until it has focus again', () => {
+  const h = harness();
+  try {
+    const page = h.page, owner = page.editorViewOwner, selection = [];
+    page.descriptionController = { caretPosition: position => selection.push(position) };
+    page.editorValues.description.selection_base = 1;
+    page.editorValues.description.selection_extent = 1;
+    page.draftSelectionPending.add('description');
+    page.restoreSelection('description');
+    page.leaseFocusChanged(owner, 'description', false);
+    for (const callback of h.timers.values()) callback();
+    assert.deepEqual(selection, []);
+    assert.equal(page.draftSelectionPending.has('description'), true);
+    page.leaseFocusChanged(owner, 'description', true);
+    for (const callback of h.timers.values()) callback();
+    assert.deepEqual(selection, [1]);
+  } finally { h.close(); }
+});

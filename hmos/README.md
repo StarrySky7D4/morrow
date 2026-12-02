@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-02 **v68 / dev58** 正文输入随行数扩展，预览按内容调整高度。窄屏切换时保留正文控件，宽屏编辑和预览并列。[v68 验证](reports/ui-source/v68/validation.md)
+
 2026-12-02 **v67 / dev57** 新建卡片的待办支持拖动预览、插入线和边缘滚动。修复待办输入被旧行文字覆盖的问题。[v67 验证](reports/ui-source/v67/validation.md)
 
 2026-12-02 **v66 / dev56** 已保存卡片的待办支持长按跨屏排序。详情和编辑器在拖动时显示任务预览与插入线，松手后按原任务身份保存。[v66 验证](reports/ui-source/v66/validation.md)

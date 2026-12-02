@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-02 **v68 / dev58** 对齐正文编辑与预览的自适应高度和宽屏双列。继续使用既有正文草稿、授权粘贴和 Rust Markdown 解析。[v68 验证](../reports/ui-source/v68/validation.md)
+
 2026-12-02 **v67 / dev57** 对齐 Flutter 新卡草稿的待办跨屏排序。行仍写入现有换行草稿字段，输入框按当前行内容刷新，保留已接受文字。[v67 验证](../reports/ui-source/v67/validation.md)
 
 2026-12-02 **v66 / dev56** 详情和编辑器中的已保存待办共用长按预览和边缘滚动。落点使用滚动后的行边界，继续沿用原 TaskId 和卡片修订保存。[v66 验证](../reports/ui-source/v66/validation.md)
