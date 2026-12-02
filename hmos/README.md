@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-03 **v95 / dev85**「网络与文件访问」新增 HTTP 任务。可用原版 Windows HTTP 转发插件向已批准端点发送单次请求，查看状态、取消、读取响应和确认结束。[v95 验证](reports/ui-source/v95/validation.md)
+
 2026-12-03 **v94 / dev84** 设置新增「网络与文件访问」。可逐项保存插件权限，为获批的插件版本创建、替换和停用 API 端点批准。[v94 验证](reports/ui-source/v94/validation.md)
 
 2026-12-02 **v93 / dev83** 卡片插件任务支持「转换正文」。先查看当前正文和插件结果，再取消或确认替换。宽屏并排核对，窄屏上下排列。[v93 验证](reports/ui-source/v93/validation.md)

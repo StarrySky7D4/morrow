@@ -43,8 +43,10 @@ mod plugin_card_task;
 mod plugin_edit_proposal;
 mod plugin_endpoints;
 mod plugin_form;
+mod plugin_http_task;
 mod plugin_workspace;
 mod pure_transform;
+mod http_client;
 mod font;
 mod workspace;
 pub mod markdown;
@@ -456,6 +458,8 @@ impl Engine {
                 workspace.card_task(&mut self.host, &r.action, request, self.start, &mut self.effect)?
             } else if r.action.starts_with("plugin_endpoint_") {
                 workspace.endpoint(&mut self.host, &r.action, request, &mut self.effect)?
+            } else if r.action.starts_with("plugin_http_") {
+                workspace.http(&mut self.host, &r.action, request, &mut self.effect)?
             } else {
                 workspace.execute(&mut self.host, &r.action, request)?
             };

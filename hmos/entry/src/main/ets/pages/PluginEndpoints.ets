@@ -7,6 +7,7 @@ import { EndpointDraft, EndpointLimit, EndpointRecord, EndpointRequestError, dis
   saveEndpointApproval } from '../model/PluginEndpoints';
 import { uiText } from '../model/UiStrings';
 import { PluginFormPalette } from './PluginForm';
+import { PluginHttpTasks } from './PluginHttpTasks';
 
 @Extend(Button)
 function endpointAction(palette: PluginFormPalette) {
@@ -301,6 +302,9 @@ export struct PluginEndpoints {
         ForEach(this.entries, (record: EndpointRecord) => { this.endpoint(record) },
           (record: EndpointRecord): string => record.reference + ':' + record.revision + ':' + this.catalogRevision)
       }
+      PluginHttpTasks({ active: this.active, endpointsReady: this.trusted && !this.busy && !this.form,
+        endpoints: this.entries, plugins: this.plugins, catalogRevision: this.catalogRevision,
+        locale: this.locale, palette: this.palette })
     }.id('plugin-endpoints').alignItems(HorizontalAlign.Start).width('100%')
       .onAreaChange((_, area: Area): void => { this.wide = Number(area.width) >= 600; })
   }

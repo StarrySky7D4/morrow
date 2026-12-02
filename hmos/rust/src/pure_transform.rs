@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use morrow_core::{
     dependency_call::{MAX_FRAME_BYTES, MAX_PAYLOAD_BYTES, Request},
     dispatch::HostRuntime,
+    io,
     lifecycle::{GrantKind, InstancePhase},
     plugin_package::{DEPENDENCY_CALLS_FEATURE, Package, registry::Registry},
     runtime::MAX_MESSAGE_BYTES,
@@ -53,6 +54,7 @@ enum Imports<'run, 'registry> {
     Registered,
     Dependencies(DependencyCall<'run, 'registry>),
     Command(CommandExchange<'run>),
+    Http(CommandExchange<'run>),
 }
 
 struct Exchange<'run, 'registry> {
@@ -142,6 +144,15 @@ fn call_command(
 ) -> std::result::Result<i32, wasmi::Error> {
     let (memory, request) = exchange_input(&caller, input, length, output, capacity, MAX_MESSAGE_BYTES)?;
     let Imports::Command(dispatch) = &mut caller.data_mut().imports else { return Err(transport_error()); };
+    let response = dispatch(&request);
+    exchange_response(caller, memory, output, capacity, response)
+}
+
+fn call_http(
+    mut caller: Caller<'_, Exchange<'_, '_>>, input: u32, length: u32, output: u32, capacity: u32,
+) -> std::result::Result<i32, wasmi::Error> {
+    let (memory, request) = exchange_input(&caller, input, length, output, capacity, io::MAX_FRAME_BYTES)?;
+    let Imports::Http(dispatch) = &mut caller.data_mut().imports else { return Err(transport_error()); };
     let response = dispatch(&request);
     exchange_response(caller, memory, output, capacity, response)
 }
@@ -258,6 +269,31 @@ impl Runtime {
 
     pub(crate) fn package(&self) -> &Package { &self.package }
 
+    pub(crate) fn new_http(package: Package) -> Result<Self> {
+        if !crate::plugin_http_task::supports(&package) { return Err("PluginIoRuntimeUnavailable".into()); }
+        let module = compile(&package)?;
+        let expected = [
+            ("morrow_task_v1", "read_input", 2),
+            ("morrow_task_v1", "complete", 2),
+            ("morrow_io_v1", "call", 4),
+        ];
+        let mut found = BTreeSet::new();
+        for item in module.imports() {
+            let Some(index) = expected.iter().position(|(namespace, name, arity)| {
+                item.module() == *namespace && item.name() == *name
+                    && matches!(item.ty(), ExternType::Func(ty) if ty.params().len() == *arity
+                        && ty.params().iter().all(|ty| *ty == ValType::I32) && ty.results() == [ValType::I32])
+            }) else { return Err("PluginHttpGuestInvalid".into()); };
+            if !found.insert(index) { return Err("PluginHttpGuestInvalid".into()); }
+        }
+        if found.len() != expected.len() { return Err("PluginHttpGuestInvalid".into()); }
+        Ok(Self { package, module })
+    }
+
+    pub(crate) fn run_http(&self, request: &io::Request, dispatch: CommandExchange<'_>) -> Result<Vec<u8>> {
+        self.execute_bytes(request.bytes(), Imports::Http(dispatch))
+    }
+
     pub(crate) fn validate_command_package(package: &Package) -> Result<()> {
         if command_profile(package) && imports_exchange(&compile(package)?) { return Ok(()); }
         Err("PluginCardTaskPackageRequired".into())
@@ -326,24 +362,34 @@ impl Runtime {
     }
 
     fn execute(&self, invocation: &Invocation, imports: Imports<'_, '_>) -> Result<Vec<u8>> {
+        self.execute_bytes(invocation.bytes(), imports)
+    }
+
+    fn execute_bytes(&self, input: &[u8], imports: Imports<'_, '_>) -> Result<Vec<u8>> {
         let budget = self.package.manifest().budget.as_ref().ok_or("PureTransformPackageRequired")?;
         let limits = StoreLimitsBuilder::new().memory_size(budget.memory_bytes as usize)
             .memories(1).tables(1).table_elements(1024).instances(1).build();
         let mut store = Store::new(self.module.engine(), Exchange {
-            limits, input: Some(invocation.bytes().into()), output: None, imports: Imports::Isolated, error: None,
+            limits, input: None, output: None, imports: Imports::Isolated, error: None,
         });
         store.limiter(|state| &mut state.limits);
         store.set_fuel(budget.fuel).map_err(runtime_error)?;
         let mut linker = Linker::new(self.module.engine());
         linker.func_wrap("morrow_task_v1", "read_input", read_input).map_err(runtime_error)?;
         linker.func_wrap("morrow_task_v1", "complete", complete).map_err(runtime_error)?;
-        if !matches!(imports, Imports::Isolated) {
+        if !matches!(imports, Imports::Isolated | Imports::Http(_)) {
             linker.func_wrap("morrow_v1", "exchange", call_command).map_err(runtime_error)?;
         }
         if matches!(imports, Imports::Dependencies(_)) {
             linker.func_wrap("morrow_dependency_v1", "call", call_dependency).map_err(runtime_error)?;
         }
+        if matches!(imports, Imports::Http(_)) {
+            linker.func_wrap("morrow_io_v1", "call", call_http).map_err(runtime_error)?;
+        } else {
+            store.data_mut().input = Some(input.into());
+        }
         let instance = linker.instantiate_and_start(&mut store, &self.module).map_err(runtime_error)?;
+        if matches!(imports, Imports::Http(_)) { store.data_mut().input = Some(input.into()); }
         store.data_mut().imports = imports;
         let run = instance.get_typed_func::<(), i32>(&store, &self.package.manifest().entrypoint).map_err(runtime_error)?;
         let status = run.call(&mut store, ()).map_err(|error| {

@@ -1,6 +1,6 @@
 //! Host-owned approval records. Transport must resolve these records during live admission.
 use std::{
-    net::{Ipv4Addr, Ipv6Addr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -73,7 +73,7 @@ impl From<&proto::Endpoint> for Policy {
     }
 }
 
-fn fixed_digest(value: &str) -> Result<[u8; 32]> {
+pub(crate) fn fixed_digest(value: &str) -> Result<[u8; 32]> {
     if value.len() != 64 || value.bytes().any(|byte| !byte.is_ascii_hexdigit() || byte.is_ascii_uppercase()) {
         return Err("PluginEndpointIdentityInvalid".into());
     }
@@ -82,7 +82,7 @@ fn fixed_digest(value: &str) -> Result<[u8; 32]> {
     Ok(digest)
 }
 
-fn now_ms() -> Result<u64> {
+pub(crate) fn now_ms() -> Result<u64> {
     let duration = SystemTime::now().duration_since(UNIX_EPOCH).map_err(err)?;
     u64::try_from(duration.as_millis()).map_err(err)
 }
@@ -106,7 +106,14 @@ fn public_v6(ip: Ipv6Addr) -> bool {
         && s[0] != 0x2002 && !(s[0] == 0x3fff && s[1] < 0x1000)
 }
 
-fn canonical_origin(input: &str, profile: i32) -> Result<String> {
+pub(crate) fn public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => public_v4(ip),
+        IpAddr::V6(ip) => public_v6(ip),
+    }
+}
+
+pub(crate) fn canonical_origin(input: &str, profile: i32) -> Result<String> {
     let input = input.trim();
     let invalid = "PluginEndpointOriginInvalid";
     if input.len() > 2048 || input.chars().any(|character| character.is_control() || character.is_whitespace()) {
@@ -216,7 +223,7 @@ fn fresh_reference(store: &Store) -> Result<[u8; 32]> {
     Err("PluginEndpointIdentityUnavailable".into())
 }
 
-fn load(store: &Store, key: &[u8; 32], expected: u64) -> Result<Record> {
+pub(crate) fn load(store: &Store, key: &[u8; 32], expected: u64) -> Result<Record> {
     let record = store.load_outbound_authority(key).map_err(err)?.ok_or("PluginEndpointChanged")?;
     if record.value().revision != expected || !matches!(record.value().kind, Some(Kind::Endpoint(_))) {
         return Err("PluginEndpointChanged".into());
@@ -326,7 +333,7 @@ mod tests {
         assert_eq!(list["entries"][0]["approvedIo"], json!([]));
         assert_eq!(list["entries"][0]["runnable"], false);
         assert_eq!(plugin(&mut engine, "plugin_enable", json!({"id":package_id,"digest":digest,
-            "revision":selected["revision"], "enabled":true})).unwrap_err(), "PluginIoRuntimeUnavailable");
+            "revision":selected["revision"], "enabled":true})).unwrap_err(), "PluginHttpGuestInvalid");
 
         let mut policy = json!({"packageId":package_id, "packageDigest":digest, "origin":"https://Example.COM:443/",
             "methods":["POST","GET"], "profile":1, "rootCertificate":"", "maxRequestBytes":65536,
