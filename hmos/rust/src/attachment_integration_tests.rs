@@ -206,6 +206,71 @@ fn import_decision_conflict_cannot_follow_a_new_draft_generation_or_changed_requ
 }
 
 #[test]
+fn retired_draft_history_preserves_exact_text_and_closed_auxiliary_without_restoring_pins() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("retired-draft-history");
+    let mut engine = fresh(&folder);
+    let id = "history-card";
+    let draft = "history-draft";
+    let mut input = values("原始草稿 🧪", "## original\r\nsecond paragraph", "实验", "待验证");
+    input["description"]["selection_base"] = json!(6);
+    input["description"]["selection_extent"] = json!(2);
+    input["description"]["directional"] = json!(true);
+    draft_save(&mut engine, id, draft, 1, "0", "0", "saved-original", &input, json!([]));
+    let proof = |record: &Value, archive: &str| json!({"card_id":id, "draft_id":draft,
+        "generation":record["generation"],"request_sha256":record["request_sha256"],"archive_operation":archive});
+    let action = |name: &str, proof: Value, operation: &str| json!({"action":name,
+        "draft_history":{"proof":proof,"operation":operation}});
+    let main = b"original selected fixture payload";
+    let first = import_file(&mut engine, &folder, import_wire(id, draft, "1", "pinned-history",
+        "pinned-history.txt", "file", main), main, "pinned.spool");
+    let active = draft_save(&mut engine, id, draft, 1, "0", "1", "saved-with-pin", &input, json!([selection(&first["asset_id"])]));
+    assert_eq!(reject(&mut engine, action("draft_history_archive", proof(&active, ""), "archive-active")), "DraftHistorySnapshotChanged");
+    let staged = b"unselected history fixture payload";
+    let second = import_file(&mut engine, &folder, import_wire(id, draft, "2", "unselected-history",
+        "unselected-history.txt", "file", staged), staged, "unselected.spool");
+    let decision = |name| import_decision_wire(name, &second["request"], "2", "history-abandon-decision");
+    run(&mut engine, decision("import_decision_prepare"));
+    let retired = run(&mut engine, json!({"action":"draft_discard","id":id,"draft_id":draft,
+        "generation":"2","operation":"retired-original"}))["drafts"][0].clone();
+    assert_eq!(retired["current_active"], false);
+    assert_eq!(retired["generation"], "3");
+    let exact = proof(&retired, "");
+    assert_eq!(reject(&mut engine, action("draft_history_archive", exact.clone(), "archive-history")), "DraftHistoryAuxiliaryOpen");
+    assert_eq!(run(&mut engine, action("draft_history_read", exact.clone(), ""))["draft_history"]["blocked"], true);
+    run(&mut engine, decision("import_decision_cancel"));
+    let archived = run(&mut engine, action("draft_history_archive", exact.clone(), "archive-history"));
+    assert_eq!(archived["draft_history"]["archive_operation"], "archive-history");
+    assert_eq!(archived["drafts"][0], retired);
+    assert_eq!(run(&mut engine, action("draft_history_archive", exact, "archive-history"))["effect"], "committed");
+    assert_eq!(reject(&mut engine, action("draft_history_archive", proof(&retired, ""), "another-archive")), "DraftHistoryArchiveOperationChanged");
+    assert!(run(&mut engine, json!({"action":"list"}))["cards"].as_array().unwrap().is_empty());
+    drop(engine);
+
+    let mut engine = Engine::open(&folder.join("hmos-development.sqlite")).unwrap();
+    let exact = proof(&retired, "archive-history");
+    let loaded = run(&mut engine, action("draft_history_read", exact.clone(), ""));
+    assert_eq!(loaded["drafts"][0]["values"], retired["values"]);
+    let mut output = Vec::new();
+    let result = engine.export_to(request(action("draft_history_export", exact, "")), &mut output).unwrap();
+    assert_eq!(result.sha256, digest(&output));
+    let payload: Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(payload["format"], "morrow.hmos.retired-editor-draft.v1");
+    assert_eq!(payload["values"]["description"], input["description"]);
+    assert_eq!(payload["attachments"][0]["sha256"], digest(main));
+    assert_eq!(payload["released_blobs_included"], false);
+    assert_eq!(payload["business_replay_authority"], false);
+    assert_eq!(payload["auxiliary_journals"].as_array().unwrap().len(), 2);
+    assert!(payload["auxiliary_journals"].as_array().unwrap().iter().all(|entry| entry["closed"] == true));
+    assert!(!output.windows(main.len()).any(|slice| slice == main));
+    let mut stale = proof(&retired, "");
+    stale["request_sha256"] = json!("a".repeat(64));
+    let mut empty = Vec::new();
+    assert!(engine.export_to(request(action("draft_history_export", stale, "")), &mut empty).is_err());
+    assert!(empty.is_empty());
+}
+
+#[test]
 fn draft_archive_exports_exact_current_request_raw_values_and_pins_without_writing_the_journal() {
     let root = tempfile::tempdir().unwrap();
     let folder = root.path().join("draft-export");

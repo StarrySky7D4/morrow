@@ -16,7 +16,7 @@ use prost::Message;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-const PREFIX: &str = "morrow-host-editor-intent-";
+pub(crate) const PREFIX: &str = "morrow-host-editor-intent-";
 const TYPE: &str = "org.morrow.host.editor-intent";
 const TITLE: &str = "Editor business intent";
 const MAX_ACTIVE: usize = 16;
@@ -364,6 +364,15 @@ pub fn is_journal(card: &CardRecord) -> bool {
 pub fn validate_journal(card: &CardRecord) -> Result<()> {
     validate_card(card).map(|_| ())
 }
+pub(crate) fn archive_scope(host: &HostRuntime, card: &CardRecord) -> Result<(String, String, bool)> {
+    let slot = validate_card(card)?;
+    let closed = !slot.active && phase(&slot)? == "closed";
+    if closed && history(host, &card.summary().id, &slot.mutation_operation)?.as_ref() != Some(&slot) {
+        return Err("ClosedEditorIntentHistoryChanged".into());
+    }
+    let publication = slot.publication.ok_or("EditorIntentPublicationMissing")?;
+    Ok((slot.card_id, publication.draft_id, closed))
+}
 pub(crate) fn current(host: &HostRuntime, id: &str) -> Result<Option<proto::Slot>> {
     host.store_local()
         .card(id)
@@ -446,7 +455,7 @@ pub(crate) fn all(host: &HostRuntime) -> Result<Vec<proto::Slot>> {
             }
             let record = current(host, &id)?.ok_or("EditorIntentMissing")?;
             values.push(record);
-            if values.len() > MAX_IDENTITIES {
+            if values.len() > MAX_IDENTITIES + crate::editor_draft_history::MAX_ARCHIVED_AUXILIARY {
                 return Err("EditorIntentIdentityLimit".into());
             }
             after = id;
@@ -465,12 +474,18 @@ pub(crate) fn check_capacity(
     candidate: u64,
     new_identity: bool,
 ) -> Result<()> {
+    let archived = crate::editor_draft_history::inventory(host)?;
     let intents = all(host)?;
-    let mut identities = intents.len();
+    let mut identities = 0;
     let mut active = usize::from(candidate > 0);
     let mut bytes = candidate;
     for slot in intents {
-        if key(&slot.card_id, &slot.business_operation) != replacing && slot.active {
+        let id = key(&slot.card_id, &slot.business_operation);
+        if archived.contains(&id) {
+            continue;
+        }
+        identities += 1;
+        if id != replacing && slot.active {
             active += 1;
             bytes = bytes
                 .checked_add(slot.active_bytes)
@@ -495,7 +510,7 @@ pub(crate) fn check_capacity(
                 .ok_or("EditorIntentDraftMissing")?;
             editor_draft::validate_journal(&card)?;
             let slot = draft_proto::Slot::decode(card.body().as_slice()).map_err(err)?;
-            identities += 1;
+            identities += usize::from(!archived.contains(&id));
             if id != replacing && slot.active {
                 active += 1;
                 bytes = bytes

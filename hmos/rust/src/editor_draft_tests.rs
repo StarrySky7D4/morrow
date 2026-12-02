@@ -422,6 +422,40 @@ fn cumulative_identity_limit_survives_discard_and_restart() {
             .contains("identity capacity")
     );
     assert!(read(&host, "draft-target", "draft-one").unwrap().is_none());
+    let retired = read(&host, "draft-target", "identity-0").unwrap().unwrap();
+    let proof = serde_json::json!({
+        "card_id": "draft-target", "draft_id": "identity-0", "generation": "2",
+        "request_sha256": request_sha256(retired.slot.request.as_ref().unwrap()), "archive_operation": ""
+    });
+    drop(host);
+    let mut engine = crate::Engine::open(&path).unwrap();
+    let page = |engine: &mut crate::Engine, cursor: &str| {
+        let reply = engine.execute(serde_json::from_value(serde_json::json!({
+            "action": "draft_history_list", "draft_history": { "cursor": cursor }
+        })).unwrap()).unwrap();
+        serde_json::to_value(reply).unwrap()["draft_history"]["page"].clone()
+    };
+    let first = page(&mut engine, "");
+    assert_eq!(first["daily_count"], 256);
+    assert_eq!(first["rows"].as_array().unwrap().len(), 16);
+    let next = page(&mut engine, first["next_cursor"].as_str().unwrap());
+    assert_eq!(next["rows"].as_array().unwrap().len(), 16);
+    for row in next["rows"].as_array().unwrap() {
+        assert!(!first["rows"].as_array().unwrap().contains(row));
+    }
+    let archive = serde_json::json!({"action":"draft_history_archive","draft_history":{"proof":proof,"operation":"history-capacity-archive"}});
+    assert!(engine.execute(serde_json::from_value(archive).unwrap()).is_ok());
+    assert_eq!(page(&mut engine, "")["daily_count"], 255);
+    assert_eq!(page(&mut engine, "")["archived_count"], 1);
+    drop(engine);
+
+    let mut host = reopen(&path);
+    save(&mut host, &request("identity-after-archive", 0), || 1).unwrap();
+    assert_eq!(all_draft_metadata(&host).unwrap().len(), 257);
+    assert_eq!(list(&host).unwrap().len(), 1);
+    let mut reuse = request("archive-identity-reuse", 0);
+    reuse.draft_id = "identity-0".into();
+    assert!(save(&mut host, &reuse, || 1).is_err());
 }
 
 #[test]

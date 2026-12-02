@@ -17,11 +17,11 @@ use morrow_workbench_plugin::tasks_v2;
 use prost::Message;
 use sha2::{Digest, Sha256};
 
-const PREFIX: &str = "morrow-host-editor-draft-";
+pub(crate) const PREFIX: &str = "morrow-host-editor-draft-";
 const TYPE: &str = "org.morrow.host.editor-draft";
 const TITLE: &str = "Editor draft";
 const MAX_SLOTS: usize = 16;
-const MAX_JOURNALS: usize = 256;
+pub(crate) const MAX_JOURNALS: usize = 256;
 const MAX_ACTIVE_BYTES: u64 = 64 * 1024 * 1024;
 #[path = "editor_draft_fork.rs"]
 mod fork;
@@ -346,7 +346,7 @@ pub(crate) fn all_draft_metadata(host: &HostRuntime) -> Result<Vec<proto::Slot>>
                 .map_err(err)?
                 .ok_or("draft journal disappeared")?;
             result.push(decode_card(&card)?);
-            if result.len() > MAX_JOURNALS {
+            if result.len() > MAX_JOURNALS + crate::editor_draft_history::MAX_ARCHIVED {
                 return Err("draft journal identity limit".into());
             }
             after = id;
@@ -671,7 +671,7 @@ fn save_internal(
     slot.active_bytes = charge(&slot)?;
     decode_body(&slot.encode_to_vec())?;
     let journals = all_draft_metadata(host)?;
-    if previous.is_none() && journals.len() >= MAX_JOURNALS {
+    if previous.is_none() && journals.len().saturating_sub(crate::editor_draft_history::inventory(host)?.draft_count()) >= MAX_JOURNALS {
         return Err("draft journal identity capacity reached".into());
     }
     let others = journals
@@ -732,6 +732,9 @@ pub(crate) fn read_history(host: &HostRuntime, card: &str, draft: &str, operatio
 }
 pub fn list(host: &HostRuntime) -> Result<Vec<DraftRecord>> {
     let slots = all_draft_metadata(host)?;
+    if slots.len().saturating_sub(crate::editor_draft_history::inventory(host)?.draft_count()) > MAX_JOURNALS {
+        return Err("draft journal identity limit".into());
+    }
     for slot in &slots { fork::verify_slot(host, slot)?; }
     Ok(slots
         .into_iter()

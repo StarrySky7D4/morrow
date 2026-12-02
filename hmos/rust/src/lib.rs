@@ -21,6 +21,7 @@ use std::{
 // not a production plugin execution, permission, or durable capture.
 mod draft_bridge;
 mod draft_export;
+mod editor_draft_history;
 mod attachment_bridge;
 pub mod editor_draft;
 pub mod editor_draft_staging;
@@ -76,6 +77,7 @@ pub struct Request {
     generation: String,
     draft_operation: String,
     draft_request_sha256: String,
+    draft_history: Option<editor_draft_history::Command>,
     attachment_id: String,
     import_request: Option<attachment_bridge::ImportWrite>,
     import_decision: Option<editor_draft_staging::decision::Command>,
@@ -174,6 +176,8 @@ pub struct Reply {
     #[serde(skip_serializing_if = "Option::is_none")]
     import_decision_next_after: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    draft_history: Option<editor_draft_history::View>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     editor_commit: Option<editor_business::CommitView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     editor_intents: Option<Vec<editor_intent::View>>,
@@ -202,7 +206,7 @@ impl Reply {
             receipt_revision: String::new(),
             profile: "development-unsealed",
             effect: "unknown",
-            imports: vec![], import_decisions: None, import_decision_next_after: None,
+            imports: vec![], import_decisions: None, import_decision_next_after: None, draft_history: None,
             editor_commit: None, editor_intents: None, intent_next_after: None, music: None, font: None, workspace: None,
         }
     }
@@ -269,6 +273,8 @@ impl Engine {
             return music_bridge::export_to(self, &command, writer);
         }
         if request.id.starts_with("morrow-host-") { return Err("HostOwnedIdentity".into()); }
+        if request.action == "draft_history_export" { return editor_draft_history::export_to(&self.host, request, writer); }
+        if request.draft_history.is_some() { return Err("UnexpectedDraftHistory".into()); }
         let info = match request.action.as_str() {
             "import_export" => editor_draft_staging::export_verified(&self.host, &request.id, &request.draft_id, draft_bridge::number(&request.generation)?, &request.operation, writer).map_err(err)?,
             "draft_asset_export" => editor_draft::export_asset_verified(&self.host, &request.id, &request.draft_id, draft_bridge::number(&request.generation)?, &request.attachment_id, writer).map_err(err)?,
@@ -417,6 +423,8 @@ impl Engine {
         if r.action == "editor_save" || r.action == "editor_commit_inspect" { return editor_business::execute(self, r); }
         if r.id.starts_with("morrow-host-") { return Err("HostOwnedIdentity".into()); }
         editor_intent::reject_legacy_business(self, &r)?;
+        if r.action.starts_with("draft_history_") { return editor_draft_history::execute(self, r); }
+        if r.draft_history.is_some() { return Err("UnexpectedDraftHistory".into()); }
         if r.action.starts_with("import_decision_") { return editor_draft_staging::decision::execute(self, r); }
         if r.import_decision.is_some() { return Err("UnexpectedImportDecision".into()); }
         if r.action.starts_with("import_") {

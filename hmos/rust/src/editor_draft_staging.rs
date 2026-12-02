@@ -17,7 +17,7 @@ pub use morrow_editor_draft_staging_model::proto;
 #[path = "editor_draft_import_decision.rs"]
 pub(crate) mod decision;
 
-const PREFIX: &str = "morrow-host-editor-imports-";
+pub(crate) const PREFIX: &str = "morrow-host-editor-imports-";
 const TYPE: &str = "org.morrow.host.editor-draft-imports";
 const TITLE: &str = "Editor draft imports";
 const MAX_JOURNALS: usize = 256;
@@ -267,7 +267,7 @@ impl Reader<'_> {
                     .card(&id)?
                     .ok_or("staging journal missing")?;
                 result.push(decode_card(&card)?);
-                if result.len() > MAX_JOURNALS {
+                if result.len() > MAX_JOURNALS + crate::editor_draft_history::MAX_ARCHIVED_AUXILIARY {
                     return Err("draft import journal capacity changed".into());
                 }
                 after = id;
@@ -764,7 +764,10 @@ impl<F: FnMut() -> u64> Writer<'_, F> {
             return Err("draft import journal capacity reached".into());
         }
         let all = self.all_staging_slots()?;
-        if slot.revision == 0 && all.len() >= MAX_JOURNALS {
+        if slot.revision == 0 && all.len().saturating_sub(
+            crate::editor_draft_history::inventory(self.host).map_err(|error| -> Box<dyn std::error::Error> { error.into() })?
+                .auxiliary_count(crate::editor_draft_history::AuxiliaryKind::Import)
+        ) >= MAX_JOURNALS {
             return Err("draft import journal identity capacity reached".into());
         }
         let mut count = 1usize;

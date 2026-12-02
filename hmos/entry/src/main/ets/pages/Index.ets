@@ -77,6 +77,8 @@ import { Values as DraftValues, TextValue as DraftTextValue, DraftScope, DraftRe
   AssetSelection, StoredAsset, EditorDraftCoordinator, DraftSaveFailure, copyValues, copyText, copyScope, sameValues, nextGeneration,
   validateRecord, validGeneration, sameForkLink, copyRecord } from '../model/EditorDraft';
 import { EditorDraftForkCoordinator } from '../model/EditorDraftFork';
+import { DraftHistoryCommand, DraftHistoryPage, DraftHistoryRow, copyHistoryProof, validDraftHistoryPage,
+  sameDraftHistoryProof, matchesRetiredDraft } from '../model/DraftHistory';
 import { EditorBusinessFields, EditorBusinessSubmission } from '../model/EditorBusiness';
 import { EditorBusinessSessionCoordinator, EditorBusinessSessionHooks, EditorBusinessSessionReply, EditorBusinessSessionOwnerHooks,
   EditorIntentView, EditorIntentProof } from '../model/EditorBusinessSession';
@@ -277,6 +279,14 @@ struct Index {
   @State draftReview: DraftRecord | undefined = undefined;
   @State draftActionBusy: boolean = false;
   @State draftDrawerStatus: string = '';
+  @State draftHistoryOpen: boolean = false;
+  @State draftHistoryPage: DraftHistoryPage | undefined = undefined;
+  @State draftHistorySelected: DraftHistoryRow | undefined = undefined;
+  @State draftHistoryRecord: DraftRecord | undefined = undefined;
+  @State draftHistoryBlocked: boolean = false;
+  @State draftHistoryCursor: string = '';
+  @State draftHistoryNotice: string = '';
+  private draftHistoryArchiveCommand: DraftHistoryCommand | undefined = undefined;
   @State importDecisionOpen: boolean = false;
   @State importDecisionBusy: boolean = false;
   @State importDecisions: ImportDecision[] = [];
@@ -939,12 +949,19 @@ struct Index {
   }
   private closeDrafts(): void {
     if (!this.draftsOpen || this.draftActionBusy || this.attachmentWorking || this.studioClosing) { return; }
+    if (this.draftHistoryOpen) {
+      if (this.draftHistorySelected && !this.draftHistorySplit()) { this.clearDraftHistorySelection(); return; }
+      this.draftHistoryOpen = false;
+      this.clearDraftHistorySelection();
+      return;
+    }
     this.draftDrawerStatus = '';
     if (this.draftReview) { this.draftReview = undefined; return; }
     this.beginStudioExit('drafts', (): void => { this.draftsOpen = false; });
   }
   private openDrafts(): void {
     this.draftReview = undefined;
+    this.draftHistoryOpen = false;
     this.draftsOpen = true;
     this.loadBusinessIntents();
     this.refreshDraftList();
@@ -1026,6 +1043,104 @@ struct Index {
       } else if (error instanceof ExportDestinationError) {
         this.draftDrawerStatus = '草稿导出结果待核对，请检查目标文件。';
       } else { this.draftDrawerStatus = '草稿导出未完成。'; }
+    } finally { this.draftActionBusy = false; }
+  }
+  private draftHistorySplit(): boolean { return this.studioDialogWidth(760) >= 620; }
+  private clearDraftHistorySelection(): void {
+    this.draftHistorySelected = undefined; this.draftHistoryRecord = undefined; this.draftHistoryBlocked = false;
+    this.draftHistoryNotice = '';
+  }
+  private openDraftHistory(): void {
+    if (!this.draftActionsAvailable()) { return; }
+    this.clearDraftHistorySelection(); this.draftHistoryPage = undefined; this.draftHistoryCursor = '';
+    this.draftHistoryOpen = true;
+    this.refreshDraftHistory('');
+  }
+  private async readDraftHistoryPage(cursor: string): Promise<void> {
+    const command = new DraftHistoryCommand(); command.action = 'draft_history_list'; command.draft_history.cursor = cursor;
+    const reply = await workbench.send(JSON.stringify(command));
+    const page = reply.draft_history?.page;
+    if (!reply.ok || !page || !validDraftHistoryPage(page) || (cursor && page.next_cursor === cursor)) {
+      throw new Error(reply.error || 'DraftHistoryPageChanged');
+    }
+    if (this.pageAlive && this.draftHistoryOpen) { this.draftHistoryPage = page; this.draftHistoryCursor = cursor; }
+  }
+  private async refreshDraftHistory(cursor: string): Promise<void> {
+    if (!this.draftHistoryOpen || !this.draftActionsAvailable()) { return; }
+    this.draftActionBusy = true; this.clearDraftHistorySelection();
+    try { await this.readDraftHistoryPage(cursor); }
+    catch (_) { if (this.pageAlive) { this.draftHistoryNotice = '草稿历史读取失败，请刷新。'; } }
+    finally { this.draftActionBusy = false; }
+  }
+  private async selectDraftHistory(row: DraftHistoryRow): Promise<void> {
+    if (!this.draftHistoryOpen || !this.draftActionsAvailable()) { return; }
+    const command = new DraftHistoryCommand(); command.action = 'draft_history_read'; command.draft_history.proof = copyHistoryProof(row);
+    this.draftActionBusy = true; this.draftHistoryNotice = '';
+    try {
+      const reply = await workbench.send(JSON.stringify(command));
+      if (!this.pageAlive || !this.foreground || !this.draftHistoryOpen) { return; }
+      const metadata = reply.draft_history, record = reply.drafts[0];
+      if (!reply.ok || !metadata || reply.drafts.length !== 1 || !matchesRetiredDraft(row, record) ||
+        typeof metadata.blocked !== 'boolean' || metadata.archive_operation !== row.archive_operation) {
+        throw new Error(reply.error || 'DraftHistorySnapshotChanged');
+      }
+      validateRecord(record, true);
+      this.draftHistorySelected = row; this.draftHistoryRecord = record; this.draftHistoryBlocked = metadata.blocked;
+    } catch (_) { if (this.pageAlive) { this.clearDraftHistorySelection(); this.draftHistoryNotice = '草稿历史读取失败，请刷新。'; } }
+    finally { this.draftActionBusy = false; }
+  }
+  private async archiveDraftHistory(): Promise<void> {
+    const row = this.draftHistorySelected;
+    if (!row || row.archive_operation || this.draftHistoryBlocked || !this.draftHistoryOpen || !this.draftActionsAvailable()) { return; }
+    let command = this.draftHistoryArchiveCommand;
+    if (!command?.draft_history.proof || !sameDraftHistoryProof(row, command.draft_history.proof)) {
+      command = new DraftHistoryCommand(); command.action = 'draft_history_archive';
+      command.draft_history.proof = copyHistoryProof(row); command.draft_history.operation = util.generateRandomUUID(true);
+      this.draftHistoryArchiveCommand = command;
+    }
+    this.draftActionBusy = true; this.draftHistoryNotice = '';
+    try {
+      const reply = await workbench.send(JSON.stringify(command));
+      if (!this.pageAlive || !this.draftHistoryOpen) { return; }
+      const archive = reply.draft_history, record = reply.drafts[0];
+      if (!reply.ok || reply.drafts.length !== 1 || !matchesRetiredDraft(row, record) ||
+        !archive || archive.archive_operation !== command.draft_history.operation) {
+        throw new Error(reply.error || 'DraftHistoryArchiveReceiptChanged');
+      }
+      validateRecord(record, true);
+      const updated: DraftHistoryRow = {
+        card_id: row.card_id, draft_id: row.draft_id, generation: row.generation, request_sha256: row.request_sha256,
+        title: row.title, preview: row.preview, archive_operation: archive.archive_operation
+      };
+      this.draftHistorySelected = updated; this.draftHistoryRecord = record; this.draftHistoryBlocked = false;
+      this.draftHistoryArchiveCommand = undefined;
+      this.draftHistoryNotice = '草稿已归档。';
+      try { await this.readDraftHistoryPage(this.draftHistoryCursor); }
+      catch (_) { this.draftHistoryNotice = '操作已确认，但列表尚未刷新。请刷新查看最新状态。'; }
+    } catch (error) {
+      if (this.pageAlive) {
+        this.draftHistoryNotice = (error as Error).message === 'DraftHistoryArchiveCapacity' ?
+          '草稿归档额度已满。' : '归档结果尚未确认，请刷新核对原记录。';
+      }
+    } finally { this.draftActionBusy = false; }
+  }
+  private async exportDraftHistory(): Promise<void> {
+    const row = this.draftHistorySelected, files = this.attachmentFiles;
+    if (!row || !files || !this.draftHistoryOpen || !this.draftActionsAvailable()) { return; }
+    const command = new DraftHistoryCommand(); command.action = 'draft_history_export'; command.draft_history.proof = copyHistoryProof(row);
+    this.draftActionBusy = true; this.draftHistoryNotice = '';
+    try {
+      const saved = await files.exportToPicker(JSON.stringify(command), `morrow-draft-history-${Date.now()}.json`,
+        async (wire: string, fd: number): Promise<string> => {
+          const result = await workbench.exportFd(wire, fd);
+          if (!this.pageAlive || !this.foreground || !this.draftHistoryOpen) { throw new Error('DraftHistoryClosed'); }
+          return result;
+        }, true);
+      if (this.pageAlive) { this.draftHistoryNotice = saved ? '历史记录已导出。' : ''; }
+    } catch (error) {
+      if (this.pageAlive) {
+        this.draftHistoryNotice = error instanceof ExportDestinationError ? '草稿导出结果待核对，请检查目标文件。' : '草稿导出未完成。';
+      }
     } finally { this.draftActionBusy = false; }
   }
   private draftChanged(): void {
@@ -6665,8 +6780,12 @@ struct Index {
       if (this.draftDrawerStatus) {
         Text(this.t(this.draftDrawerStatus)).fontSize(12).fontColor(this.accent()).width('100%').id('draft-archive-status')
       }
-      Button(this.t('核对附件放弃决定'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
-        .enabled(this.canOpenImportDecisions()).onClick(() => this.openImportDecisions()).id('draft-list-import-decisions')
+      Row({ space: 6 }) {
+        Button(this.t('草稿历史'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
+          .enabled(this.draftActionsAvailable()).onClick(() => this.openDraftHistory()).id('draft-list-history')
+        Button(this.t('核对附件放弃决定'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
+          .enabled(this.canOpenImportDecisions()).onClick(() => this.openImportDecisions()).id('draft-list-import-decisions')
+      }.width('100%')
       Scroll() {
         Column({ space: 12 }) {
           this.BusinessNotice()
@@ -6734,7 +6853,10 @@ struct Index {
   @Builder
   DraftsSurface() {
     Stack() {
-      if (this.draftReview) {
+      if (this.draftHistoryOpen) {
+        this.Rim('', 28, 'draft-history-panel')
+        this.DraftHistoryPanel()
+      } else if (this.draftReview) {
         this.Rim('', 28, 'draft-review-panel')
         this.DraftReviewPanel(this.draftReview)
       } else {
@@ -6752,6 +6874,119 @@ struct Index {
           .fontColor(this.ink()).copyOption(CopyOptions.LocalDevice).width('100%').id(fieldId)
       }.width('100%')
     }
+  }
+  @Builder
+  DraftHistoryRows() {
+    Scroll() {
+      Column({ space: 8 }) {
+        if (this.draftHistoryPage && this.draftHistoryPage.rows.length === 0) {
+          Text(this.t('没有草稿历史。')).fontSize(13).fontColor(this.muted()).width('100%')
+        }
+        ForEach(this.draftHistoryPage?.rows ?? [], (row: DraftHistoryRow) => {
+          Button({ type: ButtonType.Normal }) {
+            Column({ space: 6 }) {
+              Text(row.title || this.t('还没起名字的想法')).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+                .fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.ink())
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+              Text(this.t(row.archive_operation ? '已归档' : '已停用')).fontSize(11).fontColor(this.accent()).width('100%')
+                .id('draft-history-row-status:' + row.draft_id)
+              if (row.preview) {
+                Text(row.preview).fontSize(11).fontColor(this.muted()).maxLines(2)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+              }
+            }.width('100%').alignItems(HorizontalAlign.Start)
+          }.width('100%').padding(12)
+            .backgroundColor(alpha(this.accent(), this.draftHistorySelected && sameDraftHistoryProof(this.draftHistorySelected, row) ? .16 : .05))
+            .borderRadius(this.round(12)).enabled(this.draftActionsAvailable()).onClick(() => this.selectDraftHistory(row))
+            .id('draft-history-row:' + row.draft_id)
+        }, (row: DraftHistoryRow): string => row.card_id + ':' + row.draft_id + ':' + row.generation + ':' + row.archive_operation)
+      }.width('100%').alignItems(HorizontalAlign.Start)
+    }.layoutWeight(1).width('100%').align(Alignment.TopStart).scrollBar(BarState.Off).id('draft-history-scroll')
+  }
+  @Builder
+  DraftHistoryDetails(record: DraftRecord) {
+    Scroll() {
+      Column({ space: 15 }) {
+        Text(record.values.title.text || this.t('还没起名字的想法')).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+          .fontSize(20).fontWeight(FontWeight.Medium).fontColor(this.ink()).copyOption(CopyOptions.LocalDevice)
+          .width('100%').id('draft-history-name')
+        Text(this.t(this.draftHistorySelected?.archive_operation ? '已归档' : '已停用') + ' · ' +
+          this.t(record.values.category) + ' · ' + this.t(record.values.stage))
+          .fontSize(12).fontColor(this.accent()).width('100%').id('draft-history-detail-status')
+        this.DraftReviewField('正文 · Markdown', record.values.description.text, 'draft-history-description')
+        this.DraftReviewField('假设 / 想试什么', record.values.hypothesis.text, 'draft-history-hypothesis')
+        this.DraftReviewField('观察 / 留下发现', record.values.conclusion.text, 'draft-history-conclusion')
+        this.DraftReviewField('待办', record.values.todos.text, 'draft-history-todos')
+        if (record.assets.length) {
+          Text(this.t('附件 · {count}').replace('{count}', record.assets.length.toString())).fontSize(12).fontColor(this.accent()).width('100%')
+          ForEach(record.assets, (pin: StoredAsset) => {
+            Text(pin.display_name + ' · ' + attachmentSize(pin.byte_length)).fontSize(12).fontColor(this.ink())
+              .copyOption(CopyOptions.LocalDevice).width('100%')
+          }, (pin: StoredAsset): string => pin.selection.asset_id)
+        }
+        if (this.draftHistoryBlocked) {
+          Text(this.t('请先处理草稿的附件或原保存请求，再归档。')).fontSize(12).fontColor(this.muted()).width('100%')
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start)
+    }.layoutWeight(1).width('100%').align(Alignment.TopStart).scrollBar(BarState.Off).id('draft-history-detail-scroll')
+  }
+  @Builder
+  DraftHistoryPanel() {
+    Column({ space: 12 }) {
+      this.StudioHeader(0xf4a1, this.t('草稿历史'), 'draft-history-title', 'draft-history-close',
+        this.draftHistorySelected && !this.draftHistorySplit() ? '返回历史列表' : '返回草稿列表',
+        this.draftActionsAvailable(), () => this.closeDrafts())
+      if (this.draftHistoryPage) {
+        Text(this.t('日常记录 {current}/256 · 已归档 {archived}/4096')
+          .replace('{current}', String(this.draftHistoryPage.daily_count)).replace('{archived}', String(this.draftHistoryPage.archived_count)))
+          .fontSize(12).fontColor(this.muted()).width('100%').id('draft-history-capacity')
+      }
+      if (this.draftActionBusy) {
+        LoadingProgress().width(20).height(20).color(this.accent()).id('draft-history-busy')
+      }
+      if (this.draftHistoryNotice) {
+        Text(this.t(this.draftHistoryNotice)).fontSize(12).fontColor(this.accent()).width('100%').id('draft-history-notice')
+      }
+      Row({ space: 20 }) {
+        if (this.draftHistorySplit() || !this.draftHistoryRecord) {
+          Column() { this.DraftHistoryRows() }.layoutWeight(1).height('100%')
+        }
+        if (this.draftHistoryRecord) {
+          Column() {
+            // Each detail builder renders one immutable snapshot and owns its scroll position.
+            ForEach([this.draftHistoryRecord], (record: DraftRecord) => {
+              this.DraftHistoryDetails(record)
+            }, (record: DraftRecord): string =>
+              record.scope.card_id + ':' + record.scope.draft_id + ':' + record.generation + ':' + record.request_sha256)
+          }.layoutWeight(1).height('100%')
+        }
+      }.layoutWeight(1).width('100%').alignItems(VerticalAlign.Top)
+      if (this.draftHistorySplit() || !this.draftHistoryRecord) {
+        Row({ space: 4 }) {
+          Button(this.t('第一页'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
+            .enabled(!!this.draftHistoryCursor && this.draftActionsAvailable()).onClick(() => this.refreshDraftHistory(''))
+            .id('draft-history-first')
+          Button(this.t('下一页'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
+            .enabled(!!this.draftHistoryPage?.next_cursor && this.draftActionsAvailable())
+            .onClick(() => this.refreshDraftHistory(this.draftHistoryPage?.next_cursor ?? '')).id('draft-history-next')
+          Blank()
+          Button(this.t('刷新列表'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
+            .enabled(this.draftActionsAvailable()).onClick(() => this.refreshDraftHistory(this.draftHistoryCursor)).id('draft-history-refresh')
+        }.width('100%')
+      }
+      if (this.draftHistorySelected) {
+        Row({ space: 8 }) {
+          Button(this.t('导出历史记录'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
+            .enabled(!!this.attachmentFiles && this.draftActionsAvailable()).onClick(() => this.exportDraftHistory()).id('draft-history-export')
+          Button(this.t('归档此记录'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent())
+            .backgroundColor(alpha(this.accent(), .14)).borderRadius(this.round(12))
+            .enabled(!this.draftHistorySelected.archive_operation && !this.draftHistoryBlocked && this.draftActionsAvailable())
+            .onClick(() => this.archiveDraftHistory()).id('draft-history-archive')
+        }.width('100%').justifyContent(FlexAlign.End)
+      }
+    }.padding(24).width(this.studioDialogWidth(760)).height(Math.min(620, this.studioDialogHeight()))
+      .studioSurface().onAreaChange((_, area: Area) => this.rememberSurface('draft-history-panel', 28, area))
+      .onClick((): void => {}).id('draft-history-panel')
   }
   @Builder
   DraftReviewPanel(record: DraftRecord) {

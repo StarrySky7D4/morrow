@@ -16,6 +16,35 @@ impl FileMetadata {
         Self { byte_length: length.to_string(), sha256: hex(hash) }
     }
 }
+pub(crate) struct DigestWriter<W> {
+    inner: W,
+    limit: u64,
+    digest: Sha256,
+    bytes: u64,
+}
+impl<W: Write> DigestWriter<W> {
+    pub(crate) fn new(inner: W, limit: u64) -> Self {
+        Self { inner, limit, digest: Sha256::new(), bytes: 0 }
+    }
+    pub(crate) fn finish(mut self) -> Result<FileMetadata> {
+        self.flush().map_err(err)?;
+        Ok(FileMetadata::new(self.bytes, &self.digest.finalize()))
+    }
+}
+impl<W: Write> Write for DigestWriter<W> {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if self.bytes.checked_add(data.len() as u64).is_none_or(|length| length > self.limit) {
+            return Err(std::io::Error::other("ExportByteLimit"));
+        }
+        let count = self.inner.write(data)?;
+        self.digest.update(&data[..count]);
+        self.bytes += count as u64;
+        Ok(count)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
 #[derive(Serialize)]
 pub struct FileReply {
     pub ok: bool,

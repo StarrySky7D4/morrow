@@ -984,6 +984,7 @@ fn reply(commit: CommitView, effect: &'static str) -> Result<Reply> {
         imports: vec![],
         import_decisions: None,
         import_decision_next_after: None,
+        draft_history: None,
         editor_commit: Some(commit),
         editor_intents: None,
         intent_next_after: None, music: None, font: None, workspace: None,
@@ -1050,6 +1051,8 @@ pub(crate) fn route_is_empty(r: &Request) -> bool {
         && r.draft_id.is_empty()
         && r.generation.is_empty()
         && r.draft_operation.is_empty()
+        && r.draft_request_sha256.is_empty()
+        && r.draft_history.is_none()
         && r.attachment_id.is_empty()
         && r.import_request.is_none()
         && r.import_decision.is_none()

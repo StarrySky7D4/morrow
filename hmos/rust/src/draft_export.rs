@@ -1,10 +1,10 @@
-use crate::{Request, Result, draft_bridge, editor_draft, err, file_stream::FileMetadata};
+use crate::{Request, Result, draft_bridge, editor_draft, err, file_stream::{DigestWriter, FileMetadata}};
 use morrow_core::dispatch::HostRuntime;
 use prost::Message;
 use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::io::{self, Write};
+use std::io::Write;
 use zip::{
     CompressionMethod, ZipWriter,
     write::{SimpleFileOptions, StreamWriter},
@@ -32,25 +32,6 @@ struct RawValues<'a> {
     #[serde(flatten)]
     values: draft_bridge::Values,
     assets: Vec<Asset<'a>>,
-}
-
-struct ArchiveWriter<W> {
-    inner: W,
-    digest: Sha256,
-    bytes: u64,
-}
-
-impl<W: Write> Write for ArchiveWriter<W> {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        let count = self.inner.write(data)?;
-        self.digest.update(&data[..count]);
-        self.bytes += count as u64;
-        Ok(count)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
-    }
 }
 
 fn current_slot(
@@ -104,11 +85,7 @@ pub(crate) fn export_to(
     let request = slot.request.as_ref().ok_or("DraftRequestMissing")?;
     let values = request.values.as_ref().ok_or("DraftValuesMissing")?;
     let journal = editor_draft::key(&request.card_id, &request.draft_id);
-    let mut output = ArchiveWriter {
-        inner: writer,
-        digest: Sha256::new(),
-        bytes: 0,
-    };
+    let mut output = DigestWriter::new(writer, morrow_core::attachment::MAX_BLOB_BYTES);
     let mut zip = ZipWriter::new_stream(&mut output);
     let mut entries = vec![write_entry(
         &mut zip,
@@ -162,6 +139,5 @@ pub(crate) fn export_to(
     .map_err(err)?;
     write_entry(&mut zip, "manifest.json", &manifest)?;
     zip.finish().map_err(err)?;
-    output.flush().map_err(err)?;
-    Ok(FileMetadata::new(output.bytes, &output.digest.finalize()))
+    output.finish()
 }

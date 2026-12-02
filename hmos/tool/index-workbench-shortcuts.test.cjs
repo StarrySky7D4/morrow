@@ -7,7 +7,8 @@ const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEc
 
 const methods = ['foregroundSurfaceAvailable', 'workbenchShortcutAvailable', 'focusWorkbenchSearch', 'newCardFromShortcut',
   'focusShortcutTitle', 'escapeForegroundFromShortcut', 'onBackPress', 'closeTextureLink', 'studioDialogsAnimate',
-  'beginStudioExit', 'finishStudioExit', 'requestMusicLyricsClose', 'requestMusicLyricsSearchClose', 'closeDrafts', 'closeImportDecisions'];
+  'beginStudioExit', 'finishStudioExit', 'requestMusicLyricsClose', 'requestMusicLyricsSearchClose', 'closeDrafts', 'closeImportDecisions',
+  'draftHistorySplit', 'studioDialogWidth', 'clearDraftHistorySelection'];
 const code = ts.transpileModule('export class ActualShortcuts {\n' + methods.map(name => member(name)).join('\n') + '\n}', {
   reportDiagnostics: true,
   compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS }
@@ -138,6 +139,19 @@ test('Back exits import decision recovery before its parent draft surface', () =
   assert.equal(view.onBackPress(), true);
   assert.equal(view.importDecisionOpen, false);
   assert.equal(view.draftsOpen, true);
+});
+
+test('Back navigates narrow retired draft details, history, then the draft list', () => {
+  const { view } = page({ draftsOpen: true, draftHistoryOpen: true, viewportWidth: 440,
+    draftHistorySelected: { generation: '2' }, draftHistoryRecord: { active: false } });
+  assert.equal(view.onBackPress(), true);
+  assert.equal(view.draftHistoryOpen, true);
+  assert.equal(view.draftHistoryRecord, undefined);
+  assert.equal(view.onBackPress(), true);
+  assert.equal(view.draftHistoryOpen, false);
+  assert.equal(view.draftsOpen, true);
+  assert.equal(view.onBackPress(), true);
+  assert.equal(view.draftsOpen, false);
 });
 
 test('Esc reaches the normal dialog close routes while the workbench is underneath', () => {

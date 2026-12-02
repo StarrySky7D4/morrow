@@ -15,7 +15,7 @@ use morrow_editor_draft_staging_model::decision::Slot;
 use prost::Message;
 use serde::{Deserialize, Serialize};
 
-const PREFIX: &str = "morrow-host-editor-import-decision-";
+pub(crate) const PREFIX: &str = "morrow-host-editor-import-decision-";
 const TYPE: &str = "org.morrow.host.editor-draft-import-decision";
 const TITLE: &str = "Editor draft import decision";
 const MAX_IDENTITIES: usize = 256;
@@ -122,6 +122,15 @@ pub(crate) fn validate_journal(card: &CardRecord) -> Result<()> {
     decode_card(card).map(|_| ())
 }
 
+pub(crate) fn archive_scope(host: &super::HostRuntime, card: &CardRecord) -> Result<(String, String, bool)> {
+    let slot = decode_card(card)?;
+    let reader = Reader { host };
+    reader.check_decision(&slot)?;
+    let view = reader.decision_view(&slot)?;
+    Ok((view.request.card_id, view.request.draft_id,
+        matches!(view.status, Status::Committed | Status::Cancelled) && !view.cleanup_pending))
+}
+
 impl Reader<'_> {
     fn decision_history(&self, id: &str, operation: &str, revision: u64) -> Result<Slot> {
         let (commit, receipt) = self
@@ -206,7 +215,7 @@ impl Reader<'_> {
                     .card(id)?
                     .ok_or("import decision journal missing")?;
                 slots.push((id.clone(), decode_card(&card)?));
-                if slots.len() > MAX_IDENTITIES {
+                if slots.len() > MAX_IDENTITIES + crate::editor_draft_history::MAX_ARCHIVED_AUXILIARY {
                     return Err("draft import decision identity capacity changed".into());
                 }
             }
@@ -361,7 +370,9 @@ impl<F: FnMut() -> u64> Writer<'_, F> {
         self.local_phase_guard(&original.card_id, &original.draft_id)?;
         crate::editor_draft::require_mutable(self.host, &original.card_id, &original.draft_id)?;
         let slots = self.reader().all_decisions()?;
-        if slots.len() >= MAX_IDENTITIES {
+        let archived = crate::editor_draft_history::inventory(self.host)
+            .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
+        if slots.len().saturating_sub(archived.auxiliary_count(crate::editor_draft_history::AuxiliaryKind::Decision)) >= MAX_IDENTITIES {
             return Err("draft import decision identity capacity reached".into());
         }
         for (_, old) in slots {

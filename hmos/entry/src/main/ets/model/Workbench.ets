@@ -1,6 +1,7 @@
 import native from 'libmorrow.so';
 import { util } from '@kit.ArkTS';
 import { DraftRecord } from './EditorDraft';
+import { DraftHistoryReply } from './DraftHistory';
 import { MarkdownDoc } from './Markdown';
 import { AssetView, ImportRequest, ImportRecord, ImportDecision } from './Attachments';
 import { readWorkspace, WorkspaceProjection } from './WorkspaceCatalog';
@@ -27,6 +28,7 @@ export interface Reply {
   ok: boolean; error: string; cards: CardView[]; ids: string[]; drafts: DraftRecord[]; receipt_revision: string; profile: string; effect: string;
   markdown: MarkdownDoc; paste_text: string;
   imports: ImportRecord[];
+  draft_history?: DraftHistoryReply;
   import_decisions?: ImportDecision[];
   import_decision_next_after?: string;
   workspace?: WorkspaceProjection;
