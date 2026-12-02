@@ -23,7 +23,7 @@ use url::{Host, Url};
 use crate::{Result, draft_bridge::number, err, hex, unhex};
 
 const PAGE_SIZE: u32 = 2;
-const DAY_MS: u64 = 86_400_000;
+pub(crate) const DAY_MS: u64 = 86_400_000;
 const METHODS: &[&str] = &["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
 
 #[derive(Default, Deserialize)]
@@ -46,6 +46,8 @@ struct Policy {
     profile: i32,
     methods: Vec<String>,
     root_certificate: String,
+    #[serde(default)]
+    credential_reference: String,
     max_request_bytes: u64,
     max_response_bytes: u64,
     max_header_bytes: u64,
@@ -63,6 +65,7 @@ impl From<&proto::Endpoint> for Policy {
             profile: value.profile,
             methods: value.methods.clone(),
             root_certificate: STANDARD.encode(&value.root_certificate),
+            credential_reference: hex(&value.credential_reference),
             max_request_bytes: value.max_request_bytes,
             max_response_bytes: value.max_response_bytes,
             max_header_bytes: value.max_header_bytes,
@@ -144,7 +147,9 @@ pub(crate) fn canonical_origin(input: &str, profile: i32) -> Result<String> {
     Ok(url.origin().ascii_serialization())
 }
 
-fn policy(catalog: &Catalog, registry: &Registry, mut value: Policy) -> Result<proto::Endpoint> {
+fn policy(
+    store: &Store, catalog: &Catalog, registry: &Registry, mut value: Policy, now: u64, expires: u64,
+) -> Result<proto::Endpoint> {
     let digest = fixed_digest(&value.package_digest)?;
     let selection = registry.selection(&value.package_id).filter(|selection| selection.digest == digest)
         .ok_or("PluginSelectionChanged")?;
@@ -162,6 +167,18 @@ fn policy(catalog: &Catalog, registry: &Registry, mut value: Policy) -> Result<p
         return Err("PluginEndpointMethodsInvalid".into());
     }
     let origin = canonical_origin(&value.origin, value.profile)?;
+    let mut credential_reference = Vec::new();
+    if !value.credential_reference.is_empty() {
+        if !package.io_capabilities().contains(&IoCapability::CredentialUse)
+            || !selection.approved_io.contains(&IoCapability::CredentialUse)
+        {
+            return Err("PluginEndpointCredentialApprovalRequired".into());
+        }
+        let reference = fixed_digest(&value.credential_reference)?;
+        let credential = crate::plugin_credentials::active(store, &reference, now)?;
+        if expires > credential.value().expires_ms { return Err("PluginEndpointCredentialExpiry".into()); }
+        credential_reference.extend(reference);
+    }
     if value.root_certificate.len() > MAX_CERTIFICATE_BYTES.div_ceil(3) * 4 {
         return Err("PluginEndpointCertificateInvalid".into());
     }
@@ -176,7 +193,7 @@ fn policy(catalog: &Catalog, registry: &Registry, mut value: Policy) -> Result<p
     }
     Ok(proto::Endpoint {
         package_id: value.package_id, package_sha256: digest.to_vec(), origin, profile: value.profile,
-        methods: value.methods, credential_reference: Vec::new(), root_certificate,
+        methods: value.methods, credential_reference, root_certificate,
         max_request_bytes: value.max_request_bytes, max_response_bytes: value.max_response_bytes,
         max_header_bytes: value.max_header_bytes, max_concurrent: value.max_concurrent,
         timeout_ms: value.timeout_ms, max_frame_bytes: value.max_frame_bytes,
@@ -212,7 +229,7 @@ fn list(store: &mut Store, request: &Request, revision: &str) -> Result<Value> {
     Ok(json!({"revision": revision, "snapshot": hex(&page.snapshot), "after": page.next.map(|key| hex(&key)), "entries": entries}))
 }
 
-fn fresh_reference(store: &Store) -> Result<[u8; 32]> {
+pub(crate) fn fresh_reference(store: &Store) -> Result<[u8; 32]> {
     for _ in 0..4 {
         let mut key = [0; 32];
         getrandom::fill(&mut key).map_err(|_| "PluginEndpointIdentityUnavailable")?;
@@ -259,7 +276,9 @@ pub(crate) fn execute(
         "plugin_endpoint_save" => {
             if revision != expected_registry { return Err("PluginLibraryRevisionChanged".into()); }
             if !(1..=30).contains(&request.lifetime_days) { return Err("PluginEndpointLifetimeInvalid".into()); }
-            let endpoint = policy(catalog, registry, request.policy.ok_or("PluginEndpointPolicyRequired")?)?;
+            let expires_ms = now.checked_add(u64::from(request.lifetime_days) * DAY_MS)
+                .ok_or("PluginEndpointLifetimeInvalid")?;
+            let endpoint = policy(store, catalog, registry, request.policy.ok_or("PluginEndpointPolicyRequired")?, now, expires_ms)?;
             let key = if request.reference.is_empty() {
                 if expected != 0 { return Err("PluginEndpointChanged".into()); }
                 fresh_reference(store)?
@@ -268,14 +287,12 @@ pub(crate) fn execute(
                 let old = load(store, &key, expected)?;
                 let Some(Kind::Endpoint(previous)) = old.value().kind.as_ref() else { return Err("PluginEndpointChanged".into()); };
                 if previous.package_id != endpoint.package_id { return Err("PluginEndpointChanged".into()); }
-                if !previous.credential_reference.is_empty() { return Err("PluginEndpointCredentialUnavailable".into()); }
                 key
             };
             let record = Record::encode(proto::Record {
                 schema_version: 1, reference: key.to_vec(),
                 revision: expected.checked_add(1).ok_or("PluginEndpointRevisionExhausted")?,
-                created_ms: now, expires_ms: now.checked_add(u64::from(request.lifetime_days) * DAY_MS)
-                    .ok_or("PluginEndpointLifetimeInvalid")?,
+                created_ms: now, expires_ms,
                 disabled: false, kind: Some(Kind::Endpoint(endpoint)),
             }).map_err(|error| match error {
                 Error::Limit => "PluginEndpointLimitsInvalid".into(),

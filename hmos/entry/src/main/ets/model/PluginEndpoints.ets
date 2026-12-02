@@ -8,6 +8,7 @@ export interface EndpointPolicy {
   profile: number;
   methods: string[];
   rootCertificate: string;
+  credentialReference?: string;
   maxRequestBytes: number;
   maxResponseBytes: number;
   maxHeaderBytes: number;
@@ -61,6 +62,7 @@ export class EndpointDraft {
   lifetimeDays: string = '7';
   limits: string[] = endpointLimits.map((item: EndpointLimit): string => item.value.toString());
   rootCertificate: string = '';
+  credentialReference: string = '';
 }
 
 export class EndpointRequestError extends Error {
@@ -85,6 +87,7 @@ export function draftFromEndpoint(record?: EndpointRecord): EndpointDraft {
     draft.profile = p.profile;
     draft.methods = p.methods.slice();
     draft.rootCertificate = p.rootCertificate;
+    draft.credentialReference = p.credentialReference ?? '';
     draft.limits = policyLimits(p).map((value: number): string => value.toString());
   }
   return draft;
@@ -109,6 +112,7 @@ function policyFor(draft: EndpointDraft, selection: PluginEntry): EndpointPolicy
   }
   return { packageId: selection.id, packageDigest: selection.digest, origin: draft.origin.trim(),
     profile: draft.profile, methods: draft.methods.slice().sort(), rootCertificate: draft.rootCertificate,
+    credentialReference: draft.credentialReference,
     maxRequestBytes: limits[0], maxResponseBytes: limits[1], maxHeaderBytes: limits[2],
     maxConcurrent: limits[3], timeoutMs: limits[4], maxFrameBytes: limits[5] };
 }
@@ -135,7 +139,8 @@ function isRecord(record?: EndpointRecord): boolean {
     /^[1-9]\d{0,15}$/.test(record.createdMs) && /^[1-9]\d{0,15}$/.test(record.expiresMs) &&
     typeof record.disabled === 'boolean' && typeof record.expired === 'boolean' && typeof record.usesCredential === 'boolean' &&
     !!record.policy && typeof record.policy.packageId === 'string' && /^[a-f0-9]{64}$/.test(record.policy.packageDigest) &&
-    typeof record.policy.origin === 'string' && Array.isArray(record.policy.methods) && typeof record.policy.rootCertificate === 'string';
+    typeof record.policy.origin === 'string' && Array.isArray(record.policy.methods) && typeof record.policy.rootCertificate === 'string' &&
+    (record.usesCredential ? /^[a-f0-9]{64}$/.test(record.policy.credentialReference ?? '') : !record.policy.credentialReference);
 }
 
 export async function readEndpointApprovals(revision: string): Promise<EndpointRecord[]> {
@@ -167,6 +172,7 @@ function matchesPolicy(actual: EndpointPolicy, expected: EndpointPolicy, matchOr
   return actual.packageId === expected.packageId && actual.packageDigest === expected.packageDigest &&
     (!matchOrigin || actual.origin === expected.origin) && actual.profile === expected.profile &&
     actual.methods.join(',') === expected.methods.join(',') && actual.rootCertificate === expected.rootCertificate &&
+    (actual.credentialReference ?? '') === (expected.credentialReference ?? '') &&
     policyLimits(actual).join(',') === policyLimits(expected).join(',');
 }
 
@@ -180,7 +186,7 @@ export async function saveEndpointApproval(revision: string, selection: PluginEn
     reference: previous?.reference ?? '', expectedRevision, lifetimeDays, policy
   }, true);
   const record = reply.record;
-  if (!record || !isRecord(record) || record.disabled || record.usesCredential ||
+  if (!record || !isRecord(record) || record.disabled || record.usesCredential !== !!policy.credentialReference ||
     (previous && record.reference !== previous.reference) ||
     record.revision !== (BigInt(expectedRevision) + BigInt(1)).toString() ||
     Number(record.expiresMs) - Number(record.createdMs) !== lifetimeDays * 86400000 ||

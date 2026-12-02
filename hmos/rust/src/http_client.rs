@@ -19,7 +19,9 @@ fn header_cost(header: &Header) -> usize {
 
 pub(crate) fn validate(endpoint: &Endpoint, request: &HttpSubmission) -> Result<Url, Status> {
     io::validate_http_submission(request).map_err(|_| Status::Denied)?;
-    if !endpoint.methods.contains(&request.method) || !request.credential.is_empty() {
+    if !endpoint.methods.contains(&request.method)
+        || request.credential != crate::hex(&endpoint.credential_reference).as_bytes()
+    {
         return Err(Status::Denied);
     }
     if request.body.len() as u64 > endpoint.max_request_bytes
@@ -58,9 +60,12 @@ pub(crate) async fn send(
     endpoint: &Endpoint, request: HttpSubmission, target: Url,
     begin: impl FnOnce() -> Result<(), Status>,
     observe: Option<&dyn Fn(&[u8])>,
+    resolve_credential: impl FnOnce() -> Result<Option<(HeaderName, HeaderValue)>, Status>,
 ) -> Result<HttpOutcome, Status> {
     let mut headers = HeaderMap::new();
+    let mut request_header_bytes = 0;
     for header in request.headers {
+        request_header_bytes += header_cost(&header);
         let name = HeaderName::from_bytes(header.name.as_bytes()).map_err(|_| Status::Denied)?;
         let value = HeaderValue::from_bytes(&header.value).map_err(|_| Status::Denied)?;
         headers.append(name, value);
@@ -84,6 +89,18 @@ pub(crate) async fn send(
     let client = builder.build().map_err(|_| Status::Failed)?;
     let method = reqwest::Method::from_bytes(request.method.as_bytes()).map_err(|_| Status::Denied)?;
     let is_head = method == reqwest::Method::HEAD;
+    match resolve_credential()? {
+        Some((name, value)) if !request.credential.is_empty() => {
+            if headers.contains_key(&name) { return Err(Status::Denied); }
+            let total = request_header_bytes + name.as_str().len() + value.as_bytes().len() + 4;
+            if headers.len() >= io::MAX_HEADERS || total as u64 > endpoint.max_header_bytes {
+                return Err(Status::Quota);
+            }
+            headers.insert(name, value);
+        }
+        None if request.credential.is_empty() => {}
+        _ => return Err(Status::Denied),
+    }
     let outbound = client.request(method, target).headers(headers).body(request.body);
     begin()?;
     let response = outbound.send().await.map_err(|_| Status::Failed)?;
@@ -135,6 +152,35 @@ mod tests {
     };
 
     #[test]
+    fn supplied_header_cannot_shadow_the_approved_credential() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = Endpoint {
+            origin: format!("http://{}", listener.local_addr().unwrap()), profile: 2,
+            methods: vec!["GET".into()], credential_reference: vec![4; 32],
+            max_request_bytes: 1024, max_response_bytes: 1024, max_header_bytes: 1024,
+            ..Endpoint::default()
+        };
+        let mut submission = HttpSubmission {
+            operation_id: b"credential-test".to_vec(), endpoint: b"fixture".to_vec(), method: "GET".into(),
+            relative_target: "/".into(), body: Vec::new(), credential: Vec::new(), deadline_ms: 2000,
+            headers: vec![Header { name: "X-Test-Key".into(), value: b"ordinary header".to_vec() }],
+        };
+        assert!(matches!(validate(&endpoint, &submission), Err(Status::Denied)));
+        submission.credential = crate::hex(&endpoint.credential_reference).into_bytes();
+        let target = validate(&endpoint, &submission).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let reply = runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(2), send(&endpoint, submission, target, || {
+                panic!("credential header conflict passed admission")
+            }, None, || Ok(Some((HeaderName::from_static("x-test-key"), HeaderValue::from_static("fixture"))))))
+                .await.unwrap()
+        });
+        assert!(matches!(reply, Err(Status::Denied)));
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
     fn preserves_response_bytes_and_leaves_same_origin_redirect_unfollowed() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = Endpoint {
@@ -169,7 +215,7 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(2), send(&endpoint, submission, target, || {
                 boundary.store(true, Ordering::Release);
                 Ok(())
-            }, None)).await.unwrap().unwrap()
+            }, None, || Ok(None))).await.unwrap().unwrap()
         });
         assert!(boundary.load(Ordering::Acquire));
         assert_eq!(result.http_status, 302);

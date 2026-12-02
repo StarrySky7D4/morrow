@@ -42,6 +42,7 @@ mod theme_workspace;
 mod plugin_card_task;
 mod plugin_edit_proposal;
 mod plugin_endpoints;
+mod plugin_credentials;
 mod plugin_form;
 mod plugin_http_task;
 mod plugin_workspace;
@@ -456,6 +457,8 @@ impl Engine {
             let request = r.plugin.ok_or("PluginRequestRequired")?;
             let value = if r.action.starts_with("plugin_card_") {
                 workspace.card_task(&mut self.host, &r.action, request, self.start, &mut self.effect)?
+            } else if r.action.starts_with("plugin_credential_") {
+                workspace.credential(&mut self.host, &r.action, request, &mut self.effect)?
             } else if r.action.starts_with("plugin_endpoint_") {
                 workspace.endpoint(&mut self.host, &r.action, request, &mut self.effect)?
             } else if r.action.starts_with("plugin_http_") {
@@ -889,7 +892,7 @@ pub fn dispatch(input: &str) -> String {
             return Err("RequestTooLarge".into());
         }
         let mut r: Request = serde_json::from_str(input).map_err(|_| "InvalidRequest")?;
-        r.transport_json = input.to_owned();
+        if r.action != "plugin_credential_save" { r.transport_json = input.to_owned(); }
         font::reject_other_envelope(&r)?;
         music_bridge::reject_other_envelope(&r)?;
         editor_business::reject_other_envelope(&r)?;

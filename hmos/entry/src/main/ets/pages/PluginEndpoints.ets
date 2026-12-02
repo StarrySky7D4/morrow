@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { PluginEntry } from '../model/PluginWorkbench';
+import { activeCredential, CredentialRecord, credentialDays, shortCredential } from '../model/PluginCredentials';
 import { choosePluginFile } from '../model/PluginFiles';
 import { EndpointDraft, EndpointLimit, EndpointRecord, EndpointRequestError, disableEndpointApproval, draftFromEndpoint,
   endpointCertificateLimit, endpointChoices, endpointLimits, endpointMethods, endpointProfiles, readEndpointApprovals,
@@ -8,6 +9,7 @@ import { EndpointDraft, EndpointLimit, EndpointRecord, EndpointRequestError, dis
 import { uiText } from '../model/UiStrings';
 import { PluginFormPalette } from './PluginForm';
 import { PluginHttpTasks } from './PluginHttpTasks';
+import { PluginCredentials } from './PluginCredentials';
 
 @Extend(Button)
 function endpointAction(palette: PluginFormPalette) {
@@ -23,6 +25,8 @@ export struct PluginEndpoints {
   @Prop plugins: PluginEntry[] = [];
   @Prop @Watch('catalogChanged') catalogRevision: string = '';
   @State private entries: EndpointRecord[] = [];
+  @State private credentials: CredentialRecord[] = [];
+  @State private credentialsTrusted: boolean = false;
   @State private draft: EndpointDraft = new EndpointDraft();
   @State private replacing: EndpointRecord | undefined = undefined;
   @State private form: boolean = false;
@@ -49,6 +53,33 @@ export struct PluginEndpoints {
     return this.choices().find((plugin: PluginEntry): boolean => plugin.id === this.draft.packageId);
   }
 
+  private credentialChoices(): CredentialRecord[] {
+    if (!this.credentialsTrusted || this.selected()?.approvedIo?.includes('credential-use') !== true) { return []; }
+    return this.credentials.filter((record: CredentialRecord): boolean => activeCredential(record) && credentialDays(record) > 0);
+  }
+
+  private credentialOptions(): SelectOption[] {
+    const options: SelectOption[] = [{ value: this.t('不使用凭据') }];
+    return options.concat(this.credentialChoices().map((record: CredentialRecord): SelectOption => {
+      return { value: shortCredential(record.reference) };
+    }));
+  }
+
+  private selectCredential(index: number): void {
+    const record = this.credentialChoices()[index - 1];
+    this.draft.credentialReference = record?.reference ?? '';
+    if (record && Number(this.draft.lifetimeDays) > credentialDays(record)) {
+      this.draft.lifetimeDays = credentialDays(record).toString();
+    }
+  }
+
+  private compatibleCredential(): boolean {
+    if (!this.draft.credentialReference) { return true; }
+    const record = this.credentialChoices().find((value: CredentialRecord): boolean =>
+      value.reference === this.draft.credentialReference);
+    return !!record && Number(this.draft.lifetimeDays) <= credentialDays(record);
+  }
+
   private catalogChanged(): void {
     if (this.alive) {
       this.closeForm();
@@ -72,7 +103,7 @@ export struct PluginEndpoints {
   }
 
   private openForm(record?: EndpointRecord): void {
-    if (!this.available() || record?.usesCredential) { return; }
+    if (!this.available()) { return; }
     this.replacing = record;
     this.draft = draftFromEndpoint(record);
     if (!record) { this.draft.packageId = this.choices()[0]?.id ?? ''; }
@@ -144,7 +175,7 @@ export struct PluginEndpoints {
 
   private async change(disable?: EndpointRecord): Promise<void> {
     const selected = this.selected();
-    if (!this.available() || (!disable && (!this.form || !selected))) { return; }
+    if (!this.available() || (!disable && (!this.form || !selected || !this.compatibleCredential()))) { return; }
     const current = ++this.epoch;
     this.busy = true;
     this.notice = '';
@@ -200,7 +231,10 @@ export struct PluginEndpoints {
         Select(this.choices().map((plugin: PluginEntry): SelectOption => { return { value: this.packageLabel(plugin) }; }))
           .id('endpoint-package').value(this.selected() ? this.packageLabel(this.selected()!) : this.t('插件包'))
           .backgroundColor(Color.Transparent).width('100%').enabled(this.available() && !this.replacing)
-          .onSelect((index: number): void => { this.draft.packageId = this.choices()[index].id; })
+          .onSelect((index: number): void => {
+            this.draft.packageId = this.choices()[index].id;
+            this.draft.credentialReference = '';
+          })
       }
       if (this.selected()) {
         Text(this.t('插件包摘要') + ' ' + this.selected()!.digest).fontSize(11).fontColor(this.palette.muted)
@@ -225,6 +259,14 @@ export struct PluginEndpoints {
       }.width('100%')
       this.field('有效期（1–30 天）', 'endpoint-days', (): string => this.draft.lifetimeDays, true, false,
         (value: string): void => { this.draft.lifetimeDays = value; })
+      if (this.credentialChoices().length > 0 || this.draft.credentialReference) {
+        this.note('API 凭据')
+        Select(this.credentialOptions()).id('endpoint-credential')
+          .value(this.draft.credentialReference ? shortCredential(this.draft.credentialReference) : this.t('不使用凭据'))
+          .backgroundColor(Color.Transparent).width('100%').enabled(this.available())
+          .onSelect((index: number): void => { this.selectCredential(index); })
+        if (!this.compatibleCredential()) { this.note('请检查凭据权限和有效期。') }
+      }
       this.note('政策额度（未注明时以字节计）')
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
         ForEach(endpointLimits, (limit: EndpointLimit, index: number) => {
@@ -252,7 +294,8 @@ export struct PluginEndpoints {
           .enabled(!this.busy && !this.picking).onClick((): void => { this.closeForm(); this.notice = ''; })
         Button(this.t('保存端点批准'), { type: ButtonType.Normal }).id('endpoint-save').endpointAction(this.palette)
           .enabled(this.available() && !!this.selected() && !!this.draft.origin.trim() &&
-            this.draft.methods.length > 0 && (this.draft.profile !== 2 || !this.draft.rootCertificate))
+            this.draft.methods.length > 0 && this.compatibleCredential() &&
+            (this.draft.profile !== 2 || !this.draft.rootCertificate))
           .onClick((): void => { this.change(); })
       }.width('100%').justifyContent(FlexAlign.End)
     }.id('endpoint-editor').alignItems(HorizontalAlign.Start).width('100%')
@@ -266,12 +309,15 @@ export struct PluginEndpoints {
       this.note(record.policy.packageId + ' · ' + this.t(endpointProfiles[record.policy.profile - 1]) + ' · ' + record.policy.methods.join(', '))
       this.note(this.t('插件包摘要') + ' ' + record.policy.packageDigest)
       this.note(record.disabled ? this.t('已停用') : record.expired ? this.t('已过期') : new Date(Number(record.expiresMs)).toLocaleDateString())
+      if (record.policy.credentialReference) {
+        this.note(this.t('API 凭据') + ' · ' + shortCredential(record.policy.credentialReference))
+      }
       if (!this.approvedPackage(record)) {
         this.note('该插件包不可用或尚未批准 HTTP 权限，已有批准仍可停用。')
       }
       Row({ space: 10 }) {
         Button(this.t('替换批准'), { type: ButtonType.Normal }).id('endpoint-replace:' + record.reference).endpointAction(this.palette)
-          .enabled(this.available() && !!this.approvedPackage(record) && !record.usesCredential)
+          .enabled(this.available() && !!this.approvedPackage(record))
           .onClick((): void => this.openForm(record))
         if (!record.disabled) {
           Button(this.t('停用'), { type: ButtonType.Normal }).id('endpoint-disable:' + record.reference).endpointAction(this.palette)
@@ -284,6 +330,11 @@ export struct PluginEndpoints {
 
   build() {
     Column({ space: 10 }) {
+      PluginCredentials({ active: this.active, locale: this.locale, palette: this.palette,
+        onSnapshot: (entries: CredentialRecord[], trusted: boolean): void => {
+          this.credentials = entries;
+          this.credentialsTrusted = trusted;
+        } })
       Row({ space: 8 }) {
         Text(this.t('API 端点批准')).fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.palette.ink).layoutWeight(1)
         Button(this.t('刷新'), { type: ButtonType.Normal }).id('endpoint-refresh').endpointAction(this.palette)
@@ -303,7 +354,8 @@ export struct PluginEndpoints {
           (record: EndpointRecord): string => record.reference + ':' + record.revision + ':' + this.catalogRevision)
       }
       PluginHttpTasks({ active: this.active, endpointsReady: this.trusted && !this.busy && !this.form,
-        endpoints: this.entries, plugins: this.plugins, catalogRevision: this.catalogRevision,
+        endpoints: this.entries, credentials: this.credentials, credentialsTrusted: this.credentialsTrusted,
+        plugins: this.plugins, catalogRevision: this.catalogRevision,
         locale: this.locale, palette: this.palette })
     }.id('plugin-endpoints').alignItems(HorizontalAlign.Start).width('100%')
       .onAreaChange((_, area: Area): void => { this.wide = Number(area.width) >= 600; })

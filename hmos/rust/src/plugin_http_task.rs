@@ -8,7 +8,7 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use morrow_core::{
     io::{self, Header, HttpOutcome, HttpSubmission, Status},
-    outbound_authority::proto::{Endpoint, record::Kind},
+    outbound_authority::{Record, proto::{Endpoint, record::Kind}},
     plugin_package::{Package, io::IoCapability},
     store::{ServiceAuthorityLease, ServiceAuthorityResource, Store},
 };
@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-use crate::{Result, draft_bridge::number, err, http_client, plugin_endpoints, pure_transform::Runtime};
+use crate::{Result, draft_bridge::number, err, http_client, plugin_credentials, plugin_endpoints, pure_transform::Runtime};
 
 const PROFILE: &str = "morrow.http.forward.v1";
 const MAX_SUBMISSIONS: usize = 512;
@@ -88,6 +88,7 @@ impl Request {
 #[derive(Clone)]
 struct Authority {
     lease: ServiceAuthorityLease,
+    valid_from_ms: u64,
     expires_ms: u64,
     revoked: Arc<AtomicBool>,
     cancel: CancellationToken,
@@ -99,7 +100,7 @@ impl Authority {
         if self.revoked.load(Ordering::Acquire) || self.lease.check().is_err() {
             return Err(Status::Revoked);
         }
-        if plugin_endpoints::now_ms().map_or(true, |now| now >= self.expires_ms) {
+        if plugin_endpoints::now_ms().map_or(true, |now| now < self.valid_from_ms || now >= self.expires_ms) {
             return Err(Status::Expired);
         }
         Ok(())
@@ -162,6 +163,7 @@ struct Execution {
     job_bytes: usize,
     authority: Authority,
     preview: Option<SsePreview>,
+    credential: Option<(Record, [u8; 32])>,
 }
 
 impl Execution {
@@ -195,7 +197,12 @@ impl Execution {
                             self.authority.before_send()?;
                             dispatched = true;
                             Ok(())
-                        }, observer),
+                        }, observer, || {
+                            self.authority.before_send()?;
+                            self.credential.as_ref().map(|(record, library)| {
+                                plugin_credentials::open_header(library, record).map_err(|_| Status::Denied)
+                            }).transpose()
+                        }),
                     ) => result.map_err(|_| Status::Expired)?,
                 }
             });
@@ -237,6 +244,7 @@ struct Job {
     outcome: Option<HttpOutcome>,
     delivered: bool,
     preview: Option<SsePreview>,
+    uses_credential: bool,
 }
 
 impl Job {
@@ -312,6 +320,12 @@ pub(crate) struct Session {
 }
 
 impl Session {
+    pub(crate) fn revoke_credential(&mut self, id: &str) {
+        if self.job.as_ref().is_some_and(|job| job.uses_credential && job.package_id == id) {
+            self.revoke(id);
+        }
+    }
+
     pub(crate) fn revoke(&mut self, id: &str) {
         if let Some(job) = self.job.as_mut().filter(|job| job.package_id == id) {
             job.authority.revoked.store(true, Ordering::Release);
@@ -320,7 +334,9 @@ impl Session {
         }
     }
 
-    pub(crate) fn start(&mut self, store: &mut Store, package: Package, request: Request) -> Result<Value> {
+    pub(crate) fn start(
+        &mut self, store: &mut Store, package: Package, request: Request, credential_approved: bool,
+    ) -> Result<Value> {
         if self.job.is_some() { return Err("PluginHttpJobActive".into()); }
         let key = plugin_endpoints::fixed_digest(&request.submission).map_err(|_| "PluginHttpSubmissionInvalid")?;
         if self.seen.contains(&key) { return Err("PluginHttpSubmissionUsed".into()); }
@@ -328,7 +344,8 @@ impl Session {
         let reference = plugin_endpoints::fixed_digest(&request.reference)?;
         let guard = store.pin_service_authority().map_err(err)?;
         let record = plugin_endpoints::load(store, &reference, number(&request.expected_revision)?)?;
-        record.check_time(plugin_endpoints::now_ms()?).map_err(|_| "PluginHttpEndpointInactive")?;
+        let now = plugin_endpoints::now_ms()?;
+        record.check_time(now).map_err(|_| "PluginHttpEndpointInactive")?;
         let Some(Kind::Endpoint(endpoint)) = record.value().kind.as_ref() else {
             return Err("PluginEndpointChanged".into());
         };
@@ -336,13 +353,29 @@ impl Session {
         if endpoint.package_id != manifest.package_id || endpoint.package_sha256 != package.digest() {
             return Err("PluginEndpointChanged".into());
         }
-        if !endpoint.credential_reference.is_empty() { return Err("PluginEndpointCredentialUnavailable".into()); }
+        let mut dependencies = vec![ServiceAuthorityResource::Outbound(reference)];
+        let mut valid_from_ms = record.value().created_ms;
+        let mut expires_ms = record.value().expires_ms;
+        let credential = if endpoint.credential_reference.is_empty() {
+            None
+        } else {
+            if !credential_approved || !package.io_capabilities().contains(&IoCapability::CredentialUse) {
+                return Err("PluginEndpointCredentialApprovalRequired".into());
+            }
+            let reference = endpoint.credential_reference.as_slice().try_into().map_err(|_| "PluginCredentialChanged")?;
+            let saved = plugin_credentials::active(store, &reference, now)?;
+            valid_from_ms = valid_from_ms.max(saved.value().created_ms);
+            expires_ms = expires_ms.min(saved.value().expires_ms);
+            dependencies.push(ServiceAuthorityResource::Outbound(reference));
+            Some((saved, store.tls_store_identity().map_err(err)?))
+        };
         let budget = package.io_declaration().and_then(|io| io.budget.as_ref()).ok_or("PluginIoRuntimeUnavailable")?;
         let job_bytes = budget.max_job_bytes as usize;
         if request.timeout_ms == 0 || request.timeout_ms > endpoint.timeout_ms.min(budget.max_duration_ms) {
             return Err("PluginHttpTimeoutInvalid".into());
         }
-        let submission = request.frame()?;
+        let mut submission = request.frame()?;
+        submission.credential = crate::hex(&endpoint.credential_reference).into_bytes();
         let target = http_client::validate(endpoint, &submission).map_err(|status| match status {
             Status::Quota => "PluginHttpRequestTooLarge",
             _ => "PluginHttpRequestInvalid",
@@ -354,9 +387,9 @@ impl Session {
         {
             return Err("PluginHttpFrameLimit".into());
         }
-        let lease = store.narrow_service_authority(&guard, &[ServiceAuthorityResource::Outbound(reference)]).map_err(err)?;
+        let lease = store.narrow_service_authority(&guard, &dependencies).map_err(err)?;
         let authority = Authority {
-            lease, expires_ms: record.value().expires_ms, cancel: CancellationToken::new(),
+            lease, valid_from_ms, expires_ms, cancel: CancellationToken::new(),
             revoked: Arc::new(AtomicBool::new(false)),
             deadline: Instant::now() + Duration::from_millis(submission.deadline_ms),
         };
@@ -366,10 +399,11 @@ impl Session {
             submission: crate::hex(&key), package_id: endpoint.package_id.clone(),
             origin: endpoint.origin.clone(), method: submission.method.clone(),
             authority: authority.clone(), pending, outcome: None, delivered: false, preview: preview.clone(),
+            uses_credential: credential.is_some(),
         };
         let execution = Execution {
             guest: Runtime::new_http(package)?, endpoint: endpoint.clone(), submission,
-            target, request: frame, job_bytes, authority, preview,
+            target, request: frame, job_bytes, authority, preview, credential,
         };
         std::thread::Builder::new().name("morrow-http-task".into()).spawn(move || {
             let _ = send.send(execution.run());

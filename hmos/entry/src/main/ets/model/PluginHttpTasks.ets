@@ -101,11 +101,13 @@ export function clearHttpPendingSubmission(submission: string): void {
 }
 
 export function httpTaskPlugin(record: EndpointRecord, entries: PluginEntry[]): PluginEntry | undefined {
-  if (record.disabled || record.expired || record.usesCredential || Number(record.expiresMs) <= Date.now()) {
+  if (record.disabled || record.expired || Number(record.expiresMs) <= Date.now()) {
     return undefined;
   }
   return entries.find((plugin: PluginEntry): boolean => plugin.enabled && plugin.supportsHttp === true &&
-    plugin.approvedIo?.includes('http-request') === true && plugin.id === record.policy.packageId &&
+    plugin.approvedIo?.includes('http-request') === true &&
+    (!record.usesCredential || plugin.approvedIo?.includes('credential-use') === true) &&
+    plugin.id === record.policy.packageId &&
     plugin.digest === record.policy.packageDigest);
 }
 
