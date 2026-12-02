@@ -19,6 +19,7 @@ morrow-editor-draft-staging-model = { path = "editor-draft-staging-model" }
 morrow-fs-directory-v1 = { path = "../shared/extensions/fs-directory-v1" }
 morrow-fs-directory-request-v1 = { path = "../shared/extensions/fs-directory-request-v1" }
 morrow-fs-watch-v1 = { path = "../shared/extensions/fs-watch-v1" }
+morrow-network-listener = { path = "../shared/network-listener" }
 prost = "=0.14.4"
 pulldown-cmark = { version = "=0.13.4", default-features = false }
 sha2 = "=0.10.9"
@@ -40,9 +41,10 @@ rustls-pki-types = { version = "=1.15.1", default-features = false }
 webpki = { package = "rustls-webpki", version = "=0.103.16", default-features = false }
 futures-util = "=0.3.33"
 reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls", "stream"] }
-tokio = { version = "=1.53.1", features = ["io-util", "net", "rt", "time", "macros"] }
+tokio = { version = "=1.53.1", features = ["io-util", "net", "rt", "rt-multi-thread", "time", "macros"] }
 tokio-util = { version = "=0.7.19", features = ["rt"] }
 zeroize = { version = "=1.9.0", features = ["serde"] }
+x509-parser = { version = "=0.18.1", default-features = false }
 
 [dev-dependencies]
 ring = "=0.17.14"

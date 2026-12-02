@@ -48,6 +48,7 @@ mod plugin_oauth;
 mod plugin_oauth_flow;
 mod plugin_oauth_secret;
 mod plugin_service;
+mod plugin_service_run;
 mod plugin_form;
 mod plugin_http_task;
 mod plugin_file_task;
@@ -314,6 +315,13 @@ impl Engine {
         editor_business::reject_other_envelope(&request)?;
         editor_intent::reject_other_envelope(&request)?;
         editor_handoff::reject_other_envelope(&request)?;
+        if plugin_service_run::is_tls_file(&request.action) {
+            if request.theme.is_some() { return Err("UnexpectedThemeRequest".into()); }
+            let value = self.plugin_workspace()?.service_tls(
+                &request.action, request.plugin.ok_or("PluginRequestRequired")?, reader,
+            )?;
+            return Ok(Reply { plugin: Some(value), ..Reply::empty(self.effect) });
+        }
         if plugin_workspace::is_package_action(&request.action) {
             if request.theme.is_some() { return Err("UnexpectedThemeRequest".into()); }
             let value = self.plugin_workspace()?.import(&request.action, request.plugin.ok_or("PluginRequestRequired")?, reader)?;
@@ -479,7 +487,9 @@ impl Engine {
         editor_business::reject_other_envelope(&r)?;
         editor_intent::reject_other_envelope(&r)?;
         editor_handoff::reject_other_envelope(&r)?;
-        if plugin_workspace::is_package_action(&r.action) || plugin_workspace::is_selected_source_start(&r.action) {
+        if plugin_workspace::is_package_action(&r.action) || plugin_workspace::is_selected_source_start(&r.action)
+            || plugin_service_run::is_tls_file(&r.action)
+        {
             return Err("PluginFileDescriptorRequired".into());
         }
         if r.action.starts_with("plugin_") {
@@ -494,6 +504,8 @@ impl Engine {
                 workspace.credential(&mut self.host, &r.action, request, &mut self.effect)?
             } else if r.action.starts_with("plugin_oauth_") {
                 workspace.oauth(&mut self.host, &r.action, request, &mut self.effect)?
+            } else if r.action.starts_with("plugin_service_run_") {
+                workspace.service_run(&mut self.host, &r.action, request)?
             } else if r.action.starts_with("plugin_service_") {
                 workspace.service_admin(&mut self.host, &r.action, request, &mut self.effect)?
             } else if r.action.starts_with("plugin_endpoint_") {
@@ -978,6 +990,27 @@ pub fn dispatch(input: &str) -> String {
     serde_json::to_string(&result.unwrap_or_else(Reply::failure)).expect("serializable reply")
 }
 
+fn process_service_request(
+    identity: [u8; 32],
+    work: plugin_service_run::Incoming,
+) -> morrow_network_listener::Result<morrow_network_listener::RawHttpResponse> {
+    use morrow_network_listener::Error;
+    use std::sync::TryLockError;
+
+    loop {
+        work.check()?;
+        match SESSION.try_lock() {
+            Ok(mut slot) => {
+                let engine = slot.as_mut().ok_or(Error::Closed)?;
+                let workspace = engine.plugins.as_mut().ok_or(Error::Closed)?.get().map_err(|_| Error::Closed)?;
+                return workspace.process_service(&mut engine.host, engine.start, identity, work);
+            }
+            Err(TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(2)),
+            Err(TryLockError::Poisoned(_)) => return Err(Error::Closed),
+        }
+    }
+}
+
 #[cfg(test)]
 mod query_tests;
 #[cfg(test)]
@@ -1134,7 +1167,7 @@ pub unsafe extern "C" fn morrow_hmos_import(input: *const c_char, owned_fd: i32)
             if !file.metadata().map_err(err)?.is_file() { return Err("ThemeRegularFileRequired".into()); }
             file.rewind().map_err(err)?;
         }
-        if plugin_workspace::is_package_action(&request.action) {
+        if plugin_workspace::is_package_action(&request.action) || plugin_service_run::is_tls_file(&request.action) {
             use std::io::Seek;
             if !file.metadata().map_err(err)?.is_file() { return Err("PluginRegularFileRequired".into()); }
             file.rewind().map_err(err)?;

@@ -6,6 +6,7 @@ import { PluginContentDialog } from './PluginContentDialog';
 import { PluginForm, PluginFormPalette } from './PluginForm';
 import { PluginEndpoints } from './PluginEndpoints';
 import { PluginServices } from './PluginServices';
+import { PluginServiceRun } from './PluginServiceRun';
 import { uiText } from '../model/UiStrings';
 
 function permissionLabel(permission: string, zh: boolean): string {
@@ -414,7 +415,8 @@ export struct PluginLibrary {
           Text(entry.version + (entry.enabled ? this.text(' · 已启用', ' · Enabled') : this.text(' · 已停用', ' · Disabled')))
             .id('plugin-state:' + entry.id).fontSize(11).fontColor(this.muted)
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        if (entry.supportsHttp || entry.watch || (entry.fileHandlers?.length ?? 0) > 0 || (entry.directoryHandlers?.length ?? 0) > 0 ||
+        if (entry.supportsServiceRun || entry.supportsHttp || entry.watch ||
+          (entry.fileHandlers?.length ?? 0) > 0 || (entry.directoryHandlers?.length ?? 0) > 0 ||
           (!entry.ioOnly && (entry.enabled || entry.declared.length === 0))) {
           Button(entry.enabled ? this.text('停用', 'Disable') : this.text('启用', 'Enable'), { type: ButtonType.Normal })
             .id('plugin-enable:' + entry.id).height(36).fontSize(11).fontColor(this.accent).backgroundColor(Color.Transparent)
@@ -517,6 +519,8 @@ export struct PluginLibrary {
           ':' + (entry.watch?.approved ?? false).toString())
         Divider().color(this.line)
         PluginServices({ active: this.foreground, locale: this.locale, palette: this.formPalette(),
+          catalogRevision: this.view.revision, plugins: this.view.entries })
+        PluginServiceRun({ active: this.foreground, locale: this.locale, palette: this.formPalette(),
           catalogRevision: this.view.revision, plugins: this.view.entries })
         PluginEndpoints({ active: this.foreground, locale: this.locale, palette: this.formPalette(),
           catalogRevision: this.view.revision, plugins: this.view.entries,

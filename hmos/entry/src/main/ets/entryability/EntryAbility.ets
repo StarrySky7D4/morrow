@@ -16,6 +16,7 @@
 import { AbilityConstant, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
+import { stopServiceOnBackground } from '../model/PluginServiceRun';
 
 const DOMAIN = 0x0000;
 
@@ -33,6 +34,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    stopServiceOnBackground();
     this.windowGeneration++;
     AppStorage.setOrCreate('hmos-foreground', false);
     AppStorage.setOrCreate('hmos-fullscreen-policy-ready', false);
@@ -84,6 +86,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onBackground(): void {
+    stopServiceOnBackground();
     AppStorage.setOrCreate('hmos-foreground', false);
     // Ability has back to background
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onBackground');

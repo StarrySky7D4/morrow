@@ -1,0 +1,16 @@
+[package]
+name = "morrow-network-listener"
+version = "0.1.9-test.51"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-only"
+
+[dependencies]
+axum = "=0.8.9"
+tokio = { version = "=1.53.1", features = ["rt", "net", "io-util", "sync", "time", "macros"] }
+tokio-util = { version = "=0.7.19", features = ["rt"] }
+http = "=1.5.0"
+futures-util = "=0.3.33"
+sha2 = "=0.10.9"
+rustls = { version = "=0.23.45", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "=0.26.4", default-features = false, features = ["ring", "tls12"] }

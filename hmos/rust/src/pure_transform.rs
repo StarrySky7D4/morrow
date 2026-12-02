@@ -367,6 +367,19 @@ impl Runtime {
         self.execute_budgeted(bytes, Imports::Isolated, Some(fuel))
     }
 
+    pub(crate) fn new_service(package: Package) -> Result<Self> {
+        let module = compile(&package)?;
+        let command_imports = [TASK_IMPORTS[0], TASK_IMPORTS[1], ("morrow_v1", "exchange", 4)];
+        if !exact_imports(&module, &TASK_IMPORTS) && !exact_imports(&module, &command_imports) {
+            return Err("PluginServiceGuestInvalid".into());
+        }
+        Ok(Self { package, module })
+    }
+
+    pub(crate) fn run_service(&self, request: &morrow_core::service::Request, dispatch: CommandExchange<'_>) -> Result<Vec<u8>> {
+        self.execute_bytes(request.bytes(), Imports::Command(dispatch))
+    }
+
     pub(crate) fn run_io(&self, request: &io::Request, dispatch: CommandExchange<'_>) -> Result<Vec<u8>> {
         self.execute_bytes(request.bytes(), Imports::Io(IoAbi::Standard, dispatch))
     }
