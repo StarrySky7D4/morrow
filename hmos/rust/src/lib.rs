@@ -39,6 +39,8 @@ mod music_container;
 mod music_metadata;
 mod theme_runtime;
 mod theme_workspace;
+mod plugin_workspace;
+mod pure_transform;
 mod font;
 mod workspace;
 pub mod markdown;
@@ -98,6 +100,7 @@ pub struct Request {
     handoff_recovery: Option<editor_handoff::recovery::Command>,
     music: Option<music_bridge::Command>,
     theme: Option<theme_workspace::ThemeRequest>,
+    plugin: Option<plugin_workspace::Request>,
     font: Option<font::Save>,
     workspace: Option<workspace::PageRequest>,
     #[serde(skip)]
@@ -199,6 +202,8 @@ pub struct Reply {
     #[serde(skip_serializing_if = "Option::is_none")]
     theme: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    plugin: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     font: Option<font::View>,
     #[serde(skip_serializing_if = "Option::is_none")]
     workspace: Option<workspace::Projection>,
@@ -220,7 +225,8 @@ impl Reply {
             profile: "development-unsealed",
             effect: "unknown",
             imports: vec![], import_decisions: None, import_decision_next_after: None, draft_history: None,
-            handoff_recovery: None, editor_commit: None, editor_recovery: None, editor_intents: None, intent_next_after: None, music: None, theme: None, font: None, workspace: None,
+            handoff_recovery: None, editor_commit: None, editor_recovery: None, editor_intents: None,
+            intent_next_after: None, music: None, theme: None, plugin: None, font: None, workspace: None,
         }
     }
 }
@@ -232,10 +238,14 @@ pub struct Engine {
     workspace_mode: bool,
     catalog: Option<workspace::Catalog>,
     themes: Option<theme_workspace::Session>,
+    plugins: Option<plugin_workspace::Session>,
 }
 impl Engine {
     fn theme_workspace(&mut self) -> Result<&mut theme_workspace::ThemeWorkspace> {
         self.themes.as_mut().ok_or("ThemeWorkspaceUnavailable")?.get()
+    }
+    fn plugin_workspace(&mut self) -> Result<&mut plugin_workspace::Workspace> {
+        self.plugins.as_mut().ok_or("PluginLibraryUnavailable")?.get()
     }
     fn published_assets(&mut self, request: &Request) -> Result<Option<editor_draft::PublishedAssets>> {
         if request.draft_id.is_empty() {
@@ -268,6 +278,13 @@ impl Engine {
         editor_business::reject_other_envelope(&request)?;
         editor_intent::reject_other_envelope(&request)?;
         editor_handoff::reject_other_envelope(&request)?;
+        if plugin_workspace::is_package_action(&request.action) {
+            if request.theme.is_some() { return Err("UnexpectedThemeRequest".into()); }
+            let value = self.plugin_workspace()?.import(&request.action, request.plugin.ok_or("PluginRequestRequired")?, reader)?;
+            if request.action == "plugin_import" { self.effect = "committed"; }
+            return Ok(Reply { plugin: Some(value), ..Reply::empty(self.effect) });
+        }
+        if request.plugin.is_some() { return Err("UnexpectedPluginRequest".into()); }
         if matches!(request.action.as_str(), "theme_inspect" | "theme_import") {
             let value = self.theme_workspace()?.import(&request.action, request.theme.ok_or("ThemeRequestRequired")?, reader)?;
             if request.action == "theme_import" { self.effect = "committed"; }
@@ -287,6 +304,7 @@ impl Engine {
     pub fn export_to(&mut self, request: Request, writer: &mut impl std::io::Write) -> Result<file_stream::FileMetadata> {
         self.effect = "not_committed";
         if request.theme.is_some() { return Err("UnexpectedThemeRequest".into()); }
+        if request.plugin.is_some() { return Err("UnexpectedPluginRequest".into()); }
         font::reject_other_envelope(&request)?;
         music_bridge::reject_other_envelope(&request)?;
         editor_business::reject_other_envelope(&request)?;
@@ -356,6 +374,7 @@ impl Engine {
             workspace_mode: false,
             catalog: None,
             themes: Some(theme_workspace::Session::new(path.with_file_name("hmos-themes"))),
+            plugins: Some(plugin_workspace::Session::new(path.with_file_name("hmos-plugins"))),
         })
     }
     fn ids(&self) -> Result<Vec<String>> {
@@ -424,6 +443,14 @@ impl Engine {
         editor_business::reject_other_envelope(&r)?;
         editor_intent::reject_other_envelope(&r)?;
         editor_handoff::reject_other_envelope(&r)?;
+        if plugin_workspace::is_package_action(&r.action) { return Err("PluginFileDescriptorRequired".into()); }
+        if r.action.starts_with("plugin_") {
+            if r.theme.is_some() { return Err("UnexpectedThemeRequest".into()); }
+            let value = self.plugin_workspace()?.execute(&r.action, r.plugin.ok_or("PluginRequestRequired")?)?;
+            if matches!(r.action.as_str(), "plugin_enable" | "plugin_remove") { self.effect = "committed"; }
+            return Ok(Reply { plugin: Some(value), ..Reply::empty(self.effect) });
+        }
+        if r.plugin.is_some() { return Err("UnexpectedPluginRequest".into()); }
         if matches!(r.action.as_str(), "theme_inspect" | "theme_import") { return Err("ThemeFileDescriptorRequired".into()); }
         if r.action.starts_with("theme_") {
             let value = self.theme_workspace()?.execute(&r.action, r.theme.ok_or("ThemeRequestRequired")?)?;
@@ -1040,6 +1067,11 @@ pub unsafe extern "C" fn morrow_hmos_import(input: *const c_char, owned_fd: i32)
         if matches!(request.action.as_str(), "theme_inspect" | "theme_import") {
             use std::io::Seek;
             if !file.metadata().map_err(err)?.is_file() { return Err("ThemeRegularFileRequired".into()); }
+            file.rewind().map_err(err)?;
+        }
+        if plugin_workspace::is_package_action(&request.action) {
+            use std::io::Seek;
+            if !file.metadata().map_err(err)?.is_file() { return Err("PluginRegularFileRequired".into()); }
             file.rewind().map_err(err)?;
         }
         let mut slot = SESSION.lock().map_err(|_| "SessionUnavailable")?;

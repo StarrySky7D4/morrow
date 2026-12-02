@@ -1,12 +1,10 @@
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
-import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { image } from '@kit.ImageKit';
-import native from 'libmorrow.so';
+import { CapturedPluginFile, choosePluginFile, pluginPackageLimit } from './PluginFiles';
 import { workbench } from './Workbench';
 
-const packageLimit: number = 4276930;
 const artworkChunk: number = 32 * 1024;
 
 export interface ThemeTokens {
@@ -33,8 +31,7 @@ interface ThemeArgs {
   revision: string; id?: string; digest?: string; offset?: number; override_materials?: boolean;
 }
 interface ThemeCommand { action: string; theme: ThemeArgs; }
-interface CapturedPackage { path: string; directory: string; preview: ThemeEntry; revision: string; }
-interface CaptureReply { ok: boolean; byte_length: string; }
+interface CapturedPackage { file: CapturedPluginFile; preview: ThemeEntry; revision: string; }
 
 export class ThemeView {
   entries: ThemeEntry[] = [];
@@ -188,49 +185,25 @@ export class ThemeWorkbench {
 
   refresh(): Promise<void> { return this.run(() => this.read()); }
 
-  private async removeCapture(directory: string): Promise<void> {
-    try { await fs.unlink(directory + '/data'); } catch (_) {}
-    try { await fs.rmdir(directory); } catch (_) {}
-  }
-
   private async releasePending(): Promise<void> {
     const pending = this.pending;
     this.pending = undefined;
-    if (pending) { await this.removeCapture(pending.directory); }
+    if (pending) { await pending.file.release(); }
   }
 
   choose(): Promise<void> {
     return this.run(async (): Promise<void> => {
       if (!this.ready || this.pending) { return; }
-      const options = new picker.DocumentSelectOptions();
-      options.maxSelectNumber = 1;
-      options.selectMode = picker.DocumentSelectMode.FILE;
-      const uris = await new picker.DocumentViewPicker(this.context).select(options);
-      this.current();
-      if (uris.length === 0) { return; }
-      if (uris.length !== 1) { throw new Error('Select a theme package'); }
-      const directory = await fs.mkdtemp(this.context.cacheDir + '/morrow-theme-XXXXXX');
-      const path = directory + '/data';
-      let source: fs.File | undefined;
-      let captured: fs.File | undefined;
+      const captured = await choosePluginFile(this.context, pluginPackageLimit, true);
+      if (!captured) { return; }
       try {
-        source = await fs.open(uris[0], fs.OpenMode.READ_ONLY);
-        const stat = await fs.stat(source.fd);
-        if (!stat.isFile() || stat.size < 1 || stat.size > packageLimit) { throw new Error('Theme package size'); }
-        captured = await fs.open(path, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE);
-        const copied = JSON.parse(await native.prepareFile(source.fd, captured.fd, packageLimit)) as CaptureReply;
-        if (!copied.ok || copied.byte_length !== stat.size.toString()) { throw new Error('Theme package changed'); }
-        const preview = await this.call('theme_inspect', this.args(), captured.fd);
+        const preview = await captured.read((fd: number): Promise<ThemeBody> => this.call('theme_inspect', this.args(), fd));
         if (!preview.id || !preview.digest || !preview.version || !preview.name) { throw new Error('Theme preview unavailable'); }
-        this.pending = { directory, path, revision: this.index.revision, preview: {
+        this.pending = { file: captured, revision: this.index.revision, preview: {
           id: preview.id, digest: preview.digest, name: preview.name, version: preview.version, overrideMaterials: false,
         } };
       } finally {
-        try { if (source) { await fs.close(source); } }
-        finally {
-          try { if (captured) { await fs.close(captured); } }
-          finally { if (!this.pending) { await this.removeCapture(directory); } }
-        }
+        if (!this.pending) { await captured.release(); }
       }
     });
   }
@@ -241,15 +214,13 @@ export class ThemeWorkbench {
     return this.run(async (): Promise<void> => {
       const selected = this.pending;
       if (!selected) { return; }
-      const file = await fs.open(selected.path, fs.OpenMode.READ_ONLY | fs.OpenMode.NOFOLLOW);
       try {
         const args = this.args(selected.preview);
         args.revision = selected.revision;
-        this.apply(await this.call('theme_import', args, file.fd));
+        this.apply(await selected.file.read((fd: number): Promise<ThemeBody> => this.call('theme_import', args, fd)));
         if (this.index.active !== this.presentation?.entry.id) { this.presentation = undefined; }
       } finally {
-        try { await fs.close(file); }
-        finally { await this.releasePending(); }
+        await this.releasePending();
       }
     }, true);
   }

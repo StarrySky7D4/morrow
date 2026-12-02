@@ -45,6 +45,7 @@ import { FontChoice, FontView } from '../model/FontWorkbench';
 import { FontFiles, applicationFontFiles } from '../model/FontFiles';
 import { ThemeEntry, ThemePresentation, ThemeTokens, ThemeView, ThemeWorkbench } from '../model/ThemeWorkbench';
 import { ThemeArtwork } from './ThemeArtwork';
+import { PluginLibrary } from './PluginLibrary';
 import { OnlineTextureSource, ResolvedTexture, TextureSelection, TextureSource, onlineTexture,
   textureAssetName } from '../model/TextureSource';
 import { TextureFiles } from '../model/TextureFiles';
@@ -6035,7 +6036,7 @@ struct Index {
   @Builder
   SettingLink(icon: number, title: string, page: string) {
     Row({ space: 12 }) { this.Glyph(() => icon,  20, () => this.ink()); Text(this.t(title)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.ink()).layoutWeight(1); Text(this.t('›')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(24).fontColor(this.muted()) }
-      .width('100%').padding({ top: 14, bottom: 14 }).onClick(() => this.openSettings(page))
+      .width('100%').padding({ top: 14, bottom: 14 }).id('settings-link:' + page).onClick(() => this.openSettings(page))
   }
   @Builder
   ModeButtons() {
@@ -6184,6 +6185,7 @@ struct Index {
         if (!this.settingsOpen) { Text(this.t('⤢')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(18).fontColor(this.muted()).padding(8).onClick(() => this.openSettings('设置')) }
       }.width('100%')
       this.ThemeSettings()
+      this.SettingLink(0xe87b, this.locale === 'zh' ? '插件管理' : 'Plugin settings', '插件管理')
       this.StylePicker()
       Column({ space: 4 }) {
         Text(this.t('界面语言')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()).width('100%')
@@ -6740,7 +6742,8 @@ struct Index {
           Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf572, 24, () => this.ink()) }
             .width(48).height(48).backgroundColor(Color.Transparent).accessibilityText('返回')
             .id('settings-back').onClick(() => this.backSettings())
-          Text(this.settingsPage.startsWith('材质 /') ? this.materialTitle(this.materialDraft.id) : this.t(this.settingsPage))
+          Text(this.settingsPage.startsWith('材质 /') ? this.materialTitle(this.materialDraft.id) :
+            this.settingsPage === '插件管理' && this.locale !== 'zh' ? 'Plugin settings' : this.t(this.settingsPage))
             .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(18).fontColor(this.ink()).fontWeight(600)
             .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
         }.width('100%').padding({ top: 12, bottom: 12 })
@@ -6751,6 +6754,15 @@ struct Index {
               this.DailyPanel(true)
               if (!this.textureVideoView.audible) { this.MusicPanel(true) }
               this.Quote()
+            } else if (this.settingsPage === '插件管理') {
+              Column({ space: 12 }) {
+                PluginLibrary({ foreground: this.foreground, locale: this.locale, ink: this.ink(), muted: this.muted(),
+                  accent: this.accent(), line: this.line(), radius: this.round(11), fontFamily: this.fontFamily || 'HarmonyOS Sans' })
+                Divider().color(this.line())
+                this.ThemeSettings()
+              }.width('100%').padding(19).borderRadius(this.round(22, 'appearance'))
+                .backdropBlur(this.glassPaint('panel:appearance').blur).linearGradient(this.glassPaint('panel:appearance').gradient)
+                .border(this.glassBorder('appearance'))
             } else if (this.settingsPage === '组件与卡片') { this.MaterialList() }
             else if (this.settingsPage.startsWith('材质 /')) {
               if (this.tipSettingsRoute()) { this.TipSettings() }
@@ -6758,7 +6770,7 @@ struct Index {
             }
             else if (this.settingsPage === '字体设置') { this.FontSettings() }
             else if (this.settingsPage === '色彩罗盘') { this.ColorSettings() }
-            if (this.settingsPage !== '设置' && !this.tipSettingsRoute()) { this.AppearanceState() }
+            if (this.settingsPage !== '设置' && this.settingsPage !== '插件管理' && !this.tipSettingsRoute()) { this.AppearanceState() }
           }.padding({ bottom: 24 }).width('100%')
         }.layoutWeight(1).scrollBar(BarState.Off).width('100%').align(Alignment.TopStart).id('settings-scroll')
           .onAppear(() => this.restoreSettingsScroll()).onDidScroll(() => this.rememberSettingsScroll())

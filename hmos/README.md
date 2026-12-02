@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-02 **v88 / dev78**「插件管理」可预览、导入、启停和移除 Windows 同格式的转换插件。工具支持文本和本地文件输入，结果可查看文本或十六进制预览。[v88 验证](reports/ui-source/v88/validation.md)
+
 2026-12-02 **v87 / dev77** 空间外观支持导入、启用、停用和移除 Windows 同格式主题插件。启用后应用主题配色、概览插画和题词，材质与背景可独立切换。[v87 验证](reports/ui-source/v87/validation.md)
 
 2026-12-02 **v86 / dev76** 随身听可导入 NCM、QMC、KWM 等音频容器。单文件与文件夹导入共用解码路径，并保留与原文件同名的歌词。[v86 验证](reports/ui-source/v86/validation.md)

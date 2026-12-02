@@ -1,0 +1,210 @@
+import { common } from '@kit.AbilityKit';
+import { PluginEntry, PluginHandler, PluginView, PluginWorkbench } from '../model/PluginWorkbench';
+
+@Component
+export struct PluginLibrary {
+  @Prop foreground: boolean = true;
+  @Prop locale: string = 'zh';
+  @Prop ink: string = '#302D43';
+  @Prop muted: string = '#777184';
+  @Prop accent: string = '#7662BA';
+  @Prop line: string = '#332D2543';
+  @Prop radius: number = 11;
+  @Prop fontFamily: string = 'HarmonyOS Sans';
+  @State view: PluginView = new PluginView();
+  @State selectedId: string = '';
+  @State selectedDigest: string = '';
+  @State handlerIndex: number = 0;
+  @State input: string = '';
+  private workbench: PluginWorkbench | undefined;
+
+  aboutToAppear(): void {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    this.workbench = new PluginWorkbench(context, (view: PluginView): void => { this.view = view; });
+    this.workbench.refresh();
+  }
+
+  aboutToDisappear(): void {
+    this.workbench?.dispose();
+    this.workbench = undefined;
+  }
+
+  private text(zh: string, en: string): string { return this.locale === 'zh' ? zh : en; }
+
+  private available(): boolean { return this.foreground && this.view.ready && !this.view.busy; }
+
+  private select(entry: PluginEntry): void {
+    const closing = this.selectedId === entry.id && this.selectedDigest === entry.digest;
+    this.selectedId = closing ? '' : entry.id;
+    this.selectedDigest = closing ? '' : entry.digest;
+    this.handlerIndex = 0;
+    this.input = '';
+    this.workbench?.clearInput();
+  }
+
+  private remove(entry: PluginEntry): void {
+    this.getUIContext().showAlertDialog({ title: this.text('移除插件？', 'Remove plugin?'), message: entry.name,
+      primaryButton: { value: this.text('取消', 'Cancel'), action: (): void => {} },
+      secondaryButton: { value: this.text('移除', 'Remove'), action: (): void => {
+        if (this.available() && !this.view.preview) { this.workbench?.configure(entry, 'plugin_remove'); }
+      } } });
+  }
+
+  private problem(): string {
+    switch (this.view.error) {
+      case 'PluginThemeUseAppearance': return this.text('请在下方「主题插件」导入该主题。', 'Import this package under Theme plugins below.');
+      case 'PureTransformPackageRequired': return this.text('此插件需要当前版本尚未提供的运行能力。', 'This plugin requires capabilities unavailable in this version.');
+      case 'PluginPackageInvalid': return this.text('无法读取这个 Morrow 插件包。', 'Could not read this Morrow plugin package.');
+      case 'PluginTransformInputLimit': return this.text('输入超出此转换工具的字节限制。', 'The input exceeds this tool’s byte limit.');
+      case 'PluginLibraryRevisionChanged': return this.text('插件列表已更新，请核对当前版本后重试。', 'The plugin list changed. Review the current version and retry.');
+      case 'PureTransformResultInvalid': return this.text('插件未返回有效的转换结果。', 'The plugin did not return a valid result.');
+      default: return this.text('插件操作未完成，请刷新核对。', 'Plugin operation incomplete. Refresh to check its state.');
+    }
+  }
+
+  @Builder
+  Facts(entry: PluginEntry) {
+    Column({ space: 5 }) {
+      Text(entry.name + ' · ' + entry.version).id('plugin-import-preview').fontFamily(this.fontFamily)
+        .fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.ink).width('100%')
+      Text(entry.id).fontFamily(this.fontFamily).fontSize(11).fontColor(this.muted).width('100%')
+      Text(entry.digest).fontFamily('monospace').fontSize(10).fontColor(this.muted).width('100%')
+        .wordBreak(WordBreak.BREAK_ALL).copyOption(CopyOptions.LocalDevice)
+      ForEach(entry.handlers, (handler: PluginHandler) => {
+        Text(handler.name + ' · ' + handler.inputType + ' → ' + handler.outputType).fontSize(11)
+          .fontFamily(this.fontFamily).fontColor(this.ink).width('100%')
+      }, (handler: PluginHandler): string => handler.name)
+    }.alignItems(HorizontalAlign.Start).width('100%')
+  }
+
+  @Builder
+  Transform(entry: PluginEntry) {
+    Column({ space: 9 }) {
+      Select(entry.handlers.map((handler: PluginHandler): SelectOption => { return { value: handler.name }; }))
+        .id('plugin-handler').selected(this.handlerIndex).value(entry.handlers[this.handlerIndex].name)
+        .font({ size: 12 }).fontColor(this.ink).backgroundColor(Color.Transparent).width('100%')
+        .enabled(this.available() && !this.view.preview).onSelect((index: number): void => {
+          this.handlerIndex = index;
+          this.workbench?.clearInput();
+        })
+      Text(entry.handlers[this.handlerIndex].inputType + ' → ' + entry.handlers[this.handlerIndex].outputType +
+        ' · ' + entry.handlers[this.handlerIndex].maxInputBytes.toString() + this.text(' 字节', ' bytes'))
+        .fontSize(10).fontFamily(this.fontFamily).fontColor(this.muted).width('100%')
+      if (!this.view.inputName) {
+        TextArea({ text: this.input, placeholder: this.text('输入文本', 'Text input') }).id('plugin-input')
+          .width('100%').height(94).maxLength(65536).fontSize(13).fontColor(this.ink).placeholderColor(this.muted)
+          .backgroundColor(Color.Transparent).border({ width: 1, radius: this.radius, color: this.line })
+          .enabled(this.available() && !this.view.preview).onChange((value: string): void => {
+            this.input = value;
+            this.workbench?.clearOutput();
+          })
+      } else {
+        Text(this.view.inputName + ' · ' + this.view.inputSize.toString() + this.text(' 字节', ' bytes'))
+          .id('plugin-input-file-name').fontSize(12).fontFamily(this.fontFamily).fontColor(this.ink).width('100%')
+      }
+      Row({ space: 8 }) {
+        if (this.view.inputName) {
+          Button(this.text('移除文件', 'Clear file'), { type: ButtonType.Normal }).id('plugin-clear-input')
+            .layoutWeight(1).height(40).fontSize(11).fontColor(this.accent).backgroundColor(Color.Transparent)
+            .border({ width: 1, radius: this.radius, color: this.line }).enabled(this.available() && !this.view.preview)
+            .onClick((): void => this.workbench?.clearInput())
+        } else {
+          Button(this.text('选择输入文件', 'Choose input file'), { type: ButtonType.Normal }).id('plugin-input-file')
+            .layoutWeight(1).height(40).fontSize(11).fontColor(this.accent).backgroundColor(Color.Transparent)
+            .border({ width: 1, radius: this.radius, color: this.line }).enabled(this.available() && !this.view.preview)
+            .onClick((): void => { this.workbench?.chooseInput(entry.handlers[this.handlerIndex]); })
+        }
+        Button(this.text('运行转换', 'Run transform'), { type: ButtonType.Normal }).id('plugin-run')
+          .layoutWeight(1).height(40).fontSize(11).fontColor(this.accent).backgroundColor(Color.Transparent)
+          .border({ width: 1, radius: this.radius, color: this.accent }).enabled(this.available() && !this.view.preview)
+          .onClick((): void => { this.workbench?.transform(entry, entry.handlers[this.handlerIndex], this.input); })
+      }.width('100%')
+      if (this.view.output) {
+        Column({ space: 6 }) {
+          Text(this.text('输出 · ', 'Output · ') + this.view.output.bytes.toString() + this.text(' 字节', ' bytes') +
+            (this.view.output.binary ? this.text(' · 十六进制', ' · hexadecimal') : ''))
+            .id('plugin-result-size').fontSize(11).fontColor(this.muted).width('100%')
+          Text(this.view.output.bytes === 0 ? this.text('空结果', 'Empty result') : this.view.output.text)
+            .id('plugin-result').fontFamily(this.view.output.binary ? 'monospace' : this.fontFamily).fontSize(13)
+            .fontColor(this.ink).width('100%').wordBreak(WordBreak.BREAK_WORD).copyOption(CopyOptions.LocalDevice)
+          if (this.view.output.truncated) {
+            Text(this.text('预览已截断', 'Preview truncated')).fontSize(10).fontColor(this.muted).width('100%')
+          }
+        }.alignItems(HorizontalAlign.Start).width('100%').padding(10).border({ width: 1, radius: this.radius, color: this.line })
+      }
+    }.alignItems(HorizontalAlign.Start).width('100%').padding({ top: 2 })
+  }
+
+  @Builder
+  Entry(entry: PluginEntry) {
+    Column({ space: 8 }) {
+      Row({ space: 8 }) {
+        Column({ space: 4 }) {
+          Text(entry.name).fontFamily(this.fontFamily).fontSize(13).fontColor(this.ink).fontWeight(FontWeight.Medium)
+            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(entry.version + (entry.enabled ? this.text(' · 已启用', ' · Enabled') : this.text(' · 已停用', ' · Disabled')))
+            .id('plugin-state:' + entry.id).fontSize(11).fontColor(this.muted)
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        Button(entry.enabled ? this.text('停用', 'Disable') : this.text('启用', 'Enable'), { type: ButtonType.Normal })
+          .id('plugin-enable:' + entry.id).height(36).fontSize(11).fontColor(this.accent).backgroundColor(Color.Transparent)
+          .enabled(this.available() && !this.view.preview)
+          .onClick((): void => { this.workbench?.configure(entry, 'plugin_enable', !entry.enabled); })
+        Button(this.text('移除', 'Remove'), { type: ButtonType.Normal }).id('plugin-remove:' + entry.id).height(36)
+          .fontSize(11).fontColor(this.muted).backgroundColor(Color.Transparent)
+          .enabled(this.available() && !this.view.preview).onClick((): void => this.remove(entry))
+      }.width('100%')
+      if (entry.enabled) {
+        Button(this.selectedId === entry.id && this.selectedDigest === entry.digest ? this.text('收起转换工具', 'Close transform') :
+          this.text('使用转换工具', 'Use transform'), { type: ButtonType.Normal })
+          .id('plugin-form:' + entry.id).width('100%').height(38).fontColor(this.accent).fontSize(11)
+          .backgroundColor(Color.Transparent).border({ width: 1, radius: this.radius, color: this.line })
+          .enabled(this.available() && !this.view.preview).onClick((): void => this.select(entry))
+        if (this.selectedId === entry.id && this.selectedDigest === entry.digest) { this.Transform(entry) }
+      }
+    }.alignItems(HorizontalAlign.Start).width('100%').padding(11)
+      .border({ width: 1, radius: this.radius, color: this.line })
+  }
+
+  build() {
+    Column({ space: 10 }) {
+      Row({ space: 8 }) {
+        Text(this.text('转换工具', 'Transform tools')).fontFamily(this.fontFamily).fontSize(13).fontWeight(FontWeight.Medium)
+          .fontColor(this.ink).layoutWeight(1)
+        Button(this.text('导入插件', 'Import plugin'), { type: ButtonType.Normal }).id('plugin-import').height(38)
+          .fontSize(12).fontColor(this.accent).backgroundColor(Color.Transparent)
+          .border({ width: 1, radius: this.radius, color: this.line }).enabled(this.available() && !this.view.preview)
+          .onClick((): void => { this.workbench?.choosePackage(); })
+      }.width('100%')
+      if (this.view.preview) {
+        Column({ space: 10 }) {
+          this.Facts(this.view.preview)
+          Row({ space: 8 }) {
+            Button(this.text('取消', 'Cancel'), { type: ButtonType.Normal }).id('plugin-import-cancel')
+              .layoutWeight(1).height(38).fontSize(11).fontColor(this.muted).backgroundColor(Color.Transparent)
+              .enabled(this.foreground && !this.view.busy).onClick((): void => { this.workbench?.cancelPackage(); })
+            Button(this.text('确认导入', 'Confirm import'), { type: ButtonType.Normal }).id('plugin-import-confirm')
+              .layoutWeight(1).height(38).fontSize(11).fontColor(this.accent).backgroundColor(Color.Transparent)
+              .border({ width: 1, radius: this.radius, color: this.line }).enabled(this.available())
+              .onClick((): void => { this.workbench?.install(); })
+          }.width('100%')
+        }.width('100%').padding(11).border({ width: 1, radius: this.radius, color: this.line })
+      }
+      ForEach(this.view.entries, (entry: PluginEntry) => { this.Entry(entry) },
+        (entry: PluginEntry): string => entry.id + ':' + entry.digest + ':' + entry.enabled.toString())
+      if (this.view.hasMore) {
+        Button(this.text('加载更多', 'Load more'), { type: ButtonType.Normal }).id('plugin-load-more')
+          .width('100%').height(38).fontSize(11).fontColor(this.accent).backgroundColor(Color.Transparent)
+          .enabled(this.available() && !this.view.preview).onClick((): void => { this.workbench?.loadMore(); })
+      }
+      if (this.view.busy) { LoadingProgress().width(20).height(20).color(this.accent) }
+      if (this.view.error) {
+        Row({ space: 8 }) {
+          Text(this.problem()).id('plugin-error').fontSize(11).fontColor(this.muted).layoutWeight(1)
+          Button(this.text('刷新', 'Refresh'), { type: ButtonType.Normal }).id('plugin-refresh').height(36)
+            .fontSize(11).fontColor(this.accent).backgroundColor(Color.Transparent).enabled(this.foreground && !this.view.busy && !this.view.preview)
+            .onClick((): void => { this.workbench?.refresh(); })
+        }.width('100%')
+      }
+    }.alignItems(HorizontalAlign.Start).width('100%').id('plugin-library')
+  }
+}
