@@ -109,6 +109,31 @@ test('the new-card category selector preserves experiment input and writes the F
   assert.equal(values.conclusion.text, 'An observation');
 });
 
+test('restored new-card drafts preserve whether they started in Favorites', async t => {
+  for (const [startedIn, reopenedIn, favorite] of [['收藏', '概览', true], ['概览', '收藏', undefined]]) {
+    const h = workbench(t, startedIn), page = h.page;
+    assert.equal(page.newCard(), true);
+    page.editorLeaseMounted(page.editorViewOwner);
+    h.adopt('title', 'Keep the original creation intent');
+    const writer = page.editorDraft;
+    await page.keepDraftAndClose();
+    assert.equal(page.editorOpen, false);
+    assert.equal(requests(h, 'draft_save').length, 1);
+    assert.equal(requests(h, 'draft_save')[0].draft.values.initial_favorite, favorite);
+
+    page.section = reopenedIn;
+    page.restoreDraft(JSON.parse(JSON.stringify(writer.confirmed)));
+    page.editorLeaseMounted(page.editorViewOwner);
+    assert.equal(page.editorDraft.current.initial_favorite, favorite);
+    await page.save();
+    const saved = requests(h, 'editor_save');
+    assert.equal(saved.length, 1, page.message);
+    assert.equal(JSON.parse(saved[0].editor_save.request_json).business.favorite, favorite);
+    assert.equal(page.businessSession.confirmed.historical_card.favorite, favorite ?? false);
+    assert.equal(requests(h, 'draft_save').length, 1);
+  }
+});
+
 test('translated stage choices dispatch the canonical stage and keep the original card revision', t => {
   const h = workbench(t, '进行中'), page = h.page;
   page.locale = 'en';
@@ -136,6 +161,7 @@ test('uncertain favorite save retains its original request and opens its existin
   const { running } = await mountedCapture(h, '保留这条记录');
   await running;
   const submitted = JSON.parse(requests(h, 'editor_save')[0].editor_save.request_json);
+  assert.equal(requests(h, 'draft_save')[0].draft.values.initial_favorite, true);
   assert.equal(submitted.business.favorite, true);
   assert.equal(submitted.business.category, '灵感');
   assert.equal(h.page.quickCapturePhase, '');

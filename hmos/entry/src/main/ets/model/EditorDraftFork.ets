@@ -1,7 +1,7 @@
 import {
-  AssetSelection, DraftForkLink, DraftRecord, DraftSaveFailure, DraftScope, EditorDraftCoordinator,
-  TextValue, Values, copyAsset, copyForkLink, copyRecord, copyScope, copyValues,
-  sameForkLink, sameValues, validateRecord, validateValues, validGeneration
+  AssetSelection, DraftForkLink, DraftRecord, DraftSaveFailure, DraftScope, DraftTextValuesWire, EditorDraftCoordinator,
+  Values, copyAsset, copyForkLink, copyRecord, copyScope, copyValues,
+  sameForkLink, sameValues, validateRecord, validateValues, validGeneration, wireValues
 } from './EditorDraft';
 
 // Private development raw-draft continuation. This does not rebase a business
@@ -13,16 +13,6 @@ export interface DraftForkHooks {
   isCurrent: () => boolean;
 }
 
-class ForkTextWire {
-  title: TextValue = new TextValue();
-  description: TextValue = new TextValue();
-  hypothesis: TextValue = new TextValue();
-  conclusion: TextValue = new TextValue();
-  todos: TextValue = new TextValue();
-  category: string = '';
-  stage: string = '';
-}
-
 class ForkChildWire {
   card_id: string = '';
   draft_id: string = '';
@@ -30,7 +20,7 @@ class ForkChildWire {
   source_revision: string = '0';
   expected_generation: string = '0';
   operation_id: string = '';
-  values: ForkTextWire = new ForkTextWire();
+  values: DraftTextValuesWire = new DraftTextValuesWire();
   assets: AssetSelection[] = [];
 }
 
@@ -124,9 +114,7 @@ export class EditorDraftForkCoordinator {
     command.fork.parent_request_sha256 = this.proof.parent_request_sha256;
     const child = command.fork.child; child.card_id = childScope.card_id; child.draft_id = childScope.draft_id;
     child.source_kind = childScope.source_kind; child.source_revision = childScope.source_revision; child.operation_id = firstOperation;
-    child.values.title = this.frozenRaw.title; child.values.description = this.frozenRaw.description;
-    child.values.hypothesis = this.frozenRaw.hypothesis; child.values.conclusion = this.frozenRaw.conclusion;
-    child.values.todos = this.frozenRaw.todos; child.values.category = this.frozenRaw.category; child.values.stage = this.frozenRaw.stage;
+    child.values = wireValues(this.frozenRaw);
     child.assets = this.frozenRaw.assets.map((asset: AssetSelection): AssetSelection => copyAsset(asset));
     this.serialized = JSON.stringify(command); parent.pauseWrites();
   }

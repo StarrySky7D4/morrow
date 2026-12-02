@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-02 **v70 / dev60** 收藏页的新建入口与 Windows 一样默认收藏。可选字段保留在新建草稿里，首次保存时由 Rust 校验。既有草稿和已准备的保存请求可按原内容恢复。[v70 验证](../reports/ui-source/v70/validation.md)
+
 2026-12-02 **v69 / dev59** 新项目以「推进中」开始，已有卡片移入项目以「计划中」开始。九语选项仍通过既有分类和阶段标识接入原 Rust 保存事务。[v69 验证](../reports/ui-source/v69/validation.md)
 
 2026-12-02 **v68 / dev58** 对齐正文编辑与预览的自适应高度和宽屏双列。继续使用既有正文草稿、授权粘贴和 Rust Markdown 解析。[v68 验证](../reports/ui-source/v68/validation.md)

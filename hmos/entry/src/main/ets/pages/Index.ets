@@ -1707,6 +1707,7 @@ struct Index {
       values.hypothesis.text = this.hypothesis; values.conclusion.text = this.conclusion;
       values.todos.text = this.taskText; values.category = this.category;
       values.stage = card?.stage ?? this.newDraftStage(this.category);
+      if (!card && this.section === '收藏') { values.initial_favorite = true; }
       values.assets = (card?.assets ?? []).map((asset: AssetView): AssetSelection => {
         const selected = new AssetSelection(); selected.asset_id = asset.id; selected.origin = 0; return selected;
       });
@@ -2569,7 +2570,7 @@ struct Index {
       business.id = draft.scope.card_id; business.operation = util.generateRandomUUID(true); business.source = draft.scope.source;
       business.title = values.title.text; business.description = values.description.text; business.hypothesis = values.hypothesis.text;
       business.conclusion = values.conclusion.text; business.todos = values.todos.text; business.category = values.category; business.stage = values.stage;
-      if (quick?.section === '收藏') { business.favorite = true; }
+      if (mode === 'create' && values.initial_favorite !== undefined) { business.favorite = values.initial_favorite; }
       const hooks = this.businessHooks(binding), prepareOperation = util.generateRandomUUID(true);
       const session = mode === 'continued_todos' && this.ownedTodosBaseline ?
         await this.ownedTodosBaseline.continueTodos(business, publication, prepareOperation, hooks) :

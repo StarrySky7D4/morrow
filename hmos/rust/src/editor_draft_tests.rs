@@ -40,6 +40,7 @@ fn request(operation: &str, generation: u64) -> proto::WriteRequest {
             todos: Some(value("same\nsame")),
             category: "灵感".into(),
             stage: "待整理".into(),
+            initial_favorite: None,
         }),
         ..Default::default()
     }

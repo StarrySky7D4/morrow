@@ -18,6 +18,7 @@ export class Values {
   todos: TextValue = new TextValue();
   category: string = '灵感';
   stage: string = '待整理';
+  initial_favorite?: boolean;
   // UI snapshot field. The original protobuf WriteRequest keeps this inventory
   // beside values, so freeze() moves it to draft.assets on the JSON wire.
   assets: AssetSelection[] = [];
@@ -125,6 +126,7 @@ export function copyValues(values: Values): Values {
   result.description = copyText(values.description); result.hypothesis = copyText(values.hypothesis);
   result.conclusion = copyText(values.conclusion); result.todos = copyText(values.todos);
   result.category = values.category; result.stage = values.stage;
+  if (values.initial_favorite !== undefined) { result.initial_favorite = values.initial_favorite; }
   result.assets = (values.assets ?? []).map((asset: AssetSelection): AssetSelection => copyAsset(asset)); return result;
 }
 
@@ -251,7 +253,8 @@ function sameText(a: TextValue, b: TextValue): boolean {
 export function sameValues(a: Values, b: Values): boolean {
   return sameText(a.title, b.title) && sameText(a.description, b.description) &&
     sameText(a.hypothesis, b.hypothesis) && sameText(a.conclusion, b.conclusion) && sameText(a.todos, b.todos) &&
-    a.category === b.category && a.stage === b.stage && sameAssets(a.assets ?? [], b.assets ?? []);
+    a.category === b.category && a.stage === b.stage && a.initial_favorite === b.initial_favorite &&
+    sameAssets(a.assets ?? [], b.assets ?? []);
 }
 
 function sameAsset(a: AssetSelection, b: AssetSelection): boolean {
@@ -303,6 +306,9 @@ export function validateValues(values: Values, allowForkAssets: boolean = false)
   }
   if (typeof values.category !== 'string' || typeof values.stage !== 'string') {
     throw new Error('Invalid draft category or stage');
+  }
+  if (values.initial_favorite !== undefined && typeof values.initial_favorite !== 'boolean') {
+    throw new Error('Invalid draft initial favorite');
   }
   validateAssets(values.assets ?? [], allowForkAssets);
 }
@@ -419,7 +425,7 @@ export function validateRecord(record: DraftRecord, requireDigest: boolean = fal
   }
 }
 
-class DraftTextValuesWire {
+export class DraftTextValuesWire {
   title: TextValue = new TextValue();
   description: TextValue = new TextValue();
   hypothesis: TextValue = new TextValue();
@@ -427,13 +433,16 @@ class DraftTextValuesWire {
   todos: TextValue = new TextValue();
   category: string = '';
   stage: string = '';
+  initial_favorite?: boolean;
 }
 
-function wireValues(values: Values): DraftTextValuesWire {
+export function wireValues(values: Values): DraftTextValuesWire {
   const result = new DraftTextValuesWire(); result.title = copyText(values.title);
   result.description = copyText(values.description); result.hypothesis = copyText(values.hypothesis);
   result.conclusion = copyText(values.conclusion); result.todos = copyText(values.todos);
-  result.category = values.category; result.stage = values.stage; return result;
+  result.category = values.category; result.stage = values.stage;
+  if (values.initial_favorite !== undefined) { result.initial_favorite = values.initial_favorite; }
+  return result;
 }
 
 class DraftWriteWire {

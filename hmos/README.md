@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-02 **v70 / dev60** 在「已收藏」里新建或快捷记录时，卡片保存后直接进入收藏。保留的新建草稿重启后也会沿用创建时的收藏选择。[v70 验证](reports/ui-source/v70/validation.md)
+
 2026-12-02 **v69 / dev59** 对齐 Flutter 新建项目与已有卡片改分类时的阶段规则。分类和阶段选项跟随界面语言，实验字段加上常驻标签，附件排在正文和分类之后。[v69 验证](reports/ui-source/v69/validation.md)
 
 2026-12-02 **v68 / dev58** 正文输入随行数扩展，预览按内容调整高度。窄屏切换时保留正文控件，宽屏编辑和预览并列。[v68 验证](reports/ui-source/v68/validation.md)

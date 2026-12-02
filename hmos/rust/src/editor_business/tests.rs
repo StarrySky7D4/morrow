@@ -35,6 +35,15 @@ fn publish_assets(
     save: &str,
     assets: Value,
 ) -> Value {
+    let record = engine
+        .execute(request(draft_save_request(business, draft, save, assets)))
+        .unwrap()
+        .drafts
+        .remove(0);
+    let view = serde_json::to_value(record).unwrap();
+    json!({"draft_id":draft,"generation":view["generation"],"save_operation":save,"request_sha256":view["request_sha256"]})
+}
+fn draft_save_request(business: &Value, draft: &str, save: &str, assets: Value) -> Value {
     let source = business["source"].as_str().unwrap();
     let revision = if source.is_empty() {
         "0".to_owned()
@@ -45,14 +54,12 @@ fn publish_assets(
             .revision
             .to_string()
     };
-    let record = engine.execute(request(json!({"action":"draft_save","draft":{"card_id":CARD,
+    json!({"action":"draft_save","draft":{"card_id":CARD,
         "draft_id":draft,"operation_id":save,"expected_generation":"0","source_revision":revision,
         "source_kind":if source.is_empty(){1}else{0},"assets":assets,
         "values":{"title":text(business["title"].as_str().unwrap()),"description":text(business["description"].as_str().unwrap()),
             "hypothesis":text(business["hypothesis"].as_str().unwrap()),"conclusion":text(business["conclusion"].as_str().unwrap()),
-            "todos":text(business["todos"].as_str().unwrap()),"category":business["category"],"stage":business["stage"]}}}))).unwrap().drafts.remove(0);
-    let view = serde_json::to_value(record).unwrap();
-    json!({"draft_id":draft,"generation":view["generation"],"save_operation":save,"request_sha256":view["request_sha256"]})
+            "todos":text(business["todos"].as_str().unwrap()),"category":business["category"],"stage":business["stage"]}}})
 }
 fn submission(mode: &str, business: Value, publication: Value, context: Value) -> String {
     serde_json::to_string(&json!({"schema_version":1,"mode":mode,"business":business,"publication":publication,"continuation":context})).unwrap()
@@ -163,6 +170,48 @@ fn initial_favorite_is_part_of_the_create_receipt_and_exact_replay() {
     let replay = serde_json::to_value(inspect(&mut engine, &wire, "1").unwrap()).unwrap();
     assert_eq!(&replay["editor_commit"], committed);
     assert_eq!(usage(&engine), before);
+}
+
+#[test]
+fn restored_initial_favorite_binds_the_first_create_to_the_published_draft() {
+    let (_directory, path, mut engine) = fixture();
+    let mut fields = business(ROOT_OP, "", "");
+    let mut draft = draft_save_request(&fields, "kept-draft", "kept-publication", json!([]));
+    draft["draft"]["values"]["initial_favorite"] = json!(true);
+    let saved = engine.execute(request(draft)).unwrap().drafts.remove(0);
+    let saved = serde_json::to_value(saved).unwrap();
+
+    drop(engine);
+    let mut engine = Engine::open(&path).unwrap();
+    let restored = engine
+        .execute(request(json!({"action":"draft_read","id":CARD,"draft_id":"kept-draft"})))
+        .unwrap()
+        .drafts
+        .remove(0);
+    let restored = serde_json::to_value(restored).unwrap();
+    assert_eq!(restored, saved);
+    assert_eq!(restored["values"]["initial_favorite"], true);
+    let publication = json!({
+        "draft_id":restored["scope"]["draft_id"],"generation":restored["generation"],
+        "save_operation":restored["operation_id"],"request_sha256":restored["request_sha256"]
+    });
+    let before = usage(&engine);
+    let wrong = submission("create", fields.clone(), publication.clone(), Value::Null);
+    assert_eq!(
+        save(&mut engine, &wrong).err().unwrap(),
+        "EditorPublicationValuesMismatch"
+    );
+    assert_eq!(usage(&engine), before);
+
+    fields["favorite"] = json!(true);
+    let wire = submission("create", fields, publication, Value::Null);
+    let first = serde_json::to_value(save(&mut engine, &wire).unwrap()).unwrap();
+    assert_eq!(first["editor_commit"]["historical_card"]["favorite"], true);
+    assert_eq!(first["editor_commit"]["revision"], "1");
+    assert_eq!(usage(&engine).0, before.0 + 1);
+    let repeated = serde_json::to_value(save(&mut engine, &wire).unwrap()).unwrap();
+    assert_eq!(repeated["editor_commit"], first["editor_commit"]);
+    assert_eq!(usage(&engine).0, before.0 + 1);
 }
 
 #[test]

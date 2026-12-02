@@ -208,6 +208,7 @@ mod tests {
                 todos: Some(text("")),
                 category: String::new(),
                 stage: String::new(),
+                initial_favorite: None,
             }),
             assets: Vec::new(),
         }

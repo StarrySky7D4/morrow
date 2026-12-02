@@ -21,6 +21,7 @@ message Values {
   TextValue todos = 5;
   string category = 6;
   string stage = 7;
+  optional bool initial_favorite = 8;
 }
 
 message AssetSelection {

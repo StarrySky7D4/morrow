@@ -1,9 +1,9 @@
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { util } from '@kit.ArkTS';
 import {
-  AssetSelection, DraftBusinessLink, DraftBusinessProof, DraftRecord, DraftScope, EditorDraftCoordinator, TextValue, Values,
+  AssetSelection, DraftBusinessLink, DraftBusinessProof, DraftRecord, DraftScope, DraftTextValuesWire, EditorDraftCoordinator, Values,
   copyAsset, copyBusinessLink, copyRecord, copyScope, copyText, copyValues, nextGeneration, sameBusinessLink,
-  sameBusinessProof, sameValues, validGeneration, validateBusinessProof, validateRecord, validateValues
+  sameBusinessProof, sameValues, validGeneration, validateBusinessProof, validateRecord, validateValues, wireValues
 } from './EditorDraft';
 import { EditorBusinessCommit } from './EditorBusiness';
 import {
@@ -25,13 +25,9 @@ export interface EditorBusinessHandoffHooks {
   childCurrent: (child: EditorDraftCoordinator) => boolean;
   hash?: (bytes: Uint8Array) => Promise<string>;
 }
-export class BusinessHandoffText {
-  title: TextValue = new TextValue(); description: TextValue = new TextValue(); hypothesis: TextValue = new TextValue();
-  conclusion: TextValue = new TextValue(); todos: TextValue = new TextValue(); category: string = ''; stage: string = '';
-}
 export class BusinessHandoffWrite {
   card_id: string = ''; draft_id: string = ''; source_kind: number = 0; source_revision: string = '';
-  expected_generation: string = '0'; operation_id: string = ''; values: BusinessHandoffText = new BusinessHandoffText();
+  expected_generation: string = '0'; operation_id: string = ''; values: DraftTextValuesWire = new DraftTextValuesWire();
   assets: AssetSelection[] = [];
 }
 export class BusinessHandoffLiteral {
@@ -73,9 +69,11 @@ function identity(value: string): void {
   }
 }
 function digest(value: string): boolean { return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value); }
-function exactKeys(value: Object, keys: string[]): void {
+function exactKeys(value: Object, keys: string[], optionalKey?: string): void {
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
-    Object.keys(value).sort().join('|') !== keys.slice().sort().join('|')) { throw new Error('Incomplete business handoff envelope'); }
+    Object.keys(value).filter((key: string): boolean => key !== optionalKey).sort().join('|') !== keys.slice().sort().join('|')) {
+    throw new Error('Incomplete business handoff envelope');
+  }
 }
 function clone<T>(value: T): T { return JSON.parse(JSON.stringify(value)) as T; }
 function sameScope(a: DraftScope, b: DraftScope): boolean {
@@ -86,19 +84,15 @@ function proof(record: DraftRecord): DraftBusinessProof {
   const result = new DraftBusinessProof(); result.draft_id = record.scope.draft_id; result.generation = record.generation;
   result.save_operation = record.operation_id; result.request_sha256 = record.request_sha256; validateBusinessProof(result); return result;
 }
-function textWire(values: Values): BusinessHandoffText {
-  const value = new BusinessHandoffText(); value.title = copyText(values.title); value.description = copyText(values.description);
-  value.hypothesis = copyText(values.hypothesis); value.conclusion = copyText(values.conclusion); value.todos = copyText(values.todos);
-  value.category = values.category; value.stage = values.stage; return value;
-}
 function raw(write: BusinessHandoffWrite): Values {
   const value = new Values(); value.title = copyText(write.values.title); value.description = copyText(write.values.description);
   value.hypothesis = copyText(write.values.hypothesis); value.conclusion = copyText(write.values.conclusion); value.todos = copyText(write.values.todos);
   value.category = write.values.category; value.stage = write.values.stage;
+  if (write.values.initial_favorite !== undefined) { value.initial_favorite = write.values.initial_favorite; }
   value.assets = write.assets.map((selected: AssetSelection): AssetSelection => copyAsset(selected)); return value;
 }
 function validateRaw(values: Values): void {
-  exactKeys(values, ['title', 'description', 'hypothesis', 'conclusion', 'todos', 'category', 'stage', 'assets']);
+  exactKeys(values, ['title', 'description', 'hypothesis', 'conclusion', 'todos', 'category', 'stage', 'assets'], 'initial_favorite');
   validateValues(values, true);
   for (const value of [values.title, values.description, values.hypothesis, values.conclusion, values.todos]) {
     exactKeys(value, ['text', 'selection_base', 'selection_extent', 'affinity', 'directional', 'composing_start', 'composing_end']); scalar(value.text);
@@ -185,7 +179,7 @@ export class EditorBusinessHandoffCoordinator {
     const proposal = new BusinessHandoffLiteral(); proposal.intent = copyEditorIntentProof(model.intent); proposal.parent = proof(record);
     proposal.plan_operation = planOperation; proposal.retirement_operation = retirementOperation;
     const write = proposal.child; write.card_id = childScope.card_id; write.draft_id = childScope.draft_id;
-    write.source_revision = childScope.source_revision; write.operation_id = firstOperation; write.values = textWire(model.frozenRaw);
+    write.source_revision = childScope.source_revision; write.operation_id = firstOperation; write.values = wireValues(model.frozenRaw);
     write.assets = model.frozenRaw.assets.map((selected: AssetSelection): AssetSelection => copyAsset(selected)); model.proposal = proposal;
     model.handoffLiteral = JSON.stringify(proposal); const command = new HandoffCommand(); command.business_handoff.request_json = model.handoffLiteral;
     model.handoffWire = JSON.stringify(command); budget(model.handoffLiteral); budget(model.handoffWire);
@@ -577,7 +571,7 @@ export class EditorBusinessHandoffCoordinator {
       exactKeys(proposal, ['schema_version', 'intent', 'parent', 'child', 'plan_operation', 'retirement_operation']);
       validateEditorIntentProof(proposal.intent); validateBusinessProof(proposal.parent);
       exactKeys(proposal.child, ['card_id', 'draft_id', 'source_kind', 'source_revision', 'expected_generation', 'operation_id', 'values', 'assets']);
-      exactKeys(proposal.child.values, ['title', 'description', 'hypothesis', 'conclusion', 'todos', 'category', 'stage']);
+      exactKeys(proposal.child.values, ['title', 'description', 'hypothesis', 'conclusion', 'todos', 'category', 'stage'], 'initial_favorite');
       const write = proposal.child, card = model.committed.historical_card!;
       if (!Array.isArray(write.assets)) { throw new Error('Restored full child selection is missing'); }
       for (const selected of write.assets) { exactKeys(selected, ['origin', 'asset_id', 'aliases']); }

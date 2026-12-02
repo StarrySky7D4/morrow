@@ -445,7 +445,13 @@ fn publication(
             return Err(measurement.error);
         }
     }
-    if values.category != r.category || values.stage != r.stage {
+    if values.category != r.category
+        || values.stage != r.stage
+        || (value.mode == Mode::Create
+            && values
+                .initial_favorite
+                .is_some_and(|favorite| favorite != r.favorite.unwrap_or(false)))
+    {
         return Err("EditorPublicationValuesMismatch".into());
     }
     Ok(published)

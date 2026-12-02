@@ -45,6 +45,7 @@ fn draft(operation: &str, generation: u64) -> main_proto::WriteRequest {
             todos: Some(value()),
             category: "灵感".into(),
             stage: "待整理".into(),
+            initial_favorite: None,
         }),
         ..Default::default()
     }

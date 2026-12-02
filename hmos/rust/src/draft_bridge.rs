@@ -51,6 +51,8 @@ pub struct Values {
     todos: Option<TextValue>,
     category: String,
     stage: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    initial_favorite: Option<bool>,
 }
 impl From<Values> for proto::Values {
     fn from(v: Values) -> Self {
@@ -62,6 +64,7 @@ impl From<Values> for proto::Values {
             todos: v.todos.map(Into::into),
             category: v.category,
             stage: v.stage,
+            initial_favorite: v.initial_favorite,
         }
     }
 }
@@ -75,6 +78,7 @@ impl From<&proto::Values> for Values {
             todos: v.todos.as_ref().map(Into::into),
             category: v.category.clone(),
             stage: v.stage.clone(),
+            initial_favorite: v.initial_favorite,
         }
     }
 }

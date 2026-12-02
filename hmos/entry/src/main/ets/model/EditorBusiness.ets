@@ -174,7 +174,8 @@ function bindPublication(value: EditorBusinessSubmission, record: DraftRecord, c
   }
   const raw = record.values;
   if (field.title !== raw.title.text || field.description !== raw.description.text || field.hypothesis !== raw.hypothesis.text ||
-    field.conclusion !== raw.conclusion.text || field.todos !== raw.todos.text || field.category !== raw.category || field.stage !== raw.stage) {
+    field.conclusion !== raw.conclusion.text || field.todos !== raw.todos.text || field.category !== raw.category || field.stage !== raw.stage ||
+    (value.mode === 'create' && raw.initial_favorite !== undefined && raw.initial_favorite !== (field.favorite ?? false))) {
     throw new Error('Editor business differs from complete published raw');
   }
   for (const text of [raw.title, raw.description, raw.hypothesis, raw.conclusion, raw.todos]) {
