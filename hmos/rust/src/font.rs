@@ -236,7 +236,12 @@ mod tests {
         assert_eq!(first.receipt_revision, "1");
         assert_eq!(first.font.unwrap().choice.family, "Avenir");
         assert!(engine.ids().unwrap().is_empty());
-        assert!(engine.query_candidates().unwrap().is_empty());
+        assert!(engine.query(&Request {
+            section: "概览".into(),
+            filter: "全部".into(),
+            sort: "最近添加".into(),
+            ..Request::default()
+        }).unwrap().is_empty());
         assert!(engine.execute(Request { action: "delete".into(), id: ID.into(), ..Default::default() }).is_err());
         assert!(engine.execute(save("stale", "0", "Serif")).is_err());
         assert_eq!(engine.effect, "not_committed");

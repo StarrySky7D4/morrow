@@ -61,6 +61,7 @@ import { KeyCode } from '@kit.InputKit';
 import { util } from '@kit.ArkTS';
 import native from 'libmorrow.so';
 import { CardView, Command, Reply, TaskView, workbench } from '../model/Workbench';
+import { mergeWorkspaceCard } from '../model/WorkspaceCatalog';
 import { CardDataSource, WorkspaceCard } from '../model/CardDataSource';
 import { cardAttachmentLabel, cardCoverKey, cardCoverTargets, firstCardImage } from '../model/CardAttachments';
 import { CardDragBounds, CardDragPoint, CardDropSide, CardOrderPreferences, cardDragScrollDelta, cardDropSide,
@@ -2311,6 +2312,17 @@ struct Index {
         typeof asset.name === 'string' && typeof asset.kind === 'string' && typeof asset.media_type === 'string' &&
         typeof asset.byte_length === 'string' && typeof asset.sha256 === 'string');
   }
+  private workspaceReplyCards(reply: Reply, id: string): CardView[] {
+    if (!reply.workspace) { return reply.cards; }
+    const card = reply.cards?.[0];
+    if (reply.workspace.kind !== 'delta' || !Array.isArray(reply.cards) || reply.cards.length !== 1 || !card || card.id !== id ||
+      !this.currentEditorCardComplete(card) ||
+      (reply.receipt_revision !== '' && (reply.effect !== 'committed' || !validGeneration(reply.receipt_revision) ||
+        this.taskRevisionLess(card.revision, reply.receipt_revision)))) {
+      throw new Error('变更后的完整卡片尚未核对。');
+    }
+    return mergeWorkspaceCard(this.cards, card);
+  }
   private editorOpenCurrent(identity: string): boolean {
     return this.pageAlive && this.foreground && this.editorOpenIdentity === identity && this.editorIdleForRead() && !this.businessPending();
   }
@@ -2323,7 +2335,8 @@ struct Index {
     const identity = util.generateRandomUUID(true); this.editorOpenIdentity = identity; this.businessWorking = true;
     let recovered: DraftRecord | undefined = undefined;
     try {
-      const reply = await workbench.send(JSON.stringify(new Command()));
+      const read = new Command(); read.id = c.id;
+      const reply = await workbench.send(JSON.stringify(read));
       if (!reply.ok || reply.error !== '' || !Array.isArray(reply.cards)) { throw new Error(reply.error || 'Current card read is incomplete'); }
       const card = reply.cards.find((value: CardView): boolean => value.id === c.id);
       if (!card || card.deleted || !this.currentEditorCardComplete(card)) {
@@ -2336,7 +2349,7 @@ struct Index {
       recovered = drafts.drafts.find((record: DraftRecord): boolean => record.scope.card_id === card.id && record.active &&
         record.current_active && record.generation === record.current_generation);
       if (recovered) { validateRecord(recovered, true); }
-      this.cards = reply.cards; this.draftRecords = drafts.drafts;
+      this.cards = this.workspaceReplyCards(reply, c.id); this.draftRecords = drafts.drafts;
       if (!recovered) {
         this.detailId = ''; this.taskEditId = ''; this.taskText = ''; this.taskRenameText = '';
         this.previewBody = false; this.selected = card.id; this.title = card.title; this.description = card.description;
@@ -2453,7 +2466,8 @@ struct Index {
         return;
       }
       if (boundTask && !this.taskReceipt(cmd, result)) { throw new Error('原任务操作回执未确认。'); }
-      this.cards = result.cards; this.pending = ''; this.submittedTaskCard = undefined; this.submittedDetailTaskInput = undefined;
+      this.cards = this.workspaceReplyCards(result, cmd.id); this.pending = '';
+      this.submittedTaskCard = undefined; this.submittedDetailTaskInput = undefined;
       if (detailInput) { this.finishDetailTaskInput(detailInput); }
       if (!open && (cmd.action === 'stage' || cmd.action === 'task_complete_all') && this.detailTaskCard === cmd.id) { this.detailTaskStage = ''; }
       const unchangedRaw = !this.draftCaptureIncomplete &&
@@ -2774,10 +2788,11 @@ struct Index {
     finally { this.businessWorking = false; this.businessChanged(); }
   }
   private async prepareCurrentBusinessRecovery(session: EditorBusinessSessionCoordinator, identity: string, expectedDraft: string = ''): Promise<void> {
-    const reply = await workbench.send(JSON.stringify(new Command()));
+    const read = new Command(); read.id = session.publication.scope.card_id;
+    const reply = await workbench.send(JSON.stringify(read));
     if (!reply.ok || reply.error !== '' || !Array.isArray(reply.cards)) { throw new Error(reply.error || '当前卡片完整读取未完成'); }
     if (!this.businessRecoveryCurrent(identity) || this.editorOpen) { throw new Error('当前恢复输入边界已变化'); }
-    this.cards = reply.cards;
+    this.cards = this.workspaceReplyCards(reply, read.id);
     if (!this.businessRecovery) {
       this.businessRecovery = new EditorBusinessRecoveryCoordinator(session, this.businessRecoveryHooks(identity),
         (): boolean => this.businessRecoveryCurrent(identity));
@@ -2927,7 +2942,7 @@ struct Index {
     parent?.dispose(); this.businessHandoff = undefined; this.businessHandoffCloseOperation = '';
     this.completeQuickCapture(binding.publication.scope.draft_id);
     this.message = '卡片已保存，较新的完整输入已接续为草稿，可继续编辑和保存。';
-    await this.refreshAfterBusiness();
+    await this.refreshAfterBusiness(binding.publication.scope.card_id);
   }
   private async finishBusinessClose(session: EditorBusinessSessionCoordinator, binding: BusinessEditorBinding): Promise<void> {
     if (!this.businessHandoff?.closed) { return; }
@@ -2942,13 +2957,15 @@ struct Index {
       this.draftRetiredIdentity = binding.parent.scope.draft_id; this.draftConflict = true;
       this.message = '原草稿关闭已确认，但界面出现了较新的输入，完整输入保留，尚未确认接续。';
     }
-    await this.refreshAfterBusiness();
+    await this.refreshAfterBusiness(binding.publication.scope.card_id);
   }
-  private async refreshAfterBusiness(): Promise<void> {
+  private async refreshAfterBusiness(cardId: string): Promise<void> {
     try {
-      const result = await workbench.send(JSON.stringify(new Command()));
+      const read = new Command(); read.id = cardId;
+      const result = await workbench.send(JSON.stringify(read));
       if (!result.ok) { throw new Error(result.error); }
-      this.cards = result.cards; this.workspaceConditionsChanged(); this.refreshPreview(); await this.loadDrafts();
+      this.cards = this.workspaceReplyCards(result, cardId);
+      this.workspaceConditionsChanged(); this.refreshPreview(); await this.loadDrafts();
     } catch (_) { this.message += ' 已确认的保存保持成立，列表刷新失败，请重新读取。'; }
     await this.loadBusinessIntents(); this.businessChanged();
   }

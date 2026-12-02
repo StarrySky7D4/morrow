@@ -52,7 +52,7 @@ function harness(options = {}) {
     if (modules.has(name)) return modules.get(name); const api = {}; modules.set(name, api);
     const file = path.join(root, 'model', name + '.ets');
     vm.runInNewContext(compile(fs.readFileSync(file, 'utf8'), file), { exports: api,
-      require: id => id === 'libmorrow.so' ? { default: {} } : load(id.replace(/^\.\//, '')),
+      require: id => id === 'libmorrow.so' ? { default: {} } : id === '@kit.ArkTS' ? { util: {} } : load(id.replace(/^\.\//, '')),
       setTimeout: callback => { const id = ++timer; timers.set(id, callback); return id; }, clearTimeout: id => timers.delete(id), encodeURIComponent }, { filename: file });
     return api;
   }

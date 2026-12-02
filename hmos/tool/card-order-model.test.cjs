@@ -5,12 +5,20 @@ const assert = require('node:assert/strict'), { test } = require('node:test');
 const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
 const source = fs.readFileSync(path.resolve(__dirname, '../entry/src/main/ets/model/CardOrder.ets'), 'utf8');
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
+const catalogSource = fs.readFileSync(path.resolve(__dirname, '../entry/src/main/ets/model/WorkspaceCatalog.ets'), 'utf8');
+const catalog = {};
+vm.runInNewContext(ts.transpileModule(catalogSource, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
+}).outputText, { exports: catalog });
 const plain = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
 const settle = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
 const P = 'workbench.page.overview', Q = 'workbench.page.projects';
 function harness(initialRaw) {
   const api = {}, calls = [], states = []; let disk = initialRaw, readPause, currentPage = P;
-  vm.runInNewContext(compiled, { exports: api, Error });
+  vm.runInNewContext(compiled, { exports: api, Error, require(name) {
+    assert.equal(name, './WorkspaceCatalog');
+    return catalog;
+  } });
   let coordinator;
   coordinator = new api.CardOrderPreferences(
     () => readPause ? new Promise((resolve, reject) => { readPause.resolve = resolve; readPause.reject = reject; }) : Promise.resolve(disk),
@@ -148,7 +156,8 @@ test('invalid candidate identities, page, duplicates, missing targets and overfl
     [P,'a','a',false,['a','b'],['a','b']], [P,'a','x',false,['a','b'],['a','b']],
     [P,'a','b',false,['a','b'],['a','a','b']], [P,'a','b',false,['a','a','b'],['a','b']],
     [P,'a','b',false,['a'],['a','b']], ['trash','a','b',false,['a','b'],['a','b']],
-    [P,'a','b',false,['a','b',''],['a','b']], [P,'a','b',false,['a','b',...Array.from({length:255},(_,i)=>`x${i}`)],['a','b']],
+    [P,'a','b',false,['a','b',''],['a','b']],
+    [P,'a','b',false,['a','b',...Array.from({length:catalog.WORKSPACE_CARD_LIMIT-1},(_,i)=>`x${i}`)],['a','b']],
   ];
   for(const args of cases) assert.equal(await h.coordinator.move(...args),false);
   assert.equal(await h.coordinator.select('trash',true),false); assert.equal(h.calls.length,0);
@@ -195,16 +204,17 @@ test('caller mutations of input arrays, views and returned snapshots cannot chan
 test('invalid persisted JSON is rejected atomically without partially replacing prior preferences', async () => {
   const h=harness(persisted({[P]:['b','a']},[P])); await h.coordinator.restore(); const before=plain(h.coordinator.snapshot);
   const invalid=['not JSON',JSON.stringify({version:2,orders:{},manual:[]}),JSON.stringify({version:1,orders:{[P]:['a']},manual:1}),
-    persisted({[P]:['a','a']},[P]),persisted({[P]:Array.from({length:257},(_,i)=>String(i))},[]),
+    persisted({[P]:['a','a']},[P]),persisted({[P]:Array.from({length:catalog.WORKSPACE_CARD_LIMIT+1},(_,i)=>String(i))},[]),
     persisted({evil:['a']},[]),persisted({},[P,P]),JSON.stringify({version:1,orders:null,manual:[]})];
   for(const raw of invalid) {h.disk(raw);await h.coordinator.restore();assert.ok(h.coordinator.error);assert.deepEqual(plain(h.coordinator.snapshot),before);}
   assert.equal(h.calls.length,0);
 });
 
-test('exact 256-card candidates can be persisted without truncation', async () => {
-  const h=harness(); const all=Array.from({length:256},(_,i)=>`card-${i}`);
-  const moving=h.coordinator.move(P,'card-255','card-0',false,all,all); h.ack(0); await moving;
-  assert.equal(h.calls[0].request.orders[P].length,256); assert.equal(h.calls[0].request.orders[P][0],'card-255');
+test('the full workspace card limit can be persisted without truncation', async () => {
+  const h=harness(); const all=Array.from({length:catalog.WORKSPACE_CARD_LIMIT},(_,i)=>`card-${i}`);
+  const moving=h.coordinator.move(P,all.at(-1),all[0],false,all,all); h.ack(0); await moving;
+  assert.equal(h.calls[0].request.orders[P].length,catalog.WORKSPACE_CARD_LIMIT);
+  assert.equal(h.calls[0].request.orders[P][0],all.at(-1));
   assert.deepEqual(new Set(h.calls[0].request.orders[P]),new Set(all));
 });
 

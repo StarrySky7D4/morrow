@@ -374,6 +374,8 @@ fn current_v2_event_capacity_unknown_keeps_original_wire_and_exact_retry_after_r
         host: HostRuntime::new(store).unwrap(),
         start: std::time::Instant::now(),
         effect: "not_committed",
+        workspace_mode: false,
+        catalog: None,
     };
     assert!(save(&mut e, &wire).is_err());
     assert_eq!(e.effect, "unknown");

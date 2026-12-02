@@ -34,6 +34,7 @@ mod editor_handoff;
 mod music_bridge;
 mod music_metadata;
 mod font;
+mod workspace;
 pub mod markdown;
 pub mod query_plan_v2;
 
@@ -86,6 +87,7 @@ pub struct Request {
     business_retirement: Option<editor_handoff::Envelope>,
     music: Option<music_bridge::Command>,
     font: Option<font::Save>,
+    workspace: Option<workspace::PageRequest>,
     #[serde(skip)]
     transport_json: String,
 }
@@ -116,6 +118,41 @@ pub struct CardView {
     tasks: Vec<TaskView>,
     assets: Vec<attachment_bridge::AssetView>,
 }
+
+impl CardView {
+    fn from_record(card: &CardRecord) -> Result<Self> {
+        let summary = card.summary();
+        if summary.type_id != "idea" {
+            return Err("UnsupportedCardType".into());
+        }
+        if summary.format_version != 2 {
+            return Err("UnsupportedVersion".into());
+        }
+        let properties = tasks_v2::decode(&summary.id, &summary.title, &card.body()).map_err(err)?;
+        let attachments = card.attachments();
+        let assets = properties.assets.iter().map(|asset| {
+            let outer = attachments.iter().find(|value| value.id == asset.id).ok_or("AttachmentMetadataMismatch")?;
+            if outer.display_name != asset.name || outer.byte_length != asset.bytes {
+                return Err("AttachmentMetadataMismatch".into());
+            }
+            Ok(attachment_bridge::AssetView {
+                id: asset.id.clone(), name: asset.name.clone(), kind: asset.kind.clone(),
+                byte_length: asset.bytes.to_string(), sha256: hex(&outer.sha256), media_type: outer.media_type.clone(),
+            })
+        }).collect::<Result<Vec<_>>>()?;
+        Ok(Self {
+            id: summary.id, revision: summary.revision.to_string(), source: hex(&card.encode()),
+            content_kind: Some(if properties.origin.is_some() { "legacy" } else { "v2" }),
+            title: summary.title, description: properties.description, hypothesis: properties.hypothesis,
+            conclusion: properties.conclusion, category: properties.category, stage: properties.stage,
+            favorite: properties.favorite, deleted: properties.deleted, deleted_at: properties.deleted_at.to_string(),
+            assets,
+            tasks: properties.tasks.into_iter().map(|task| TaskView {
+                id: task.id, text: task.text, completion: task.completion,
+            }).collect(),
+        })
+    }
+}
 #[derive(Debug, Serialize)]
 pub struct Reply {
     ok: bool,
@@ -139,8 +176,13 @@ pub struct Reply {
     music: Option<music_bridge::View>,
     #[serde(skip_serializing_if = "Option::is_none")]
     font: Option<font::View>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspace: Option<workspace::Projection>,
 }
 impl Reply {
+    fn empty(effect: &'static str) -> Self {
+        Self { ok: true, effect, ..Self::failure(String::new()) }
+    }
     fn failure(message: String) -> Self {
         Self {
             ok: false,
@@ -154,7 +196,7 @@ impl Reply {
             profile: "development-unsealed",
             effect: "unknown",
             imports: vec![],
-            editor_commit: None, editor_intents: None, intent_next_after: None, music: None, font: None,
+            editor_commit: None, editor_intents: None, intent_next_after: None, music: None, font: None, workspace: None,
         }
     }
 }
@@ -163,6 +205,8 @@ pub struct Engine {
     host: HostRuntime,
     start: std::time::Instant,
     effect: &'static str,
+    workspace_mode: bool,
+    catalog: Option<workspace::Catalog>,
 }
 impl Engine {
     fn published_assets(&mut self, request: &Request) -> Result<Option<editor_draft::PublishedAssets>> {
@@ -187,7 +231,7 @@ impl Engine {
         Ok(Some(selected))
     }
     fn import_reply(&self, imports: Vec<editor_draft_staging::DraftImportRecord>) -> Reply {
-        Reply { ok: true, error: String::new(), cards: vec![], ids: vec![], drafts: vec![], markdown: markdown::MarkdownDoc::default(), paste_text: String::new(), receipt_revision: String::new(), profile: "development-unsealed", effect: self.effect, imports: imports.into_iter().map(Into::into).collect(), editor_commit: None, editor_intents: None, intent_next_after: None, music: None, font: None }
+        Reply { imports: imports.into_iter().map(Into::into).collect(), ..Reply::empty(self.effect) }
     }
     pub fn import_from(&mut self, request: Request, reader: &mut impl std::io::Read) -> Result<Reply> {
         self.effect = "not_committed";
@@ -271,6 +315,8 @@ impl Engine {
             host: HostRuntime::new(store).map_err(err)?,
             start: std::time::Instant::now(),
             effect: "not_committed",
+            workspace_mode: false,
+            catalog: None,
         })
     }
     fn ids(&self) -> Result<Vec<String>> {
@@ -293,131 +339,25 @@ impl Engine {
                     .card(&id)
                     .map_err(err)?
                     .ok_or("NotFound")?;
-                if editor_draft::is_journal(&card) {
-                    editor_draft::validate_journal(&card).map_err(err)?;
-                } else if editor_draft_staging::is_journal(&card) {
-                    editor_draft_staging::validate_journal(&card).map_err(err)?;
-                } else if editor_intent::is_journal(&card) {
-                    editor_intent::validate_journal(&card)?;
-                } else if music_bridge::is_library(&card) {
-                    music_bridge::validate_library(&card)?;
-                } else if font::is_preference(&card) {
-                    // Font metadata is read and validated independently of cards.
-                    continue;
-                } else {
+                if !workspace::auxiliary(&card)? {
                     ids.push(id);
                 }
             }
-            if ids.len() > 256 {
+            if ids.len() > self.card_limit() {
                 return Err("DevelopmentCardLimit".into());
             }
         }
         Ok(ids)
     }
+    fn read_card(&self, id: &str) -> Result<CardView> {
+        let card = self.host.store_local().card(id).map_err(err)?.ok_or("NotFound")?;
+        CardView::from_record(&card)
+    }
+
     fn cards(&self) -> Result<Vec<CardView>> {
-        let ids = self.ids()?;
-        ids.into_iter()
-            .map(|id| {
-                let card = self
-                    .host
-                    .store_local()
-                    .card(&id)
-                    .map_err(err)?
-                    .ok_or("NotFound")?;
-                let s = card.summary();
-                if s.type_id != "idea" {
-                    return Err("UnsupportedCardType".into());
-                }
-                if s.format_version != 2 {
-                    return Err("UnsupportedVersion".into());
-                }
-                let p = tasks_v2::decode(&id, &s.title, &card.body()).map_err(err)?;
-                Ok(CardView {
-                    id,
-                    revision: s.revision.to_string(),
-                    source: hex(&card.encode()),
-                    content_kind: Some(if p.origin.is_some() { "legacy" } else { "v2" }),
-                    title: s.title,
-                    description: p.description,
-                    hypothesis: p.hypothesis,
-                    conclusion: p.conclusion,
-                    category: p.category,
-                    stage: p.stage,
-                    favorite: p.favorite,
-                    deleted: p.deleted,
-                    deleted_at: p.deleted_at.to_string(),
-                    assets: p.assets.iter().map(|asset| {
-                        let outer = card.attachments().into_iter().find(|a| a.id == asset.id).ok_or("AttachmentMetadataMismatch")?;
-                        if outer.display_name != asset.name || outer.byte_length != asset.bytes { return Err("AttachmentMetadataMismatch".into()); }
-                        Ok(attachment_bridge::AssetView { id: asset.id.clone(), name: asset.name.clone(), kind: asset.kind.clone(), byte_length: asset.bytes.to_string(), sha256: hex(&outer.sha256), media_type: outer.media_type })
-                    }).collect::<Result<Vec<_>>>()?,
-                    tasks: p
-                        .tasks
-                        .into_iter()
-                        .map(|t| TaskView {
-                            id: t.id,
-                            text: t.text,
-                            completion: t.completion,
-                        })
-                        .collect(),
-                })
-            })
-            .collect()
+        self.ids()?.iter().map(|id| self.read_card(id)).collect()
     }
-    fn query_candidates(&self) -> Result<Vec<query_v2::Candidate>> {
-        let ids = self.ids()?;
-        let mut snapshot = self.host.store_local().open_card_snapshot().map_err(err)?;
-        let mut candidates = Vec::with_capacity(ids.len());
-        loop {
-            let page = snapshot
-                .next_page(32, morrow_core::content::MAX_RECORD_BYTES)
-                .map_err(err)?;
-            for entry in page.entries {
-                let card = entry.card();
-                if editor_draft::is_journal(&card) {
-                    editor_draft::validate_journal(&card).map_err(err)?;
-                    continue;
-                }
-                if editor_draft_staging::is_journal(&card) {
-                    editor_draft_staging::validate_journal(&card).map_err(err)?;
-                    continue;
-                }
-                if editor_intent::is_journal(&card) { editor_intent::validate_journal(&card)?; continue; }
-                if music_bridge::is_library(&card) { music_bridge::validate_library(&card)?; continue; }
-                if font::is_preference(&card) { continue; }
-                if candidates.len() >= 256 {
-                    return Err("DevelopmentCardLimit".into());
-                }
-                let summary = card.summary();
-                if summary.format_version != 2 {
-                    return Err("UnsupportedVersion".into());
-                }
-                // Use the original complete properties, never the reduced UI
-                // projection. Every candidate belongs to one pinned WAL view.
-                let candidate = query_v2::Candidate {
-                    id: summary.id,
-                    title: summary.title,
-                    format_version: summary.format_version,
-                    properties: card.body(),
-                };
-                // Validate each original body before retaining the whole bounded
-                // set: 256 valid candidates each have at most 64 KiB properties.
-                query_v2::sort_key(&candidate).map_err(err)?;
-                candidates.push(candidate);
-            }
-            if page.done {
-                break;
-            }
-        }
-        snapshot.finish().map_err(err)?;
-        if !candidates.iter().map(|c| &c.id).eq(ids.iter()) {
-            // Discovery and snapshot acquisition observed different membership;
-            // do not silently query a second source or retry a failed read.
-            return Err("RevisionConflict".into());
-        }
-        snapshot.close().map_err(err)?;
-        Ok(candidates)
-    }
+
     fn query(&self, r: &Request) -> Result<Vec<String>> {
         let conditions = query_v2::Conditions {
             section: r.section.clone(),
@@ -428,27 +368,11 @@ impl Engine {
         query_v2::validate_request(&query_v2::Request::Filter {
             conditions: conditions.clone(),
             candidates: vec![],
-        })
-        .map_err(err)?;
-        struct Local {
-            candidates: std::vec::IntoIter<query_v2::Candidate>,
-        }
-        impl query_plan_v2::Backend for Local {
-            fn next_candidate(&mut self) -> Result<Option<query_v2::Candidate>> {
-                Ok(self.candidates.next())
-            }
-            fn invoke(
-                &mut self,
-                _: query_plan_v2::Phase,
-                request: query_v2::Request,
-            ) -> Result<query_v2::Response> {
-                query_v2::execute(request).map_err(err)
-            }
-        }
-        let mut local = Local {
-            candidates: self.query_candidates()?.into_iter(),
-        };
-        query_plan_v2::execute(&conditions, &mut local)
+        }).map_err(err)?;
+        let mut source = workspace::Source::open(self.host.store_local(), self.card_limit())?;
+        let ids = query_plan_v2::execute(&conditions, &mut source)?;
+        source.finish()?;
+        Ok(ids)
     }
     pub fn execute(&mut self, r: Request) -> Result<Reply> {
         self.effect = "not_committed";
@@ -457,6 +381,22 @@ impl Engine {
         editor_business::reject_other_envelope(&r)?;
         editor_intent::reject_other_envelope(&r)?;
         editor_handoff::reject_other_envelope(&r)?;
+        if matches!(r.action.as_str(), "workspace_page" | "workspace_cancel") {
+            return self.workspace_request(r.action == "workspace_cancel", r.workspace.ok_or("WorkspacePageRequired")?);
+        }
+        if r.workspace.is_some() {
+            return Err("UnexpectedWorkspacePage".into());
+        }
+        if r.action == "workspace_card" {
+            if !self.workspace_mode || r.id.starts_with("morrow-host-") {
+                return Err("WorkspaceCardUnavailable".into());
+            }
+            return Ok(Reply {
+                cards: vec![self.read_card(&r.id)?],
+                workspace: Some(workspace::Projection::Delta),
+                ..Reply::empty(self.effect)
+            });
+        }
         if matches!(r.action.as_str(), "font_read" | "font_save") { return font::execute(self, r); }
         if r.action == "music" { return music_bridge::execute(self, music_bridge::take_command(r)?); }
         if matches!(r.action.as_str(), "music_import" | "music_export") { return Err("MusicFileDescriptorRequired".into()); }
@@ -493,32 +433,17 @@ impl Engine {
                 )
             };
             return Ok(Reply {
-                ok: true,
-                error: String::new(),
-                cards: vec![],
-                ids: vec![],
-                drafts: vec![],
                 markdown,
                 paste_text,
-                receipt_revision: String::new(),
-                profile: "development-unsealed",
-                effect: self.effect, imports: vec![], editor_commit: None, editor_intents: None, intent_next_after: None, music: None, font: None,
+                ..Reply::empty(self.effect)
             });
         }
         if r.action == "query" {
             // Trusted-local development read only. This neither grants guest
             // access nor records a production query/task/audit observation.
             return Ok(Reply {
-                ok: true,
-                error: String::new(),
-                cards: vec![],
                 ids: self.query(&r)?,
-                drafts: vec![],
-                markdown: markdown::MarkdownDoc::default(),
-                paste_text: String::new(),
-                receipt_revision: String::new(),
-                profile: "development-unsealed",
-                effect: self.effect, imports: vec![], editor_commit: None, editor_intents: None, intent_next_after: None, music: None, font: None,
+                ..Reply::empty(self.effect)
             });
         }
         if r.action.starts_with("draft_") {
@@ -591,19 +516,11 @@ impl Engine {
                 _ => return Err("UnsupportedAction".into()),
             };
             let reply = Reply {
-                ok: true,
-                error: String::new(),
-                cards: vec![],
-                ids: vec![],
                 drafts: drafts
                     .into_iter()
                     .map(draft_bridge::View::from_record)
                     .collect::<Result<Vec<_>>>()?,
-                markdown: markdown::MarkdownDoc::default(),
-                paste_text: String::new(),
-                receipt_revision: String::new(),
-                profile: "development-unsealed",
-                effect: self.effect, imports: vec![], editor_commit: None, editor_intents: None, intent_next_after: None, music: None, font: None,
+                ..Reply::empty(self.effect)
             };
             if history_read && serde_json::to_vec(&reply).map_err(err)?.len() > LIMIT {
                 return Err("DraftHistoryReplyBytesLimit".into());
@@ -642,7 +559,7 @@ impl Engine {
                     if r.id.starts_with("morrow-host-") {
                         return Err("ReservedCardIdentity".into());
                     }
-                    if !historical && self.ids()?.len() >= 256
+                    if !historical && self.ids()?.len() >= self.card_limit()
                         && self.host.store_local().card(&r.id).map_err(err)?.is_none()
                     {
                         return Err("DevelopmentCardLimit".into());
@@ -791,17 +708,12 @@ impl Engine {
         }
         // A read failure after commit is intentionally still an error. The caller
         // retains the SAME serialized request; never invent a fresh operation.
+        let delta = self.workspace_mode && r.action != "list";
         Ok(Reply {
-            ok: true,
-            error: String::new(),
-            cards: self.cards()?,
-            ids: vec![],
-            drafts: vec![],
-            markdown: markdown::MarkdownDoc::default(),
-            paste_text: String::new(),
+            cards: if delta { vec![self.read_card(&r.id)?] } else { self.cards()? },
             receipt_revision: receipt,
-            profile: "development-unsealed",
-            effect: self.effect, imports: vec![], editor_commit: None, editor_intents: None, intent_next_after: None, music: None, font: None,
+            workspace: delta.then_some(workspace::Projection::Delta),
+            ..Reply::empty(self.effect)
         })
     }
     fn commit_result(
@@ -837,7 +749,13 @@ mod historical_retry_tests;
 #[cfg(test)]
 mod card_source_tests;
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    let alphabet = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(alphabet[(byte >> 4) as usize] as char);
+        out.push(alphabet[(byte & 15) as usize] as char);
+    }
+    out
 }
 fn unix_millis() -> Result<i64> {
     let elapsed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(err)?;
@@ -874,11 +792,20 @@ pub fn dispatch(input: &str) -> String {
         editor_intent::reject_other_envelope(&r)?;
         editor_handoff::reject_other_envelope(&r)?;
         let mut slot = SESSION.lock().map_err(|_| "SessionUnavailable")?;
-        if r.action == "open" {
+        if matches!(r.action.as_str(), "open" | "workspace_open" | "close") && r.workspace.is_some() {
+            return Err("UnexpectedWorkspacePage".into());
+        }
+        if matches!(r.action.as_str(), "open" | "workspace_open") {
             if slot.is_some() {
                 return Err("AlreadyOpen".into());
             }
-            *slot = Some(Engine::open(Path::new(&r.path))?);
+            let mut engine = Engine::open(Path::new(&r.path))?;
+            engine.workspace_mode = r.action == "workspace_open";
+            let paged = engine.workspace_mode;
+            *slot = Some(engine);
+            if paged {
+                return Ok(Reply::empty("not_committed"));
+            }
             return slot.as_mut().unwrap().execute(Request {
                 action: "list".into(),
                 ..Default::default()
@@ -886,18 +813,7 @@ pub fn dispatch(input: &str) -> String {
         }
         if r.action == "close" {
             *slot = None;
-            return Ok(Reply {
-                ok: true,
-                error: String::new(),
-                cards: vec![],
-                ids: vec![],
-                drafts: vec![],
-                markdown: markdown::MarkdownDoc::default(),
-                paste_text: String::new(),
-                receipt_revision: String::new(),
-                profile: "development-unsealed",
-                effect: "not_committed", imports: vec![], editor_commit: None, editor_intents: None, intent_next_after: None, music: None, font: None,
-            });
+            return Ok(Reply::empty("not_committed"));
         }
         let engine = slot.as_mut().ok_or("NotOpen")?;
         match engine.execute(r) {

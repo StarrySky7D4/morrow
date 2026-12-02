@@ -8,7 +8,7 @@ const { track, request, summary, reply, readyOperation, plain, sha, deferred } =
 const root = path.resolve(__dirname, '../entry/src/main/ets');
 const sourceNames = ['model/MusicWorkbench.ets','model/MusicUi.ets','model/MusicLibrary.ets','model/MusicFiles.ets','model/MusicLyricsSearch.ets',
   'model/MusicPlayback.ets','pages/PlatformMusicPlayer.ets','model/Workbench.ets','model/EditorInputHash.ets',
-  'model/TextureFiles.ets','model/TextureSource.ets'];
+  'model/TextureFiles.ets','model/TextureSource.ets','model/WorkspaceCatalog.ets'];
 async function settle() { for (let i=0; i<12; i++) await new Promise(resolve=>setImmediate(resolve)); }
 
 function fixture(options = {}) {

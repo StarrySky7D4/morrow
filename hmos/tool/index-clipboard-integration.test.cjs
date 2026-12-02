@@ -50,7 +50,8 @@ function integrationModels(workbench) {
     if (modules.has(name)) return modules.get(name); const api = {}; modules.set(name, api);
     const filename = path.join(modelRoot, name + '.ets');
     const moduleContext = vm.createContext({ exports: api, encodeURIComponent,
-      setTimeout: context.setTimeout, clearTimeout: context.clearTimeout, require: id => id === 'libmorrow.so' ? { default: {} } : load(id.replace(/^\.\//, '')) });
+      setTimeout: context.setTimeout, clearTimeout: context.clearTimeout, require: id =>
+        id === 'libmorrow.so' ? { default: {} } : id === '@kit.ArkTS' ? { util: context.util } : load(id.replace(/^\.\//, '')) });
     vm.runInContext(compile(fs.readFileSync(filename, 'utf8'), filename), moduleContext, { filename }); return api;
   }
   const draft = load('EditorDraft'), attachments = load('Attachments');

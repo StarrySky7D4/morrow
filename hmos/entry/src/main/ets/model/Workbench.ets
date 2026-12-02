@@ -1,7 +1,9 @@
 import native from 'libmorrow.so';
+import { util } from '@kit.ArkTS';
 import { DraftRecord } from './EditorDraft';
 import { MarkdownDoc } from './Markdown';
 import { AssetView, ImportRequest, ImportRecord } from './Attachments';
+import { readWorkspace, WorkspaceProjection } from './WorkspaceCatalog';
 export interface TaskView { id: string; text: string; completion: number; }
 export interface CardView {
   id: string; revision: string; source: string; title: string; description: string;
@@ -24,17 +26,40 @@ export interface Reply {
   ok: boolean; error: string; cards: CardView[]; ids: string[]; drafts: DraftRecord[]; receipt_revision: string; profile: string; effect: string;
   markdown: MarkdownDoc; paste_text: string;
   imports: ImportRecord[];
+  workspace?: WorkspaceProjection;
 }
+interface WorkspaceOpenCommand { action: string; path: string; }
+interface WorkspaceCardCommand { action: string; id: string; }
 // Single admission owner. No implicit mutation retry; native database work runs
 // off the UI thread. The caller owns each immutable serialized proposal.
 class Workbench {
   private tail: Promise<void> = Promise.resolve();
-  private queue(operation: () => Promise<string>): Promise<string> {
-    const result: Promise<string> = this.tail.then(operation);
+  private workspaceMode: boolean = false;
+  private queue<T>(operation: () => Promise<T>): Promise<T> {
+    const result: Promise<T> = this.tail.then(operation);
     this.tail = result.then((): void => {}, (): void => {}); return result;
   }
+  private async readReply(serialized: string): Promise<Reply> {
+    return JSON.parse(await native.request(serialized)) as Reply;
+  }
   send(serialized: string): Promise<Reply> {
-    return this.sendRaw(serialized).then((raw: string): Reply => JSON.parse(raw) as Reply);
+    return this.queue(async (): Promise<Reply> => {
+      const command = JSON.parse(serialized) as Command;
+      if (command.action === 'open') {
+        const open: WorkspaceOpenCommand = { action: 'workspace_open', path: command.path };
+        const result = await this.readReply(JSON.stringify(open));
+        this.workspaceMode = result.ok || result.error === 'AlreadyOpen';
+        if (!result.ok) { return result; }
+      } else if (!this.workspaceMode || command.action !== 'list') {
+        const result = await this.readReply(serialized);
+        if (command.action === 'close' && result.ok) { this.workspaceMode = false; }
+        return result;
+      } else if (command.id) {
+        const read: WorkspaceCardCommand = { action: 'workspace_card', id: command.id };
+        return this.readReply(JSON.stringify(read));
+      }
+      return readWorkspace(util.generateRandomUUID(true), (wire: string): Promise<Reply> => this.readReply(wire));
+    });
   }
   sendRaw(serialized: string): Promise<string> { return this.queue((): Promise<string> => native.request(serialized)); }
   importFd(serialized: string, fd: number): Promise<string> { return this.queue((): Promise<string> => native.importFile(serialized, fd)); }

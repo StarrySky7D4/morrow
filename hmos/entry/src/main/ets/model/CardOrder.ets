@@ -1,5 +1,6 @@
 // Port of Flutter card_order_preferences.dart / pages/card_order.dart and
 // hold_reorder.dart::moveRelative. This writes UI preferences, never the Store.
+import { WORKSPACE_CARD_LIMIT } from './WorkspaceCatalog';
 const stablePages: string[] = ['workbench.page.overview', 'workbench.page.inbox',
   'workbench.page.projects', 'workbench.page.laboratory', 'workbench.page.favorites'];
 export const cardOrderPages: string[] = stablePages.slice();
@@ -18,10 +19,9 @@ export class CardOrderView {
   visible: string[] = [];
   token: string = '';
 }
-const MAX_CARDS: number = 256;
 function validPage(page: string): boolean { return stablePages.includes(page); }
 function validIds(ids: string[]): boolean {
-  if (!Array.isArray(ids) || ids.length > MAX_CARDS) { return false; }
+  if (!Array.isArray(ids) || ids.length > WORKSPACE_CARD_LIMIT) { return false; }
   const seen = new Set<string>();
   for (const id of ids) {
     if (typeof id !== 'string' || id.length === 0 || seen.has(id)) { return false; }

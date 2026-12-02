@@ -978,7 +978,7 @@ fn reply(commit: CommitView, effect: &'static str) -> Result<Reply> {
         imports: vec![],
         editor_commit: Some(commit),
         editor_intents: None,
-        intent_next_after: None, music: None, font: None,
+        intent_next_after: None, music: None, font: None, workspace: None,
     };
     if serde_json::to_vec(&result).map_err(err)?.len() > crate::LIMIT {
         return Err("EditorReplyBytesLimit".into());
@@ -1082,7 +1082,7 @@ pub(crate) fn prepare_intent(engine: &Engine, wire: &str) -> Result<IntentCandid
         if current.is_some() {
             return Err("EditorIntentSourceConflict".into());
         }
-        if engine.ids()?.len() >= 256 {
+        if engine.ids()?.len() >= engine.card_limit() {
             return Err("DevelopmentCardLimit".into());
         }
     } else if current.as_ref().is_none_or(|card| card.encode() != source) {
@@ -1256,7 +1256,7 @@ pub fn execute(engine: &mut Engine, r: Request) -> Result<Reply> {
         )?;
     }
     if value.mode == Mode::Create
-        && engine.ids()?.len() >= 256
+        && engine.ids()?.len() >= engine.card_limit()
         && engine
             .host
             .store_local()

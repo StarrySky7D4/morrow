@@ -40,7 +40,8 @@ const names = ['save', 'businessPending', 'businessImportsReady', 'businessCurre
   'canPaste', 'canImportAttachment', 'importBoundary', 'newCardTodos', 'current', 'ownsEditorView',
   'draftField', 'directOwner', 'directValue', 'captureDirectInput', 'adoptExternalInput',
   'retirementCapture', 'draftSelectionChanged', 'flushDraft'];
-names.push('finishBusinessInput', 'continueBusinessHandoff', 'finishBusinessClose', 'refreshAfterBusiness', 'reconcileBusinessHandoff');
+names.push('finishBusinessInput', 'continueBusinessHandoff', 'finishBusinessClose', 'refreshAfterBusiness',
+  'workspaceReplyCards', 'reconcileBusinessHandoff');
 for (const name of ['editorIdleForRead', 'currentEditorCardComplete', 'recoverLinkedBusinessDraft', 'recoverCurrentBusinessChild',
   'prepareCurrentBusinessRecovery', 'installRecoveredBusinessChild']) if (!names.includes(name)) names.push(name);
 for (const name of ['taskCardComplete', 'taskContextCurrent', 'canTaskAction', 'taskAction', 'taskNoCommit', 'taskReplyCurrent', 'taskReceipt', 'taskRevisionLess',
@@ -100,7 +101,8 @@ function harness(options = {}) {
       encodeURIComponent }, { filename: file }); return exports;
   }
   const m = { ...load('EditorDraft'), ...load('EditorFieldPolicy'), ...load('EditorBusiness'), ...load('EditorBusinessSession'),
-    ...load('EditorDraftFork'), ...load('EditorPaste'), ...load('EditorBusinessHandoff'), ...load('EditorBusinessRecovery') };
+    ...load('EditorDraftFork'), ...load('EditorPaste'), ...load('EditorBusinessHandoff'), ...load('EditorBusinessRecovery'),
+    ...load('WorkspaceCatalog') };
   const wb = load('Workbench'), actualSend = wb.workbench.send.bind(wb.workbench);
   wb.workbench.send = wire => {
     const action = JSON.parse(wire).action; calls.push(wire); events.push({ kind: 'admit', action, wire }); return actualSend(wire);
