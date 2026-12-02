@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-03 **v107 / dev97** 服务运行页按原生状态刷新 TLS 配对、绑定结果、任务及字节计数与停止确认。[v107 验证](../reports/ui-source/v107/validation.md)
+
 2026-12-03 **v106 / dev96** 按 Windows test.58 接入服务运行面板、认证监听、请求回执与结果查询。复用原版 HTTP/TLS 监听和幂等记录，鸿蒙继续使用同一个库所有者执行插件请求。[v106 验证](../reports/ui-source/v106/validation.md)
 
 2026-12-03 **v105 / dev95** 按 Windows test.58 的服务管理页接入身份令牌、服务配置和发布审批，复用现有 Rust 配置和授权记录。[v105 验证](../reports/ui-source/v105/validation.md)

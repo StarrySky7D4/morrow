@@ -3,7 +3,7 @@ import { choosePluginFileHandle } from '../model/PluginFiles';
 import { PluginEntry } from '../model/PluginWorkbench';
 import { activeServiceAuthority, readServiceDirectory, ServiceAuthority, ServiceConfiguration, ServicePrincipal } from '../model/PluginService';
 import { serviceRunDefaults, serviceRunOptions, serviceRunRequest, serviceSubmission,
-  ServiceRun, ServiceRunArgs, ServiceRunState } from '../model/PluginServiceRun';
+  ServiceRunArgs, ServiceRunState } from '../model/PluginServiceRun';
 import { shortCredential } from '../model/PluginCredentials';
 import { PluginFormPalette } from './PluginForm';
 
@@ -17,6 +17,11 @@ interface RunChoice {
 @Extend(Button)
 function runButton(palette: PluginFormPalette) {
   .height(38).fontSize(12).fontColor(palette.accent).fontFamily(palette.fontFamily).backgroundColor(Color.Transparent)
+}
+
+@Extend(Text)
+function runNote(palette: PluginFormPalette) {
+  .fontSize(11).fontColor(palette.muted).fontFamily(palette.fontFamily).wordBreak(WordBreak.BREAK_ALL).width('100%')
 }
 
 @Component
@@ -211,8 +216,8 @@ export struct PluginServiceRun {
       this.t('并发连接配额', 'Concurrent request limit'), this.t('请求超时（毫秒）', 'Request timeout (ms)')];
   }
 
-  private phase(value: ServiceRun): string {
-    switch (value.phase) {
+  private phase(): string {
+    switch (this.state.run?.phase) {
       case 'starting': return this.t('正在绑定监听地址', 'Binding listener');
       case 'running': return this.t('正在监听', 'Listening');
       case 'stopping': return this.t('正在停止', 'Stopping');
@@ -220,10 +225,19 @@ export struct PluginServiceRun {
     }
   }
 
+  private tlsStatus(): string {
+    if (this.state.tlsIdentity) {
+      return this.t('TLS 证书与私钥已匹配', 'TLS certificate and key matched') + ' · ' + shortCredential(this.state.tlsIdentity);
+    }
+    if (this.state.certificate) {
+      return this.t('已选择证书，请选择对应的私钥。', 'Certificate selected. Choose its private key.');
+    }
+    return this.t('请选择 TLS 证书。', 'Select a TLS certificate.');
+  }
+
   @Builder
   note(value: string) {
-    Text(value).fontSize(11).fontColor(this.palette.muted).fontFamily(this.palette.fontFamily)
-      .wordBreak(WordBreak.BREAK_ALL).width('100%')
+    Text(value).runNote(this.palette)
   }
 
   @Builder
@@ -233,8 +247,7 @@ export struct PluginServiceRun {
       .id('service-run-choice').value((this.choice()?.config.service ?? '') + ' · ' + (this.choice()?.authority.publication?.listenAddress ?? ''))
       .enabled(!this.busy).width('100%').onSelect((index: number): void => { this.selected = this.choices[index].key; })
     if (this.choice()?.authority.publication?.tlsRequired) {
-      this.note(this.state.tlsIdentity ? this.t('TLS 证书与私钥已匹配', 'TLS certificate and key matched') + ' · ' +
-        shortCredential(this.state.tlsIdentity) : this.t('请选择 TLS 证书和私钥。', 'Select a TLS certificate and private key.'))
+      Text(this.tlsStatus()).id('service-run-tls-status').runNote(this.palette)
       Flex({ wrap: FlexWrap.Wrap }) {
         Button(this.t('选择证书', 'Select certificate'), { type: ButtonType.Normal }).id('service-run-tls-cert')
           .runButton(this.palette).enabled(!this.busy).onClick((): void => { this.chooseTls(true); })
@@ -257,19 +270,20 @@ export struct PluginServiceRun {
   }
 
   @Builder
-  running(value: ServiceRun) {
-    Text(this.phase(value)).id('service-run-phase').fontSize(13).fontColor(this.palette.ink).width('100%')
-    if (value.address) {
-      Text(value.address).id('service-run-address').fontSize(12).fontColor(this.palette.ink).width('100%')
+  running() {
+    Text(this.phase()).id('service-run-phase').fontSize(13).fontColor(this.palette.ink).width('100%')
+    if (this.state.run?.address) {
+      Text(this.state.run?.address).id('service-run-address').fontSize(12).fontColor(this.palette.ink).width('100%')
     }
-    this.note(this.t('任务数', 'Jobs') + ' ' + value.jobs + ' · ' + this.t('字节数', 'Bytes') + ' ' + value.bytes)
-    if (value.fault) { this.note(this.t('监听地址绑定或关闭失败。', 'The listener could not bind or close cleanly.')) }
-    if (value.phase === 'exited') {
+    Text(this.t('任务数', 'Jobs') + ' ' + (this.state.run?.jobs ?? 0) + ' · ' +
+      this.t('字节数', 'Bytes') + ' ' + (this.state.run?.bytes ?? 0)).id('service-run-counts').runNote(this.palette)
+    if (this.state.run?.fault) { this.note(this.t('监听地址绑定或关闭失败。', 'The listener could not bind or close cleanly.')) }
+    if (this.state.run?.phase === 'exited') {
       Button(this.t('确认结束', 'Acknowledge'), { type: ButtonType.Normal }).id('service-run-ack')
         .runButton(this.palette).enabled(!this.busy).onClick((): void => { this.control('ack'); })
     } else {
       Button(this.t('停止服务', 'Stop service'), { type: ButtonType.Normal }).id('service-run-stop')
-        .runButton(this.palette).enabled(!this.busy && value.phase !== 'stopping').onClick((): void => { this.control('stop'); })
+        .runButton(this.palette).enabled(!this.busy && this.state.run?.phase !== 'stopping').onClick((): void => { this.control('stop'); })
     }
   }
 
@@ -282,16 +296,16 @@ export struct PluginServiceRun {
           if (this.open) { this.refresh(); } else { this.stopPolling(); }
         })
       if (this.open) {
-        if (this.state.run) { this.running(this.state.run) }
+        if (this.notice) {
+          Text(this.notice).id('service-run-notice').runNote(this.palette)
+        }
+        if (this.state.run) { this.running() }
         else if (this.state.otherSession) { this.note(this.t('请先结束当前文件或 HTTP 任务。', 'Finish the current file or HTTP task first.')) }
         else if (this.choice()) { this.editor() }
         else if (this.trusted) { this.note(this.t('请选择已启用的服务插件并保存发布审批。', 'Enable a service plugin and save a publication approval.')) }
         Button(this.t('刷新服务状态', 'Refresh service state'), { type: ButtonType.Normal })
           .id('service-run-refresh').runButton(this.palette).enabled(!this.busy && this.active)
           .onClick((): void => { this.notice = ''; this.refresh(); })
-        if (this.notice) {
-          Text(this.notice).id('service-run-notice').fontSize(11).fontColor(this.palette.muted).width('100%')
-        }
       }
     }.id('service-run-manager').width('100%').alignItems(HorizontalAlign.Start)
   }
