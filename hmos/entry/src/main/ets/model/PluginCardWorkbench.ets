@@ -1,7 +1,7 @@
 import { util } from '@kit.ArkTS';
 import { workbench } from './Workbench';
 
-export type CardTaskKind = 'summary' | 'rename' | 'operation' | 'attachment' | 'content';
+export type CardTaskKind = 'summary' | 'rename' | 'operation' | 'attachment' | 'content' | 'edit';
 
 export interface CardTaskPlugin {
   id: string;
@@ -9,6 +9,7 @@ export interface CardTaskPlugin {
   version: string;
   digest: string;
   commands: CardTaskKind[];
+  editHandlers: string[];
 }
 
 export interface CardTaskPage { revision: string; entries: CardTaskPlugin[]; after?: string | null; }
@@ -25,6 +26,7 @@ export interface CardTaskResult {
   failure?: string;
   receipt?: CardTaskReceipt;
   guestConfirmed?: boolean;
+  editSaved?: boolean;
 }
 
 export interface CardTaskInput {
@@ -38,7 +40,15 @@ export interface CardTaskInput {
   lookup?: string;
 }
 
-interface TaskArgs { id?: string; digest?: string; revision?: string; after?: string; cardTask?: CardTaskInput; }
+interface TaskArgs {
+  id?: string;
+  digest?: string;
+  revision?: string;
+  after?: string;
+  cardTask?: CardTaskInput;
+  handler?: string;
+  editProof?: string;
+}
 interface TaskCommand { action: string; plugin: TaskArgs; }
 interface TaskBody extends CardTaskPage {
   card?: string;
@@ -46,12 +56,23 @@ interface TaskBody extends CardTaskPage {
   kind?: string;
   result?: CardTaskResult;
   lookup?: CardTaskLookup;
+  handler?: string;
+  proof?: string;
+  before?: string;
 }
 interface TaskReply { ok: boolean; effect: string; error: string; plugin?: TaskBody; }
 
 export interface CardTaskIntent { card: string; title: string; operation: string; kind: CardTaskKind; wire: string; }
-const pendingRenames: Map<string, CardTaskIntent> = new Map();
-let lastRename: CardTaskResult | undefined;
+export interface ReviewedCardEdit {
+  task: CardTaskIntent;
+  revision: string;
+  handler: string;
+  before: string;
+  after: string;
+  cancelWire: string;
+}
+const pendingWrites: Map<string, CardTaskIntent> = new Map();
+let lastWrite: CardTaskResult | undefined;
 
 function wire(action: string, plugin: TaskArgs): string {
   const command: TaskCommand = { action, plugin };
@@ -78,21 +99,44 @@ export function createCardTask(plugin: CardTaskPlugin, revision: string, input: 
     wire: wire('plugin_card_run', { id: plugin.id, digest: plugin.digest, revision, cardTask: input }) };
 }
 
-export function pendingCardTask(card: string): CardTaskIntent | undefined { return pendingRenames.get(card); }
+export async function previewCardEdit(plugin: CardTaskPlugin, revision: string, card: string, cardRevision: string,
+  title: string, handler: string): Promise<ReviewedCardEdit> {
+  if (pendingCardTask(card)) { throw new Error('PluginCardCheckReceipt'); }
+  if (!plugin.editHandlers.includes(handler)) { throw new Error('PluginCardEditHandlerRequired'); }
+  const operation = util.generateRandomUUID(true);
+  const cardTask: CardTaskInput = { card, revision: cardRevision, operation };
+  const args: TaskArgs = { id: plugin.id, digest: plugin.digest, revision, cardTask, handler };
+  const reply = await send(wire('plugin_card_edit_preview', args));
+  const body = reply.plugin;
+  if (!reply.ok || !body || body.card !== card || body.operation !== operation || body.revision !== cardRevision ||
+    body.handler !== handler || typeof body.before !== 'string' || typeof body.after !== 'string' ||
+    typeof body.proof !== 'string' || !/^[a-f0-9]{64}$/.test(body.proof)) {
+    throw new Error(reply.error || 'PluginCardTaskReplyInvalid');
+  }
+  args.editProof = body.proof;
+  return { before: body.before, after: body.after, handler, revision: cardRevision,
+    task: { card, title, operation, kind: 'edit', wire: wire('plugin_card_edit_commit', args) },
+    cancelWire: wire('plugin_card_edit_cancel', { cardTask, editProof: body.proof }) };
+}
 
-export function cardRenameResult(card: string, revision: string): CardTaskResult | undefined {
-  const result = lastRename;
+export async function cancelCardEdit(edit: ReviewedCardEdit): Promise<void> { await send(edit.cancelWire); }
+
+export function pendingCardTask(card: string): CardTaskIntent | undefined { return pendingWrites.get(card); }
+
+export function cardSavedResult(card: string, revision: string): CardTaskResult | undefined {
+  const result = lastWrite;
   return result?.receipt?.card === card && result.receipt.revision === revision ? result : undefined;
 }
 
 export async function runCardTask(intent: CardTaskIntent): Promise<CardTaskResult> {
   const previous = pendingCardTask(intent.card);
-  if (previous && previous.operation !== intent.operation) { throw new Error('PluginCardCheckReceipt'); }
-  if (intent.kind === 'rename') { pendingRenames.set(intent.card, intent); }
+  if (previous && previous.wire !== intent.wire) { throw new Error('PluginCardCheckReceipt'); }
+  const writes = intent.kind === 'rename' || intent.kind === 'edit';
+  if (writes) { pendingWrites.set(intent.card, intent); }
   const reply = await send(intent.wire);
   if (!reply.ok) {
-    if (intent.kind === 'rename' && reply.effect === 'not_committed' && reply.error !== 'PluginCardCheckReceipt') {
-      pendingRenames.delete(intent.card);
+    if (writes && reply.effect === 'not_committed' && reply.error !== 'PluginCardCheckReceipt') {
+      pendingWrites.delete(intent.card);
     }
     throw new Error(reply.error || 'PluginCardTaskExecutionFailed');
   }
@@ -100,12 +144,13 @@ export async function runCardTask(intent: CardTaskIntent): Promise<CardTaskResul
   if (body?.card !== intent.card || body.operation !== intent.operation || body.kind !== intent.kind || !body.result) {
     throw new Error('PluginCardTaskReplyInvalid');
   }
-  if (intent.kind === 'rename') {
-    if (body.result.receipt?.card === intent.card && body.result.receipt.operation === intent.operation) {
-      lastRename = body.result;
-      pendingRenames.delete(intent.card);
+  if (writes) {
+    if (reply.effect === 'committed' && body.result.receipt?.card === intent.card && body.result.receipt.operation === intent.operation) {
+      body.result.editSaved = intent.kind === 'edit';
+      lastWrite = body.result;
+      pendingWrites.delete(intent.card);
     } else if (body.result.failure && reply.effect === 'not_committed') {
-      pendingRenames.delete(intent.card);
+      pendingWrites.delete(intent.card);
     } else {
       throw new Error('PluginCardCheckReceipt');
     }
@@ -123,8 +168,8 @@ export async function checkCardTask(intent: CardTaskIntent): Promise<CardTaskLoo
     if (body.lookup.receipt?.card !== intent.card || body.lookup.receipt.operation !== intent.operation) {
       throw new Error('PluginCardTaskReplyInvalid');
     }
-    lastRename = { receipt: body.lookup.receipt };
-    pendingRenames.delete(intent.card);
+    lastWrite = { receipt: body.lookup.receipt, editSaved: intent.kind === 'edit' };
+    pendingWrites.delete(intent.card);
   } else if (body.lookup.status !== 'absent') {
     throw new Error('PluginCardTaskReplyInvalid');
   }

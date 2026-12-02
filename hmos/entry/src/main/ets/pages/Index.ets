@@ -7101,7 +7101,8 @@ struct Index {
         }
         Button('完成', { type: ButtonType.Normal }).fontSize(12).fontColor(this.ink()).backgroundColor(alpha(this.accent(), .12)).height(40).enabled(!this.busy).onClick(() => this.closeDetail())
       }.width('100%')
-    }.padding(24).width(this.studioDialogWidth(460)).constraintSize({ maxHeight: this.studioDialogHeight() })
+    }.padding(24).width(this.studioDialogWidth(this.detailPluginCard === c.id ? 668 : 460))
+      .constraintSize({ maxHeight: this.studioDialogHeight() })
       .studioSurface().overlay(this.Rim('', 28, 'card-detail'))
       .onAreaChange((_, area: Area) => this.rememberSurface('card-detail', 28, area)).id('card-detail')
   }

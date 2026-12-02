@@ -42,10 +42,56 @@ test('a confirmed rename remains visible when refreshed card details mount with 
   const f = fixture();
   f.replies.push(f.success);
   await f.model.runCardTask(f.intent);
-  assert.equal(f.model.cardRenameResult(f.intent.card, '2').receipt.operation, f.intent.operation);
-  assert.equal(f.model.cardRenameResult(f.intent.card, '1'), undefined);
-  assert.equal(f.model.cardRenameResult('another-card', '2'), undefined);
+  assert.equal(f.model.cardSavedResult(f.intent.card, '2').receipt.operation, f.intent.operation);
+  assert.equal(f.model.cardSavedResult(f.intent.card, '1'), undefined);
+  assert.equal(f.model.cardSavedResult('another-card', '2'), undefined);
   assert.equal(f.model.pendingCardTask(f.intent.card), undefined);
+});
+
+test('preview is read-only and commit binds the reviewed result without returning body text to Rust', async () => {
+  const f = fixture();
+  const plugin = { id: 'caller', digest: 'b'.repeat(64), editHandlers: ['bytes.wrap'] };
+  const preview = { ok: true, plugin: { card: 'card-a', revision: '1', operation: f.intent.operation,
+    handler: 'bytes.wrap', proof: 'c'.repeat(64), before: 'original body', after: 'plugin result' } };
+  f.replies.push(preview);
+  const edit = await f.model.previewCardEdit(plugin, '4', 'card-a', '1', 'Title', 'bytes.wrap');
+  assert.equal(edit.before, 'original body');
+  assert.equal(edit.after, 'plugin result');
+  assert.equal(f.model.pendingCardTask('card-a'), undefined);
+  assert.equal(f.calls.length, 1);
+  assert.equal(JSON.parse(f.calls[0]).action, 'plugin_card_edit_preview');
+  assert.equal(JSON.parse(edit.task.wire).plugin.editProof, preview.plugin.proof);
+  assert.doesNotMatch(edit.task.wire, /original body|plugin result/);
+
+  f.replies.push(new Error('lost commit reply'));
+  await assert.rejects(f.model.runCardTask(edit.task), /lost commit reply/);
+  assert.equal(f.model.pendingCardTask('card-a').wire, edit.task.wire);
+  await assert.rejects(f.model.previewCardEdit(plugin, '4', 'card-a', '1', 'Title', 'bytes.wrap'), /CheckReceipt/);
+  f.replies.push({ ok: true, plugin: { card: 'card-a', operation: f.intent.operation,
+    lookup: { status: 'committed', receipt: f.receipt } } });
+  assert.equal((await f.model.checkCardTask(edit.task)).status, 'committed');
+  assert.equal(f.model.cardSavedResult('card-a', '2').editSaved, true);
+  assert.equal(f.model.pendingCardTask('card-a'), undefined);
+  assert.deepEqual(f.calls.map(call => JSON.parse(call).action),
+    ['plugin_card_edit_preview', 'plugin_card_edit_commit', 'plugin_card_status']);
+});
+
+test('cancel discards the reviewed identity and a mismatched preview never produces a commit request', async () => {
+  const f = fixture();
+  const plugin = { id: 'caller', digest: 'b'.repeat(64), editHandlers: ['bytes.wrap'] };
+  const preview = { ok: true, plugin: { card: 'card-a', revision: '1', operation: f.intent.operation,
+    handler: 'bytes.wrap', proof: 'c'.repeat(64), before: 'original body', after: '' } };
+  f.replies.push({ ...preview, plugin: { ...preview.plugin, revision: '2' } });
+  await assert.rejects(f.model.previewCardEdit(plugin, '4', 'card-a', '1', 'Title', 'bytes.wrap'), /ReplyInvalid/);
+  f.replies.push(preview, { ok: true });
+  const edit = await f.model.previewCardEdit(plugin, '4', 'card-a', '1', 'Title', 'bytes.wrap');
+  assert.equal(edit.after, '');
+  await f.model.cancelCardEdit(edit);
+  assert.equal(f.model.pendingCardTask('card-a'), undefined);
+  const cancel = JSON.parse(f.calls[2]);
+  assert.equal(cancel.action, 'plugin_card_edit_cancel');
+  assert.equal(cancel.plugin.cardTask.operation, f.intent.operation);
+  assert.equal(cancel.plugin.editProof, preview.plugin.proof);
 });
 
 test('a lost rename reply retains the original request through an explicit receipt check and retry', async () => {

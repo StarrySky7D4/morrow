@@ -43,7 +43,7 @@ pub(crate) fn available(approved: &BTreeSet<GrantKind>) -> Vec<Kind> {
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct Request {
     pub(crate) card: String,
-    revision: String,
+    pub(crate) revision: String,
     pub(crate) operation: String,
     kind: Option<Kind>,
     title: String,
@@ -74,7 +74,7 @@ impl Request {
     }
 }
 
-fn receipt_value(receipt: &Receipt) -> Value {
+pub(crate) fn receipt_value(receipt: &Receipt) -> Value {
     json!({"card": receipt.card_id, "operation": receipt.operation_id,
         "revision": receipt.revision.to_string(), "event": receipt.event_id})
 }

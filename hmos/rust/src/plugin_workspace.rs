@@ -7,11 +7,13 @@ use morrow_core::{
     lifecycle::GrantKind,
     plugin_package::{MAX_PACKAGE_BYTES, Package, catalog::Catalog, registry::{Registry, Selection}},
     task::{MAX_VALUE_BYTES, Transform, TransformResult},
+    transaction::Lookup,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Result, err, hex, plugin_card_task, plugin_form::{self, Form}, pure_transform::{self, Runtime}, theme_runtime};
+use crate::{Result, err, hex, plugin_card_task, plugin_edit_proposal::{self, Proposal},
+    plugin_form::{self, Form}, pure_transform::{self, Runtime}, theme_runtime};
 
 const PAGE_SIZE: usize = 12;
 const MAX_INPUT_BASE64: usize = MAX_VALUE_BYTES.div_ceil(3) * 4;
@@ -39,6 +41,8 @@ pub(crate) struct Request {
     form: plugin_form::Request,
     #[serde(rename = "cardTask")]
     card_task: Option<plugin_card_task::Request>,
+    #[serde(rename = "editProof")]
+    edit_proof: String,
     slot: String,
     #[serde(rename = "providerId")]
     provider_id: String,
@@ -54,6 +58,7 @@ pub(crate) struct Workspace {
     catalog: Catalog,
     registry: Registry,
     form: Option<Form>,
+    edit: Option<Proposal>,
 }
 
 pub(crate) struct Session {
@@ -133,7 +138,7 @@ impl Workspace {
         let catalog_path = root.join("packages");
         let catalog = Catalog::open(&catalog_path).map_err(err)?;
         let registry = Registry::open(&root.join("registry"), Catalog::open(&catalog_path).map_err(err)?).map_err(err)?;
-        Ok(Self { catalog, registry, form: None })
+        Ok(Self { catalog, registry, form: None, edit: None })
     }
 
     fn revision(&self, request: &Request) -> Result<u64> {
@@ -221,34 +226,65 @@ impl Workspace {
         let mut after = None;
         for selection in selections.by_ref().take(PAGE_SIZE) {
             after = Some(selection.package_id.as_str());
-            let commands = plugin_card_task::available(&selection.approved);
-            if !selection.enabled || commands.is_empty() { continue; }
+            if !selection.enabled || selection.approved.is_empty() { continue; }
             let package = self.catalog.load(selection.digest).map_err(err)?;
-            if !pure_transform::command_profile(&package) { continue; }
-            if let Ok(runtime) = Runtime::new(package) {
-                if runtime.supports_command() {
-                    let mut entry = provider_entry(runtime.package(), true);
-                    entry["commands"] = json!(commands);
-                    entries.push(entry);
+            let mut commands = plugin_card_task::available(&selection.approved);
+            if !commands.is_empty() && Runtime::validate_command_package(&package).is_err() {
+                commands.clear();
+            }
+            let mut edit_handlers = Vec::new();
+            if plugin_edit_proposal::approved(&selection.approved) {
+                edit_handlers.extend(plugin_edit_proposal::handlers(&package).map(|handler| &handler.handler));
+                if !edit_handlers.is_empty() && self.registry.resolve_enabled(&selection.package_id).is_err() {
+                    edit_handlers.clear();
                 }
             }
+            if commands.is_empty() && edit_handlers.is_empty() { continue; }
+            let mut entry = provider_entry(&package, true);
+            entry["commands"] = json!(commands);
+            entry["editHandlers"] = json!(edit_handlers);
+            entries.push(entry);
         }
         let next = if selections.next().is_some() { after } else { None };
         Ok(json!({"revision": self.registry.revision().to_string(), "entries": entries, "after": next}))
     }
 
     pub(crate) fn card_task(
-        &self, host: &mut HostRuntime, action: &str, request: Request, started: Instant, effect: &mut &'static str,
+        &mut self, host: &mut HostRuntime, action: &str, request: Request, started: Instant, effect: &mut &'static str,
     ) -> Result<Value> {
         if action == "plugin_card_catalog" { return self.card_catalog(&request); }
         let task = request.card_task.as_ref().ok_or("PluginCardTaskRequired")?;
         if action == "plugin_card_status" { return plugin_card_task::status(host, task); }
+        if action == "plugin_card_edit_cancel" {
+            if self.edit.as_ref().is_some_and(|edit| edit.matches(task, &request.edit_proof)) { self.edit = None; }
+            return Ok(json!({ "card": task.card, "operation": task.operation }));
+        }
+        if action == "plugin_card_edit_commit"
+            && host.store_local().lookup_for_card(&task.card, &task.operation).map_err(err)? != Lookup::Absent
+        {
+            return Err("PluginCardCheckReceipt".into());
+        }
         self.revision(&request)?;
         let digest = self.selected(&request)?;
         let (package, selection) = self.registry.resolve_enabled(&request.id).map_err(err)?;
         if selection.digest != digest { return Err("PluginSelectionChanged".into()); }
-        let runtime = Runtime::new(package)?;
-        plugin_card_task::run(host, started, &runtime, &selection.approved, task, effect)
+        match action {
+            "plugin_card_run" => plugin_card_task::run(host, started, &Runtime::new(package)?, &selection.approved, task, effect),
+            "plugin_card_edit_preview" => {
+                let (proposal, preview) = Proposal::prepare(host, started, &self.registry, &Runtime::new(package)?,
+                    &selection.approved, task, &request.handler)?;
+                self.edit = Some(proposal);
+                Ok(preview)
+            }
+            "plugin_card_edit_commit" => {
+                let edit = self.edit.as_ref().filter(|edit| edit.matches(task, &request.edit_proof))
+                    .ok_or("PluginCardEditChanged")?;
+                let result = edit.commit(host, started, &self.registry, &package, &selection.approved, task, effect)?;
+                self.edit = None;
+                Ok(result)
+            }
+            _ => Err("UnknownPluginAction".into()),
+        }
     }
 
     fn bind_dependency(&mut self, request: &Request, digest: [u8; 32], revision: u64) -> Result<()> {
@@ -430,12 +466,13 @@ mod tests {
     struct Fixture {
         workspace: Workspace,
         host: HostRuntime,
+        started: Instant,
     }
 
     impl Fixture {
         fn open(root: &Path) -> Result<Self> {
             let store = Store::open(&root.join("workbench"), EventBudget::default()).map_err(err)?;
-            Ok(Self { workspace: Workspace::open(root)?, host: HostRuntime::new(store).map_err(err)? })
+            Ok(Self { workspace: Workspace::open(root)?, host: HostRuntime::new(store).map_err(err)?, started: Instant::now() })
         }
 
         fn execute(&mut self, action: &str, request: Request) -> Result<Value> {
@@ -444,6 +481,10 @@ mod tests {
 
         fn import(&mut self, action: &str, request: Request, reader: &mut impl Read) -> Result<Value> {
             self.workspace.import(action, request, reader)
+        }
+
+        fn card_task(&mut self, action: &str, request: Request) -> Result<Value> {
+            self.workspace.card_task(&mut self.host, action, request, self.started, &mut "not_committed")
         }
     }
 
@@ -481,6 +522,123 @@ mod tests {
     fn binding(workspace: &Fixture, caller: &Package, provider: &Package) -> Request {
         Request { slot: "reverse".into(), provider_id: provider.manifest().package_id.clone(),
             provider_digest: hex(&provider.digest()), ..selected(workspace, caller) }
+    }
+
+    #[test]
+    fn dependency_edit_uses_an_exact_review_and_preserves_the_versioned_card() {
+        use morrow_core::{content::{Attachment, CardRecord}, versioned_content_change::VersionedContentChange};
+        use morrow_workbench_plugin::tasks_v2;
+        use prost::Message;
+
+        for archive in DEPENDENCY_GUESTS {
+            let root = tempfile::tempdir().unwrap();
+            let mut workspace = Fixture::open(root.path()).unwrap();
+            let caller = Package::decode(archive).unwrap();
+            let provider = Package::decode(PROVIDER_ARCHIVE).unwrap();
+            install_enabled(&mut workspace, &caller);
+            install_enabled(&mut workspace, &provider);
+            workspace.execute("plugin_dependency_bind", binding(&workspace, &caller, &provider)).unwrap();
+
+            let store = workspace.host.store_local_mut();
+            let data = b"attachment";
+            let blob = store.stage_blob(&mut &data[..], data.len() as u64, None, 0).unwrap();
+            let mut properties = tasks_v2::Properties {
+                version: 2, description: "abc".into(), category: "灵感".into(), stage: "待整理".into(),
+                hypothesis: "keep hypothesis".into(), conclusion: "keep conclusion".into(), favorite: true,
+                tasks: vec![tasks_v2::Task { id: "task-a".into(), text: "keep task".into(), ..Default::default() }],
+                assets: vec![Default::default()], ..Default::default()
+            };
+            properties.assets[0].id = "asset-a".into();
+            properties.assets[0].name = "note.txt".into();
+            properties.assets[0].kind = "file".into();
+            properties.assets[0].bytes = blob.byte_length;
+            let mut body = properties.encode_to_vec();
+            let unknown = [0xa0, 0x06, 0x45];
+            body.extend_from_slice(&unknown);
+            let card = CardRecord::new_with_attachments("card-a", "idea", 2, "Title", body.clone(), &[Attachment {
+                id: "asset-a".into(), display_name: "note.txt".into(), media_type: "text/plain".into(),
+                byte_length: blob.byte_length, sha256: blob.sha256,
+            }]).unwrap();
+            store.create_local("seed-a", &card).unwrap();
+            let mut unrelated_properties = tasks_v2::Properties { version: 2, description: "山".into(),
+                category: "灵感".into(), stage: "待整理".into(), ..Default::default() };
+            let unrelated = CardRecord::new("card-b", "idea", 2, "Other", unrelated_properties.encode_to_vec()).unwrap();
+            store.create_local("seed-b", &unrelated).unwrap();
+            unrelated_properties.deleted = true;
+            unrelated_properties.deleted_at = 10;
+            let deleted = CardRecord::new("card-deleted", "idea", 2, "Deleted", unrelated_properties.encode_to_vec()).unwrap();
+            store.create_local("seed-deleted", &deleted).unwrap();
+
+            let request = |workspace: &Fixture, id: &str, revision: &str, operation: &str, proof: &str| Request {
+                handler: WRAP.into(), edit_proof: proof.into(), card_task: Some(serde_json::from_value(json!({
+                    "card": id, "revision": revision, "operation": operation
+                })).unwrap()), ..selected(workspace, &caller)
+            };
+            let task = |workspace: &Fixture, operation: &str, proof: &str| request(workspace, "card-a", "1", operation, proof);
+            let committed_card = |workspace: &Fixture| workspace.host.store_local().card("card-a").unwrap().unwrap();
+            assert_eq!(workspace.card_task("plugin_card_edit_preview", task(&workspace, "denied", "")).unwrap_err(),
+                "PluginCardPermissionRequired");
+            workspace.execute("plugin_enable", Request { enabled: true,
+                approved: Some(vec!["read-content".into(), "edit-content".into()]), ..selected(&workspace, &caller)
+            }).unwrap();
+            let catalog = workspace.card_task("plugin_card_catalog", Request::default()).unwrap();
+            assert_eq!(catalog["entries"][0]["editHandlers"], json!([WRAP]));
+            assert_eq!(workspace.card_task("plugin_card_edit_preview", request(&workspace, "card-b", "1", "binary", "")).unwrap_err(),
+                "PluginCardEditOutputInvalid");
+            assert_eq!(workspace.card_task("plugin_card_edit_preview", request(&workspace, "card-deleted", "1", "deleted", "")).unwrap_err(),
+                "PluginCardChanged");
+
+            let preview = workspace.card_task("plugin_card_edit_preview", task(&workspace, "review-a", "")).unwrap();
+            assert_eq!(preview["before"], "abc");
+            assert_eq!(preview["after"], "A[B:CBA]");
+            assert_eq!(committed_card(&workspace).encode(), card.encode());
+            let proof = preview["proof"].as_str().unwrap();
+            assert_eq!(workspace.card_task("plugin_card_edit_commit", task(&workspace, "review-a", "wrong")).unwrap_err(),
+                "PluginCardEditChanged");
+            workspace.card_task("plugin_card_edit_cancel", task(&workspace, "review-a", proof)).unwrap();
+            assert_eq!(workspace.card_task("plugin_card_edit_commit", task(&workspace, "review-a", proof)).unwrap_err(),
+                "PluginCardEditChanged");
+
+            let preview = workspace.card_task("plugin_card_edit_preview", task(&workspace, "review-b", "")).unwrap();
+            workspace.execute("plugin_dependency_unbind", binding(&workspace, &caller, &provider)).unwrap();
+            workspace.execute("plugin_dependency_bind", binding(&workspace, &caller, &provider)).unwrap();
+            assert_eq!(workspace.card_task("plugin_card_edit_commit", task(&workspace, "review-b", preview["proof"].as_str().unwrap()))
+                .unwrap_err(), "PluginLibraryRevisionChanged");
+
+            let preview = workspace.card_task("plugin_card_edit_preview", task(&workspace, "review-c", "")).unwrap();
+            let mut owner = workspace.host.connect().unwrap();
+            let started = workspace.started;
+            let clock = || started.elapsed().as_millis() as u64 + 1;
+            let now = clock();
+            workspace.host.grant(&mut owner, GrantKind::EditContent, "card-a", now + 3000, now).unwrap();
+            workspace.host.edit_versioned_content(&owner, &VersionedContentChange { operation_id: "other-edit".into(),
+                source_card: card.encode(), title: "Current title".into(), body, preview_text: String::new(), attachments: None,
+            }, clock).unwrap();
+            workspace.host.disconnect(&owner).unwrap();
+            assert_eq!(workspace.card_task("plugin_card_edit_commit", task(&workspace, "review-c", preview["proof"].as_str().unwrap()))
+                .unwrap_err(), "PluginCardChanged");
+
+            let final_edit = |workspace: &Fixture, proof: &str| request(workspace, "card-a", "2", "confirmed-edit", proof);
+            let preview = workspace.card_task("plugin_card_edit_preview", final_edit(&workspace, "")).unwrap();
+            let proof = preview["proof"].as_str().unwrap();
+            let committed = workspace.card_task("plugin_card_edit_commit", final_edit(&workspace, proof)).unwrap();
+            let receipt = &committed["result"]["receipt"];
+            assert_eq!(receipt["operation"], "confirmed-edit");
+            assert_eq!(receipt["revision"], "3");
+            assert_eq!(workspace.card_task("plugin_card_edit_commit", final_edit(&workspace, proof)).unwrap_err(), "PluginCardCheckReceipt");
+            drop(workspace);
+
+            let mut workspace = Fixture::open(root.path()).unwrap();
+            let status = workspace.card_task("plugin_card_status", final_edit(&workspace, "")).unwrap();
+            assert_eq!(status["lookup"]["receipt"], *receipt);
+            let current = committed_card(&workspace);
+            assert_eq!(current.summary().title, "Current title");
+            assert_eq!(current.attachments(), card.attachments());
+            assert!(current.body().windows(unknown.len()).any(|window| window == unknown));
+            properties.description = "A[B:CBA]".into();
+            assert_eq!(tasks_v2::decode("card-a", "Current title", &current.body()).unwrap(), properties);
+            assert_eq!(workspace.host.store_local().card("card-b").unwrap().unwrap().encode(), unrelated.encode());
+        }
     }
 
     #[test]

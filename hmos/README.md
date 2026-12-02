@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-02 **v93 / dev83** 卡片插件任务支持「转换正文」。先查看当前正文和插件结果，再取消或确认替换。宽屏并排核对，窄屏上下排列。[v93 验证](reports/ui-source/v93/validation.md)
+
 2026-12-02 **v92 / dev82** 卡片详情增加「插件任务」。已批准的 Windows SDK 插件可对选定卡片读取摘要、内容或附件，执行改名并核对操作结果。[v92 验证](reports/ui-source/v92/validation.md)
 
 2026-12-02 **v88 / dev78**「插件管理」可预览、导入、启停和移除 Windows 同格式的转换插件。工具支持文本和本地文件输入，结果可查看文本或十六进制预览。[v88 验证](reports/ui-source/v88/validation.md)
