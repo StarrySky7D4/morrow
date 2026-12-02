@@ -1,5 +1,7 @@
 # 持续追平 Windows 工作台
 
+2026-12-02 **v76 / dev66** 本地附件预览对齐 Flutter 弹窗的 460 vp 宽度上限、标题、副标题和底部操作。空间不足时缩小媒体区域，让滚轮、双指手势和播放器直接接收输入。[v76 验证](../reports/ui-source/v76/validation.md)
+
 2026-12-02 **v75 / dev65** 按 Flutter 图片预览补齐指针缩放和拖动惯性。原有双指缩放及附件预览入口完成窄屏和宽屏操作验证。[v75 验证](../reports/ui-source/v75/validation.md)
 
 2026-12-02 **v74 / dev64** 随身听对齐 Windows 的同目录歌词匹配。支持目录选择的设备可一次授权一个文件夹，导入其中的音频和同名 LRC。[v74 验证](../reports/ui-source/v74/validation.md)

@@ -85,7 +85,12 @@ test('reducing motion during exit resolves it once and destruction cancels stale
   assert.match(source, /no-hide-descendants/);
 });
 
-const pageMethods = ['studioDialogsAnimate', 'beginStudioExit', 'finishStudioExit', 'revokeEditorView'];
+const pageMethods = [
+  'studioDialogsAnimate', 'beginStudioExit', 'finishStudioExit', 'revokeEditorView',
+  'studioDialogWidth', 'studioDialogHeight', 'attachmentPreviewIsMedia', 'attachmentPreviewContentWidth',
+  'attachmentPreviewCanvasHeight', 'attachmentImageControlHeight', 'attachmentPreviewContentHeight',
+  'attachmentPreviewExiting', 'requestAttachmentPreviewClose', 'closeAttachmentPreview', 'attachmentPreviewCloseLabel',
+];
 const pageExports = {};
 vm.runInNewContext(compile(`export class ActualPage {\n${pageMethods.map(name => member(name)).join('\n')}\n}`), { exports: pageExports });
 
@@ -130,4 +135,95 @@ test('a replaced editor lease is never detached by an older exit callback', asyn
   assert.equal(page.editorViewVisible, true);
   assert.equal(page.editorDetachResolve, undefined);
   assert.equal(page.inputReleased, false);
+});
+
+function attachment() {
+  const events = [];
+  const preview = { token: 'verified-file' };
+  const page = Object.assign(new pageExports.ActualPage(), {
+    pageAlive: true, foreground: true, textureMotionReduced: false, studioClosing: '',
+    attachmentWorking: true, attachmentPreviewOpen: true, attachmentPreviewEpoch: 51, attachmentPreviewLoading: true,
+    attachmentPreviewClosing: false, attachmentPreviewFailure: '', attachmentPreviewKind: 'video',
+    attachmentPreview: preview, attachmentFiles: {}, mediaFullscreen: false,
+    mediaView: { phase: 'paused' }, fullscreenState: { phase: 'idle' },
+    glassBorder: () => ({ width: 1 }),
+    fullscreen: { async exit() { events.push('restore-window'); } },
+    mediaPlayback: { async dispose() { events.push('dispose-player'); } },
+    async releaseImageToken(token) { events.push('release-' + token); },
+  });
+  return { page, events, preview };
+}
+
+test('attachment preview caps the panel width and sizes its interactive body on a short viewport', () => {
+  const { page } = attachment();
+  page.viewportWidth = 1107;
+  page.viewportHeight = 740;
+  assert.equal(page.attachmentPreviewContentWidth(), 410);
+  assert.equal(page.attachmentPreviewContentHeight(), 320);
+  page.viewportWidth = 440;
+  assert.equal(page.attachmentPreviewContentWidth(), 350);
+  page.attachmentPreviewKind = 'image';
+  assert.equal(page.attachmentPreviewCanvasHeight(), 320);
+  assert.equal(page.attachmentPreviewContentHeight(), 360);
+  page.viewportHeight = 430;
+  assert.equal(page.attachmentPreviewContentHeight(), 124);
+  page.attachmentPreviewKind = 'video';
+  page.mediaFullscreen = true;
+  page.viewportWidth = 760;
+  assert.equal(page.attachmentPreviewContentWidth(), 724);
+  assert.equal(page.attachmentPreviewContentHeight(), page.attachmentPreviewCanvasHeight());
+});
+
+test('the attachment layer stops input on exit and retains its verified source until player release settles', async () => {
+  const { page, events, preview } = attachment();
+  let allowDispose;
+  const wait = new Promise(resolve => { allowDispose = resolve; });
+  let allowFileRelease;
+  const fileRelease = new Promise(resolve => { allowFileRelease = resolve; });
+  page.mediaPlayback.dispose = async () => { events.push('dispose-player'); await wait; };
+  page.releaseImageToken = async token => { events.push('release-' + token); await fileRelease; };
+  page.requestAttachmentPreviewClose();
+  assert.equal(page.studioClosing, 'attachment');
+  assert.equal(page.attachmentPreviewExiting(), true);
+  assert.equal(page.attachmentPreviewEpoch, 52);
+  assert.equal(page.attachmentPreview, preview);
+  assert.deepEqual(events, []);
+  page.requestAttachmentPreviewClose();
+  assert.equal(page.attachmentPreviewEpoch, 52);
+  page.finishStudioExit('editor');
+  assert.equal(page.studioClosing, 'attachment');
+  page.finishStudioExit('attachment');
+  page.finishStudioExit('attachment');
+  await new Promise(setImmediate);
+  assert.deepEqual(events, ['restore-window', 'dispose-player']);
+  assert.equal(page.attachmentPreviewExiting(), true);
+  assert.equal(page.attachmentPreview, preview);
+  allowDispose();
+  await new Promise(setImmediate);
+  assert.deepEqual(events, ['restore-window', 'dispose-player', 'release-verified-file']);
+  assert.equal(page.attachmentPreviewOpen, true);
+  assert.equal(page.attachmentPreviewExiting(), true);
+  allowFileRelease();
+  await new Promise(setImmediate);
+  assert.equal(page.attachmentPreviewOpen, false);
+  assert.equal(page.attachmentPreviewExiting(), false);
+});
+
+test('an unconfirmed disposal reopens the same attachment and permits an explicit close retry', async () => {
+  const { page, events, preview } = attachment();
+  page.mediaFullscreen = true;
+  page.mediaPlayback.dispose = async () => {
+    events.push('dispose-failed');
+    page.mediaView.phase = 'cleanup_failed';
+    throw new Error('native release unconfirmed');
+  };
+  page.requestAttachmentPreviewClose();
+  assert.equal(page.studioClosing, '');
+  assert.equal(page.attachmentPreviewExiting(), true);
+  await new Promise(setImmediate);
+  assert.deepEqual(events, ['restore-window', 'dispose-failed']);
+  assert.equal(page.attachmentPreview, preview);
+  assert.equal(page.attachmentPreviewOpen, true);
+  assert.equal(page.attachmentPreviewExiting(), false);
+  assert.equal(page.attachmentPreviewCloseLabel(), '重试关闭');
 });

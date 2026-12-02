@@ -659,12 +659,12 @@ struct Index {
     this.start();
   }
   onBackPress(): boolean {
-    if (this.studioClosing) { return true; }
+    if (this.studioClosing || this.attachmentPreviewClosing) { return true; }
     if (this.textureLinkOpen) { this.closeTextureLink(); return true; }
     if (this.musicView.lyricsSearch) { this.musicAction('lyrics_search_close'); return true; }
     if (this.musicView.lyricsOpen) { this.musicAction('lyrics_close'); return true; }
     if (this.attachmentPreviewOpen && this.mediaFullscreen) { this.exitMediaFullscreen(); return true; }
-    if (this.attachmentPreviewOpen) { this.closeAttachmentPreview(); return true; }
+    if (this.attachmentPreviewOpen) { this.requestAttachmentPreviewClose(); return true; }
     if (this.draftsOpen) { this.draftsOpen = false; return true; }
     if (this.editorOpen) { this.closeEditor(); return true; }
     if (this.detailId) { this.closeDetail(); return true; }
@@ -844,20 +844,20 @@ struct Index {
   }
   private async toggleAttachmentMedia(token: string): Promise<void> {
     if (!this.pageAlive || !this.foreground || this.mediaToggleWorking || !this.attachmentPreviewOpen ||
-      this.attachmentPreviewClosing || !token || token !== this.mediaView.token) { return; }
+      this.attachmentPreviewExiting() || !token || token !== this.mediaView.token) { return; }
     const epoch = this.attachmentPreviewEpoch; this.mediaToggleWorking = true;
     try {
       if (this.textureVideo?.blocksAudio()) { throw new Error(this.t('请先关闭背景声音。')); }
       await this.music?.pauseForMedia();
       if (!this.pageAlive || !this.foreground || epoch !== this.attachmentPreviewEpoch ||
-        this.attachmentPreviewClosing || token !== this.mediaView.token) { return; }
+        this.attachmentPreviewExiting() || token !== this.mediaView.token) { return; }
       if (this.textureVideo?.blocksAudio()) { throw new Error(this.t('请先关闭背景声音。')); }
       await this.mediaPlayback.toggle(token);
     } catch (error) { if (this.pageAlive && epoch === this.attachmentPreviewEpoch) { this.attachmentPreviewFailure = '媒体切换未完成：' + String(error); } }
     finally { this.mediaToggleWorking = false; }
   }
   private async switchMediaFullscreen(token: string): Promise<void> {
-    if (!this.pageAlive || !this.attachmentPreviewOpen || this.attachmentPreviewClosing || !token || token !== this.mediaView.token) { return; }
+    if (!this.pageAlive || !this.attachmentPreviewOpen || this.attachmentPreviewExiting() || !token || token !== this.mediaView.token) { return; }
     try { await this.fullscreen.toggle(); }
     catch (_) { if (this.pageAlive) { this.message = this.fullscreen.view().error || '全屏切换未完成，请重试。'; } }
   }
@@ -2058,6 +2058,17 @@ struct Index {
     } catch (error) { if (this.pageAlive && epoch === this.attachmentPreviewEpoch) { this.attachmentPreviewFailure = '附件预览失败：' + String(error); } }
     finally { if (candidate) { try { await this.releaseImageToken(candidate.token); } catch (_) {} } this.attachmentWorking = false; if (epoch === this.attachmentPreviewEpoch) { this.attachmentPreviewLoading = false; } }
   }
+  private attachmentPreviewExiting(): boolean {
+    return this.studioClosing === 'attachment' || this.attachmentPreviewClosing;
+  }
+  private requestAttachmentPreviewClose(): void {
+    if (!this.attachmentPreviewOpen || this.attachmentPreviewClosing || this.studioClosing) { return; }
+    if (this.mediaFullscreen) { this.closeAttachmentPreview(); return; }
+    // Stop accepting a late preview preparation or play request at the start
+    // of the visual exit. The verified file stays owned until player disposal.
+    this.attachmentPreviewEpoch++;
+    this.beginStudioExit('attachment', (): void => { this.closeAttachmentPreview(); });
+  }
   private async closeAttachmentPreview(): Promise<void> {
     if (this.attachmentPreviewClosing) { return; }
     this.attachmentPreviewEpoch++; this.attachmentPreviewLoading = false; this.attachmentPreviewClosing = true;
@@ -2068,12 +2079,12 @@ struct Index {
       // file; keeping this modal open gives the same owner an explicit retry.
       await this.mediaPlayback.dispose();
       const preview = this.attachmentPreview; this.attachmentPreview = undefined;
-      this.attachmentPreviewOpen = !windowRestored;
       this.attachmentPreviewFailure = windowRestored ? '' : '播放器已关闭，窗口还未恢复。请重试关闭。';
       if (preview && this.attachmentFiles) {
         try { await this.releaseImageToken(preview.token); }
         catch (_) { if (this.pageAlive) { this.message = '预览已关闭，临时文件清理尚未完成。'; } }
       }
+      this.attachmentPreviewOpen = !windowRestored;
     } catch (_) {
       if (this.pageAlive) { this.attachmentPreviewFailure = '媒体尚未完成关闭，文件已保留。请重试关闭。'; }
     } finally { this.attachmentPreviewClosing = false; }
@@ -5980,6 +5991,27 @@ struct Index {
   private studioDialogWidth(cap: number): number { return Math.min(cap, Math.max(1, this.viewportWidth - 40)); }
   private studioBarrierColor(): string { return alpha('#000000', this.canvasBackground === '纹理' ? .12 : .20); }
   private studioDialogsAnimate(): boolean { return this.pageAlive && this.foreground && !this.textureMotionReduced; }
+  private attachmentPreviewIsMedia(): boolean { return ['audio', 'video'].includes(this.attachmentPreviewKind); }
+  private attachmentPreviewContentWidth(): number {
+    if (this.mediaFullscreen) { return Math.max(1, this.viewportWidth - 36); }
+    const edge = this.glassBorder().width;
+    return Math.max(1, this.studioDialogWidth(460) - 48 - (typeof edge === 'number' ? edge * 2 : 0));
+  }
+  private attachmentPreviewCanvasHeight(): number {
+    if (this.mediaFullscreen) { return Math.max(160, this.viewportHeight - 130); }
+    // Size the interactive canvas within the space left by the shared header
+    // and actions. A scroll container would intercept the media's own input.
+    return Math.max(72, Math.min(320, this.studioDialogHeight() - 266 - this.attachmentImageControlHeight()));
+  }
+  private attachmentImageControlHeight(): number { return this.attachmentPreviewIsMedia() ? 0 : 40; }
+  private attachmentPreviewContentHeight(): number {
+    return this.attachmentPreviewCanvasHeight() + this.attachmentImageControlHeight();
+  }
+  private attachmentPreviewCloseLabel(): string {
+    if (this.attachmentPreviewClosing) { return '正在关闭…'; }
+    if (this.mediaView.phase === 'cleanup_failed' || this.fullscreenState.phase === 'restore_failed') { return '重试关闭'; }
+    return '关闭';
+  }
   private releaseStudioInput(): void {
     if (!this.foreground) { return; }
     // The editor lease has already stopped admitting events before this releases its IME session.
@@ -6029,6 +6061,68 @@ struct Index {
   StudioSubtitle(text: string) {
     Text(this.t(text)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).lineHeight(18.7).fontColor(this.muted())
       .width('100%').margin({ top: 12, bottom: 22 })
+  }
+
+  @Builder
+  AttachmentPreviewPanel() {
+    Column() {
+      if (this.mediaFullscreen) {
+        Text(this.attachmentPreview?.name || this.attachmentPreviewTitle || this.t('本地附件预览'))
+          .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(15).fontColor(Color.White)
+          .width('100%').maxLines(1).margin({ bottom: 12 }).id('attachment-preview-title')
+      } else {
+        this.StudioHeader(0xeea9, this.attachmentPreview?.name || this.attachmentPreviewTitle || this.t('本地附件预览'),
+          'attachment-preview-title', 'attachment-preview-header-close', '关闭', !this.attachmentPreviewExiting(),
+          () => this.requestAttachmentPreviewClose())
+        this.StudioSubtitle('本地附件预览')
+      }
+      Stack() {
+        if (this.attachmentPreviewIsMedia()) {
+          AttachmentMediaPreview({ view: this.mediaView, loading: this.attachmentPreviewLoading, failure: this.attachmentPreviewFailure,
+            contentWidth: this.attachmentPreviewContentWidth(), contentHeight: this.attachmentPreviewCanvasHeight(),
+            ink: this.ink(), muted: this.muted(), accent: this.accent(), family: this.fontFamily || 'HarmonyOS Sans', locale: this.locale,
+            fullscreen: this.mediaFullscreen,
+            onToggle: (token: string): void => { this.toggleAttachmentMedia(token); },
+            onSeek: (value: number, token: string): void => {
+              if (!this.attachmentPreviewExiting() && token === this.mediaView.token) { this.mediaPlayback.seek(value, token); }
+            },
+            onSurface: (token: string, id: string): void => this.mediaPlayback.setSurface(token, id),
+            onSurfaceGone: (token: string, id: string): void => this.mediaPlayback.clearSurface(token, id),
+            onBackground: (token: string): void => { if (token) { this.mediaPlayback.pauseForBackground(token); } },
+            onFullscreen: (token: string): void => { this.switchMediaFullscreen(token); } })
+        } else {
+          AttachmentImagePreview({ preview: this.attachmentPreview, loading: this.attachmentPreviewLoading, failure: this.attachmentPreviewFailure,
+            foreground: this.foreground && !this.attachmentPreviewExiting(), motionEnabled: !this.textureMotionReduced,
+            contentWidth: this.attachmentPreviewContentWidth(), contentHeight: this.attachmentPreviewCanvasHeight(),
+            ink: this.ink(), muted: this.muted(), accent: this.accent(), family: this.fontFamily || 'HarmonyOS Sans', locale: this.locale })
+        }
+      }.width(this.attachmentPreviewContentWidth()).height(this.attachmentPreviewContentHeight()).id('attachment-preview-content')
+      if (this.fullscreenState.error) {
+        Text(this.fullscreenState.error).fontSize(11).fontColor(this.mediaFullscreen ? '#DEFFFFFF' : this.muted())
+          .width('100%').id('attachment-fullscreen-failure')
+      }
+      if (!this.mediaFullscreen) { Divider().color(this.line()).margin({ top: 20, bottom: 16 }) }
+      Row() {
+        Button(this.t(this.attachmentPreviewCloseLabel()), { type: ButtonType.Normal }).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+          .fontSize(12).fontColor(this.mediaFullscreen ? Color.White : this.accent()).backgroundColor(Color.Transparent).height(40)
+          .enabled(!this.attachmentPreviewExiting()).onClick(() => this.requestAttachmentPreviewClose()).id('attachment-preview-close')
+      }.width('100%').justifyContent(FlexAlign.End).margin({ top: this.mediaFullscreen ? 8 : 0 })
+    }.padding(this.mediaFullscreen ? 18 : 24).width(this.mediaFullscreen ? this.viewportWidth : this.studioDialogWidth(460))
+      .constraintSize({ maxHeight: this.mediaFullscreen ? this.viewportHeight : this.studioDialogHeight() })
+      .backdropBlur(this.mediaFullscreen ? 0 : this.glassPaint('dialog').blur)
+      .linearGradient(this.mediaFullscreen ? { colors: [[Color.Black, 0], [Color.Black, 1]] } : this.glassPaint('dialog').gradient)
+      .borderRadius(this.mediaFullscreen ? 0 : this.round(28))
+      .border(this.mediaFullscreen ? { width: 0, color: Color.Transparent } : this.glassBorder())
+      .onAreaChange((_, area: Area) => this.rememberSurface('attachment-preview-panel', 28, area))
+      .onClick((): void => {}).id('attachment-preview-panel')
+  }
+
+  @Builder
+  AttachmentPreviewSurface() {
+    Stack() {
+      if (!this.mediaFullscreen) { this.Rim('', 28, 'attachment-preview-panel') }
+      this.AttachmentPreviewPanel()
+    }
   }
 
   @Builder
@@ -6792,34 +6886,12 @@ struct Index {
           .border({ width: this.styleEdgeWidth(), color: this.line() }).position({ x: '5%', y: Math.max(0, this.viewportHeight - 124) })
       }
       if (this.attachmentPreviewOpen) {
-        Stack() {
-          Rect().width('100%').height('100%').fill('#B0302D43').onClick(() => this.closeAttachmentPreview())
-          Column({ space: 12 }) {
-            Text(this.attachmentPreview?.name || this.attachmentPreviewTitle || '附件预览').fontSize(15).fontColor(this.ink()).width('100%').maxLines(2)
-            if (['audio', 'video'].includes(this.attachmentPreviewKind)) {
-              AttachmentMediaPreview({ view: this.mediaView, loading: this.attachmentPreviewLoading, failure: this.attachmentPreviewFailure,
-                contentWidth: (this.mediaFullscreen ? this.viewportWidth : Math.min(656, this.viewportWidth - 24)) - 36,
-                contentHeight: this.mediaFullscreen ? Math.max(160, this.viewportHeight - 130) : Math.max(160, Math.min(320, this.viewportHeight - 180)),
-                ink: this.ink(), muted: this.muted(), accent: this.accent(), family: this.fontFamily || 'HarmonyOS Sans', locale: this.locale,
-                fullscreen: this.mediaFullscreen,
-                onToggle: (token: string): void => { this.toggleAttachmentMedia(token); },
-                onSeek: (value: number, token: string): void => { if (!this.attachmentPreviewClosing && token === this.mediaView.token) { this.mediaPlayback.seek(value, token); } },
-                onSurface: (token: string, id: string): void => this.mediaPlayback.setSurface(token, id),
-                onSurfaceGone: (token: string, id: string): void => this.mediaPlayback.clearSurface(token, id),
-                onBackground: (token: string): void => { if (token) { this.mediaPlayback.pauseForBackground(token); } },
-                onFullscreen: (token: string): void => { this.switchMediaFullscreen(token); } })
-            } else {
-              AttachmentImagePreview({ preview: this.attachmentPreview, loading: this.attachmentPreviewLoading, failure: this.attachmentPreviewFailure,
-                foreground: this.foreground, motionEnabled: !this.textureMotionReduced,
-                contentWidth: Math.min(660, this.viewportWidth - 24) - 36, contentHeight: Math.max(160, this.viewportHeight - 270),
-                ink: this.ink(), muted: this.muted(), accent: this.accent(), family: this.fontFamily || 'HarmonyOS Sans', locale: this.locale })
-            }
-            if (this.fullscreenState.error) { Text(this.fullscreenState.error).fontSize(11).fontColor(this.muted()).width('100%').id('attachment-fullscreen-failure') }
-            Button(this.attachmentPreviewClosing ? '正在关闭…' : this.mediaView.phase === 'cleanup_failed' || this.fullscreenState.phase === 'restore_failed' ? '重试关闭' : '关闭预览', { type: ButtonType.Normal })
-              .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).enabled(!this.attachmentPreviewClosing)
-              .onClick(() => this.closeAttachmentPreview()).id('attachment-preview-close')
-          }.padding(18).width(this.mediaFullscreen ? this.viewportWidth : Math.min(660, this.viewportWidth - 24)).backgroundColor(this.surface()).borderRadius(this.mediaFullscreen ? 0 : this.round(18))
-        }.width('100%').height('100%').id('attachment-preview-dialog')
+        StudioDialogLayer({ animate: !this.mediaFullscreen && this.studioDialogsAnimate(),
+          closing: this.attachmentPreviewExiting(),
+          dimColor: this.mediaFullscreen ? '#FF000000' : this.studioBarrierColor(),
+          content: (): void => { this.AttachmentPreviewSurface(); },
+          onDismiss: (): void => { this.requestAttachmentPreviewClose(); },
+          onExitComplete: (): void => { this.finishStudioExit('attachment'); } }).id('attachment-preview-dialog')
       }
       if (this.musicView.lyricsOpen) {
         Stack() {
