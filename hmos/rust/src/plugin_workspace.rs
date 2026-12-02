@@ -5,14 +5,14 @@ use morrow_core::{
     Error,
     dispatch::HostRuntime,
     lifecycle::GrantKind,
-    plugin_package::{MAX_PACKAGE_BYTES, Package, catalog::Catalog, registry::{Registry, Selection}},
+    plugin_package::{MAX_PACKAGE_BYTES, Package, catalog::Catalog, io::IoCapability, registry::{Registry, Selection}},
     task::{MAX_VALUE_BYTES, Transform, TransformResult},
     transaction::Lookup,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Result, err, hex, plugin_card_task, plugin_edit_proposal::{self, Proposal},
+use crate::{Result, err, hex, plugin_card_task, plugin_edit_proposal::{self, Proposal}, plugin_endpoints,
     plugin_form::{self, Form}, pure_transform::{self, Runtime}, theme_runtime};
 
 const PAGE_SIZE: usize = 12;
@@ -36,6 +36,9 @@ pub(crate) struct Request {
     after: String,
     enabled: bool,
     approved: Option<Vec<String>>,
+    #[serde(rename = "approvedIo")]
+    approved_io: Option<Vec<String>>,
+    endpoint: Option<plugin_endpoints::Request>,
     handler: String,
     input: String,
     form: plugin_form::Request,
@@ -94,8 +97,35 @@ fn parse_permissions(names: &[String]) -> Result<BTreeSet<GrantKind>> {
     Ok(approved)
 }
 
+const IO_PERMISSIONS: [(IoCapability, &str); 10] = [
+    (IoCapability::FileRead, "file-read"),
+    (IoCapability::FileList, "file-list"),
+    (IoCapability::FileCreate, "file-create"),
+    (IoCapability::FileReplace, "file-replace"),
+    (IoCapability::FileDelete, "file-delete"),
+    (IoCapability::HttpRequest, "http-request"),
+    (IoCapability::HttpListen, "http-listen"),
+    (IoCapability::HttpPublish, "http-publish"),
+    (IoCapability::CredentialUse, "credential-use"),
+    (IoCapability::WebSocketConnect, "websocket-connect"),
+];
+
+fn io_permission_names(permissions: &BTreeSet<IoCapability>) -> Vec<&'static str> {
+    IO_PERMISSIONS.iter().filter_map(|(cap, label)| permissions.contains(cap).then_some(*label)).collect()
+}
+
+fn parse_io_permissions(names: &[String]) -> Result<BTreeSet<IoCapability>> {
+    let mut approved = BTreeSet::new();
+    for name in names {
+        let capability = IO_PERMISSIONS.iter().find(|(_, label)| *label == name).ok_or("PluginIoApprovalInvalid")?.0;
+        if !approved.insert(capability) { return Err("PluginIoApprovalInvalid".into()); }
+    }
+    Ok(approved)
+}
+
 fn entry(package: &Package, selection: Option<&Selection>, runnable: bool, dependencies: Vec<Value>) -> Value {
     let manifest = package.manifest();
+    let io_only = package.io_declaration().is_some();
     let handlers: Vec<Value> = manifest.transform_handlers.iter().map(|handler| json!({
         "name": handler.handler,
         "inputType": handler.input_type,
@@ -109,11 +139,14 @@ fn entry(package: &Package, selection: Option<&Selection>, runnable: bool, depen
         "version": manifest.package_version,
         "digest": hex(&package.digest()),
         "enabled": selection.is_some_and(|selection| selection.enabled),
-        "runnable": runnable,
+        "runnable": runnable && !io_only,
         "declared": permission_names(package.capabilities()),
         "approved": selection.map_or_else(Vec::new, |selection| permission_names(&selection.approved)),
-        "supportsForm": plugin_form::supports(package),
-        "commandOnly": manifest.transform_handlers.is_empty(),
+        "ioOnly": io_only,
+        "declaredIo": io_permission_names(package.io_capabilities()),
+        "approvedIo": selection.map_or_else(Vec::new, |selection| io_permission_names(&selection.approved_io)),
+        "supportsForm": !io_only && plugin_form::supports(package),
+        "commandOnly": !io_only && manifest.transform_handlers.is_empty(),
         "handlers": handlers,
         "dependencies": dependencies,
     })
@@ -302,7 +335,9 @@ impl Workspace {
     fn configure(&mut self, request: &Request, digest: [u8; 32], revision: u64) -> Result<Option<&'static str>> {
         let approved = request.approved.as_deref().map(parse_permissions).transpose()?;
         if request.enabled {
-            let runtime = Runtime::new(self.catalog.load(digest).map_err(err)?)?;
+            let package = self.catalog.load(digest).map_err(err)?;
+            if package.io_declaration().is_some() { return Err("PluginIoRuntimeUnavailable".into()); }
+            let runtime = Runtime::new(package)?;
             if let Some(approved) = approved {
                 if !approved.is_subset(runtime.package().capabilities()) {
                     return Err("PluginApprovalInvalid".into());
@@ -326,7 +361,11 @@ impl Workspace {
         let mut bytes = Vec::new();
         reader.take(MAX_PACKAGE_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(err)?;
         let package = Package::decode(&bytes).map_err(|_| "PluginPackageInvalid")?;
-        validate_tool(&package)?;
+        if package.io_declaration().is_some() {
+            pure_transform::validate_module(&package)?;
+        } else {
+            validate_tool(&package)?;
+        }
         if action == "plugin_inspect" {
             let dependencies = self.dependencies(&package, false)?;
             return Ok(json!({"revision": request.revision, "preview": entry(&package, None, false, dependencies)}));
@@ -345,6 +384,7 @@ impl Workspace {
     fn enabled_package(&self, id: &str, digest: [u8; 32]) -> Result<Package> {
         let (package, selection) = self.registry.resolve_enabled(id).map_err(err)?;
         if selection.digest != digest { return Err("PluginSelectionChanged".into()); }
+        if package.io_declaration().is_some() { return Err("PluginIoRuntimeUnavailable".into()); }
         validate_tool(&package)?;
         Ok(package)
     }
@@ -427,6 +467,15 @@ impl Workspace {
         let revision = self.revision(&request)?;
         let digest = self.selected(&request)?;
         match action {
+            "plugin_io_approve" => {
+                let names = request.approved_io.as_deref().ok_or("PluginIoApprovalInvalid")?;
+                let approved = parse_io_permissions(names)?;
+                self.registry.approve_io(&request.id, digest, approved, revision).map_err(|error| match error {
+                    Error::Invalid(_) => "PluginIoApprovalInvalid".into(),
+                    error => err(error),
+                })?;
+                return Ok(json!({"revision": self.registry.revision().to_string()}));
+            }
             "plugin_dependency_candidates" => return self.candidates(&request, digest),
             "plugin_transform" => return self.transform(host, request, digest),
             "plugin_ui_open" => {
@@ -455,6 +504,13 @@ impl Workspace {
         };
         if close_form && revision != self.registry.revision() { self.form = None; }
         Ok(json!({"revision": self.registry.revision().to_string(), "configurationFailure": configuration_failure}))
+    }
+
+    pub(crate) fn endpoint(
+        &self, host: &mut HostRuntime, action: &str, request: Request, effect: &mut &'static str,
+    ) -> Result<Value> {
+        let endpoint = request.endpoint.ok_or("PluginEndpointRequestRequired")?;
+        plugin_endpoints::execute(host, &self.catalog, &self.registry, action, &request.revision, endpoint, effect)
     }
 }
 

@@ -225,6 +225,10 @@ fn compile(package: &Package) -> Result<Module> {
     Module::new(&Engine::new(&config), package.module()).map_err(runtime_error)
 }
 
+pub(crate) fn validate_module(package: &Package) -> Result<()> {
+    compile(package).map(|_| ())
+}
+
 fn imports_exchange(module: &Module) -> bool {
     module.imports().any(|item| {
         item.module() == "morrow_v1" && item.name() == "exchange"

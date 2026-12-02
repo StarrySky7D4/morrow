@@ -41,6 +41,7 @@ mod theme_runtime;
 mod theme_workspace;
 mod plugin_card_task;
 mod plugin_edit_proposal;
+mod plugin_endpoints;
 mod plugin_form;
 mod plugin_workspace;
 mod pure_transform;
@@ -453,10 +454,13 @@ impl Engine {
             let request = r.plugin.ok_or("PluginRequestRequired")?;
             let value = if r.action.starts_with("plugin_card_") {
                 workspace.card_task(&mut self.host, &r.action, request, self.start, &mut self.effect)?
+            } else if r.action.starts_with("plugin_endpoint_") {
+                workspace.endpoint(&mut self.host, &r.action, request, &mut self.effect)?
             } else {
                 workspace.execute(&mut self.host, &r.action, request)?
             };
-            if matches!(r.action.as_str(), "plugin_enable" | "plugin_remove" | "plugin_dependency_bind" | "plugin_dependency_unbind") {
+            if matches!(r.action.as_str(), "plugin_enable" | "plugin_remove" | "plugin_dependency_bind" |
+                "plugin_dependency_unbind" | "plugin_io_approve") {
                 self.effect = "committed";
             }
             return Ok(Reply { plugin: Some(value), ..Reply::empty(self.effect) });

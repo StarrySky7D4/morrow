@@ -44,6 +44,9 @@ export interface PluginEntry extends PluginProvider {
   commandOnly: boolean;
   declared: string[];
   approved: string[];
+  ioOnly?: boolean;
+  declaredIo?: string[];
+  approvedIo?: string[];
   handlers: PluginHandler[];
   dependencies: PluginDependency[];
 }
@@ -77,6 +80,7 @@ interface PluginArgs {
   after?: string;
   enabled?: boolean;
   approved?: string[];
+  approvedIo?: string[];
   handler?: string;
   input?: string;
   slot?: string;
@@ -107,6 +111,7 @@ export class PluginView {
 export class PluginWorkbench {
   private readonly context: common.UIAbilityContext;
   private readonly changed: (view: PluginView) => void;
+  private readonly completeCatalog: boolean;
   private ready: boolean = false;
   private busy: boolean = false;
   private disposed: boolean = false;
@@ -120,9 +125,10 @@ export class PluginWorkbench {
   private input: InputFile | undefined;
   private output: PluginOutput | undefined;
 
-  constructor(context: common.UIAbilityContext, changed: (view: PluginView) => void) {
+  constructor(context: common.UIAbilityContext, changed: (view: PluginView) => void, completeCatalog: boolean = false) {
     this.context = context;
     this.changed = changed;
+    this.completeCatalog = completeCatalog;
   }
 
   private notify(): void {
@@ -172,6 +178,21 @@ export class PluginWorkbench {
     this.ready = true;
   }
 
+  private async refreshCatalog(): Promise<void> {
+    await this.read();
+    if (this.completeCatalog) {
+      this.ready = false;
+      for (let page = 1; this.after && page < 86; page++) {
+        const previous = this.after;
+        await this.read(previous);
+        this.ready = false;
+        if (this.after && this.after <= previous) { throw new Error('PluginLibraryRevisionChanged'); }
+      }
+      if (this.after) { throw new Error('PluginLibraryRevisionChanged'); }
+      this.ready = true;
+    }
+  }
+
   private async run(operation: () => Promise<void>, refreshOnFailure: boolean = false): Promise<void> {
     if (this.disposed || this.busy) { return; }
     this.busy = true;
@@ -181,7 +202,7 @@ export class PluginWorkbench {
     catch (error) {
       this.error = (error as Error).message || 'PluginRequestFailed';
       if (refreshOnFailure && !this.disposed) {
-        try { await this.read(); } catch (_) { this.ready = false; }
+        try { await this.refreshCatalog(); } catch (_) { this.ready = false; }
       }
     } finally {
       this.busy = false;
@@ -193,7 +214,7 @@ export class PluginWorkbench {
   refresh(): Promise<void> {
     return this.run(async (): Promise<void> => {
       this.ready = false;
-      await this.read();
+      await this.refreshCatalog();
     });
   }
 
@@ -211,7 +232,7 @@ export class PluginWorkbench {
         const body = await file.read((fd: number): Promise<PluginBody> => this.call('plugin_inspect', { revision: this.revision }, fd));
         const entry = body.preview;
         if (!entry || !entry.id || !entry.name || !entry.version || !/^[0-9a-f]{64}$/.test(entry.digest) ||
-          !Array.isArray(entry.handlers) || (!entry.commandOnly && entry.handlers.length === 0) || !Array.isArray(entry.dependencies) ||
+          !Array.isArray(entry.handlers) || (!entry.commandOnly && !entry.ioOnly && entry.handlers.length === 0) || !Array.isArray(entry.dependencies) ||
           !Array.isArray(entry.declared) || !Array.isArray(entry.approved) ||
           body.revision !== this.revision) {
           throw new Error('PluginPreviewInvalid');
@@ -238,7 +259,7 @@ export class PluginWorkbench {
       const args: PluginArgs = { revision: pending.revision, id: pending.entry.id, digest: pending.entry.digest };
       try { await pending.file.read((fd: number): Promise<PluginBody> => this.call('plugin_import', args, fd)); }
       finally { await this.releasePending(); }
-      await this.read();
+      await this.refreshCatalog();
     }, true);
   }
 
@@ -246,8 +267,15 @@ export class PluginWorkbench {
     return this.run(async (): Promise<void> => {
       this.output = undefined;
       const body = await this.call(action, { revision: this.revision, id: entry.id, digest: entry.digest, enabled, approved });
-      await this.read();
+      await this.refreshCatalog();
       if (body.configurationFailure) { this.error = body.configurationFailure; }
+    }, true);
+  }
+
+  configureIo(entry: PluginEntry, approvedIo: string[]): Promise<void> {
+    return this.run(async (): Promise<void> => {
+      await this.call('plugin_io_approve', { revision: this.revision, id: entry.id, digest: entry.digest, approvedIo });
+      await this.refreshCatalog();
     }, true);
   }
 

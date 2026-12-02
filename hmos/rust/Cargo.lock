@@ -766,6 +766,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "encoding_rs",
+ "getrandom",
  "html5ever",
  "morrow-core",
  "morrow-editor-draft-model",
@@ -774,6 +775,8 @@ dependencies = [
  "prost",
  "pulldown-cmark",
  "roxmltree",
+ "rustls-pki-types",
+ "rustls-webpki",
  "scraper",
  "semver",
  "serde",
@@ -781,6 +784,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "unicode-segmentation",
+ "url",
  "wasmi",
  "zip",
 ]
@@ -1233,6 +1237,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustls-pki-types"
+version = "1.15.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2f4925028c7eb5d1fcdaf196971378ed9d2c1c4efc7dc5d011256f76c99c0a96"
+
+[[package]]
+name = "rustls-webpki"
+version = "0.103.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4443b1b6d39d7c663139942cc4558262562d2c84123bb6282ef177009ca8b281"
+dependencies = [
+ "rustls-pki-types",
+ "untrusted",
+]
+
+[[package]]
 name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1562,6 +1582,12 @@ name = "unicode-segmentation"
 version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6ccf251212114b54433ec949fd6a7841275f9ada20dddd2f29e9ceea4501493"
+
+[[package]]
+name = "untrusted"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "url"

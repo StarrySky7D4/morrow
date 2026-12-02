@@ -6213,6 +6213,7 @@ struct Index {
       }.width('100%')
       this.ThemeSettings()
       this.SettingLink(0xe87b, this.locale === 'zh' ? '插件管理' : 'Plugin settings', '插件管理')
+      this.SettingLink(0xe32a, '网络与文件访问', '网络与文件访问')
       this.StylePicker()
       Column({ space: 4 }) {
         Text(this.t('界面语言')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()).width('100%')
@@ -6781,12 +6782,15 @@ struct Index {
               this.DailyPanel(true)
               if (!this.textureVideoView.audible) { this.MusicPanel(true) }
               this.Quote()
-            } else if (this.settingsPage === '插件管理') {
+            } else if (this.settingsPage === '插件管理' || this.settingsPage === '网络与文件访问') {
               Column({ space: 12 }) {
-                PluginLibrary({ foreground: this.foreground, locale: this.locale, ink: this.ink(), muted: this.muted(),
+                PluginLibrary({ ioMode: this.settingsPage === '网络与文件访问',
+                  foreground: this.foreground, locale: this.locale, ink: this.ink(), muted: this.muted(),
                   accent: this.accent(), line: this.line(), radius: this.round(11), fontFamily: this.fontFamily || 'HarmonyOS Sans' })
-                Divider().color(this.line())
-                this.ThemeSettings()
+                if (this.settingsPage === '插件管理') {
+                  Divider().color(this.line())
+                  this.ThemeSettings()
+                }
               }.width('100%').padding(19).borderRadius(this.round(22, 'appearance'))
                 .backdropBlur(this.glassPaint('panel:appearance').blur).linearGradient(this.glassPaint('panel:appearance').gradient)
                 .border(this.glassBorder('appearance'))
@@ -6797,7 +6801,8 @@ struct Index {
             }
             else if (this.settingsPage === '字体设置') { this.FontSettings() }
             else if (this.settingsPage === '色彩罗盘') { this.ColorSettings() }
-            if (this.settingsPage !== '设置' && this.settingsPage !== '插件管理' && !this.tipSettingsRoute()) { this.AppearanceState() }
+            if (this.settingsPage !== '设置' && this.settingsPage !== '插件管理' && this.settingsPage !== '网络与文件访问' &&
+              !this.tipSettingsRoute()) { this.AppearanceState() }
           }.padding({ bottom: 24 }).width('100%')
         }.layoutWeight(1).scrollBar(BarState.Off).width('100%').align(Alignment.TopStart).id('settings-scroll')
           .onAppear(() => this.restoreSettingsScroll()).onDidScroll(() => this.rememberSettingsScroll())

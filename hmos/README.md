@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-03 **v94 / dev84** 设置新增「网络与文件访问」。可逐项保存插件权限，为获批的插件版本创建、替换和停用 API 端点批准。[v94 验证](reports/ui-source/v94/validation.md)
+
 2026-12-02 **v93 / dev83** 卡片插件任务支持「转换正文」。先查看当前正文和插件结果，再取消或确认替换。宽屏并排核对，窄屏上下排列。[v93 验证](reports/ui-source/v93/validation.md)
 
 2026-12-02 **v92 / dev82** 卡片详情增加「插件任务」。已批准的 Windows SDK 插件可对选定卡片读取摘要、内容或附件，执行改名并核对操作结果。[v92 验证](reports/ui-source/v92/validation.md)
