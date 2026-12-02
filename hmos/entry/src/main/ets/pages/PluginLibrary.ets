@@ -5,6 +5,7 @@ import { contentKinds } from '../model/PluginContentWorkbench';
 import { PluginContentDialog } from './PluginContentDialog';
 import { PluginForm, PluginFormPalette } from './PluginForm';
 import { PluginEndpoints } from './PluginEndpoints';
+import { PluginServices } from './PluginServices';
 import { uiText } from '../model/UiStrings';
 
 function permissionLabel(permission: string, zh: boolean): string {
@@ -515,6 +516,8 @@ export struct PluginLibrary {
         }, (entry: PluginEntry): string => entry.id + ':' + entry.digest + ':' + (entry.approvedIo ?? []).join(',') +
           ':' + (entry.watch?.approved ?? false).toString())
         Divider().color(this.line)
+        PluginServices({ active: this.foreground, locale: this.locale, palette: this.formPalette(),
+          catalogRevision: this.view.revision, plugins: this.view.entries })
         PluginEndpoints({ active: this.foreground, locale: this.locale, palette: this.formPalette(),
           catalogRevision: this.view.revision, plugins: this.view.entries,
           onCatalogChanged: (): void => { this.workbench?.refresh(); } })

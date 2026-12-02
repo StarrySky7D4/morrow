@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{Result, err, hex, plugin_card_task, plugin_content_task, plugin_credentials, plugin_directory_task, plugin_edit_proposal::{self, Proposal}, plugin_endpoints,
-    plugin_file_task, plugin_http_task, plugin_oauth, plugin_watch_task,
+    plugin_file_task, plugin_http_task, plugin_oauth, plugin_service, plugin_watch_task,
     plugin_form::{self, Form}, pure_transform::{self, Runtime}, theme_runtime};
 
 const PAGE_SIZE: usize = 12;
@@ -42,6 +42,8 @@ pub(crate) struct Request {
     endpoint: Option<plugin_endpoints::Request>,
     credential: Option<plugin_credentials::Request>,
     oauth: Option<plugin_oauth::Request>,
+    #[serde(rename = "serviceAdmin")]
+    service_admin: Option<plugin_service::Request>,
     #[serde(rename = "httpTask")]
     http_task: Option<plugin_http_task::Request>,
     #[serde(rename = "fileTask")]
@@ -172,6 +174,7 @@ fn entry(package: &Package, selection: Option<&Selection>, runnable: bool, depen
         "approved": selection.map_or_else(Vec::new, |selection| permission_names(&selection.approved)),
         "ioOnly": io_only,
         "supportsHttp": plugin_http_task::supports(package),
+        "serviceHandlers": plugin_service::handlers(package),
         "fileHandlers": plugin_file_task::handlers(package),
         "directoryHandlers": plugin_directory_task::handlers(package),
         "watch": package.fs_watch_declaration().map(|declaration| json!({
@@ -646,6 +649,13 @@ impl Workspace {
         };
         let command = request.oauth.ok_or("PluginOAuthRequestRequired")?;
         self.oauth.execute(host.store_local_mut(), &mut self.registry, action, scope, command, effect)
+    }
+
+    pub(crate) fn service_admin(
+        &self, host: &mut HostRuntime, action: &str, request: Request, effect: &mut &'static str,
+    ) -> Result<Value> {
+        let args = request.service_admin.ok_or("PluginServiceRequestRequired")?;
+        plugin_service::execute(host.store_local_mut(), &self.catalog, &self.registry, action, args, effect)
     }
 
     pub(crate) fn http(

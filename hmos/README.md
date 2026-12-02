@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-03 **v105 / dev95**「网络与文件访问」新增「服务管理」。可签发和轮换访问令牌，配置插件服务及卡片权限范围，并审批监听地址与请求路径。[v105 验证](reports/ui-source/v105/validation.md)
+
 2026-12-03 **v104 / dev94** 修复绑定 OAuth 账号的端点未出现在 HTTP 任务列表的问题。[v104 验证](reports/ui-source/v104/validation.md)
 
 2026-12-03 **v103 / dev93**「网络与文件访问」新增 OAuth 账号。批准服务后，可通过浏览器登录，管理令牌并把账号绑定到获批的 HTTP 端点。[v103 验证](reports/ui-source/v103/validation.md)

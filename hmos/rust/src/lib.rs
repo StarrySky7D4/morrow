@@ -47,6 +47,7 @@ mod plugin_credentials;
 mod plugin_oauth;
 mod plugin_oauth_flow;
 mod plugin_oauth_secret;
+mod plugin_service;
 mod plugin_form;
 mod plugin_http_task;
 mod plugin_file_task;
@@ -493,6 +494,8 @@ impl Engine {
                 workspace.credential(&mut self.host, &r.action, request, &mut self.effect)?
             } else if r.action.starts_with("plugin_oauth_") {
                 workspace.oauth(&mut self.host, &r.action, request, &mut self.effect)?
+            } else if r.action.starts_with("plugin_service_") {
+                workspace.service_admin(&mut self.host, &r.action, request, &mut self.effect)?
             } else if r.action.starts_with("plugin_endpoint_") {
                 workspace.endpoint(&mut self.host, &r.action, request, &mut self.effect)?
             } else if r.action.starts_with("plugin_http_") {
