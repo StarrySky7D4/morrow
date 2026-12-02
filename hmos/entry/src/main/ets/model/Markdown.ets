@@ -146,6 +146,31 @@ export function collectMarkdownImages(doc: MarkdownDoc): string[] {
   return sources;
 }
 
+// A body or cell can contain styled text on both sides of an image.
+// Preserve those positions while letting the image keep its own controls.
+export function markdownRunGroups(runs: MarkdownRun[]): MarkdownRun[][] {
+  const groups: MarkdownRun[][] = [];
+  let text: MarkdownRun[] = [];
+  for (const run of runs) {
+    if (run.image) {
+      if (text.length > 0) { groups.push(text); text = []; }
+      groups.push([run]);
+    } else if (run.text.length > 0) {
+      text.push(run);
+    }
+  }
+  if (text.length > 0) { groups.push(text); }
+  return groups;
+}
+
+export function markdownTableColumns(block: MarkdownBlock): number[] {
+  let count = block.alignments.length;
+  for (const row of block.rows) { count = Math.max(count, row.cells.length); }
+  const columns: number[] = [];
+  for (let column = 0; column < count; column++) { columns.push(column); }
+  return columns;
+}
+
 function copyRun(run: MarkdownRun): MarkdownRun {
   const result = new MarkdownRun(); result.text = run.text; result.bold = run.bold;
   result.italic = run.italic; result.strike = run.strike; result.code = run.code;

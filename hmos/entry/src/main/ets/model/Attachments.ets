@@ -63,5 +63,14 @@ export function attachmentIcon(asset: AssetView): number {
 export function attachmentDetails(asset: AssetView): string {
   const dot = asset.name.lastIndexOf('.');
   const extension = dot > 0 ? asset.name.slice(dot + 1).toUpperCase() : '';
-  return (extension ? extension + ' · ' : '') + attachmentSize(asset.byte_length);
+  const bytes = Number(asset.byte_length);
+  const mebibyte = 1024 * 1024;
+  const tenths = Math.floor((bytes * 10 + mebibyte / 2) / mebibyte);
+  const size = bytes >= mebibyte ? Math.floor(tenths / 10) + '.' + (tenths % 10) + ' MB' :
+    Math.ceil(bytes / 1024) + ' KB';
+  return (extension ? extension + ' · ' : '') + size;
+}
+
+export function attachmentPreviewable(asset: AssetView): boolean {
+  return ['image', 'gif', 'audio', 'video'].includes(asset.kind);
 }

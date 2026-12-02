@@ -68,7 +68,8 @@ import { CardDragBounds, CardDragPoint, CardDropSide, CardOrderPreferences, card
   cardOrderPage } from '../model/CardOrder';
 import { ATTACHMENT_EXPORT_LIMIT, AttachmentFiles, PreparedAttachment, VerifiedPreview, AttachmentRecoveryDiagnostic,
   ClipboardConversion } from '../model/AttachmentFiles';
-import { AssetView, ImportRecord, ImportCommand, attachmentKind, attachmentSize, attachmentIcon, attachmentDetails, selectedImport, sameImport } from '../model/Attachments';
+import { AssetView, ImportRecord, ImportCommand, attachmentKind, attachmentSize, attachmentIcon, attachmentDetails,
+  attachmentPreviewable, selectedImport, sameImport } from '../model/Attachments';
 import { QueryConditions, QueryState, QueryCoordinator } from '../model/QueryCoordinator';
 import { Values as DraftValues, TextValue as DraftTextValue, DraftScope, DraftRecord,
   AssetSelection, EditorDraftCoordinator, DraftSaveFailure, copyValues, copyText, copyScope, sameValues, nextGeneration,
@@ -2033,7 +2034,7 @@ struct Index {
     finally { this.attachmentWorking = false; }
   }
   private async previewAttachment(asset: AssetView, c?: CardView): Promise<void> {
-    if (this.attachmentWorking || this.busy || this.attachmentPreviewOpen || !this.attachmentFiles || !['image', 'gif', 'audio', 'video'].includes(asset.kind)) { return; }
+    if (this.attachmentWorking || this.busy || this.attachmentPreviewOpen || !this.attachmentFiles || !attachmentPreviewable(asset)) { return; }
     const draft = this.editorDraft, files = this.attachmentFiles, epoch = ++this.attachmentPreviewEpoch;
     let candidate: VerifiedPreview | undefined = undefined;
     this.attachmentWorking = true; this.attachmentPreviewOpen = true; this.attachmentPreviewLoading = true; this.attachmentPreviewFailure = '';
@@ -5909,6 +5910,52 @@ struct Index {
   }
 
   @Builder
+  AttachmentTile(asset: AssetView, card?: CardView) {
+    Row({ space: 2 }) {
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: 10 }) {
+          this.Glyph(() => attachmentIcon(asset), 18, () => this.accent())
+          Column({ space: 4 }) {
+            Text(asset.name).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.ink())
+              .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+            Text(attachmentDetails(asset) + ' · ' + this.t(!attachmentPreviewable(asset) && attachmentOpenBlocked(asset.name) ?
+              '另存附件' : '点击预览')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()).width('100%')
+          }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+        }.width('100%')
+      }.layoutWeight(1).constraintSize({ minHeight: 52 }).padding({ left: 10, right: 6, top: 8, bottom: 8 })
+        .backgroundColor(Color.Transparent).borderRadius(this.round(12))
+        .id((card ? 'attachment-' : 'draft-asset-') + (attachmentPreviewable(asset) ? 'preview:' : 'open:') + asset.id)
+        .enabled(attachmentPreviewable(asset) ? !this.attachmentWorking && (!!card || !this.busy) :
+          (card ? !this.attachmentWorking : this.canImportAttachment()) && !this.fileOpenState.retained && !this.fileOpenState.busy)
+        .onClick(() => {
+          if (attachmentPreviewable(asset)) { this.previewAttachment(asset, card); }
+          else { this.openSystemAttachment(asset, card); }
+        })
+      Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xeff2, 18, () => this.accent()) }
+        .backgroundColor(Color.Transparent).padding(0).width(44).height(44).borderRadius(this.round(10))
+        .id((card ? 'attachment-export:' : 'draft-asset-export:') + asset.id)
+        .accessibilityText(this.t('另存附件') + ' · ' + asset.name).enabled(card ? !this.attachmentWorking : this.canImportAttachment())
+        .onClick(() => { if (card) { this.exportAttachment(card, asset); } else { this.exportEditorAttachment(asset); } })
+      if (!card) {
+        Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xe16a, 18, () => this.muted()) }
+          .backgroundColor(Color.Transparent).padding(0).width(44).height(44).borderRadius(this.round(10))
+          .id('draft-asset-remove:' + asset.id).accessibilityText(this.t('移除附件') + ' · ' + asset.name)
+          .enabled(this.canImportAttachment()).onClick(() => this.removeEditorAsset(asset))
+      }
+    }.width('100%').padding({ right: 4 }).backgroundColor(alpha(this.surface(), .16)).borderRadius(this.round(12))
+      .border({ width: 1, color: this.line(), radius: this.round(12) }).id((card ? 'saved-asset:' : 'draft-asset:') + asset.id)
+  }
+  @Builder
+  SavedAttachments(card: CardView) {
+    if (card.assets.length > 0) {
+      Column({ space: 8 }) {
+        Text(this.t('附件 · {count}').replace('{count}', card.assets.length.toString()))
+          .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.accent()).width('100%')
+        ForEach(card.assets, (asset: AssetView) => { this.AttachmentTile(asset, card) }, (asset: AssetView): string => asset.id)
+      }.width('100%')
+    }
+  }
+  @Builder
   Detail(c: CardView) {
     Column() {
       this.StudioHeader(this.icon(c.category), c.title || this.t('还没起名字的想法'), 'detail-title',
@@ -5932,6 +5979,7 @@ struct Index {
             retryImage: (id: string): void => this.inlineImages.retry(id),
             imageError: (id: string, path: string): void => this.inlineImages.decodeFailed(id, path),
             openLink: (href: string): void => { this.openMarkdownLink(href); } })
+          this.SavedAttachments(c)
           if (c.category === '实验') {
             Text(this.t('假设 / 想试什么')).fontSize(12).fontColor(this.accent()).width('100%')
             Text(c.hypothesis || '还没有写下假设。').fontSize(13).lineHeight(22).fontColor(this.ink()).copyOption(CopyOptions.LocalDevice).width('100%')
@@ -5958,26 +6006,6 @@ struct Index {
             ForEach([this.editorInputEpoch], (epoch: number) => {
               this.DetailTaskPanel(c, epoch)
             }, (epoch: number): string => c.id + ':' + c.revision + ':' + epoch.toString())
-          }
-          if (c.assets.length > 0) {
-            Text('附件 · ' + c.assets.length).fontSize(12).fontColor(this.accent()).width('100%')
-            ForEach(c.assets, (asset: AssetView) => {
-              Row({ space: 8 }) {
-                this.Glyph(() => attachmentIcon(asset), 18, () => this.accent())
-                Column({ space: 4 }) {
-                  Text(asset.name).fontSize(12).fontColor(this.ink()).maxLines(2)
-                  Text(attachmentDetails(asset)).fontSize(10).fontColor(this.muted())
-                }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-                if (['image', 'gif', 'audio', 'video'].includes(asset.kind)) {
-                  Button('预览', { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent).enabled(!this.attachmentWorking).onClick(() => this.previewAttachment(asset, c)).id('attachment-preview:' + asset.id)
-                } else {
-                  Button('打开', { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
-                    .enabled(!this.attachmentWorking && !this.fileOpenState.retained && !this.fileOpenState.busy)
-                    .onClick(() => this.openSystemAttachment(asset, c)).id('attachment-open:' + asset.id)
-                }
-                Button('导出', { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent).enabled(!this.attachmentWorking).onClick(() => this.exportAttachment(c, asset)).id('attachment-export:' + asset.id)
-              }.width('100%').padding(10).backgroundColor('#0B7662BA').borderRadius(10).id('saved-asset:' + asset.id)
-            }, (asset: AssetView) => asset.id)
           }
           if (c.deleted) { Text('这张卡片已移入回收站，删除后 8 秒内可以撤销。').fontSize(12).fontColor(this.muted()).width('100%') }
           if (this.message) { Text(this.message).fontSize(12).lineHeight(20).fontColor(this.muted()).width('100%').id('detail-message') }
@@ -6152,27 +6180,7 @@ struct Index {
       }
       if (this.editorAssets.length > 0) {
         Text('草稿附件').fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.ink()).width('100%')
-        ForEach(this.editorAssets, (asset: AssetView) => {
-          Row({ space: 8 }) {
-            this.Glyph(() => attachmentIcon(asset), 18, () => this.accent())
-            Column({ space: 4 }) {
-              Text(asset.name).fontSize(12).fontColor(this.ink()).maxLines(2)
-              Text(attachmentDetails(asset)).fontSize(10).fontColor(this.muted())
-            }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-            if (['image', 'gif', 'audio', 'video'].includes(asset.kind)) {
-              Button('预览', { type: ButtonType.Normal }).fontSize(11).backgroundColor(Color.Transparent).fontColor(this.accent())
-                .enabled(!this.attachmentWorking && !this.busy).onClick(() => this.previewAttachment(asset)).id('draft-asset-preview:' + asset.id)
-            } else {
-              Button('打开', { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
-                .enabled(this.canImportAttachment() && !this.fileOpenState.retained && !this.fileOpenState.busy)
-                .onClick(() => this.openSystemAttachment(asset)).id('draft-asset-open:' + asset.id)
-            }
-            Button('导出', { type: ButtonType.Normal }).fontSize(11).backgroundColor(Color.Transparent).fontColor(this.accent())
-              .enabled(this.canImportAttachment()).onClick(() => this.exportEditorAttachment(asset)).id('draft-asset-export:' + asset.id)
-            Button('移除', { type: ButtonType.Normal }).fontSize(11).backgroundColor(Color.Transparent).fontColor(this.muted())
-              .enabled(this.canImportAttachment()).onClick(() => this.removeEditorAsset(asset)).id('draft-asset-remove:' + asset.id)
-          }.width('100%').padding(10).backgroundColor('#0B7662BA').borderRadius(10).id('draft-asset:' + asset.id)
-        }, (asset: AssetView) => asset.id)
+        ForEach(this.editorAssets, (asset: AssetView) => { this.AttachmentTile(asset) }, (asset: AssetView): string => asset.id)
       }
       ForEach(this.importRecords.filter((item: ImportRecord): boolean => !this.editorAssets.some((asset: AssetView): boolean => asset.id === item.asset_id)), (item: ImportRecord) => {
         Column({ space: 7 }) {

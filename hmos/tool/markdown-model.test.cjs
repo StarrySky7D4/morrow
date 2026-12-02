@@ -285,3 +285,32 @@ test('attachment resolution does not mutate inventory and never exposes a locati
   assert.equal(Object.values(result).includes(asset.location), false); assert.deepEqual(asset, original);
   result.attachment_id = 'mutated'; assert.equal(asset.id, 'verified-id');
 });
+
+test('render groups keep each image between its original styled text runs', () => {
+  const { api } = harness();
+  const before = Object.assign(new api.MarkdownRun(), { text: 'Before ', bold: true });
+  const link = Object.assign(new api.MarkdownRun(), { text: 'linked', href: 'https://example.com/' });
+  const image = Object.assign(new api.MarkdownRun(), { text: 'local', href: 'attachment:a', image: true });
+  const remote = Object.assign(new api.MarkdownRun(), { text: 'remote', href: 'https://example.com/a.png', image: true });
+  const after = Object.assign(new api.MarkdownRun(), { text: 'after', code: true });
+  const runs = [before, link, image, remote, new api.MarkdownRun(), after];
+  const snapshot = plain(runs);
+  const result = api.markdownRunGroups(runs);
+  assert.deepEqual(plain(result.map(group => group.map(run => run.text))),
+    [['Before ', 'linked'], ['local'], ['remote'], ['after']]);
+  assert.equal(result[0][0], before);
+  assert.equal(result[1][0], image);
+  assert.equal(result[3][0], after);
+  assert.deepEqual(plain(runs), snapshot);
+});
+
+test('table columns account for alignment metadata and every cell in ragged rows', () => {
+  const { api } = harness();
+  const table = new api.MarkdownBlock();
+  table.alignments = ['left', 'center', 'right'];
+  table.rows = [{ header: true, cells: [{ runs: [] }] },
+    { header: false, cells: Array.from({ length: 4 }, () => ({ runs: [] })) }];
+  assert.deepEqual(plain(api.markdownTableColumns(table)), [0, 1, 2, 3]);
+  table.rows = [table.rows[0]];
+  assert.deepEqual(plain(api.markdownTableColumns(table)), [0, 1, 2]);
+});
