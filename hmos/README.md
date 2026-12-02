@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-02 **v86 / dev76** 随身听可导入 NCM、QMC、KWM 等音频容器。单文件与文件夹导入共用解码路径，并保留与原文件同名的歌词。[v86 验证](reports/ui-source/v86/validation.md)
+
 2026-12-02 **v85 / dev75** 修复玻璃面板阴影在外侧形成的硬直线。概览、搜索、分区摘要、卡片详情和草稿弹层通过宽窄屏对照。[v85 验证](reports/ui-source/v85/validation.md)
 
 2026-12-02 **v84 / dev74** 草稿列表新增「待核对编辑」，可区分待继续、已提交和内容冲突。继续原保存、核对结果或放弃旧请求时，保留较新的草稿输入。[v84 验证](reports/ui-source/v84/validation.md)

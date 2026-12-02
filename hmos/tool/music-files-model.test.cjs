@@ -29,8 +29,21 @@ function fixture(){
   async unlink(p){failure('unlink',p);assert.equal(node(p).kind,'file');nodes.delete(p);trace.push(['unlink',p]);},
   async rmdir(p){failure('rmdir',p);assert.equal((await io.listFile(p)).length,0);nodes.delete(p);trace.push(['rmdir',p]);}
  };
- const fileReply=b=>JSON.stringify({ok:true,error:'',byte_length:String(b.length),sha256:sha(b)});
- const native={async prepareMusicFile(from,to,limit){trace.push(['prepare',limit]);const b=node(fds.get(from).path).bytes;if(b.length>limit)throw err(13900099);node(fds.get(to).path).bytes=Buffer.from(b);return fileReply(b);}};
+ const fileReply=(b,decoded_extension)=>JSON.stringify({ok:true,error:'',byte_length:String(b.length),sha256:sha(b),decoded_extension});
+ let decode;
+ const native={async prepareMusicFile(from,to,limit,format){
+   trace.push(['prepare',limit]);
+   const b=node(fds.get(from).path).bytes;
+   if(b.length>limit)throw err(13900099);
+   if(format!==undefined){
+     const result=decode(b,format);
+     if(result.error)return JSON.stringify({ok:false,error:result.error,byte_length:'',sha256:''});
+     node(fds.get(to).path).bytes=Buffer.from(result.bytes);
+     return fileReply(result.bytes,result.extension);
+   }
+   node(fds.get(to).path).bytes=Buffer.from(b);
+   return fileReply(b);
+ }};
  const workbench={async exportFd(wire,id){trace.push(['export',wire]);node(fds.get(id).path).bytes=Buffer.from(bytes);return exportError?fileReply(Buffer.from('wrong')):fileReply(bytes);}};
  const playbackExports={};const playbackSource=fsHost.readFileSync(path.resolve(__dirname,'../entry/src/main/ets/model/MusicPlayback.ets'),'utf8');
  const playbackCompiled=ts.transpileModule(playbackSource,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}});
@@ -45,14 +58,55 @@ function fixture(){
  }});
  const files=new exports.MusicFiles({filesDir:'/app/files',cacheDir:'/app/cache'});
  const identity=()=>Object.assign(new playbackExports.MusicPlaybackIdentity(),{trackId:'track-1',libraryRevision:'2',importOperation:'import-1',byteLength:bytes.length,sha256:sha(bytes)});
- const request=p=>JSON.stringify({action:'music_import',music:{action:'import_file',request:{schema_version:1,track_id:'track-1',operation_id:'import-1',expected_revision:'1',name:p.name,byte_length:p.byteLength,sha256:p.sha256}}});
- return {files,exports,nodes,fds,trace,faults,bytes,put,identity,request,select:v=>{uris=v;},exportFail:()=>{exportError=true;},newFiles:()=>new exports.MusicFiles({filesDir:'/app/files',cacheDir:'/app/cache'})};
+ const request=p=>JSON.stringify({action:'music_import',music:{action:'import_file',request:{schema_version:1,track_id:'track-1',operation_id:'import-1',expected_revision:'1',name:p.name,byte_length:p.byteLength,sha256:p.sha256,sidecar:exports.musicSidecarIdentity(p.sidecar)}}});
+ return {files,exports,nodes,fds,trace,faults,bytes,put,identity,request,select:v=>{uris=v;},decodeWith:callback=>{decode=callback;},exportFail:()=>{exportError=true;},newFiles:()=>new exports.MusicFiles({filesDir:'/app/files',cacheDir:'/app/cache'})};
 }
 async function prepare(f){await f.files.selectUris(1);return f.files.prepareUri('content://test/audio');}
 test('music capture requires one selected grant; cancellation and unsupported extensions do not admit a spool',async()=>{
  const f=fixture();await assert.rejects(f.files.prepareUri('content://test/audio'),/不是/);
  f.select([]);assert.deepEqual(Array.from(await f.files.selectUris(1)),[]);f.files.discardSelection();
- f.put('content://test/audio',f.bytes,'bad.exe');f.select(['content://test/audio']);await f.files.selectUris(1);await assert.rejects(f.files.prepareUri('content://test/audio'),/标准音频/);assert.equal(f.fds.size,0);assert.equal((await f.files.recover()).length,0);
+ f.put('content://test/audio',f.bytes,'bad.exe');f.select(['content://test/audio']);await f.files.selectUris(1);await assert.rejects(f.files.prepareUri('content://test/audio'),/支持的音频/);assert.equal(f.fds.size,0);assert.equal((await f.files.recover()).length,0);
+});
+test('decoded audio, confirmed extension and original matching LRC recover in the same import request', async () => {
+ const f = fixture(), uri = 'content://test/audio', lyricUri = 'content://test/lyrics';
+ const encoded = Buffer.from('packaged audio'), decoded = Buffer.from('RIFF decoded track');
+ const lyrics = '[00:01.00]原目录的歌词';
+ f.put(uri, encoded, '夜航.第二段.KWM');
+ f.put(lyricUri, lyrics, '夜航.第二段.LRC');
+ f.select([uri, lyricUri]);
+ f.decodeWith((bytes, format) => {
+   assert.deepEqual(bytes, encoded);
+   assert.equal(format, 4, 'Windows KWM decoder ID');
+   return { bytes: decoded, extension: 'wav' };
+ });
+ const [track] = await f.files.planSelection(await f.files.selectUris(), () => true);
+ const prepared = await f.files.prepareUri(track.uri, track.sidecar, track.name);
+ assert.equal(prepared.name, '夜航.第二段.wav');
+ assert.equal(prepared.sha256, sha(decoded));
+ assert.equal(prepared.sidecar.text, lyrics);
+ assert.deepEqual(f.nodes.get(uri).bytes, encoded);
+ const request = f.request(prepared);
+ await f.files.persistImport(prepared, request);
+ f.nodes.delete(uri);
+ f.nodes.delete(lyricUri);
+ const [recovered] = await f.newFiles().recover();
+ assert.equal(recovered.requestJson, request);
+ assert.equal(recovered.sha256, sha(decoded));
+ assert.equal(recovered.sidecar.text, lyrics);
+ assert.equal(f.fds.size, 0);
+});
+test('key-required and invalid decoder replies release the captured files without admitting a spool', async () => {
+ for (const [response, message] of [
+   [{ error: 'MusicContainerKeyRequired' }, /额外密钥/],
+   [{ bytes: Buffer.from('invalid extension'), extension: 'bin' }, /格式无法确认/],
+ ]) {
+   const f = fixture();
+   f.put('content://test/audio', f.bytes, 'track.kgg');
+   f.decodeWith((_, format) => { assert.equal(format, 3); return response; });
+   await assert.rejects(prepare(f), message);
+   assert.equal(f.fds.size, 0);
+   assert.equal((await f.newFiles().recover()).length, 0);
+ }
 });
 test('whole native capture receives music150MiB cap and actual spool metadata without a persistent provider URI',async()=>{
  const f=fixture(),p=await prepare(f);assert.equal(f.trace.find(x=>x[0]==='prepare')[1],150*1024*1024);assert.equal(p.byteLength,String(f.bytes.length));assert.equal(p.sha256,sha(f.bytes));assert.equal(p.requestJson,'');

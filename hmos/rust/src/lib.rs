@@ -34,6 +34,8 @@ mod editor_business;
 mod editor_intent;
 mod editor_handoff;
 mod music_bridge;
+#[cfg(any(unix, test))]
+mod music_container;
 mod music_metadata;
 mod font;
 mod workspace;
@@ -956,10 +958,19 @@ pub unsafe extern "C" fn morrow_hmos_prepare(source_fd: i32, destination_fd: i32
 /// No pathname, provider URI or audio bytes cross the JSON request channel.
 #[cfg(unix)]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn morrow_hmos_music_prepare(source_fd: i32, destination_fd: i32, max_bytes: u64) -> *mut c_char {
+pub unsafe extern "C" fn morrow_hmos_music_prepare(
+    source_fd: i32, destination_fd: i32, max_bytes: u64, container_format: i32,
+) -> *mut c_char {
+    #[derive(Serialize)]
+    struct MusicFileReply {
+        #[serde(flatten)]
+        file: file_stream::FileReply,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        decoded_extension: Option<&'static str>,
+    }
     let source = unsafe { take_file(source_fd) };
     let destination = if destination_fd == source_fd { Err("DistinctFileDescriptorsRequired".into()) } else { unsafe { take_file(destination_fd) } };
-    let result = (|| -> Result<file_stream::FileMetadata> {
+    let result = (|| -> Result<(file_stream::FileMetadata, Option<&'static str>)> {
         let mut source = source?; let mut destination = destination?;
         use std::{io::Seek, os::unix::fs::MetadataExt};
         if max_bytes == 0 || max_bytes > file_stream::MAX_MUSIC_IMPORT_BYTES { return Err("ImportByteLimit".into()); }
@@ -968,10 +979,22 @@ pub unsafe extern "C" fn morrow_hmos_music_prepare(source_fd: i32, destination_f
         if a.dev() == b.dev() && a.ino() == b.ino() { return Err("SameFileRejected".into()); }
         if a.len() > max_bytes { return Err("ImportByteLimit".into()); }
         source.rewind().map_err(err)?; destination.set_len(0).map_err(err)?; destination.rewind().map_err(err)?;
-        let result = file_stream::prepare_music(&mut source, &mut destination, max_bytes)?;
+        let result = if container_format == -1 {
+            (file_stream::prepare_music(&mut source, &mut destination, max_bytes)?, None)
+        } else {
+            let format = u32::try_from(container_format).map_err(|_| "MusicContainerUnsupported")?;
+            let (file, extension) = music_container::prepare_container(
+                &mut source, &mut destination, a.len(), max_bytes, format,
+            )?;
+            (file, Some(extension))
+        };
         destination.sync_all().map_err(err)?; Ok(result)
     })();
-    c_reply(file_stream::FileReply::from_result(result))
+    let (result, decoded_extension) = match result {
+        Ok((file, extension)) => (Ok(file), extension),
+        Err(error) => (Err(error), None),
+    };
+    c_reply(MusicFileReply { file: file_stream::FileReply::from_result(result), decoded_extension })
 }
 #[cfg(unix)]
 #[unsafe(no_mangle)]

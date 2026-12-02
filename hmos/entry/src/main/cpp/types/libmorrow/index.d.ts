@@ -8,8 +8,8 @@ export const editorField: (input: string) => Promise<string>;
 export const editorInput: (input: string) => Promise<string>;
 /** Duplicates caller FDs synchronously. Rust consumes only the duplicates. */
 export const prepareFile: (sourceFd: number, destinationFd: number, maxBytes: number) => Promise<string>;
-/** Independent music capture with a 150 MiB cap; attachment limits are unchanged. */
-export const prepareMusicFile: (sourceFd: number, destinationFd: number, maxBytes: number) => Promise<string>;
+/** Captures music within 150 MiB and decodes a recognized container when a format is supplied. */
+export const prepareMusicFile: (sourceFd: number, destinationFd: number, maxBytes: number, containerFormat?: number) => Promise<string>;
 /** Validates the complete private SFNT file and returns its length and digest. */
 export const inspectFont: (fd: number) => Promise<string>;
 export const importFile: (input: string, sourceFd: number) => Promise<string>;

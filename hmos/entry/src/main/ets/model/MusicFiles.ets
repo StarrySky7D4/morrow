@@ -17,6 +17,27 @@ const RESERVE: number = REQUEST_LIMIT + 4096;
 const MUSIC_SELECTION_LIMIT: number = 20;
 const MUSIC_FOLDER_ENTRY_LIMIT: number = 512;
 const audioName: RegExp = /\.(mp3|wav|flac|ogg|m4a|aac|opus|wma|ape|aif|aiff|alac|wv|dsf|dff|mp2|ac3|dts|au)$/i;
+// Format identifiers match Flutter audio_formats.dart and the bundled ABI.
+const containerFormats: Map<string, number> = new Map<string, number>([
+  ['ncm', 1], ['kgm', 3], ['kgma', 3], ['kgg', 3], ['vpr', 3], ['kwm', 4],
+  ['tm0', 5], ['tm2', 5], ['tm3', 5], ['tm6', 5], ['xm', 0], ['x2m', 7], ['x3m', 7],
+  ['qmc0', 2], ['qmc2', 2], ['qmc3', 2], ['qmc4', 2], ['qmc6', 2], ['qmc8', 2], ['qmcflac', 2], ['qmcogg', 2],
+  ['tkm', 2], ['bkcmp3', 2], ['bkcm4a', 2], ['bkcflac', 2], ['bkcwav', 2], ['bkcape', 2], ['bkcogg', 2], ['bkcwma', 2],
+  ['666c6163', 2], ['6d7033', 2], ['6f6767', 2], ['6d3461', 2], ['776176', 2], ['mmp4', 2],
+  ['mgg', 2], ['mgg0', 2], ['mgg1', 2], ['mgga', 2], ['mggh', 2], ['mggl', 2], ['mggm', 2],
+  ['mflac', 2], ['mflac0', 2], ['mflac1', 2], ['mflaca', 2], ['mflach', 2], ['mflacl', 2], ['mflacm', 2],
+]);
+const decodedExtension: RegExp = /^(mp3|flac|ogg|m4a|wav|wma|dff|aac|ape)$/;
+
+function containerFormat(name: string): number | undefined {
+  const dot = name.lastIndexOf('.');
+  return dot < 0 ? undefined : containerFormats.get(name.slice(dot + 1).toLowerCase());
+}
+
+function selectableAudio(name: string): boolean {
+  return audioName.test(name) || containerFormat(name) !== undefined;
+}
+
 export class PreparedMusicFile {
   spoolId: string = '';
   name: string = '';
@@ -32,7 +53,7 @@ export class MusicSelection {
   sidecar?: SelectedMusicLyrics;
   constructor(uri: string, name: string) { this.uri = uri; this.name = name; }
 }
-interface StreamReply { ok: boolean; error: string; byte_length: string; sha256: string; }
+interface StreamReply { ok: boolean; error: string; byte_length: string; sha256: string; decoded_extension?: string; }
 interface MusicFileEnvelope { action: string; music: MusicFileAction; }
 interface MusicFileAction { action: string; request: MusicImportRequest; }
 interface MusicExportEnvelope { action: string; music: MusicExportAction; }
@@ -80,10 +101,23 @@ function musicName(name: string): string {
   }
   return result;
 }
-function fileReply(raw: string, maximum: number): StreamReply {
+function fileReply(raw: string, maximum: number, container: boolean = false): StreamReply {
   const value = JSON.parse(raw) as StreamReply;
+  if (container && value?.ok === false) {
+    switch (value.error) {
+      case 'MusicContainerKeyRequired': throw new Error('此音频需要额外密钥，请选择可直接播放的版本。');
+      case 'MusicContainerUnsupported': throw new Error('暂不支持此音频的格式或版本。');
+      case 'MusicContainerInvalid': throw new Error('音频容器无法读取，文件可能不完整。');
+      case 'MusicContainerReadChanged': throw new Error('音频文件在读取时发生变化，请重新选择。');
+      case 'MusicDecoderUnavailable': throw new Error('音频读取组件暂不可用，请重试。');
+      case 'MusicContainerLimit':
+      case 'ImportByteLimit': throw new Error('音频超出当前导入额度，请选择较小的文件。');
+    }
+  }
   if (!value || value.ok !== true || value.error !== '' || !positive(value.byte_length, maximum) ||
     typeof value.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(value.sha256)) { throw new Error('音乐文件完整字节核验未完成。'); }
+  if (container ? typeof value.decoded_extension !== 'string' || !decodedExtension.test(value.decoded_extension) :
+    value.decoded_extension !== undefined) { throw new Error('音乐文件格式无法确认。'); }
   return value;
 }
 export function musicSidecarIdentity(lyrics: SelectedMusicLyrics | undefined): MusicSidecarIdentity | undefined {
@@ -272,7 +306,7 @@ export class MusicFiles implements MusicPlaybackFiles {
         if (!ownsFolder()) { throw new Error('原音乐选择已变化。'); }
         const stem = musicStem(name);
         const isLyric = /\.lrc$/i.test(name) && !!stem;
-        if (!isLyric && !audioName.test(name)) { continue; }
+        if (!isLyric && !selectableAudio(name)) { continue; }
         if (/[\/\\\u0000-\u001f\u007f]/.test(name) || musicName(name) !== name) { continue; }
         let stat: fs.Stat;
         try { stat = await fs.lstat(directory + '/' + name); }
@@ -310,7 +344,7 @@ export class MusicFiles implements MusicPlaybackFiles {
           }
           const name = musicName(handle.name), source = new MusicSelection(uri, name);
           if (/\.lrc$/i.test(name) && musicStem(name)) { companions.set(musicStem(name), source); }
-          else if (audioName.test(name)) { tracks.push(source); }
+          else if (selectableAudio(name)) { tracks.push(source); }
           else { throw new Error('请选择音频或同名 LRC 歌词文件。'); }
         } finally { await fs.close(handle); }
       }
@@ -404,13 +438,17 @@ export class MusicFiles implements MusicPlaybackFiles {
         source = await fs.open(uri, fromFolder ? fs.OpenMode.READ_ONLY | fs.OpenMode.NOFOLLOW : fs.OpenMode.READ_ONLY);
         const name = musicName(source.name);
         if (fromFolder && !(await fs.stat(source.fd)).isFile()) { throw new Error('音乐选择已变化。'); }
-        if (!audioName.test(name)) { throw new Error('请选择标准音频文件。'); }
+        const format = containerFormat(name);
+        if (format === undefined && !audioName.test(name)) { throw new Error('请选择支持的音频文件。'); }
         if (expectedName && name !== expectedName) { throw new Error('音乐选择已变化。'); }
         if (sidecar) { await verifySpoolLyrics(sidecar, name); }
         destination = await fs.open(directory + '/data', fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE);
-        const reply = fileReply(await native.prepareMusicFile(source.fd, destination.fd, limit), limit);
+        const raw = format === undefined ? await native.prepareMusicFile(source.fd, destination.fd, limit) :
+          await native.prepareMusicFile(source.fd, destination.fd, limit, format);
+        const reply = fileReply(raw, limit, format !== undefined);
         const stat = await fs.stat(destination.fd); if (!stat.isFile() || stat.size !== Number(reply.byte_length)) { throw new Error('音乐文件长度不一致。'); }
-        const value = new PreparedMusicFile(); value.spoolId = directory.slice(this.root.length + 1); value.name = name; value.byteLength = reply.byte_length; value.sha256 = reply.sha256;
+        const outputName = reply.decoded_extension ? musicName(name.slice(0, name.lastIndexOf('.') + 1) + reply.decoded_extension) : name;
+        const value = new PreparedMusicFile(); value.spoolId = directory.slice(this.root.length + 1); value.name = outputName; value.byteLength = reply.byte_length; value.sha256 = reply.sha256;
         value.sidecar = sidecar;
         await this.writeSmall(directory + '/metadata.json', JSON.stringify(value), METADATA_LIMIT); this.entries.set(value.spoolId, new MusicSpool(value, directory)); admitted = true; return value;
       } finally {

@@ -23,7 +23,7 @@ extern "C" char *morrow_hmos_editor_input(const char *);
 extern "C" char *morrow_hmos_import(const char *, int owned_fd);
 extern "C" char *morrow_hmos_export(const char *, int owned_fd);
 extern "C" char *morrow_hmos_prepare(int source_owned_fd, int destination_owned_fd, uint64_t max_bytes);
-extern "C" char *morrow_hmos_music_prepare(int source_owned_fd, int destination_owned_fd, uint64_t max_bytes);
+extern "C" char *morrow_hmos_music_prepare(int source_owned_fd, int destination_owned_fd, uint64_t max_bytes, int container_format);
 extern "C" char *morrow_hmos_font_inspect(int owned_fd);
 extern "C" char *morrow_hmos_clipboard_convert(const char *, int source_owned_fd);
 extern "C" char *morrow_hmos_clipboard_image(const char *, int source_owned_fd, int destination_owned_fd, uint64_t max_bytes);
@@ -65,6 +65,7 @@ struct Work {
     std::string request, reply;
     Operation operation = Operation::Request;
     int source_fd = -1, destination_fd = -1;
+    int music_container_format = -1;
     uint64_t max_bytes = 0;
     std::atomic<bool> started{false};
     ~Work() {
@@ -126,7 +127,7 @@ void Execute(napi_env, void *data) {
         case Operation::MusicPrepare: {
             const int source = std::exchange(w->source_fd, -1);
             const int destination = std::exchange(w->destination_fd, -1);
-            reply = morrow_hmos_music_prepare(source, destination, w->max_bytes); break;
+            reply = morrow_hmos_music_prepare(source, destination, w->max_bytes, w->music_container_format); break;
         }
     }
     if (reply) { w->reply = reply; morrow_hmos_free(reply); }
@@ -227,15 +228,25 @@ napi_value ClipboardImage(napi_env env, napi_callback_info info) {
     return Queue(env, std::move(work));
 }
 napi_value Prepare(napi_env env, napi_callback_info info, Operation operation) {
-    size_t argc = 4; napi_value argv[4]; int source, destination;
+    size_t argc = 5; napi_value argv[5]; int source, destination;
     if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok) {
         napi_throw_type_error(env, "NATIVE_NOT_STARTED", "Cannot read file preparation arguments"); return nullptr;
     }
     auto work = std::make_unique<Work>(); work->operation = operation;
-    if (argc != 3 || !ReadFd(env, argv[0], source) || !ReadFd(env, argv[1], destination) || source == destination ||
+    const bool music = operation == Operation::MusicPrepare;
+    if ((argc != 3 && !(music && argc == 4)) ||
+        !ReadFd(env, argv[0], source) || !ReadFd(env, argv[1], destination) || source == destination ||
         !ReadLimit(env, argv[2], work->max_bytes) ||
-        (operation == Operation::MusicPrepare && work->max_bytes > 150ULL * 1024 * 1024)) {
+        (music && work->max_bytes > 150ULL * 1024 * 1024)) {
         napi_throw_type_error(env, "NATIVE_NOT_STARTED", "Expected distinct file descriptors and a limit of 1..200 MiB"); return nullptr;
+    }
+    if (argc == 4) {
+        double format = -1;
+        if (napi_get_value_double(env, argv[3], &format) != napi_ok ||
+            !std::isfinite(format) || format < 0 || format > 7 || std::floor(format) != format) {
+            napi_throw_type_error(env, "NATIVE_NOT_STARTED", "Unsupported music container format"); return nullptr;
+        }
+        work->music_container_format = static_cast<int>(format);
     }
     work->source_fd = Duplicate(source);
     if (work->source_fd >= 0) work->destination_fd = Duplicate(destination);
