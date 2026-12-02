@@ -142,14 +142,17 @@ test('translated stage choices dispatch the canonical stage and keep the origina
   const submitted = [];
   page.submit = command => submitted.push(command);
   assert.deepEqual(Array.from(page.stageOptions(card.category), option => option.value), ['Planned', 'In progress', 'Completed']);
-  page.chooseCardStage(card, 0);
+  const menu = page.cardStageItems(card);
+  assert.deepEqual(Array.from(menu, item => item.value), ['Planned', 'In progress', 'Completed']);
+  assert.ok(menu.every(item => item.enabled));
+  menu[0].action();
   page.chooseCardStage(card, -1);
-  page.chooseCardStage(card, 1);
+  menu[1].action();
   assert.equal(submitted.length, 1);
   assert.equal(submitted[0].stage, '推进中');
   assert.equal(submitted[0].source, card.source);
   page.cards = [{ ...card, source: 'source-2' }];
-  page.chooseCardStage(card, 2);
+  menu[2].action();
   assert.equal(submitted.length, 1);
 });
 

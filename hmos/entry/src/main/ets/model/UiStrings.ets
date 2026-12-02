@@ -1,6 +1,10 @@
 // Generated from the active Flutter ARB catalogs; protocol values remain Chinese.
 const messages: Record<string, Record<string, string>> = {
   "en": {
+    "修改状态 {title}": "Change stage for {title}",
+    "另有 {count} 步，打开查看": "{count} more steps; open to view",
+    "卡片操作": "Card actions",
+    "长按卡片可拖拽排序": "Hold a card to reorder",
     "Morrow": "Morrow",
     "取消": "Cancel",
     "最多导入 20 个附件，其余内容请分次粘贴。": "Up to 20 attachments can be imported at once. Paste the rest separately.",
@@ -968,6 +972,10 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "View lyrics"
   },
   "ja": {
+    "修改状态 {title}": "「{title}」の段階を変更",
+    "另有 {count} 步，打开查看": "ほか {count} ステップ。開いて表示",
+    "卡片操作": "カードの操作",
+    "长按卡片可拖拽排序": "カードを長押しして並べ替え",
     "Morrow": "Morrow",
     "取消": "キャンセル",
     "最多导入 20 个附件，其余内容请分次粘贴。": "一度に取り込める添付は 20 個までです。残りは分けて貼り付けてください。",
@@ -1935,6 +1943,10 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "歌詞を表示"
   },
   "ko": {
+    "修改状态 {title}": "{title} 단계 변경",
+    "另有 {count} 步，打开查看": "{count}개 단계 더 있음. 열어서 보기",
+    "卡片操作": "카드 작업",
+    "长按卡片可拖拽排序": "카드를 길게 눌러 순서 변경",
     "Morrow": "Morrow",
     "取消": "취소",
     "最多导入 20 个附件，其余内容请分次粘贴。": "한 번에 최대 20개를 가져올 수 있습니다. 나머지는 나눠서 붙여넣으세요.",
@@ -2902,6 +2914,10 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "가사 보기"
   },
   "de": {
+    "修改状态 {title}": "Phase für {title} ändern",
+    "另有 {count} 步，打开查看": "{count} weitere Schritte; zum Ansehen öffnen",
+    "卡片操作": "Kartenaktionen",
+    "长按卡片可拖拽排序": "Karte zum Umsortieren gedrückt halten",
     "Morrow": "Morrow",
     "取消": "Abbrechen",
     "最多导入 20 个附件，其余内容请分次粘贴。": "Höchstens 20 Anhänge auf einmal importieren. Füge die übrigen getrennt ein.",
@@ -3869,6 +3885,10 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "Liedtext ansehen"
   },
   "fr": {
+    "修改状态 {title}": "Changer l’étape de {title}",
+    "另有 {count} 步，打开查看": "Encore {count} étapes ; ouvrir pour voir",
+    "卡片操作": "Actions de la carte",
+    "长按卡片可拖拽排序": "Maintenez une carte pour la déplacer",
     "Morrow": "Morrow",
     "取消": "Annuler",
     "最多导入 20 个附件，其余内容请分次粘贴。": "Importez au maximum 20 pièces jointes à la fois. Collez le reste séparément.",
@@ -4836,6 +4856,10 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "Voir les paroles"
   },
   "es": {
+    "修改状态 {title}": "Cambiar etapa de {title}",
+    "另有 {count} 步，打开查看": "{count} pasos más; abre para verlos",
+    "卡片操作": "Acciones de la tarjeta",
+    "长按卡片可拖拽排序": "Mantén pulsada una tarjeta para reordenar",
     "Morrow": "Morrow",
     "取消": "Cancelar",
     "最多导入 20 个附件，其余内容请分次粘贴。": "Puedes importar 20 adjuntos a la vez. Pega el resto por separado.",
@@ -5803,6 +5827,10 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "Ver letras"
   },
   "pt": {
+    "修改状态 {title}": "Alterar etapa de {title}",
+    "另有 {count} 步，打开查看": "Mais {count} etapas; abra para ver",
+    "卡片操作": "Ações do cartão",
+    "长按卡片可拖拽排序": "Pressione e segure um cartão para reordenar",
     "Morrow": "Morrow",
     "取消": "Cancelar",
     "最多导入 20 个附件，其余内容请分次粘贴。": "Importe até 20 anexos por vez. Cole o restante separadamente.",
@@ -6770,6 +6798,10 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "Ver letras"
   },
   "ru": {
+    "修改状态 {title}": "Изменить этап: {title}",
+    "另有 {count} 步，打开查看": "Ещё шагов: {count}; откройте для просмотра",
+    "卡片操作": "Действия с карточкой",
+    "长按卡片可拖拽排序": "Удерживайте карточку, чтобы переместить её",
     "Morrow": "Morrow",
     "取消": "Отмена",
     "最多导入 20 个附件，其余内容请分次粘贴。": "За раз можно импортировать 20 вложений. Остальные вставьте отдельно.",

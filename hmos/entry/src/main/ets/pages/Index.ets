@@ -3786,6 +3786,10 @@ struct Index {
     const stage = this.taskStages(c.category)[index];
     if (stage && stage !== c.stage) { this.cardAction(c, 'stage', stage); }
   }
+  private cardStageItems(c: CardView): MenuElement[] {
+    return this.taskStages(c.category).map((stage: string, index: number): MenuElement =>
+      this.menuItem(stage, () => this.canChangeCard(c), () => this.chooseCardStage(c, index)));
+  }
   private taskExpectedRows(c: CardView, cmd: Command): TaskView[] | undefined {
     const rows = c.tasks;
     const target = rows.find((task: TaskView): boolean => task.id === cmd.task_id);
@@ -4933,7 +4937,7 @@ struct Index {
         .bindMenu(this.CardSortOptions, { placement: Placement.BottomRight })
     }.width('100%').justifyContent(FlexAlign.End)
     if (this.orderError) { Text('卡片顺序未能保存 · ' + this.orderError).fontSize(11).fontColor(this.muted()).width('100%') }
-    if (this.sortLabel() === '自定义顺序') { Text('长按拖动柄调整顺序，或在卡片菜单中前移、后移。').fontSize(10).fontColor(this.muted()).width('100%') }
+    if (this.sortLabel() === '自定义顺序') { Text(this.t('长按卡片可拖拽排序')).fontSize(10).fontColor(this.muted()).width('100%') }
   }
   @Builder
   DragPreview(label: string) {
@@ -4974,11 +4978,12 @@ struct Index {
         Row() { this.Glyph(() => this.icon(c.category),  19, () => this.accent()) }.justifyContent(FlexAlign.Center)
           .width(34).height(34).backgroundColor('#267662BA').borderRadius(this.round(11))
         Blank()
+        this.CardMore(c)
         Button({ type: ButtonType.Normal }) { this.Glyph(() => c.favorite ? 0xf5d1 : 0xf5cf,  17, () => c.favorite ? this.accent() : this.muted()) }
           .width(32).height(32).backgroundColor(Color.Transparent).accessibilityText(c.favorite ? '取消收藏' : '收藏')
           .enabled(!this.busy && this.pending.length === 0 && !c.deleted).onClick(() => this.favoriteCard(c))
       }.width('100%')
-      Text(c.title).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.ink()).maxLines(1)
+      Text(c.title).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).fontWeight(600).fontColor(this.ink()).maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis }).margin({ top: 14 })
       Text(c.description.length > 0 ? c.description : '给这个念头，留一点生长的空间。').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).lineHeight(19.8).fontColor(this.muted())
         .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).margin({ top: 8 })
@@ -5003,7 +5008,7 @@ struct Index {
       .borderRadius(this.round(19, 'card:' + c.id)).border(this.glassBorder('card:' + c.id))
       .id('card-context:' + c.id).focusable(true).onClick(() => this.openDetail(c))
       .onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'card:' + c.id))
-      .bindContextMenuWithResponse(this.cardMenu(c))
+      .bindContextMenuByResponseType(this.cardMenu(c), ResponseType.RightClick)
       .bindMenu(this.keyboardMenuAnchor === 'card:' + c.id, this.cardMenu(c),
         { onDisappear: () => this.keyboardMenuDismissed('card:' + c.id) })
   }
@@ -5068,7 +5073,7 @@ struct Index {
         .overlay(this.Rim('quick', 17))
         .onAreaChange((_, area: Area) => this.rememberSurface('quick', 17, area))
         .borderRadius(this.round(17, 'quick')).border(this.glassBorder('quick'))
-        .margin({ top: 22, bottom: 94 })
+        .margin({ top: 22, bottom: 46 })
         .id('component-menu-quick').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'quick'))
         .bindContextMenuByResponseType(this.surfaceMenu('quick'), ResponseType.RightClick)
         .bindMenu(this.keyboardMenuAnchor === 'quick', this.surfaceMenu('quick'),
@@ -5082,38 +5087,28 @@ struct Index {
   }
   @Builder
   Workspace() {
-    Stack({ alignContent: Alignment.Bottom }) {
+    Column() {
       Scroll(this.workspaceScroller) {
         // Keep one viewport. Native lazy layout measures visible cards and
         // nearby prefetch; the header/footer cannot sit in a parent Column.
         LazyVWaterFlowLayout() {
           LazyForEach(this.workspaceCards, (item: WorkspaceCard) => {
             Stack() {
-              Column() {
-                WorkspaceCardSlot({ value: item, content: this.WorkspaceCardContent.bind(this) })
-                Row({ space: 6 }) {
-                  if (!item.card.deleted) {
-                    Button('⠿', { type: ButtonType.Normal }).fontSize(21).fontColor(this.muted()).width(40).height(32).padding(0).backgroundColor(Color.Transparent)
-                      .id('card-drag:' + item.card.id).accessibilityText('长按拖动卡片：' + item.card.title)
-                      .enabled(this.canOrderCards()).draggable(this.canOrderCards())
-                      .onDragStart((): DragItemInfo => this.beginCardDrag(item.card)).onDragEnd((): void => this.endCardDrag())
-                  }
-                  Blank()
-                  Button('···', { type: ButtonType.Normal }).fontSize(21).fontColor(this.muted()).width(40).height(32).padding(0).backgroundColor(Color.Transparent)
-                    .id('card-menu:' + item.card.id).accessibilityText('卡片操作：' + item.card.title).bindMenu(this.cardMenu(item.card))
-                }.width('100%')
-              }.width('100%').opacity(this.dragSource === item.card.id ? .55 : 1)
+              WorkspaceCardSlot({ value: item, content: this.WorkspaceCardContent.bind(this) })
               if (this.cardInsertion?.target === item.card.id) {
                 this.ReorderGuide('card-insert:', this.cardInsertion!)
               }
-            }.width('100%').id('workspace-card:' + item.card.id)
+            }.width('100%').opacity(this.dragSource === item.card.id ? .55 : 1).id('workspace-card:' + item.card.id)
+              .draggable(!item.card.deleted && this.canOrderCards())
+              .onDragStart((): DragItemInfo => this.beginCardDrag(item.card))
+              .onDragEnd((): void => this.endCardDrag())
               .onVisibleAreaChange([0], (visible: boolean): void => this.rememberCardNode(item, visible))
               .onDisAppear((): void => this.rememberCardNode(item, false))
           }, (item: WorkspaceCard) => item.key)
         }.columnsTemplate((this.section === '概览' && this.contentWidth >= 460) || (this.section === '进行中' && this.contentWidth >= 660) ? '1fr 1fr' : '1fr')
           .columnsGap(LengthMetrics.vp(14)).rowsGap(LengthMetrics.vp(14))
           .header(this.WorkspaceHeader).footer(this.WorkspaceFooter).width('100%')
-      }.scrollBar(BarState.Off).width('100%').height('100%').align(Alignment.TopStart).id('workspace-scroll')
+      }.scrollBar(BarState.Off).width('100%').layoutWeight(1).clip(true).align(Alignment.TopStart).id('workspace-scroll')
         .onAppear(() => this.restoreWorkspace()).onDidScroll((): void => this.workspaceScrolled())
         // Scrolling and the drop target outlive the lazy source card.
         .onDragEnter((event: DragEvent, extra?: string): void => this.hoverWorkspace(event, extra))
@@ -5137,9 +5132,21 @@ struct Index {
   }
   @Builder
   StageMenu(c: CardView) {
-    Select(this.stageOptions(c.category)).selected(this.taskStages(c.category).indexOf(c.stage))
-      .value(this.t(c.stage)).font({ size: 11 }).fontColor(this.accent()).backgroundColor(Color.Transparent)
-      .enabled(this.canChangeCard(c)).onSelect((index: number) => this.chooseCardStage(c, index))
+    Button({ type: ButtonType.Normal }) {
+      Row() {
+        Text(this.t(c.stage)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent())
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: 112 })
+        this.Glyph(() => 0xe246, 16, () => this.accent())
+      }
+    }.height(34).padding(0).backgroundColor(Color.Transparent).id('card-stage:' + c.id)
+      .accessibilityText(this.t('修改状态 {title}').replace('{title}', (): string => c.title))
+      .enabled(this.canChangeCard(c)).bindMenu(this.cardStageItems(c))
+  }
+  @Builder
+  CardMore(c: CardView) {
+    Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf8d9, 18, () => this.muted()) }
+      .width(34).height(34).padding(0).backgroundColor(Color.Transparent)
+      .id('card-menu:' + c.id).accessibilityText(this.t('卡片操作') + ' · ' + c.title).bindMenu(this.cardMenu(c))
   }
   @Builder
   Bookmark(c: CardView) {
@@ -5149,7 +5156,7 @@ struct Index {
   }
   @Builder
   RecordText(c: CardView) {
-    Text(c.title).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.ink()).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+    Text(c.title).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(15).fontWeight(600).fontColor(this.ink()).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
   }
   @Builder
   CardAttachmentHint(c: CardView) {
@@ -5193,56 +5200,82 @@ struct Index {
               .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis }).margin({ top: 8 })
             this.CardAttachmentHint(c)
           }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-          if (!c.deleted) { this.Bookmark(c) }
+          Row() {
+            this.CardMore(c)
+            if (!c.deleted) { this.Bookmark(c) }
+          }
         }.width('100%').alignItems(VerticalAlign.Top)
       } else {
         if (this.section === '实验') {
           Row() {
             Text('EXP ' + (this.visibleCards().findIndex((v: CardView) => v.id === c.id) + 1).toString().padStart(2, '0')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).letterSpacing(2).fontColor(this.accent())
-            Blank(); this.StageMenu(c); this.Bookmark(c)
+            Blank(); this.StageMenu(c); this.CardMore(c); this.Bookmark(c)
           }.width('100%').margin({ bottom: 8 })
           this.RecordText(c)
         } else {
-          Row({ space: 12 }) { this.Glyph(() => this.icon(c.category),  20, () => this.accent()); Column() { this.RecordText(c) }.alignItems(HorizontalAlign.Start).layoutWeight(1); this.Bookmark(c) }.width('100%')
+          Row() {
+            Row({ space: this.section === '进行中' ? 10 : 12 }) {
+              this.Glyph(() => this.section === '进行中' ? 0xe2a4 : 0xf126, 20, () => this.accent())
+              Column() { this.RecordText(c) }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+            }.layoutWeight(1)
+            this.CardMore(c)
+            this.Bookmark(c)
+          }.width('100%')
         }
         Text(c.description).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).lineHeight(20.4).fontColor(this.muted()).maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis }).margin({ top: 8 })
         if (this.section === '灵感') {
           this.CardAttachmentHint(c)
           Flex({ wrap: FlexWrap.Wrap }) {
-            Button(c.stage === '已整理' ? '✓ 已整理' : '○ 标记已整理', { type: ButtonType.Normal }).fontSize(12).height(36)
-              .fontColor(this.accent()).backgroundColor(Color.Transparent).enabled(!this.busy && this.pending.length === 0)
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 6 }) {
+                this.Glyph(() => c.stage === '已整理' ? 0xe159 : 0xef53, 16, () => this.accent())
+                Text(this.t(c.stage === '已整理' ? '已整理' : '标记已整理')).fontSize(12).fontColor(this.accent())
+              }
+            }.height(36).backgroundColor(Color.Transparent).enabled(this.canChangeCard(c))
               .onClick(() => this.cardAction(c, 'stage', c.stage === '已整理' ? '待整理' : '已整理')).margin({ right: 8 })
-            Button(this.t('→ 转为项目'), { type: ButtonType.Normal }).fontSize(12).height(36).padding({ left: 12, right: 12 })
-              .fontColor(this.accent()).backgroundColor(Color.Transparent).border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(10) })
-              .enabled(!this.busy && this.pending.length === 0).onClick(() => this.cardAction(c, 'category'))
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 6 }) {
+                this.Glyph(() => 0xe09b, 16, () => this.accent())
+                Text(this.t('转为项目')).fontSize(12).fontColor(this.accent())
+              }
+            }.height(36).padding({ left: 12, right: 12 })
+              .backgroundColor(Color.Transparent).border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(10) })
+              .enabled(this.canChangeCard(c)).onClick(() => this.cardAction(c, 'category'))
           }.width('100%').margin({ top: 12 })
         }
         if (this.section === '进行中') {
-          Row() {
-            this.StageMenu(c); Blank()
+          Row({ space: 8 }) {
+            this.StageMenu(c)
             Text(this.taskProgress(c)).fontFamily(this.fontFamily || 'HarmonyOS Sans')
-              .fontSize(11).fontColor(this.muted()).maxLines(2)
+              .fontSize(11).fontColor(this.muted()).textAlign(TextAlign.End).maxLines(2).layoutWeight(1)
           }.width('100%').margin({ top: 12, bottom: 8 })
           Progress({ value: c.tasks.filter((t: TaskView) => t.completion === 1).length, total: Math.max(1, c.tasks.length), type: ProgressType.Linear })
-            .color(this.accent()).backgroundColor(this.line()).style({ strokeWidth: 5 }).width('100%')
+            .color(this.accent()).backgroundColor(this.line()).style({ strokeWidth: 5 }).width('100%').margin({ bottom: 12 })
           if (c.tasks.length === 0) {
-            Text(this.t('打开项目，编辑下一步')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.accent()).padding({ top: 20, bottom: 8 }).onClick(() => this.select(c))
+            Button(this.t('打开项目，编辑下一步'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent())
+              .fontFamily(this.fontFamily || 'HarmonyOS Sans').backgroundColor(Color.Transparent).height(36).padding({ left: 10, right: 10 })
+              .id('project-next-step:' + c.id).onClick(() => this.openDetail(c))
           }
           ForEach(c.tasks.slice(0, 3), (task: TaskView) => {
             Row({ space: 8 }) {
-              Text(task.completion === 1 ? '✓' : task.completion === 2 ? '?' : '○').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(16).fontColor(this.accent())
+              this.Glyph(() => task.completion === 1 ? 0xe15a : task.completion === 2 ? 0xe30b : 0xef53, 16, () => this.accent())
               Text(task.text).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.ink()).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-            }.width('100%').padding({ top: 7, bottom: 7 })
+            }.width('100%').padding({ top: 7, bottom: 7 }).id('project-task-preview:' + c.id + ':' + task.id)
           }, (task: TaskView) => task.id + ':' + task.completion)
-          if (c.tasks.length > 3) { Text(`还有 ${c.tasks.length - 3} 个步骤`).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()) }
+          if (c.tasks.length > 3) {
+            Text(this.t('另有 {count} 步，打开查看').replace('{count}', (c.tasks.length - 3).toString()))
+              .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted())
+          }
           this.CardAttachmentHint(c)
         }
         if (this.section === '实验') {
           Divider().color(this.line()).margin({ top: 14, bottom: 14 })
           Text(this.t('假设 / 想试什么')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.accent())
-          Text(c.hypothesis || '打开记录，写下这次想验证的问题。').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).lineHeight(20.4).fontColor(this.ink()).maxLines(3).margin({ top: 6 })
+          Text(c.hypothesis || this.t('打开记录，写下这次想验证的问题。')).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+            .fontSize(12).lineHeight(20.4).fontColor(this.ink()).maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis }).margin({ top: 6 })
           Text(this.t('观察 / 留下发现')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.accent()).margin({ top: 16 })
-          Text(c.conclusion || '结果还未发生，过程也值得记录。').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).lineHeight(20.4).fontColor(this.muted()).maxLines(4).margin({ top: 6 })
+          Text(c.conclusion || this.t('结果还未发生，过程也值得记录。')).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+            .fontSize(12).lineHeight(20.4).fontColor(this.muted()).maxLines(4).textOverflow({ overflow: TextOverflow.Ellipsis }).margin({ top: 6 })
           this.CardAttachmentHint(c)
         }
       }
@@ -5252,7 +5285,7 @@ struct Index {
       .onAreaChange((_, area: Area) => this.rememberSurface('card:' + c.id, 20, area))
       .id('card-context:' + c.id).focusable(true).onClick(() => this.openDetail(c))
       .onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'card:' + c.id))
-      .bindContextMenuWithResponse(this.cardMenu(c))
+      .bindContextMenuByResponseType(this.cardMenu(c), ResponseType.RightClick)
       .bindMenu(this.keyboardMenuAnchor === 'card:' + c.id, this.cardMenu(c),
         { onDisappear: () => this.keyboardMenuDismissed('card:' + c.id) })
   }
