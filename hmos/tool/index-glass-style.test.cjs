@@ -110,23 +110,36 @@ test('actual Glass paints the source highlight outside the panel at the same dep
   }
 });
 
-test('glass casts share a six-point clip outside the original outline and skip empty bounds', () => {
+test('glass casts fade inside the shared six-point paint boundary and exclude the rounded panel', () => {
   const filename = path.join(path.dirname(file), 'GlassShadows.ets');
   const script = fs.readFileSync(filename, 'utf8')
-    .replace(/^import .*\n/m, '')
-    .replace('@Component\nexport struct', 'export class').replace(/@Prop /g, '')
+    .replace(/^import .*\n/gm, '')
+    .replace('@Component\nexport struct', 'export class').replace(/@(?:Prop|Watch\('[^']+'\)) /g, '')
     .replace('Stack({ alignContent: Alignment.Center }) {', 'const clip = Stack({ alignContent: Alignment.Center }); {')
     .replace('}.width(this.panelWidth +', '}\n      clip.width(this.panelWidth +')
     .replaceAll('Stack() {}.', 'Stack().');
   const nodes = [], exports = {};
+  const drawing = {
+    RoundRect: class { constructor(bounds, rx, ry) { Object.assign(this, { bounds, rx, ry }); } },
+    Brush: class {
+      setColor(color) { this.color = color; }
+      setAntiAlias(antiAlias) { this.antiAlias = antiAlias; }
+      setMaskFilter(filter) { this.filter = filter; }
+    },
+    MaskFilter: { createBlurMaskFilter: (type, sigma) => ({ type, sigma }) },
+    BlurType: { NORMAL: 'normal' },
+    ClipOp: { DIFFERENCE: 'difference' },
+  };
   const Stack = options => {
     const node = { options };
     nodes.push(node);
-    const api = new Proxy({}, { get: (_, name) => value => { node[name] = value; return api; } });
+    const api = new Proxy({}, { get: (_, name) => (...args) => { node[name] = args.length > 1 ? args : args[0]; return api; } });
     return api;
   };
   vm.runInNewContext(compile(script, filename), {
-    exports, Stack, Color: { Transparent: 'transparent' }, Alignment: { Center: 'center' }, HitTestMode: { None: 'none' },
+    exports, Stack, drawing, DrawModifier: class { invalidate() {} },
+    Color: { Transparent: 'transparent' }, Alignment: { Center: 'center' }, HitTestMode: { None: 'none' },
+    BlendMode: { SRC_OVER: 'over', DST_IN: 'in' }, BlendApplyType: { OFFSCREEN: 'offscreen' },
     glassMaterialAnimation: motion => ({ duration: motion ? 360 : 0 })
   });
   const casts = new exports.GlassShadows();
@@ -134,12 +147,30 @@ test('glass casts share a six-point clip outside the original outline and skip e
   assert.equal(nodes.length, 0);
   Object.assign(casts, { panelWidth: 137.5, panelHeight: 60, corner: 10,
     shade: { radius: 5, color: '#20000000', fill: false }, light: { radius: 5, color: '#20FFFFFF', fill: false } });
+  casts.aboutToAppear();
   casts.build();
-  assert.deepEqual(plain(nodes), [
+  assert.deepEqual(plain(nodes.slice(0, 3)), [
     { options: { alignContent: 'center' }, width: 149.5, height: 72, position: { x: -6, y: -6 },
-      clip: true, hitTestBehavior: 'none', accessibilityLevel: 'no' },
+      clip: true, blendMode: ['over', 'offscreen'], hitTestBehavior: 'none', accessibilityLevel: 'no' },
     { width: 137.5, height: 60, borderRadius: 10, shadow: casts.light, animation: { duration: 360 } },
     { width: 137.5, height: 60, borderRadius: 10, shadow: casts.shade, animation: { duration: 360 } }
+  ]);
+  assert.equal(nodes.length, 4);
+  const mask = nodes[3];
+  assert.equal(mask.width, '100%');
+  assert.equal(mask.height, '100%');
+  assert.deepEqual(mask.blendMode, ['in', 'offscreen']);
+  const commands = [];
+  const canvas = new Proxy({}, { get: (_, command) => (...args) => commands.push([command, ...args]) });
+  mask.drawModifier.drawBehind({ canvas, size: { width: 149.5, height: 72 }, sizeInPixel: { width: 299, height: 144 } });
+  assert.deepEqual(plain(commands), [
+    ['save'],
+    ['clipRoundRect', { bounds: { left: 12, top: 12, right: 287, bottom: 132 }, rx: 20, ry: 20 }, 'difference', true],
+    ['attachBrush', { color: { alpha: 255, red: 255, green: 255, blue: 255 }, antiAlias: true,
+      filter: { type: 'normal', sigma: 2 } }],
+    ['drawRoundRect', { bounds: { left: 6, top: 6, right: 293, bottom: 138 }, rx: 26, ry: 26 }],
+    ['detachBrush'],
+    ['restore'],
   ]);
 });
 
