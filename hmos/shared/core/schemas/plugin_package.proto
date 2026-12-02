@@ -34,6 +34,14 @@ message DependencyRequirement {
   string provider_version = 5; // SemVer VersionReq for the selected provider package.
   bool optional = 6;
 }
+message FsWatchDeclaration {
+  uint32 schema_version = 1;
+  bytes frame_schema_sha256 = 2;
+  repeated string handlers = 3;
+  uint32 max_frames = 4;
+  uint64 max_wire_bytes = 5;
+  uint64 max_window_ms = 6;
+}
 message Manifest {
   uint32 schema_version = 1;
   string package_id = 2;
@@ -54,6 +62,7 @@ message Manifest {
   repeated DependencyRequirement dependencies = 16; // Requires dependencies-v1; guest ABI v2 only.
   morrow.plugin.io.v1.IoDeclaration io_declaration = 18; // Requires io-v1; never a grant.
   bytes dependency_schema_sha256 = 17; // Required only with dependency-calls-v1.
+  FsWatchDeclaration fs_watch_declaration = 24; // Requires fs-watch-v1 and exact-package watch approval.
 }
 message Package {
   uint32 schema_version = 1;

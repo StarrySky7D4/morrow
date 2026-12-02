@@ -7,6 +7,7 @@ use std::{collections::BTreeSet, sync::OnceLock};
 pub mod proto {
     include!(concat!(env!("OUT_DIR"), "/morrow.plugin.v1.rs"));
 }
+pub mod fs_watch;
 pub mod io;
 pub const TRANSFORM_HANDLERS_FEATURE: &str = "transform-handlers-v1";
 pub const MAX_TRANSFORM_HANDLERS: usize = 16;
@@ -85,6 +86,7 @@ impl Package {
             dependencies: vec![],
             dependency_schema_sha256: vec![],
             io_declaration: None,
+            fs_watch_declaration: None,
         }
     }
     pub fn manifest_for_task(
@@ -109,6 +111,21 @@ impl Package {
             .required_features
             .push(TRANSFORM_HANDLERS_FEATURE.into());
         manifest.transform_handlers = handlers;
+        manifest
+    }
+    pub fn manifest_for_fs_watch(
+        id: &str,
+        version: &str,
+        module: &[u8],
+        handlers: Vec<String>,
+    ) -> proto::Manifest {
+        let mut manifest = Self::manifest_for_task(id, version, module, vec![]);
+        manifest.required_features = vec![io::FEATURE.into(), fs_watch::FEATURE.into()];
+        manifest.io_declaration = Some(io::declaration(
+            vec![io::IoCapability::FileList],
+            handlers.clone(),
+        ));
+        manifest.fs_watch_declaration = Some(fs_watch::declaration(handlers));
         manifest
     }
     /// Package declarations are not grants or proof that the guest implements the handler.
@@ -206,6 +223,7 @@ impl Package {
                     && f != DEPENDENCIES_FEATURE
                     && f != DEPENDENCY_CALLS_FEATURE
                     && f != DIRECTORY_REQUEST_FEATURE
+                    && f != fs_watch::FEATURE
                     && f != io::FEATURE
                     && f != io::SERVICE_RUN_FEATURE
                     && f != io::SERVICE_RUN_BUDGET_FEATURE
@@ -298,6 +316,7 @@ impl Package {
             }
         }
         io::validate_wire(&package.manifest, manifest.io_declaration.as_ref())?;
+        fs_watch::validate_manifest(&package.manifest, &manifest)?;
         let io_feature = manifest.required_features.iter().any(|f| f == io::FEATURE);
         if io_feature != manifest.io_declaration.is_some()
             || (io_feature && manifest.guest_abi_version != 2)
@@ -424,6 +443,9 @@ impl Package {
     }
     pub fn manifest(&self) -> &proto::Manifest {
         &self.manifest
+    }
+    pub fn fs_watch_declaration(&self) -> Option<&proto::FsWatchDeclaration> {
+        self.manifest.fs_watch_declaration.as_ref()
     }
     pub fn module(&self) -> &[u8] {
         &self.module

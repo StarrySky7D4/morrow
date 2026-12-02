@@ -282,6 +282,24 @@ fn imports_exchange(module: &Module) -> bool {
     })
 }
 
+const TASK_IMPORTS: [(&str, &str, usize); 2] = [
+    ("morrow_task_v1", "read_input", 2),
+    ("morrow_task_v1", "complete", 2),
+];
+
+fn exact_imports(module: &Module, expected: &[(&str, &str, usize)]) -> bool {
+    let mut found = BTreeSet::new();
+    for item in module.imports() {
+        let Some(index) = expected.iter().position(|(namespace, name, arity)| {
+            item.module() == *namespace && item.name() == *name
+                && matches!(item.ty(), ExternType::Func(ty) if ty.params().len() == *arity
+                    && ty.params().iter().all(|ty| *ty == ValType::I32) && ty.results() == [ValType::I32])
+        }) else { return false; };
+        if !found.insert(index) { return false; }
+    }
+    found.len() == expected.len()
+}
+
 pub(crate) struct Runtime {
     package: Package,
     module: Module,
@@ -311,7 +329,9 @@ impl Runtime {
     }
 
     pub(crate) fn new_io(package: Package) -> Result<Self> {
-        if package.io_declaration().is_none() { return Err("PluginIoRuntimeUnavailable".into()); }
+        if package.io_declaration().is_none() || package.fs_watch_declaration().is_some() {
+            return Err("PluginIoRuntimeUnavailable".into());
+        }
         Self::new_io_abi(package, IoAbi::Standard)
     }
 
@@ -324,22 +344,27 @@ impl Runtime {
 
     fn new_io_abi(package: Package, abi: IoAbi) -> Result<Self> {
         let module = compile(&package)?;
-        let expected = [
-            ("morrow_task_v1", "read_input", 2),
-            ("morrow_task_v1", "complete", 2),
-            (abi.module(), "call", 4),
-        ];
-        let mut found = BTreeSet::new();
-        for item in module.imports() {
-            let Some(index) = expected.iter().position(|(namespace, name, arity)| {
-                item.module() == *namespace && item.name() == *name
-                    && matches!(item.ty(), ExternType::Func(ty) if ty.params().len() == *arity
-                        && ty.params().iter().all(|ty| *ty == ValType::I32) && ty.results() == [ValType::I32])
-            }) else { return Err("PluginIoGuestInvalid".into()); };
-            if !found.insert(index) { return Err("PluginIoGuestInvalid".into()); }
+        if !exact_imports(&module, &[TASK_IMPORTS[0], TASK_IMPORTS[1], (abi.module(), "call", 4)]) {
+            return Err("PluginIoGuestInvalid".into());
         }
-        if found.len() != expected.len() { return Err("PluginIoGuestInvalid".into()); }
         Ok(Self { package, module })
+    }
+
+    pub(crate) fn new_watch(package: Package) -> Result<Self> {
+        if package.fs_watch_declaration().is_none()
+            || package.manifest().budget.as_ref().is_none_or(|budget| budget.host_calls < 2)
+        {
+            return Err("PluginWatchGuestInvalid".into());
+        }
+        let module = compile(&package)?;
+        if !exact_imports(&module, &TASK_IMPORTS) {
+            return Err("PluginWatchGuestInvalid".into());
+        }
+        Ok(Self { package, module })
+    }
+
+    pub(crate) fn run_watch_frame(&self, bytes: &[u8], fuel: u64) -> Result<(Vec<u8>, u64)> {
+        self.execute_budgeted(bytes, Imports::Isolated, Some(fuel))
     }
 
     pub(crate) fn run_io(&self, request: &io::Request, dispatch: CommandExchange<'_>) -> Result<Vec<u8>> {
@@ -422,6 +447,12 @@ impl Runtime {
     }
 
     fn execute_bytes(&self, input: &[u8], imports: Imports<'_, '_>) -> Result<Vec<u8>> {
+        self.execute_budgeted(input, imports, None).map(|(output, _)| output)
+    }
+
+    fn execute_budgeted(
+        &self, input: &[u8], imports: Imports<'_, '_>, fuel: Option<u64>,
+    ) -> Result<(Vec<u8>, u64)> {
         let budget = self.package.manifest().budget.as_ref().ok_or("PureTransformPackageRequired")?;
         let limits = StoreLimitsBuilder::new().memory_size(budget.memory_bytes as usize)
             .memories(1).tables(1).table_elements(1024).instances(1).build();
@@ -429,7 +460,7 @@ impl Runtime {
             limits, input: None, output: None, imports: Imports::Isolated, error: None,
         });
         store.limiter(|state| &mut state.limits);
-        store.set_fuel(budget.fuel).map_err(runtime_error)?;
+        store.set_fuel(fuel.unwrap_or(budget.fuel).min(budget.fuel)).map_err(runtime_error)?;
         let mut linker = Linker::new(self.module.engine());
         linker.func_wrap("morrow_task_v1", "read_input", read_input).map_err(runtime_error)?;
         linker.func_wrap("morrow_task_v1", "complete", complete).map_err(runtime_error)?;
@@ -452,6 +483,8 @@ impl Runtime {
             store.data_mut().error.take().unwrap_or_else(|| runtime_error(error))
         })?;
         if status != 0 { return Err("PureTransformRuntimeFailed".into()); }
-        store.data_mut().output.take().ok_or_else(|| "PureTransformRuntimeFailed".into())
+        let output = store.data_mut().output.take().ok_or("PureTransformRuntimeFailed")?;
+        let remaining = store.get_fuel().map_err(runtime_error)?;
+        Ok((output, remaining))
     }
 }

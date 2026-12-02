@@ -26,6 +26,7 @@ pub struct Selection {
     pub approved: BTreeSet<GrantKind>,
     /// Independent IO ceiling. Resource scopes and live grants are never restored here.
     pub approved_io: BTreeSet<IoCapability>,
+    pub approved_fs_watch: bool,
 }
 /// Persistent exact-version approval; this is not a live instance binding or object grant.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,7 +110,10 @@ impl Registry {
             let state = proto::Registry::decode(raw.as_slice())
                 .map_err(|_| Error::Invalid("registry protobuf"))?;
             // Refuse unknown/noncanonical data rather than silently rewriting and losing it.
-            if !matches!(state.schema_version, 1 | 2) || state.encode_to_vec() != raw {
+            if !matches!(state.schema_version, 1 | 2 | 4) || state.encode_to_vec() != raw {
+                return Err(Error::UnsupportedVersion);
+            }
+            if state.schema_version < 4 && state.selections.iter().any(|s| s.approved_fs_watch) {
                 return Err(Error::UnsupportedVersion);
             }
             let legacy = state.schema_version == 1;
@@ -168,6 +172,7 @@ impl Registry {
                         enabled: entry.enabled,
                         approved,
                         approved_io,
+                        approved_fs_watch: entry.approved_fs_watch,
                     },
                 );
             }
@@ -229,6 +234,7 @@ impl Registry {
         if package.manifest().package_id != selection.package_id
             || !selection.approved.is_subset(package.capabilities())
             || !selection.approved_io.is_subset(package.io_capabilities())
+            || (selection.approved_fs_watch && package.fs_watch_declaration().is_none())
         {
             return Err(Error::Integrity);
         }
@@ -456,7 +462,7 @@ impl Registry {
         }
         let revision = self.revision.checked_add(1).ok_or(Error::Limit)?;
         let state = proto::Registry {
-            schema_version: 2,
+            schema_version: if next.values().any(|s| s.approved_fs_watch) { 4 } else { 2 },
             revision,
             dependency_locks: dependencies
                 .values()
@@ -481,6 +487,7 @@ impl Registry {
                         .copied()
                         .map(IoCapability::number)
                         .collect(),
+                    approved_fs_watch: s.approved_fs_watch,
                 })
                 .collect(),
         };
@@ -507,6 +514,7 @@ impl Registry {
             enabled: false,
             approved: BTreeSet::new(),
             approved_io: BTreeSet::new(),
+            approved_fs_watch: false,
         };
         if let Some(previous) = self.selections.get(id) {
             let old = self.load(previous)?;
@@ -600,6 +608,27 @@ impl Registry {
         self.commit(next, self.dependencies.clone())
     }
     /// Controls future trusted resolution only. Caller must separately stop existing instances.
+    pub fn approve_fs_watch(
+        &mut self,
+        id: &str,
+        expected_digest: [u8; 32],
+        approved: bool,
+        expected_revision: u64,
+    ) -> Result<()> {
+        self.check_revision(expected_revision)?;
+        let selection = self.selections.get(id).ok_or(Error::NotFound)?;
+        if selection.digest != expected_digest {
+            return Err(Error::RevisionConflict);
+        }
+        if approved && self.load(selection)?.fs_watch_declaration().is_none() {
+            return Err(Error::Invalid("watch approval exceeds declaration"));
+        }
+        let mut next = self.selections.clone();
+        next.get_mut(id).expect("existing selection").approved_fs_watch = approved;
+        self.commit(next, self.dependencies.clone())
+    }
+
+    /// Controls future trusted resolution only. Caller must separately stop existing instances.
     pub fn set_enabled(
         &mut self,
         id: &str,
@@ -677,6 +706,7 @@ mod tests {
             enabled: false,
             approved_capabilities: vec![],
             approved_io_capabilities: vec![],
+            approved_fs_watch: false,
         };
         let duplicate = proto::Registry {
             schema_version: 1,

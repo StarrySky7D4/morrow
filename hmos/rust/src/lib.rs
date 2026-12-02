@@ -48,6 +48,8 @@ mod plugin_form;
 mod plugin_http_task;
 mod plugin_file_task;
 mod plugin_directory_task;
+mod plugin_watch_native;
+mod plugin_watch_task;
 mod plugin_workspace;
 mod pure_transform;
 mod http_client;
@@ -293,9 +295,11 @@ impl Engine {
         }
         let plugin = request.plugin.ok_or("PluginRequestRequired")?;
         let workspace = self.plugin_workspace()?;
-        let value = if request.action == plugin_directory_task::START {
-            workspace.start_directory(plugin, source)?
-        } else { workspace.start_file(plugin, source)? };
+        let value = match request.action.as_str() {
+            plugin_directory_task::START => workspace.start_directory(plugin, source)?,
+            plugin_watch_task::START => workspace.start_watch(plugin, source)?,
+            _ => workspace.start_file(plugin, source)?,
+        };
         self.effect = "committed";
         Ok(Reply { plugin: Some(value), ..Reply::empty(self.effect) })
     }
@@ -492,11 +496,13 @@ impl Engine {
                 workspace.file_control(&r.action, request)?
             } else if r.action.starts_with("plugin_directory_") {
                 workspace.directory_control(&r.action, request)?
+            } else if r.action.starts_with("plugin_watch_") && r.action != "plugin_watch_approve" {
+                workspace.watch_control(&r.action, request)?
             } else {
                 workspace.execute(&mut self.host, &r.action, request)?
             };
             if matches!(r.action.as_str(), "plugin_enable" | "plugin_remove" | "plugin_dependency_bind" |
-                "plugin_dependency_unbind" | "plugin_io_approve") {
+                "plugin_dependency_unbind" | "plugin_io_approve" | "plugin_watch_approve") {
                 self.effect = "committed";
             }
             return Ok(Reply { plugin: Some(value), ..Reply::empty(self.effect) });

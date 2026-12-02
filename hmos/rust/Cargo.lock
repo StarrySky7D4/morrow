@@ -993,6 +993,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "morrow-fs-watch-v1"
+version = "0.1.0"
+dependencies = [
+ "capnp",
+ "capnpc",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "morrow-hmos"
 version = "0.1.0"
 dependencies = [
@@ -1007,6 +1016,7 @@ dependencies = [
  "morrow-editor-draft-staging-model",
  "morrow-fs-directory-request-v1",
  "morrow-fs-directory-v1",
+ "morrow-fs-watch-v1",
  "morrow-workbench-plugin",
  "prost",
  "pulldown-cmark",

@@ -412,7 +412,7 @@ export struct PluginLibrary {
           Text(entry.version + (entry.enabled ? this.text(' · 已启用', ' · Enabled') : this.text(' · 已停用', ' · Disabled')))
             .id('plugin-state:' + entry.id).fontSize(11).fontColor(this.muted)
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        if (entry.supportsHttp || (entry.fileHandlers?.length ?? 0) > 0 || (entry.directoryHandlers?.length ?? 0) > 0 ||
+        if (entry.supportsHttp || entry.watch || (entry.fileHandlers?.length ?? 0) > 0 || (entry.directoryHandlers?.length ?? 0) > 0 ||
           (!entry.ioOnly && (entry.enabled || entry.declared.length === 0))) {
           Button(entry.enabled ? this.text('停用', 'Disable') : this.text('启用', 'Enable'), { type: ButtonType.Normal })
             .id('plugin-enable:' + entry.id).height(36).fontSize(11).fontColor(this.accent).backgroundColor(Color.Transparent)
@@ -496,8 +496,23 @@ export struct PluginLibrary {
             PluginPermissions({ pluginId: entry.id, ioMode: true, editable: this.available(), locale: this.locale,
               declared: entry.declaredIo ?? [], approved: entry.approvedIo ?? [], palette: this.formPalette(),
               onApprove: (permissions: string[]): void => { this.workbench?.configureIo(entry, permissions); } })
+            if (entry.watch) {
+              Row({ space: 8 }) {
+                Checkbox({ name: 'watch', group: entry.id }).id('plugin-watch-approve:' + entry.id)
+                  .width(20).height(20).selectedColor(this.accent).select(entry.watch.approved).enabled(this.available())
+                  .onChange((checked: boolean): void => {
+                    if (this.available() && checked !== entry.watch?.approved) { this.workbench?.configureWatch(entry, checked); }
+                  })
+                Text(this.text('允许此插件观察目录变化', 'Allow this plugin to observe folder changes'))
+                  .fontSize(12).fontFamily(this.fontFamily).fontColor(this.ink).layoutWeight(1)
+              }.width('100%').height(34)
+              Text(this.text('还需批准「列出文件」，并逐次确认要观察的文件夹。',
+                'Also approve listing files and confirm the folder for each observation.'))
+                .fontSize(11).fontFamily(this.fontFamily).fontColor(this.muted).width('100%')
+            }
           }.alignItems(HorizontalAlign.Start).width('100%')
-        }, (entry: PluginEntry): string => entry.id + ':' + entry.digest + ':' + (entry.approvedIo ?? []).join(','))
+        }, (entry: PluginEntry): string => entry.id + ':' + entry.digest + ':' + (entry.approvedIo ?? []).join(',') +
+          ':' + (entry.watch?.approved ?? false).toString())
         Divider().color(this.line)
         PluginEndpoints({ active: this.foreground, locale: this.locale, palette: this.formPalette(),
           catalogRevision: this.view.revision, plugins: this.view.entries })

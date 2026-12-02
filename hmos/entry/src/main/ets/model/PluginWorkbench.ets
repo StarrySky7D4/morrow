@@ -38,6 +38,14 @@ export interface PluginDependencyPicker {
   after: string;
 }
 
+export interface PluginWatchCapability {
+  handlers: string[];
+  maxFrames: number;
+  maxWireBytes: number;
+  maxWindowMs: number;
+  approved: boolean;
+}
+
 export interface PluginEntry extends PluginProvider {
   runnable: boolean;
   supportsForm: boolean;
@@ -49,6 +57,7 @@ export interface PluginEntry extends PluginProvider {
   supportsHttp?: boolean;
   fileHandlers?: string[];
   directoryHandlers?: string[];
+  watch?: PluginWatchCapability | null;
   declaredIo?: string[];
   approvedIo?: string[];
   handlers: PluginHandler[];
@@ -85,6 +94,7 @@ interface PluginArgs {
   enabled?: boolean;
   approved?: string[];
   approvedIo?: string[];
+  watchApproved?: boolean;
   handler?: string;
   input?: string;
   slot?: string;
@@ -279,6 +289,13 @@ export class PluginWorkbench {
   configureIo(entry: PluginEntry, approvedIo: string[]): Promise<void> {
     return this.run(async (): Promise<void> => {
       await this.call('plugin_io_approve', { revision: this.revision, id: entry.id, digest: entry.digest, approvedIo });
+      await this.refreshCatalog();
+    }, true);
+  }
+
+  configureWatch(entry: PluginEntry, watchApproved: boolean): Promise<void> {
+    return this.run(async (): Promise<void> => {
+      await this.call('plugin_watch_approve', { revision: this.revision, id: entry.id, digest: entry.digest, watchApproved });
       await this.refreshCatalog();
     }, true);
   }

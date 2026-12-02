@@ -10,6 +10,7 @@ import { uiText } from '../model/UiStrings';
 import { PluginFormPalette } from './PluginForm';
 import { PluginHttpTasks } from './PluginHttpTasks';
 import { PluginFileTasks } from './PluginFileTasks';
+import { PluginWatchTasks } from './PluginWatchTasks';
 import { PluginCredentials } from './PluginCredentials';
 
 @Extend(Button)
@@ -362,6 +363,8 @@ export struct PluginEndpoints {
         locale: this.locale, palette: this.palette })
       PluginFileTasks({ active: this.active, plugins: this.plugins, catalogRevision: this.catalogRevision,
         locale: this.locale, palette: this.palette, directoryMode: true })
+      PluginWatchTasks({ active: this.active, plugins: this.plugins, catalogRevision: this.catalogRevision,
+        locale: this.locale, palette: this.palette })
     }.id('plugin-endpoints').alignItems(HorizontalAlign.Start).width('100%')
       .onAreaChange((_, area: Area): void => { this.wide = Number(area.width) >= 600; })
   }

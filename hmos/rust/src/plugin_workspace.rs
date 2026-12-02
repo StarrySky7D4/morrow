@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{Result, err, hex, plugin_card_task, plugin_content_task, plugin_credentials, plugin_directory_task, plugin_edit_proposal::{self, Proposal}, plugin_endpoints,
-    plugin_file_task, plugin_http_task,
+    plugin_file_task, plugin_http_task, plugin_watch_task,
     plugin_form::{self, Form}, pure_transform::{self, Runtime}, theme_runtime};
 
 const PAGE_SIZE: usize = 12;
@@ -47,6 +47,10 @@ pub(crate) struct Request {
     file_task: Option<plugin_file_task::Request>,
     #[serde(rename = "directoryTask")]
     directory_task: Option<plugin_directory_task::Request>,
+    #[serde(rename = "watchTask")]
+    watch_task: Option<plugin_watch_task::Request>,
+    #[serde(rename = "watchApproved")]
+    watch_approved: Option<bool>,
     handler: String,
     input: String,
     form: plugin_form::Request,
@@ -70,7 +74,7 @@ pub(crate) fn is_package_action(action: &str) -> bool {
 }
 
 pub(crate) fn is_selected_source_start(action: &str) -> bool {
-    matches!(action, plugin_file_task::START | plugin_directory_task::START)
+    matches!(action, plugin_file_task::START | plugin_directory_task::START | plugin_watch_task::START)
 }
 
 pub(crate) struct Workspace {
@@ -82,6 +86,7 @@ pub(crate) struct Workspace {
     http: plugin_http_task::Session,
     file: plugin_file_task::Session,
     directory: plugin_directory_task::Session,
+    watch: plugin_watch_task::Session,
 }
 
 pub(crate) struct Session {
@@ -166,6 +171,11 @@ fn entry(package: &Package, selection: Option<&Selection>, runnable: bool, depen
         "supportsHttp": plugin_http_task::supports(package),
         "fileHandlers": plugin_file_task::handlers(package),
         "directoryHandlers": plugin_directory_task::handlers(package),
+        "watch": package.fs_watch_declaration().map(|declaration| json!({
+            "handlers": declaration.handlers, "maxFrames": declaration.max_frames,
+            "maxWireBytes": declaration.max_wire_bytes, "maxWindowMs": declaration.max_window_ms,
+            "approved": selection.is_some_and(|selection| selection.approved_fs_watch),
+        })),
         "declaredIo": io_permission_names(package.io_capabilities()),
         "approvedIo": selection.map_or_else(Vec::new, |selection| io_permission_names(&selection.approved_io)),
         "supportsForm": !io_only && plugin_form::supports(package),
@@ -196,7 +206,8 @@ impl Workspace {
         let catalog = Catalog::open(&catalog_path).map_err(err)?;
         let registry = Registry::open(&root.join("registry"), Catalog::open(&catalog_path).map_err(err)?).map_err(err)?;
         Ok(Self { catalog, registry, form: None, edit: None, content_review: None, http: plugin_http_task::Session::default(),
-            file: plugin_file_task::Session::default(), directory: plugin_directory_task::Session::default() })
+            file: plugin_file_task::Session::default(), directory: plugin_directory_task::Session::default(),
+            watch: plugin_watch_task::Session::default() })
     }
 
     fn revision(&self, request: &Request) -> Result<u64> {
@@ -389,7 +400,9 @@ impl Workspace {
         let approved = request.approved.as_deref().map(parse_permissions).transpose()?;
         if request.enabled {
             let package = self.catalog.load(digest).map_err(err)?;
-            let runtime = if plugin_http_task::supports(&package) {
+            let runtime = if package.fs_watch_declaration().is_some() {
+                Runtime::new_watch(package)?
+            } else if plugin_http_task::supports(&package) {
                 Runtime::new_http(package)?
             } else if !plugin_file_task::handlers(&package).is_empty() {
                 Runtime::new_io(package)?
@@ -544,7 +557,16 @@ impl Workspace {
                     error => err(error),
                 })?;
                 if !approve_file { self.file.revoke(&request.id); }
-                if !approve_directory { self.directory.revoke(&request.id); }
+                if !approve_directory {
+                    self.directory.revoke(&request.id);
+                    self.watch.revoke(&request.id);
+                }
+                return Ok(json!({"revision": self.registry.revision().to_string()}));
+            }
+            "plugin_watch_approve" => {
+                let approved = request.watch_approved.ok_or("PluginWatchApprovalInvalid")?;
+                self.registry.approve_fs_watch(&request.id, digest, approved, revision).map_err(err)?;
+                if !approved { self.watch.revoke(&request.id); }
                 return Ok(json!({"revision": self.registry.revision().to_string()}));
             }
             "plugin_dependency_candidates" => return self.candidates(&request, digest),
@@ -604,10 +626,10 @@ impl Workspace {
         let task = request.http_task.take().ok_or("PluginHttpRequestRequired")?;
         if action != "plugin_http_start" {
             let mut reply = self.http.control(action, task)?;
-            reply["otherSession"] = json!(self.file.occupied() || self.directory.occupied());
+            reply["otherSession"] = json!(self.file.occupied() || self.directory.occupied() || self.watch.occupied());
             return Ok(reply);
         }
-        if self.file.occupied() || self.directory.occupied() { return Err("PluginIoOtherSession".into()); }
+        if self.file.occupied() || self.directory.occupied() || self.watch.occupied() { return Err("PluginIoOtherSession".into()); }
         self.revision(&request)?;
         let digest = self.selected(&request)?;
         let (package, selection) = self.registry.resolve_enabled(&request.id).map_err(err)?;
@@ -622,7 +644,7 @@ impl Workspace {
     }
 
     pub(crate) fn start_file(&mut self, mut request: Request, source: std::fs::File) -> Result<Value> {
-        if self.http.occupied() || self.directory.occupied() { return Err("PluginIoOtherSession".into()); }
+        if self.http.occupied() || self.directory.occupied() || self.watch.occupied() { return Err("PluginIoOtherSession".into()); }
         self.revision(&request)?;
         let digest = self.selected(&request)?;
         let (package, selection) = self.registry.resolve_enabled(&request.id).map_err(err)?;
@@ -636,11 +658,11 @@ impl Workspace {
 
     pub(crate) fn file_control(&mut self, action: &str, request: Request) -> Result<Value> {
         let task = request.file_task.ok_or("PluginFileRequestRequired")?;
-        self.file.control(action, task, self.http.occupied() || self.directory.occupied())
+        self.file.control(action, task, self.http.occupied() || self.directory.occupied() || self.watch.occupied())
     }
 
     pub(crate) fn start_directory(&mut self, mut request: Request, source: std::fs::File) -> Result<Value> {
-        if self.file.occupied() || self.http.occupied() { return Err("PluginIoOtherSession".into()); }
+        if self.file.occupied() || self.http.occupied() || self.watch.occupied() { return Err("PluginIoOtherSession".into()); }
         self.revision(&request)?;
         let digest = self.selected(&request)?;
         let (package, selection) = self.registry.resolve_enabled(&request.id).map_err(err)?;
@@ -654,12 +676,33 @@ impl Workspace {
 
     pub(crate) fn directory_control(&mut self, action: &str, request: Request) -> Result<Value> {
         let task = request.directory_task.ok_or("PluginDirectoryRequestRequired")?;
-        self.directory.control(action, task, self.http.occupied() || self.file.occupied())
+        self.directory.control(action, task, self.http.occupied() || self.file.occupied() || self.watch.occupied())
+    }
+
+    pub(crate) fn start_watch(&mut self, request: Request, folder: std::fs::File) -> Result<Value> {
+        if self.http.occupied() || self.file.occupied() || self.directory.occupied() {
+            return Err("PluginIoOtherSession".into());
+        }
+        self.revision(&request)?;
+        let digest = self.selected(&request)?;
+        let (package, selection) = self.registry.resolve_enabled(&request.id).map_err(err)?;
+        if selection.digest != digest { return Err("PluginSelectionChanged".into()); }
+        if !selection.approved_fs_watch || !selection.approved_io.contains(&IoCapability::FileList) {
+            return Err("PluginWatchApprovalRequired".into());
+        }
+        let task = request.watch_task.ok_or("PluginWatchRequestRequired")?;
+        self.watch.start(package, &request.handler, task, folder)
+    }
+
+    pub(crate) fn watch_control(&mut self, action: &str, request: Request) -> Result<Value> {
+        let task = request.watch_task.ok_or("PluginWatchRequestRequired")?;
+        self.watch.control(action, task, self.http.occupied() || self.file.occupied() || self.directory.occupied())
     }
 
     fn revoke_selected_sources(&mut self, id: &str) {
         self.file.revoke(id);
         self.directory.revoke(id);
+        self.watch.revoke(id);
     }
 }
 

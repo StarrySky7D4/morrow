@@ -18,6 +18,7 @@ morrow-editor-draft-model = { path = "editor-draft-model" }
 morrow-editor-draft-staging-model = { path = "editor-draft-staging-model" }
 morrow-fs-directory-v1 = { path = "../shared/extensions/fs-directory-v1" }
 morrow-fs-directory-request-v1 = { path = "../shared/extensions/fs-directory-request-v1" }
+morrow-fs-watch-v1 = { path = "../shared/extensions/fs-watch-v1" }
 prost = "=0.14.4"
 pulldown-cmark = { version = "=0.13.4", default-features = false }
 sha2 = "=0.10.9"
