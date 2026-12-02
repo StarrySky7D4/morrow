@@ -46,9 +46,24 @@ fn wait(phase: &str, submission: &str) -> Value {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ListenerTls { Plain, Files, Saved }
+
+fn use_tls_files(root: &Path) -> Value {
+    let pem = std::fs::read(root.join("MorrowDev96Certificate.pem")).unwrap();
+    let key = Zeroizing::new(std::fs::read(root.join("MorrowDev96Key.pem")).unwrap());
+    let fingerprint = file("plugin_service_run_certificate", json!({"serviceRun":{}}), &pem)["certificate"].clone();
+    file("plugin_service_run_private_key", json!({"serviceRun":{"tlsIdentity":fingerprint}}), &key)["tlsIdentity"].clone()
+}
+
+fn saved_choice(record: &Value) -> Value {
+    json!({"reference":record["reference"], "revision":record["revision"], "certificateSha256":record["certificateSha256"]})
+}
+
 fn network_case(
-    https: bool, workspace: &Path, client: &Client, package: &Package, registry: &Value, fixture_root: &Path,
+    mode: ListenerTls, workspace: &Path, client: &Client, package: &Package, registry: &Value, fixture_root: &Path,
 ) {
+    let https = !matches!(mode, ListenerTls::Plain);
     let id = &package.manifest().package_id;
     let digest = hex(&package.digest());
     let auth = admin("issue_authentication", json!({
@@ -67,13 +82,20 @@ fn network_case(
         "method":"POST", "path":"/invoke", "queryPath":"/result"
     }))["authority"].clone();
 
-    let tls = if https {
-        let pem = std::fs::read(fixture_root.join("MorrowDev96Certificate.pem")).unwrap();
-        let key = Zeroizing::new(std::fs::read(fixture_root.join("MorrowDev96Key.pem")).unwrap());
-        let fingerprint = file("plugin_service_run_certificate", json!({"serviceRun":{}}), &pem)["certificate"].clone();
-        file("plugin_service_run_private_key", json!({"serviceRun":{"tlsIdentity":fingerprint}}), &key)["tlsIdentity"].clone()
-    } else { json!("") };
-    let submission = if https { "96".repeat(32) } else { "95".repeat(32) };
+    let mut tls = if https { use_tls_files(fixture_root) } else { json!("") };
+    let protected = if matches!(mode, ListenerTls::Saved) {
+        let reference = "99".repeat(32);
+        let saved = run("tls_save", json!({"tlsIdentity":tls, "tlsAdmin": {"reference":reference, "expectedRevision":"0"}}));
+        assert_eq!(saved, json!({"reference":reference, "revision":"1", "certificateSha256":tls, "disabled":false, "available":true}));
+        checked(json!({"action":"close"}));
+        checked(json!({"action":"workspace_open","path":workspace}));
+        assert!(run("status", json!({}))["certificate"].is_null());
+        let page = run("tls_list", json!({"tlsAdmin":{}}));
+        assert_eq!(page["entries"], json!([saved]));
+        tls = json!("");
+        Some(saved)
+    } else { None };
+    let submission = match mode { ListenerTls::Plain => "95", ListenerTls::Files => "96", ListenerTls::Saved => "99" }.repeat(32);
     let mut options = json!({
         "submission":submission, "configId":config["id"], "configDigest":config["digest"],
         "configRevision":config["revision"], "publication":publication["reference"],
@@ -82,11 +104,13 @@ fn network_case(
         "maxJobBytes":1048576,"maxTotalBytes":4194304,"maxRequestBytes":65536,"maxResponseBytes":65536,
         "maxHeaderBytes":16384,"maxConcurrent":1,"timeoutMs":10000}
     });
+    if let Some(saved) = &protected { options["protectedTls"] = saved_choice(saved); }
     let started = run("start", options.clone());
     assert_eq!(started["run"]["submission"], submission);
     let duplicate = call(json!({"action":"plugin_service_run_start","plugin":{"serviceRun":options}}));
     assert_eq!(duplicate["ok"], false);
     let status = wait("running", &submission);
+    if let Some(saved) = &protected { assert_eq!(&status["protectedTls"], saved); }
     let address = status["address"].as_str().unwrap();
     let scheme = if https { "https" } else { "http" };
     let url = format!("{scheme}://{address}");
@@ -107,7 +131,13 @@ fn network_case(
         let changed = post("invoke","different").send().await.unwrap();
         assert_eq!(changed.status(), StatusCode::CONFLICT);
     });
-    if https {
+    if let Some(saved) = &protected {
+        let disabled = run("tls_disable", json!({"tlsAdmin":{
+            "reference":saved["reference"], "expectedRevision":"1", "certificateSha256":saved["certificateSha256"]
+        }}));
+        assert_eq!(disabled["revision"], "2");
+        assert_eq!(disabled["disabled"], true);
+    } else if https {
         admin("disable_authority", json!({"expectedRevision":auth["authority"]["revision"],
             "reference":auth["authority"]["reference"]}));
     } else {
@@ -116,6 +146,33 @@ fn network_case(
     wait("exited", &submission);
     assert!(std::net::TcpStream::connect(address).is_err());
     run("ack", json!({"submission":submission}));
+    if let Some(saved) = &protected {
+        let next = "9a".repeat(32);
+        options["submission"] = json!(next);
+        let stale = call(json!({"action":"plugin_service_run_start","plugin":{"serviceRun":options}}));
+        assert_eq!(stale["ok"], false);
+        assert_eq!(stale["error"], "PluginServiceSavedTlsChanged");
+        let replacement = run("tls_save", json!({"tlsIdentity":use_tls_files(fixture_root),"tlsAdmin":{
+            "reference":saved["reference"], "expectedRevision":"2", "certificateSha256":saved["certificateSha256"]
+        }}));
+        assert_eq!(replacement["revision"], "3");
+        assert_eq!(replacement["disabled"], false);
+        options["protectedTls"] = saved_choice(&replacement);
+        run("start", options);
+        let listening = wait("running", &next);
+        assert_eq!(listening["protectedTls"], replacement);
+        let address = listening["address"].as_str().unwrap();
+        runtime.block_on(async {
+            let replay = client.post(format!("https://{address}/result")).header("Idempotency-Key","sample")
+                .bearer_auth(token.as_str()).body("payload").send().await.unwrap();
+            assert_eq!(replay.status(), StatusCode::OK);
+            assert_eq!(replay.text().await.unwrap(), "payload");
+        });
+        run("stop", json!({"submission":next}));
+        wait("exited", &next);
+        run("ack", json!({"submission":next}));
+        return;
+    }
     if https { return; }
 
     checked(json!({"action":"close"}));
@@ -161,8 +218,8 @@ fn stock_service_guest_runs_with_durable_http_and_tls() {
     let pem = std::fs::read(fixture_root.join("MorrowDev96Certificate.pem")).unwrap();
     let client = Client::builder().no_proxy().timeout(Duration::from_secs(4))
         .add_root_certificate(reqwest::Certificate::from_pem(&pem).unwrap()).build().unwrap();
-    for https in [false,true] {
-        network_case(https, &database, &client, &package, &approved["revision"], &fixture_root);
+    for mode in [ListenerTls::Plain, ListenerTls::Files, ListenerTls::Saved] {
+        network_case(mode, &database, &client, &package, &approved["revision"], &fixture_root);
     }
 }
 

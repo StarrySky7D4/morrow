@@ -6,6 +6,7 @@ pub mod proto {
     include!(concat!(env!("OUT_DIR"), "/morrow.tls_identity.v1.rs"));
 }
 pub const WINDOWS_PROVIDER: &str = "windows-current-user-dpapi-tls-v1";
+pub const HMOS_PROVIDER: &str = "hmos-app-huks-tls-v1";
 pub const MAX_PEM_BYTES: usize = 65_536;
 pub const MAX_CIPHERTEXT_BYTES: usize = 144 * 1024;
 pub const MAX_RAW_BYTES: usize = MAX_CIPHERTEXT_BYTES + 256;
@@ -67,7 +68,8 @@ fn validate(value: &proto::Record) -> Result<()> {
             return Err(Error::Invalid("TLS identity digest"));
         }
     }
-    if value.revision == 0 || value.revision > i64::MAX as u64 || value.provider != WINDOWS_PROVIDER
+    if value.revision == 0 || value.revision > i64::MAX as u64
+        || !matches!(value.provider.as_str(), WINDOWS_PROVIDER | HMOS_PROVIDER)
     {
         return Err(Error::Invalid("TLS identity metadata"));
     }
@@ -98,7 +100,7 @@ fn preflight(mut bytes: &[u8]) -> Result<()> {
             let length = decode_varint(&mut bytes).map_err(|_| Error::Integrity)?;
             let limit = match tag {
                 2 | 3 | 6 => 32,
-                7 => WINDOWS_PROVIDER.len(),
+                7 => WINDOWS_PROVIDER.len().max(HMOS_PROVIDER.len()),
                 8 => MAX_CIPHERTEXT_BYTES,
                 _ => return Err(Error::Integrity),
             };
@@ -128,14 +130,17 @@ mod tests {
     }
     #[test]
     fn portable_envelope_roundtrip_and_metadata_bounds() {
-        for disabled in [false, true] {
-            let mut input = value();
-            input.disabled = disabled;
-            let record = Record::encode(input.clone()).unwrap();
-            let reopened = Record::decode(record.container()).unwrap();
-            assert_eq!(reopened.value(), &input);
-            assert_eq!(reopened.store_id(), [1; 32]);
-            assert_eq!(reopened.reference(), [2; 32]);
+        for provider in [WINDOWS_PROVIDER, HMOS_PROVIDER] {
+            for disabled in [false, true] {
+                let mut input = value();
+                input.provider = provider.into();
+                input.disabled = disabled;
+                let record = Record::encode(input.clone()).unwrap();
+                let reopened = Record::decode(record.container()).unwrap();
+                assert_eq!(reopened.value(), &input);
+                assert_eq!(reopened.store_id(), [1; 32]);
+                assert_eq!(reopened.reference(), [2; 32]);
+            }
         }
         for case in 0..9 {
             let mut input = value();

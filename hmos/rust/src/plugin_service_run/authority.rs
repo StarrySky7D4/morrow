@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use crate::{Result, err, plugin_endpoints::now_ms};
-use super::outbound;
+use super::{outbound, tls_validity::TlsValidity, vault};
 
 pub(super) struct Live {
     lease: ServiceAuthorityLease,
@@ -90,6 +90,12 @@ pub(super) struct Resolved {
     pub(super) principals: Vec<Principal>,
     pub(super) live: Live,
     pub(super) outbound: outbound::Plan,
+    pub(super) protected_tls: Option<vault::Opened>,
+}
+
+pub(super) enum TlsChoice<'a> {
+    Temporary(TlsValidity),
+    Saved(&'a vault::Choice),
 }
 
 pub(super) struct Selection<'a> {
@@ -105,7 +111,7 @@ pub(super) fn resolve(
     store: &mut Store,
     selection: Selection<'_>,
     lifetime: Duration,
-    certificate_window: Option<(u64, u64)>,
+    tls: Option<TlsChoice<'_>>,
     package: &Package,
     plugin: &PluginSelection,
     outbound: &[outbound::Selected],
@@ -128,15 +134,11 @@ pub(super) fn resolve(
     };
     if approval.value().revision != selection.publication_revision
         || publication.config_id != value.id || publication.config_sha256 != selection.config_digest
-        || publication.tls_required != certificate_window.is_some()
+        || publication.tls_required != tls.is_some()
     {
         return Err(denied.into());
     }
     let mut expires = approval.value().expires_ms;
-    if let Some((before, after)) = certificate_window {
-        if now < before || now >= after { return Err("PluginServiceTlsExpired".into()); }
-        expires = expires.min(after);
-    }
     let mut dependencies = vec![
         Resource::Configuration(value.id.clone()),
         Resource::Inbound(selection.publication),
@@ -161,6 +163,20 @@ pub(super) fn resolve(
     let outbound = outbound::Plan::resolve(store, package, plugin, outbound, now)?;
     dependencies.extend(outbound.dependencies());
     if let Some(until) = outbound.expires { expires = expires.min(until); }
+    let (validity, protected_tls) = match tls {
+        Some(TlsChoice::Temporary(validity)) => (Some(validity), None),
+        Some(TlsChoice::Saved(choice)) => {
+            let opened = vault::open(store, choice)?;
+            dependencies.push(Resource::TlsIdentity(opened.reference));
+            (Some(opened.validity), Some(opened))
+        }
+        None => (None, None),
+    };
+    if let Some(validity) = validity {
+        let (before, after) = validity.authority_window()?;
+        if now < before || now >= after { return Err("PluginServiceTlsExpired".into()); }
+        expires = expires.min(after);
+    }
     let lifetime = lifetime.min(Duration::from_millis(expires.checked_sub(now).ok_or(denied)?));
     let live = Live {
         lease: store.narrow_service_authority(&lease, &dependencies).map_err(err)?,
@@ -170,5 +186,5 @@ pub(super) fn resolve(
         stop: CancellationToken::new(),
     };
     live.check().map_err(err)?;
-    Ok(Resolved { config, publication: publication.clone(), principals, live, outbound })
+    Ok(Resolved { config, publication: publication.clone(), principals, live, outbound, protected_tls })
 }

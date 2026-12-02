@@ -6,7 +6,9 @@
 #include <mutex>
 
 namespace {
-constexpr char KEY_ALIAS[] = "morrow.http.credential.aesgcm.v1";
+constexpr char HTTP_KEY_ALIAS[] = "morrow.http.credential.aesgcm.v1";
+constexpr char TLS_KEY_ALIAS[] = "morrow.tls.identity.aesgcm.v1";
+constexpr uint32_t TLS_DATA_KEY_SIZE = 32;
 constexpr uint32_t NONCE_SIZE = 12;
 constexpr uint32_t AAD_SIZE = 32;
 constexpr uint32_t TAG_SIZE = 16;
@@ -71,10 +73,7 @@ bool ensureKey(const OH_Huks_Blob &alias)
     return params.build(fields, sizeof(fields) / sizeof(fields[0])) &&
         OH_Huks_GenerateKeyItem(&alias, params.get(), nullptr).errorCode == OH_HUKS_SUCCESS;
 }
-} // namespace
-
-// Only the Rust HTTP credential codec calls this private native interface.
-extern "C" int morrow_huks_http_credential(int encrypt, const uint8_t *nonce, const uint8_t *aad,
+int crypt(const OH_Huks_Blob &alias, int encrypt, const uint8_t *nonce, const uint8_t *aad,
     const uint8_t *input, uint32_t inputSize, uint8_t *output, uint32_t outputSize)
 {
     if (nonce == nullptr || aad == nullptr || input == nullptr || output == nullptr ||
@@ -83,7 +82,6 @@ extern "C" int morrow_huks_http_credential(int encrypt, const uint8_t *nonce, co
     if (plainSize == 0 || plainSize > MAX_PLAINTEXT ||
         outputSize != plainSize + (encrypt ? TAG_SIZE : 0)) return 0;
 
-    const auto alias = blob(reinterpret_cast<const uint8_t *>(KEY_ALIAS), sizeof(KEY_ALIAS) - 1);
     if (encrypt && !ensureKey(alias)) return 0;
     const OH_Huks_Param fields[] = {
         number(OH_HUKS_TAG_ALGORITHM, OH_HUKS_ALG_AES),
@@ -109,4 +107,20 @@ extern "C" int morrow_huks_http_credential(int encrypt, const uint8_t *nonce, co
         return 0;
     }
     return out.size == outputSize;
+}
+} // namespace
+
+extern "C" int morrow_huks_http_credential(int encrypt, const uint8_t *nonce, const uint8_t *aad,
+    const uint8_t *input, uint32_t inputSize, uint8_t *output, uint32_t outputSize)
+{
+    const auto alias = blob(reinterpret_cast<const uint8_t *>(HTTP_KEY_ALIAS), sizeof(HTTP_KEY_ALIAS) - 1);
+    return crypt(alias, encrypt, nonce, aad, input, inputSize, output, outputSize);
+}
+
+extern "C" int morrow_huks_tls_key(int encrypt, const uint8_t *nonce, const uint8_t *aad,
+    const uint8_t *input, uint32_t inputSize, uint8_t *output, uint32_t outputSize)
+{
+    if (inputSize != TLS_DATA_KEY_SIZE + (encrypt == 0 ? TAG_SIZE : 0)) return 0;
+    const auto alias = blob(reinterpret_cast<const uint8_t *>(TLS_KEY_ALIAS), sizeof(TLS_KEY_ALIAS) - 1);
+    return crypt(alias, encrypt, nonce, aad, input, inputSize, output, outputSize);
 }

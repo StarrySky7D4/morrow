@@ -1,4 +1,5 @@
 import { util } from '@kit.ArkTS';
+import { SavedServiceTlsIdentity, ServiceTlsChoice, validSavedTls } from './PluginServiceTls';
 import { workbench } from './Workbench';
 
 export interface ServiceRunOptions {
@@ -26,6 +27,7 @@ export interface ServiceRunArgs {
   packageDigest?: string;
   registryRevision?: string;
   tlsIdentity?: string;
+  protectedTls?: ServiceTlsChoice;
   outbound?: ServiceEndpointSelection[];
   options?: ServiceRunOptions;
 }
@@ -50,6 +52,7 @@ export interface ServiceRun {
   jobs: number;
   bytes: number;
   outbound: ServiceEndpointView[];
+  protectedTls: SavedServiceTlsIdentity | null;
 }
 
 export interface ServiceRunState {
@@ -95,7 +98,9 @@ export async function serviceRunRequest(action: string, args: ServiceRunArgs = {
   if (typeof state.otherSession !== 'boolean' || (state.certificate !== null && !hexId.test(state.certificate)) ||
     (state.tlsIdentity !== null && !hexId.test(state.tlsIdentity)) || (run !== null &&
       (!run || !hexId.test(run.submission) || !['starting', 'running', 'stopping', 'exited'].includes(run.phase) ||
-        !Number.isSafeInteger(run.jobs) || !Number.isSafeInteger(run.bytes) || !Array.isArray(run.outbound) ||
+        !Number.isSafeInteger(run.jobs) || !Number.isSafeInteger(run.bytes) ||
+        (run.protectedTls !== null && (!validSavedTls(run.protectedTls) || !run.protectedTls.available || run.protectedTls.disabled)) ||
+        !Array.isArray(run.outbound) ||
         run.outbound.length > serviceEndpointLimit || run.outbound.some((entry: ServiceEndpointView): boolean =>
           !entry || !hexId.test(entry.reference) || !revisionNumber.test(entry.revision) || !entry.origin ||
           !Array.isArray(entry.methods) || typeof entry.usesCredential !== 'boolean')))) {

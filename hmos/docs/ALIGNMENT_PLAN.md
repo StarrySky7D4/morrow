@@ -1,5 +1,7 @@
 # 持续追平 Windows 工作台
 
+2026-12-03 **v109 / dev99** 复用 Windows 的 TLS 身份记录、修订检查和撤销。鸿蒙以 HUKS 封装身份的加密密钥，加载保存的身份时核对原库、修订及证书摘要。[v109 验证](../reports/ui-source/v109/validation.md)
+
 2026-12-03 **v108 / dev98** 服务启动时可单独选取已审批的出站端点。Rust 将端点和凭据的修订绑定到本次服务，在外部请求等待期间仍可停止服务或撤销相关审批。[v108 验证](../reports/ui-source/v108/validation.md)
 
 2026-12-03 **v107 / dev97** 修正服务运行页滞留在旧状态的问题。证书配对、实际监听地址、配额用量和停止确认随 Rust 回执更新。[v107 验证](../reports/ui-source/v107/validation.md)

@@ -4,6 +4,7 @@ mod history;
 mod job;
 mod outbound;
 mod tls_validity;
+mod vault;
 #[cfg(test)]
 mod tests;
 
@@ -80,6 +81,8 @@ pub(crate) struct Request {
     package_digest: String,
     registry_revision: String,
     tls_identity: String,
+    protected_tls: Option<vault::Choice>,
+    tls_admin: Option<vault::Admin>,
     outbound: Vec<outbound::Selected>,
     options: Option<Options>,
 }
@@ -160,6 +163,7 @@ struct Identity {
     tls: TlsIdentity,
     fingerprint: String,
     validity: TlsValidity,
+    key_pem: Zeroizing<Vec<u8>>,
 }
 
 #[derive(Default)]
@@ -178,6 +182,7 @@ struct Active {
     principals: Vec<authority::Principal>,
     runtime: Arc<Runtime>,
     outbound: Arc<outbound::Plan>,
+    protected_tls: Option<Value>,
     approved: BTreeSet<GrantKind>,
     journal: history::ServiceJournal,
     options: Options,
@@ -209,6 +214,7 @@ impl Active {
             "fault": progress.fault, "service": self.config.value().service,
             "jobs": self.meter.jobs, "bytes": self.meter.bytes,
             "outbound": self.outbound.view(),
+            "protectedTls": self.protected_tls,
         })
     }
 }
@@ -235,7 +241,20 @@ impl Session {
 
     pub(crate) fn handle(
         &mut self, host: &mut HostRuntime, registry: &Registry, action: &str, request: Request, other: bool,
+        effect: &mut &'static str,
     ) -> Result<Value> {
+        match action {
+            "plugin_service_run_tls_list" => {
+                return vault::page(host.store_local_mut(), request.tls_admin.ok_or("PluginServiceTlsRequestRequired")?);
+            }
+            "plugin_service_run_tls_save" => {
+                return self.save_tls(host, request, effect);
+            }
+            "plugin_service_run_tls_disable" => {
+                return vault::disable(host.store_local_mut(), request.tls_admin.ok_or("PluginServiceTlsRequestRequired")?, effect);
+            }
+            _ => {}
+        }
         if action == "plugin_service_run_start" {
             if other { return Err("PluginIoOtherSession".into()); }
             return self.start(host, registry, request);
@@ -276,11 +295,25 @@ impl Session {
         })
     }
 
+    fn save_tls(&mut self, host: &mut HostRuntime, request: Request, effect: &mut &'static str) -> Result<Value> {
+        if self.occupied() { return Err("PluginServiceRunActive".into()); }
+        let cert = self.certificate.as_ref().filter(|cert| cert.fingerprint == request.tls_identity)
+            .ok_or("PluginServiceTlsSelectionChanged")?;
+        let identity = self.identity.as_ref().filter(|identity| identity.fingerprint == cert.fingerprint)
+            .ok_or("PluginServiceTlsSelectionChanged")?;
+        let saved = vault::save(host.store_local_mut(), request.tls_admin.ok_or("PluginServiceTlsRequestRequired")?,
+            &cert.pem, &identity.key_pem, identity.validity, effect)?;
+        self.identity = None;
+        self.certificate = None;
+        Ok(saved)
+    }
+
     pub(crate) fn select_tls(&mut self, action: &str, request: Request, reader: &mut impl Read) -> Result<Value> {
         if self.occupied() { return Err("PluginServiceRunActive".into()); }
-        let mut pem = Zeroizing::new(Vec::new());
-        reader.take(65_537).read_to_end(&mut pem).map_err(err)?;
-        if pem.is_empty() || pem.len() > 65_536 { return Err("PluginServiceTlsFileInvalid".into()); }
+        let limit = morrow_core::tls_identity::MAX_PEM_BYTES;
+        let mut pem = Zeroizing::new(Vec::with_capacity(limit + 1));
+        reader.take((limit + 1) as u64).read_to_end(&mut pem).map_err(err)?;
+        if pem.is_empty() || pem.len() > limit { return Err("PluginServiceTlsFileInvalid".into()); }
         match action {
             "plugin_service_run_certificate" => {
                 let validity = TlsValidity::from_pem(&pem)?;
@@ -293,7 +326,7 @@ impl Session {
                     .ok_or("PluginServiceTlsSelectionChanged")?;
                 self.identity = None;
                 let tls = TlsIdentity::from_pem(&cert.pem, &pem).map_err(|_| "PluginServiceTlsPairInvalid")?;
-                self.identity = Some(Identity { tls, fingerprint: cert.fingerprint.clone(), validity: cert.validity });
+                self.identity = Some(Identity { tls, fingerprint: cert.fingerprint.clone(), validity: cert.validity, key_pem: pem });
             }
             _ => return Err("UnknownPluginAction".into()),
         }
@@ -314,16 +347,21 @@ impl Session {
         }
         let options = request.options.ok_or("PluginServiceRunLimitsRequired")?;
         let limits = options.validate(&package)?;
-        let certificate_window = if request.tls_identity.is_empty() { None } else {
-            let identity = self.identity.as_ref().filter(|i| i.fingerprint == request.tls_identity)
-                .ok_or("PluginServiceTlsSelectionChanged")?;
-            Some(identity.validity.authority_window()?)
+        let tls_choice = match (&request.protected_tls, request.tls_identity.as_str()) {
+            (Some(choice), "") => Some(authority::TlsChoice::Saved(choice)),
+            (Some(_), _) => return Err("PluginServiceTlsSelectionChanged".into()),
+            (None, "") => None,
+            (None, digest) => {
+                let identity = self.identity.as_ref().filter(|identity| identity.fingerprint == digest)
+                    .ok_or("PluginServiceTlsSelectionChanged")?;
+                Some(authority::TlsChoice::Temporary(identity.validity))
+            }
         };
         let resolved = authority::resolve(host.store_local_mut(), authority::Selection {
             configuration: &request.config_id, config_revision: number(&request.config_revision)?,
             config_digest: fixed_digest(&request.config_digest)?, publication: fixed_digest(&request.publication)?,
             publication_revision: number(&request.publication_revision)?, package_digest: digest,
-        }, Duration::from_millis(options.lifetime_ms), certificate_window, &package, &selection, &request.outbound)?;
+        }, Duration::from_millis(options.lifetime_ms), tls_choice, &package, &selection, &request.outbound)?;
         let config = resolved.config;
         if !crate::plugin_service::handlers(&package).contains(&config.value().handler) {
             return Err("PluginServiceHandlerNotDeclared".into());
@@ -356,10 +394,14 @@ impl Session {
         }).collect::<Result<Vec<_>>>()?;
         let routes = routes(&service, &publication, native_identity, limits.timeout)?;
         live.check().map_err(err)?;
-        let tls = if certificate_window.is_some() {
-            self.certificate = None;
-            self.identity.take().map(|identity| identity.tls)
-        } else { None };
+        let (tls, protected_tls) = match resolved.protected_tls {
+            Some(saved) => (Some(saved.identity), Some(saved.metadata)),
+            None if !request.tls_identity.is_empty() => {
+                self.certificate = None;
+                (self.identity.take().map(|identity| identity.tls), None)
+            }
+            None => (None, None),
+        };
         let runner_live = live.clone();
         let runner_progress = progress.clone();
         let worker = std::thread::Builder::new().name("morrow-service-listener".into()).spawn(move || {
@@ -369,6 +411,7 @@ impl Session {
         self.active = Some(Active {
             native_identity, submission, config, publication, principals: resolved.principals, runtime,
             outbound: Arc::new(resolved.outbound),
+            protected_tls,
             approved: selection.approved.clone(), journal, options, live, progress, worker, meter: Meter::default(),
         });
         Ok(self.view(false))

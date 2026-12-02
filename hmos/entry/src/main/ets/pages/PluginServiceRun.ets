@@ -5,6 +5,8 @@ import { PluginEntry } from '../model/PluginWorkbench';
 import { activeServiceAuthority, readServiceDirectory, ServiceAuthority, ServiceConfiguration, ServicePrincipal } from '../model/PluginService';
 import { serviceEndpointLimit, serviceRunDefaults, serviceRunOptions, serviceRunRequest, serviceSubmission,
   ServiceEndpointSelection, ServiceEndpointView, ServiceRunArgs, ServiceRunState } from '../model/PluginServiceRun';
+import { acknowledgeSavedTlsWrite, currentSavedTls, readSavedTls, sameTlsChoice, SavedServiceTlsIdentity,
+  savedTlsWritePending, ServiceTlsChoice, writeSavedTls } from '../model/PluginServiceTls';
 import { shortCredential } from '../model/PluginCredentials';
 import { PluginFormPalette } from './PluginForm';
 
@@ -41,6 +43,11 @@ export struct PluginServiceRun {
   @State private endpoints: EndpointRecord[] = [];
   @State private endpointsTrusted: boolean = false;
   @State private outbound: ServiceEndpointSelection[] = [];
+  @State private vaultOpen: boolean = false;
+  @State private vaultTrusted: boolean = false;
+  @State private vaultUncertain: boolean = savedTlsWritePending();
+  @State private vaultRows: SavedServiceTlsIdentity[] = [];
+  @State private savedTls: ServiceTlsChoice | null = null;
   @State private fields: string[] = serviceRunDefaults();
   @State private state: ServiceRunState = { run: null, otherSession: false, certificate: null, tlsIdentity: null };
   @State private notice: string = '';
@@ -53,13 +60,14 @@ export struct PluginServiceRun {
   private t(zh: string, en: string): string { return this.locale === 'zh' ? zh : en; }
 
   private visibilityChanged(): void {
-    if (!this.active) { this.stopPolling(); this.trusted = false; this.endpointsTrusted = false; this.epoch++; }
+    if (!this.active) { this.stopPolling(); this.trusted = false; this.endpointsTrusted = false; this.vaultTrusted = false; this.epoch++; }
     else if (this.open) { this.refresh(); }
   }
 
   private catalogChanged(): void {
     this.trusted = false;
     this.endpointsTrusted = false;
+    this.vaultTrusted = false;
     this.epoch++;
     if (this.open && this.active) { this.refresh(); }
   }
@@ -94,6 +102,7 @@ export struct PluginServiceRun {
     this.busy = true;
     this.trusted = false;
     this.endpointsTrusted = false;
+    this.vaultTrusted = false;
     const epoch = this.epoch;
     try {
       const state = await serviceRunRequest('status');
@@ -124,14 +133,24 @@ export struct PluginServiceRun {
         try { endpoints = await readEndpointApprovals(this.catalogRevision); }
         catch (_) { endpointsTrusted = false; }
       }
+      let vaultRows: SavedServiceTlsIdentity[] = [];
+      let vaultTrusted = false;
+      if (this.vaultOpen || this.savedTls) {
+        try { vaultRows = await readSavedTls(); vaultTrusted = true; }
+        catch (_) {}
+      }
       if (!this.alive || !this.open || !this.active || epoch !== this.epoch) { return; }
       this.choices = choices;
       if (!this.choice()) {
         this.selected = choices[0]?.key ?? '';
         this.outbound = [];
+        this.savedTls = null;
       }
       this.endpoints = endpoints;
       this.endpointsTrusted = endpointsTrusted;
+      this.vaultRows = vaultRows;
+      this.vaultTrusted = vaultTrusted;
+      this.vaultUncertain = savedTlsWritePending();
       this.trusted = true;
     } catch (_) {
       if (this.alive) { this.notice = this.t('无法读取服务审批，请刷新。', 'Could not load service approvals. Refresh to try again.'); }
@@ -190,7 +209,24 @@ export struct PluginServiceRun {
   private canStart(): boolean {
     return this.active && this.trusted && !this.busy && !this.state.run && !this.state.otherSession && !!this.choice() &&
       this.outboundCurrent() && !!serviceRunOptions(this.fields) &&
-      (this.choice()?.authority.publication?.tlsRequired !== true || !!this.state.tlsIdentity);
+      (this.choice()?.authority.publication?.tlsRequired !== true || this.readyTls());
+  }
+
+  private readyTls(): boolean {
+    if (this.vaultUncertain || savedTlsWritePending()) { return false; }
+    return this.savedTls ? this.vaultTrusted && currentSavedTls(this.vaultRows, this.savedTls) : !!this.state.tlsIdentity;
+  }
+
+  private clearFileTls(): void {
+    if (!this.active || this.busy || this.state.run) { return; }
+    this.busy = true;
+    serviceRunRequest('clear_tls').then((state: ServiceRunState): void => {
+      if (this.alive) { this.state = state; }
+    }).catch((): void => {
+      if (this.alive) { this.notice = this.t('无法清除当前文件，请刷新。', 'Could not clear the current files. Refresh to check.'); }
+    }).finally((): void => {
+      if (this.alive) { this.busy = false; this.refresh(); }
+    });
   }
 
   private async chooseTls(certificate: boolean): Promise<void> {
@@ -212,14 +248,54 @@ export struct PluginServiceRun {
     }
   }
 
-  private confirm(summary: string): Promise<boolean> {
+  private confirm(summary: string, title?: string, action?: string): Promise<boolean> {
     return new Promise<boolean>((resolve) => {
       this.getUIContext().showAlertDialog({
-        title: this.t('核对服务运行', 'Review service run'), message: summary, autoCancel: false,
+        title: title ?? this.t('核对服务运行', 'Review service run'), message: summary, autoCancel: false,
         primaryButton: { value: this.t('取消', 'Cancel'), action: (): void => { resolve(false); } },
-        secondaryButton: { value: this.t('启动', 'Start'), action: (): void => { resolve(true); } }
+        secondaryButton: { value: action ?? this.t('启动', 'Start'), action: (): void => { resolve(true); } }
       });
     });
+  }
+
+  private vaultWritable(): boolean {
+    return this.active && this.vaultTrusted && !this.busy && !this.vaultUncertain;
+  }
+
+  private pickSavedTls(entry: SavedServiceTlsIdentity): void {
+    if (!this.vaultWritable() || this.state.run || !currentSavedTls(this.vaultRows, entry)) { return; }
+    this.savedTls = { reference: entry.reference, revision: entry.revision, certificateSha256: entry.certificateSha256 };
+  }
+
+  private async updateSavedTls(previous: SavedServiceTlsIdentity | null, disabled: boolean): Promise<void> {
+    const fingerprint = disabled ? previous?.certificateSha256 : this.state.tlsIdentity;
+    if (!fingerprint || !this.vaultWritable() || (!disabled && !!this.state.run) ||
+      (previous && (!previous.available || (disabled && previous.disabled)))) { return; }
+    const reference = previous?.reference ?? serviceSubmission();
+    const label = disabled ? this.t('停用身份', 'Disable identity') : this.t('保存身份', 'Save identity');
+    const summary = [reference, fingerprint];
+    if (disabled) { summary.push(this.t('若正在使用此身份，服务将停止。', 'A service using this identity will stop.')); }
+    if (previous) { summary.push(this.t('当前修订', 'Current revision') + ' ' + previous.revision); }
+    const epoch = this.epoch;
+    this.stopPolling();
+    this.busy = true;
+    this.notice = '';
+    try {
+      if (!await this.confirm(summary.join('\n'), label, disabled ? this.t('停用', 'Disable') : this.t('保存', 'Save')) ||
+        !this.alive || !this.active || !this.vaultTrusted || this.epoch !== epoch) { return; }
+      await writeSavedTls(reference, fingerprint, previous, disabled);
+      if (this.alive) {
+        this.notice = disabled ? this.t('TLS 身份已停用。', 'TLS identity disabled.') :
+          this.t('TLS 身份已保存，可在列表中选择。', 'TLS identity saved. Select it from the list.');
+      }
+    } catch (_) {
+      if (this.alive) {
+        this.notice = savedTlsWritePending() ? this.t('未确认身份写入结果，请重读列表。', 'Identity write unconfirmed. Refresh the list.') :
+          this.t('无法修改 TLS 身份。请核对文件、修订和设备密钥。', 'Could not update the TLS identity. Check the files, revision, and device key.');
+      }
+    } finally {
+      if (this.alive) { this.busy = false; this.refresh(); }
+    }
   }
 
   private async start(): Promise<void> {
@@ -233,10 +309,11 @@ export struct PluginServiceRun {
       submission: serviceSubmission(), configId: choice.config.id, configDigest: choice.config.digest, configRevision: choice.config.revision,
       publication: choice.authority.reference, publicationRevision: choice.authority.revision, packageId: choice.package.id,
       packageDigest: choice.package.digest, registryRevision: this.catalogRevision, options: options,
-      tlsIdentity: p.tlsRequired ? this.state.tlsIdentity ?? '' : '',
+      tlsIdentity: p.tlsRequired && !this.savedTls ? this.state.tlsIdentity ?? '' : '',
       outbound: endpoints.map((endpoint: EndpointRecord): ServiceEndpointSelection =>
         ({ reference: endpoint.reference, revision: endpoint.revision }))
     };
+    if (p.tlsRequired && this.savedTls) { args.protectedTls = this.savedTls; }
     this.busy = true;
     this.notice = '';
     try {
@@ -245,8 +322,11 @@ export struct PluginServiceRun {
       const destinations = endpoints.length ? '\n' + this.t('出站 HTTP 端点', 'Outbound HTTP endpoints') + '\n' +
         endpoints.map((endpoint: EndpointRecord): string => this.endpointLabel(endpoint.policy.origin, endpoint.policy.methods,
           endpoint.usesCredential)).join('\n') : '';
+      const tls = args.protectedTls ? this.t('受保护的 TLS 身份', 'Protected TLS identity') + '\n' +
+        args.protectedTls.reference + ' · r' + args.protectedTls.revision + '\n' + args.protectedTls.certificateSha256 :
+        (p.tlsRequired ? args.tlsIdentity ?? '' : 'HTTP');
       const target = [choice.config.service, choice.package.digest, p.listenAddress, p.method + ' ' + p.path, p.queryPath,
-        p.tlsRequired ? args.tlsIdentity ?? '' : 'HTTP', presented].join('\n') + destinations;
+        tls, presented].join('\n') + destinations;
       if (!await this.confirm(target) || !this.alive || !this.open || !this.active || !this.trusted ||
         this.epoch !== epoch || this.catalogRevision !== args.registryRevision || !this.outboundCurrent()) { return; }
       const state = await serviceRunRequest('start', args);
@@ -308,6 +388,10 @@ export struct PluginServiceRun {
     return origin + ' · ' + methods.join(', ') + (credential ? this.t(' · 使用已批准凭据', ' · Uses approved credential') : '');
   }
 
+  private isSelectedTls(entry: SavedServiceTlsIdentity): boolean {
+    return this.savedTls !== null && sameTlsChoice(this.savedTls, entry);
+  }
+
   @Builder
   note(value: string) {
     Text(value).runNote(this.palette)
@@ -343,22 +427,86 @@ export struct PluginServiceRun {
   }
 
   @Builder
+  tlsVault() {
+    Button(this.vaultOpen ? this.t('受保护的 TLS 身份', 'Protected TLS identities') :
+      this.t('受保护的 TLS 身份 ›', 'Protected TLS identities ›'), { type: ButtonType.Normal }).id('service-tls-vault-open')
+      .runButton(this.palette).enabled(!this.busy && this.active).onClick((): void => {
+        this.vaultOpen = !this.vaultOpen;
+        if (this.vaultOpen) { this.refresh(); }
+      })
+    if (this.vaultOpen) {
+      if (!this.vaultTrusted && !this.busy) {
+        this.note(this.t('无法读取身份列表，请刷新。', 'Could not read identities. Refresh to try again.'))
+      }
+      if (this.vaultUncertain) {
+        this.note(this.t('上一次身份写入需要核对。刷新列表后可确认处理。', 'Review the previous identity write after refreshing the list.'))
+        Button(this.t('确认已核对列表', 'Acknowledge identity list'), { type: ButtonType.Normal }).id('service-tls-vault-ack')
+          .runButton(this.palette).enabled(this.vaultTrusted && !this.busy && this.active).onClick((): void => {
+            const observed = acknowledgeSavedTlsWrite(this.vaultRows);
+            this.vaultUncertain = savedTlsWritePending();
+            if (observed) { this.notice = this.t('身份记录已核对。', 'Identity record verified.'); }
+          })
+      }
+      if (this.vaultTrusted && !this.vaultRows.length) { this.note(this.t('暂无保存的身份。', 'No saved TLS identities.')) }
+      if (!this.state.run && this.state.tlsIdentity) {
+        Button(this.t('保存为新身份', 'Save as new identity'), { type: ButtonType.Normal }).id('service-tls-vault-save')
+          .runButton(this.palette).enabled(this.vaultWritable()).onClick((): void => { this.updateSavedTls(null, false); })
+      }
+      ForEach(this.vaultRows, (entry: SavedServiceTlsIdentity) => {
+        Column({ space: 4 }) {
+          Text(shortCredential(entry.reference) + ' · r' + entry.revision +
+            (entry.disabled ? this.t(' · 已停用', ' · Disabled') : '') +
+            (!entry.available ? this.t(' · 其他平台', ' · Other platform') : '') +
+            (this.isSelectedTls(entry) ? this.t(' · 已选', ' · Selected') : ''))
+            .id('service-tls-vault-record:' + entry.reference).fontSize(12).fontColor(this.palette.ink).width('100%')
+          Text(entry.certificateSha256).runNote(this.palette)
+          Row({ space: 4 }) {
+            Button(this.t('使用', 'Use'), { type: ButtonType.Normal }).id('service-tls-vault-select:' + entry.reference)
+              .runButton(this.palette).enabled(this.vaultWritable() && !this.state.run && !entry.disabled && entry.available)
+              .onClick((): void => { this.pickSavedTls(entry); })
+            Button(this.t('替换', 'Replace'), { type: ButtonType.Normal }).id('service-tls-vault-replace:' + entry.reference)
+              .runButton(this.palette).enabled(this.vaultWritable() && !this.state.run && !!this.state.tlsIdentity && entry.available)
+              .onClick((): void => { this.updateSavedTls(entry, false); })
+            Button(this.t('停用', 'Disable'), { type: ButtonType.Normal }).id('service-tls-vault-disable:' + entry.reference)
+              .runButton(this.palette).enabled(this.vaultWritable() && !entry.disabled && entry.available)
+              .onClick((): void => { this.updateSavedTls(entry, true); })
+          }.width('100%')
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }, (entry: SavedServiceTlsIdentity): string => entry.reference + ':' + entry.revision)
+    }
+  }
+
+  @Builder
   editor() {
     Select(this.choices.map((choice: RunChoice): SelectOption =>
       ({ value: choice.config.service + ' · ' + (choice.authority.publication?.listenAddress ?? '') })))
       .id('service-run-choice').value((this.choice()?.config.service ?? '') + ' · ' + (this.choice()?.authority.publication?.listenAddress ?? ''))
       .enabled(!this.busy).width('100%').onSelect((index: number): void => {
         const key = this.choices[index].key;
-        if (this.selected !== key) { this.selected = key; this.outbound = []; }
+        if (this.selected !== key) { this.selected = key; this.outbound = []; this.savedTls = null; }
       })
     if (this.choice()?.authority.publication?.tlsRequired) {
+      if (this.savedTls) {
+        Text(this.t('已保存身份', 'Saved identity') + ' · ' + shortCredential(this.savedTls.reference) + ' · r' + this.savedTls.revision)
+          .id('service-tls-vault-selection').runNote(this.palette)
+        if (this.vaultTrusted && !currentSavedTls(this.vaultRows, this.savedTls)) {
+          this.note(this.t('已选身份发生变化，请重新选择。', 'The selected identity changed. Choose it again.'))
+        }
+        Button(this.t('使用本次文件', 'Use files for this run'), { type: ButtonType.Normal }).id('service-tls-vault-use-file')
+          .runButton(this.palette).enabled(!this.busy && this.active).onClick((): void => { this.savedTls = null; })
+      }
       Text(this.tlsStatus()).id('service-run-tls-status').runNote(this.palette)
       Flex({ wrap: FlexWrap.Wrap }) {
         Button(this.t('选择证书', 'Select certificate'), { type: ButtonType.Normal }).id('service-run-tls-cert')
           .runButton(this.palette).enabled(!this.busy).onClick((): void => { this.chooseTls(true); })
         Button(this.t('选择私钥', 'Select private key'), { type: ButtonType.Normal }).id('service-run-tls-key')
           .runButton(this.palette).enabled(!this.busy && !!this.state.certificate).onClick((): void => { this.chooseTls(false); })
+        if (this.state.certificate) {
+          Button(this.t('清除本次文件', 'Clear selected files'), { type: ButtonType.Normal }).id('service-run-tls-clear')
+            .runButton(this.palette).enabled(!this.busy && this.active).onClick((): void => { this.clearFileTls(); })
+        }
       }.width('100%')
+      this.tlsVault()
     }
     if (this.choice()?.package.approvedIo?.includes('http-request') === true || this.outbound.length) { this.outboundOptions() }
     ForEach(this.fieldLabels(), (label: string, index: number) => {
@@ -383,6 +531,10 @@ export struct PluginServiceRun {
     }
     Text(this.t('任务数', 'Jobs') + ' ' + (this.state.run?.jobs ?? 0) + ' · ' +
       this.t('字节数', 'Bytes') + ' ' + (this.state.run?.bytes ?? 0)).id('service-run-counts').runNote(this.palette)
+    if (this.state.run?.protectedTls) {
+      Text(this.t('受保护的 TLS 身份', 'Protected TLS identity') + ' · ' + shortCredential(this.state.run!.protectedTls!.reference) +
+        ' · r' + this.state.run!.protectedTls!.revision).id('service-run-protected-tls').runNote(this.palette)
+    }
     ForEach(this.state.run?.outbound ?? [], (endpoint: ServiceEndpointView) => {
       Text(this.endpointLabel(endpoint.origin, endpoint.methods, endpoint.usesCredential))
         .id('service-run-active-endpoint:' + endpoint.reference).runNote(this.palette)
@@ -395,6 +547,7 @@ export struct PluginServiceRun {
       Button(this.t('停止服务', 'Stop service'), { type: ButtonType.Normal }).id('service-run-stop')
         .runButton(this.palette).enabled(!this.busy && this.state.run?.phase !== 'stopping').onClick((): void => { this.control('stop'); })
     }
+    if (this.state.run?.protectedTls) { this.tlsVault() }
   }
 
   build() {

@@ -505,7 +505,7 @@ impl Engine {
             } else if r.action.starts_with("plugin_oauth_") {
                 workspace.oauth(&mut self.host, &r.action, request, &mut self.effect)?
             } else if r.action.starts_with("plugin_service_run_") {
-                workspace.service_run(&mut self.host, &r.action, request)?
+                workspace.service_run(&mut self.host, &r.action, request, &mut self.effect)?
             } else if r.action.starts_with("plugin_service_") {
                 workspace.service_admin(&mut self.host, &r.action, request, &mut self.effect)?
             } else if r.action.starts_with("plugin_endpoint_") {

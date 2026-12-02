@@ -670,11 +670,11 @@ impl Workspace {
     }
 
     pub(crate) fn service_run(
-        &mut self, host: &mut HostRuntime, action: &str, request: Request,
+        &mut self, host: &mut HostRuntime, action: &str, request: Request, effect: &mut &'static str,
     ) -> Result<Value> {
         let input = request.service_run.ok_or("PluginServiceRunRequestRequired")?;
         let other = self.http.occupied() || self.file.occupied() || self.directory.occupied() || self.watch.occupied();
-        self.service.handle(host, &self.registry, action, input, other)
+        self.service.handle(host, &self.registry, action, input, other, effect)
     }
 
     pub(crate) fn service_tls(&mut self, action: &str, request: Request, reader: &mut impl Read) -> Result<Value> {
