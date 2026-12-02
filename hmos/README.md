@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-02 **v78 / dev68** 随身听自动切歌后，已打开的歌词查找仍可为原曲目选择歌词。保存前核对原曲目和已有歌词。[v78 验证](reports/ui-source/v78/validation.md)
+
 2026-12-02 **v77 / dev67** 随身听的歌词全文和查找窗口使用统一的工作台弹窗。搜索区域随软键盘收缩，底部保留取消和搜索操作。[v77 验证](reports/ui-source/v77/validation.md)
 
 2026-12-02 **v76 / dev66** 图片、音频和视频附件使用统一的预览弹窗。标题、玻璃底色和关闭操作按 Windows Flutter 源码对齐，保留图片缩放、进度拖动和视频全屏。[v76 验证](reports/ui-source/v76/validation.md)

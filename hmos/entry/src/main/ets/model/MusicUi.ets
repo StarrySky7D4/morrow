@@ -6,6 +6,7 @@ export class MusicLyricsSearchView {
   title: string = '';
   artist: string = '';
   phase: string = 'idle';
+  canApply: boolean = false;
   options: MusicLyricOption[] = [];
 }
 

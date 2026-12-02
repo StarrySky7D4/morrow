@@ -37,7 +37,7 @@ export struct MusicLyricsSearchDialog {
   }
   private t(value: string): string { return uiText(value, this.locale); }
   private family(): string { return this.fontFamily || 'HarmonyOS Sans'; }
-  private canSearch(): boolean { return this.view.phase !== 'loading' && !!this.title.trim(); }
+  private canSearch(): boolean { return this.view.phase !== 'loading' && this.view.phase !== 'stale' && !!this.title.trim(); }
   private search(): void {
     if (!this.canSearch()) { return; }
     this.getUIContext().getFocusController().clearFocus();
@@ -67,7 +67,7 @@ export struct MusicLyricsSearchDialog {
       }.width('100%')
     }.width('100%').id('music-lyric-option-' + option.id).borderRadius(8)
       .backgroundColor(Color.Transparent).padding({ top: 7, bottom: 7, left: 4, right: 6 })
-      .onClick((): void => this.onChoose(option.id))
+      .enabled(this.view.canApply).onClick((): void => this.onChoose(option.id))
     Divider().color(this.line)
   }
 
@@ -88,6 +88,9 @@ export struct MusicLyricsSearchDialog {
           if (this.view.phase === 'loading') {
             LoadingProgress().width(22).height(22).color(this.accent)
               .margin({ top: 12, bottom: 8 }).accessibilityText(this.t('正在读取歌词…'))
+          } else if (this.view.phase === 'stale') {
+            Text(this.t('原曲目或歌词已变化，请关闭后重新查找。')).fontFamily(this.family()).fontSize(11)
+              .fontColor(this.muted).width('100%').margin({ top: 6 })
           } else if (this.view.phase === 'failed' || this.view.phase === 'results' && !this.view.options.length) {
             Text(this.t(this.view.phase === 'failed' ? '无法连接歌词服务，请稍后重试或导入本地歌词。' : '没有找到歌词，试试调整歌名或歌手。'))
               .fontFamily(this.family()).fontSize(11).fontColor(this.muted).width('100%').margin({ top: 6 })

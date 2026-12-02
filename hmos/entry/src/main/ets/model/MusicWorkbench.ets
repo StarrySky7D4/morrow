@@ -1,7 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { MusicFiles, PreparedMusicFile, SelectedMusicLyrics, musicSidecarIdentity } from './MusicFiles';
-import { MusicLibrary, MusicImportRequest, MusicLibraryTrackIdentity, NativeMusicTrack,
+import { MusicLibrary, MusicImportRequest, MusicLibraryTrackIdentity, MusicLibraryView, NativeMusicTrack,
   NativeMusicLyrics, NativeMusicPlayback, MusicPlaybackPolicyRequest, MusicMatchCandidate, sameMusicCover, sameMusicSidecar } from './MusicLibrary';
 import { MusicPlayback, MusicPlaybackIdentity, MusicPlaybackSource, MusicPlayer, musicPlaybackSameTrack } from './MusicPlayback';
 import { MusicUiView, MusicSpoolView, MusicRecoveryChoice, MusicLyricsSearchView } from './MusicUi';
@@ -42,9 +42,12 @@ class MusicCoverImage {
 class MusicLyricsSelection {
   readonly track: NativeMusicTrack;
   readonly owner: string;
+  readonly originalText: string;
   phase: string = 'idle';
   matches: MusicLyricMatch[] = [];
-  constructor(track: NativeMusicTrack, owner: string) { this.track = track; this.owner = owner; }
+  constructor(track: NativeMusicTrack, owner: string, originalText: string) {
+    this.track = track; this.owner = owner; this.originalText = originalText;
+  }
 }
 
 // This joins the actual durable library, selected document grants and player
@@ -217,10 +220,14 @@ export class MusicWorkbench {
     const search = this.lyricsSelection;
     if (search) {
       const view = new MusicLyricsSearchView();
-      view.title = search.track.title || search.track.name; view.artist = search.track.artist; view.phase = search.phase;
-      view.options = search.matches.map((match: MusicLyricMatch): MusicLyricOption => ({
-        id: match.id, title: match.title, artist: match.artist, album: match.album, duration: match.duration, synced: match.synced
-      }));
+      view.title = search.track.title || search.track.name; view.artist = search.track.artist;
+      view.phase = this.manualLyricsTrack(search, result.library) ? search.phase : 'stale';
+      view.canApply = view.phase === 'results' && result.canWrite;
+      if (view.phase === 'results') {
+        view.options = search.matches.map((match: MusicLyricMatch): MusicLyricOption => ({
+          id: match.id, title: match.title, artist: match.artist, album: match.album, duration: match.duration, synced: match.synced
+        }));
+      }
       result.lyricsSearch = view;
     }
     const current = result.playback.trackId || result.library.selected_track_id;
@@ -363,6 +370,23 @@ export class MusicWorkbench {
     return this.available() && this.hooks.owner() === owner && !state.unknown &&
       state.library_revision === track.library_revision && state.selected_track_id === track.track_id;
   }
+  private manualLyricsTrack(selection: MusicLyricsSelection, state: MusicLibraryView): NativeMusicTrack | undefined {
+    if (!this.available() || this.hooks.owner() !== selection.owner || selection.phase === 'stale') { return undefined; }
+    const original = selection.track;
+    return state.tracks.find((track: NativeMusicTrack): boolean => track.track_id === original.track_id &&
+      track.phase === 'ready' && track.bytes_retained && track.request_json === original.request_json &&
+      track.request_sha256 === original.request_sha256 && track.lyrics_byte_length === original.lyrics_byte_length &&
+      track.lyric_source === original.lyric_source);
+  }
+  private async readSearchLyrics(track: NativeMusicTrack, owner: string): Promise<string> {
+    if (track.lyrics_byte_length === '0') { return ''; }
+    await this.library.readLyrics(track.track_id);
+    this.guard(owner);
+    const state = this.library.view();
+    if (state.unknown || state.original_read || state.library_revision !== track.library_revision ||
+      state.lyrics?.track_id !== track.track_id) { throw new Error('原歌词未确认，请先核对音乐原操作。'); }
+    return state.lyrics.text;
+  }
   private closeLyricsSearch(): void {
     if (!this.lyricsSelection) { return; }
     this.lyricsSelection = undefined;
@@ -379,11 +403,12 @@ export class MusicWorkbench {
   async searchLyrics(title: string, artist: string): Promise<void> {
     const selection = this.lyricsSelection;
     if (!selection || selection.phase === 'loading' || !title.trim() ||
-      !this.currentLyricsTarget(selection.track, selection.owner)) { return; }
+      !this.manualLyricsTrack(selection, this.library.view())) { return; }
     selection.phase = 'loading'; selection.matches = []; this.notify();
     try {
       const matches = await this.lyricsService.search(title, artist, String(++this.lyricQuery));
-      if (this.lyricsSelection !== selection || !this.currentLyricsTarget(selection.track, selection.owner)) { return; }
+      if (this.lyricsSelection !== selection) { return; }
+      if (!this.manualLyricsTrack(selection, this.library.view())) { selection.phase = 'stale'; return; }
       selection.matches = matches; selection.phase = 'results';
     } catch (_) {
       if (this.lyricsSelection === selection) { selection.phase = 'failed'; }
@@ -391,9 +416,24 @@ export class MusicWorkbench {
       this.notify();
     }
   }
-  private async storeOnlineLyrics(track: NativeMusicTrack, match: MusicLyricMatch, owner: string): Promise<void> {
+  private async applyManualLyrics(selection: MusicLyricsSelection, match: MusicLyricMatch, owner: string): Promise<void> {
     this.requireWrite();
-    if (!this.currentLyricsTarget(track, owner)) { throw new Error('歌词所属曲目已变化，未保存。'); }
+    const track = this.manualLyricsTrack(selection, this.library.view());
+    if (!track) { selection.phase = 'stale'; return; }
+    // A playlist advance changes the shared revision. Compare the original
+    // lyrics at the latest observed revision before writing against that CAS.
+    if (track.library_revision !== selection.track.library_revision) {
+      const text = await this.readSearchLyrics(track, owner);
+      if (this.lyricsSelection !== selection) { return; }
+      if (text !== selection.originalText) { selection.phase = 'stale'; return; }
+    }
+    if (this.library.view().library_revision !== track.library_revision) { return; }
+    this.closeLyricsSearch();
+    await this.storeOnlineLyrics(track, match, owner);
+  }
+  private async storeOnlineLyrics(track: NativeMusicTrack, match: MusicLyricMatch, owner: string): Promise<void> {
+    this.guard(owner); this.requireWrite();
+    if (this.library.view().library_revision !== track.library_revision) { throw new Error('歌词所属曲目已变化，未保存。'); }
     const source = match.artist ? 'LRCLIB · ' + match.artist : 'LRCLIB';
     this.unsavedLyrics = match.lyrics; this.unsavedLyricsTrack = track.track_id;
     this.unsavedLyricsTitle = track.title || track.name; this.lyricsTrack = track.track_id;
@@ -588,15 +628,15 @@ export class MusicWorkbench {
         const track = state.tracks.find((item: NativeMusicTrack): boolean => item.track_id === state.selected_track_id);
         if (track) {
           this.stopAutomaticLyrics();
-          this.lyricsSelection = new MusicLyricsSelection(track, owner);
+          this.closeLyricsSearch();
+          const originalText = await this.readSearchLyrics(track, owner);
+          this.guard(owner);
+          this.lyricsSelection = new MusicLyricsSelection(track, owner, originalText);
         }
       } else if (action === 'lyrics_search_apply') {
         const selection = this.lyricsSelection;
         const match = selection?.matches.find((item: MusicLyricMatch): boolean => item.id === trackId);
-        if (selection && match && this.currentLyricsTarget(selection.track, selection.owner)) {
-          this.closeLyricsSearch();
-          await this.storeOnlineLyrics(selection.track, match, owner);
-        }
+        if (selection && match) { await this.applyManualLyrics(selection, match, owner); }
       } else if (action === 'lyrics_import') {
         this.requireWrite(); const identity = this.library.identity(trackId || this.library.view().selected_track_id);
         if (!identity) { throw new Error('请选择歌词所属曲目。'); }

@@ -281,6 +281,104 @@ test('manual LRCLIB search saves only a chosen result from the current search', 
   assert.equal(f.controller.view().lyricsSearch,undefined);
 });
 
+test('manual lyric results survive a natural advance and save to the original track at the fresh revision', async () => {
+  const answer = deferred(), advancing = deferred(), allowAdvance = deferred();
+  const text = '[00:00.01]Lyrics for the original track';
+  const f = fixture({initial:[ready('A'),ready('B')], lyricHttp:() => answer.promise, send:async (wire, receive) => {
+    const operation = JSON.parse(wire).music;
+    if (operation.action === 'select' && operation.track_id === 'B') {
+      advancing.resolve(); await allowAdvance.promise;
+    }
+    return receive(wire);
+  }});
+  await f.controller.load();
+  await f.controller.action('select','A');
+  await f.controller.action('lyrics_search_open');
+  const search = f.controller.searchLyrics('A','Fixture artist');
+  f.players.at(-1).listeners.stateChange('completed');
+  await advancing.promise;
+  answer.resolve(lyricsResponse('A','Fixture artist',text));
+  await search;
+  assert.equal(f.controller.view().lyricsSearch.options.length,1);
+  assert.equal(f.controller.view().lyricsSearch.canApply,false);
+  allowAdvance.resolve();
+  await settle();
+  const targetRevision = f.revision;
+  const results = f.controller.view().lyricsSearch;
+  assert.equal(f.controller.view().playback.trackId,'B');
+  assert.equal(results.title,'A');
+  assert.equal(results.canApply,true);
+  await f.controller.action('lyrics_search_apply',results.options[0].id);
+  const writes = f.wires.map(wire => JSON.parse(wire).music).filter(op => op.action === 'set_lyrics');
+  assert.equal(writes.length,1);
+  assert.equal(writes[0].track_id,'A');
+  assert.equal(writes[0].library_revision,targetRevision);
+  assert.equal(f.lyrics.get('A').text,text);
+  assert.equal(f.lyrics.has('B'),false);
+  assert.equal(f.selected,'B');
+  const restarted = fixture({restart:f.checkpoint()});
+  await restarted.controller.load();
+  await restarted.controller.action('lyrics_view','A');
+  assert.equal(restarted.controller.view().lyricsText,text);
+  await restarted.controller.dispose();
+  await f.controller.dispose();
+});
+
+test('manual lyric selection rejects a removed original track and an equal-length lyrics replacement', async () => {
+  const original = 'Original lyrics';
+  const replacement = 'Replaced lyrics';
+  assert.equal(Buffer.byteLength(original),Buffer.byteLength(replacement));
+  for (const remove of [true,false]) {
+    const a = {...ready('A'),lyric_source:'fixture.lrc',lyrics_byte_length:String(Buffer.byteLength(original))};
+    const f = fixture({initial:[a,ready('B')], lyricHttp:() => lyricsResponse('A','Fixture artist')});
+    f.lyrics.set('A',{text:original,source:'fixture.lrc',lines:[],untimed:true});
+    await f.controller.load();
+    await f.controller.action('lyrics_search_open');
+    await f.controller.searchLyrics('A','');
+    const option = f.controller.view().lyricsSearch.options[0].id;
+    if (remove) { await f.controller.action('remove','A'); }
+    else {
+      f.lyrics.get('A').text = replacement;
+      f.bump();
+      await f.controller.load();
+    }
+    await f.controller.action('lyrics_search_apply',option);
+    assert.equal(f.controller.view().lyricsSearch.phase,'stale');
+    assert.equal(f.controller.view().lyricsSearch.canApply,false);
+    assert.equal(f.controller.view().lyricsSearch.options.length,0);
+    assert.ok(!actions(f).includes('set_lyrics'));
+    if (!remove) { assert.equal(f.lyrics.get('A').text,replacement); }
+    await f.controller.dispose();
+  }
+});
+
+test('closing during the original lyrics recheck never dispatches the selected candidate', async () => {
+  const original = '[00:00.00]Original';
+  const a = {...ready('A'),lyric_source:'fixture.lrc',lyrics_byte_length:String(Buffer.byteLength(original))};
+  const checking = deferred(), confirmed = deferred();
+  let hold = false;
+  const f = fixture({initial:[a,ready('B')], lyricHttp:() => lyricsResponse('A','Fixture artist'), send:async (wire, receive) => {
+    const op = JSON.parse(wire).music;
+    if (hold && op.action === 'lyrics_read' && op.track_id === 'A') { checking.resolve(); await confirmed.promise; }
+    return receive(wire);
+  }});
+  f.lyrics.set('A',{text:original,source:'fixture.lrc',lines:[],untimed:true});
+  await f.controller.load();
+  await f.controller.action('lyrics_search_open');
+  await f.controller.action('select','B');
+  await f.controller.searchLyrics('A','');
+  hold = true;
+  const apply = f.controller.action('lyrics_search_apply',f.controller.view().lyricsSearch.options[0].id);
+  await checking.promise;
+  await f.controller.action('lyrics_search_close');
+  confirmed.resolve();
+  await apply;
+  assert.equal(f.controller.view().lyricsSearch,undefined);
+  assert.equal(f.lyrics.get('A').text,original);
+  assert.ok(!actions(f).includes('set_lyrics'));
+  await f.controller.dispose();
+});
+
 test('automatic lyrics uses Rust match decisions and preserves lyrics across restart', async () => {
   const initial = {...ready('A'),artist:'Fixture artist',duration_ms:'21000'};
   const f = fixture({initial:[initial], lyricHttp:() => lyricsResponse('A','Fixture artist'), match:(request) => {
