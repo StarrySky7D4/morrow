@@ -174,7 +174,7 @@ impl Execution {
         let mut response_frame = None;
         let mut dispatched = false;
         let mut submission = Some(self.submission);
-        let returned = self.guest.run_http(&self.request, &mut |bytes| {
+        let returned = self.guest.run_io(&self.request, &mut |bytes| {
             if bytes != self.request.bytes() { return Err("PluginHttpGuestRequestChanged".into()); }
             let request = submission.take().ok_or("PluginHttpGuestCallRepeated")?;
             let observe = |chunk: &[u8]| {
@@ -320,6 +320,8 @@ pub(crate) struct Session {
 }
 
 impl Session {
+    pub(crate) fn occupied(&self) -> bool { self.job.is_some() }
+
     pub(crate) fn revoke_credential(&mut self, id: &str) {
         if self.job.as_ref().is_some_and(|job| job.uses_credential && job.package_id == id) {
             self.revoke(id);

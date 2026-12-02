@@ -46,6 +46,7 @@ export interface PluginEntry extends PluginProvider {
   approved: string[];
   ioOnly?: boolean;
   supportsHttp?: boolean;
+  fileHandlers?: string[];
   declaredIo?: string[];
   approvedIo?: string[];
   handlers: PluginHandler[];

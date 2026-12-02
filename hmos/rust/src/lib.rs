@@ -45,6 +45,7 @@ mod plugin_endpoints;
 mod plugin_credentials;
 mod plugin_form;
 mod plugin_http_task;
+mod plugin_file_task;
 mod plugin_workspace;
 mod pure_transform;
 mod http_client;
@@ -278,6 +279,20 @@ impl Engine {
     fn import_reply(&self, imports: Vec<editor_draft_staging::DraftImportRecord>) -> Reply {
         Reply { imports: imports.into_iter().map(Into::into).collect(), ..Reply::empty(self.effect) }
     }
+    pub fn start_plugin_file(&mut self, request: Request, source: std::fs::File) -> Result<Reply> {
+        self.effect = "not_committed";
+        font::reject_other_envelope(&request)?;
+        music_bridge::reject_other_envelope(&request)?;
+        editor_business::reject_other_envelope(&request)?;
+        editor_intent::reject_other_envelope(&request)?;
+        editor_handoff::reject_other_envelope(&request)?;
+        if request.action != plugin_file_task::START || request.theme.is_some() {
+            return Err("PluginFileRequestInvalid".into());
+        }
+        let value = self.plugin_workspace()?.start_file(request.plugin.ok_or("PluginRequestRequired")?, source)?;
+        self.effect = "committed";
+        Ok(Reply { plugin: Some(value), ..Reply::empty(self.effect) })
+    }
     pub fn import_from(&mut self, request: Request, reader: &mut impl std::io::Read) -> Result<Reply> {
         self.effect = "not_committed";
         font::reject_other_envelope(&request)?;
@@ -450,7 +465,9 @@ impl Engine {
         editor_business::reject_other_envelope(&r)?;
         editor_intent::reject_other_envelope(&r)?;
         editor_handoff::reject_other_envelope(&r)?;
-        if plugin_workspace::is_package_action(&r.action) { return Err("PluginFileDescriptorRequired".into()); }
+        if plugin_workspace::is_package_action(&r.action) || r.action == plugin_file_task::START {
+            return Err("PluginFileDescriptorRequired".into());
+        }
         if r.action.starts_with("plugin_") {
             if r.theme.is_some() { return Err("UnexpectedThemeRequest".into()); }
             let workspace = self.plugins.as_mut().ok_or("PluginLibraryUnavailable")?.get()?;
@@ -463,6 +480,8 @@ impl Engine {
                 workspace.endpoint(&mut self.host, &r.action, request, &mut self.effect)?
             } else if r.action.starts_with("plugin_http_") {
                 workspace.http(&mut self.host, &r.action, request, &mut self.effect)?
+            } else if r.action.starts_with("plugin_file_") {
+                workspace.file_control(&r.action, request)?
             } else {
                 workspace.execute(&mut self.host, &r.action, request)?
             };
@@ -1098,7 +1117,12 @@ pub unsafe extern "C" fn morrow_hmos_import(input: *const c_char, owned_fd: i32)
         }
         let mut slot = SESSION.lock().map_err(|_| "SessionUnavailable")?;
         let engine = slot.as_mut().ok_or("NotOpen")?;
-        Ok(match engine.import_from(request, &mut file) { Ok(reply) => reply, Err(error) => { let mut reply = Reply::failure(error); reply.effect = engine.effect; reply } })
+        let reply = if request.action == plugin_file_task::START {
+            engine.start_plugin_file(request, file)
+        } else {
+            engine.import_from(request, &mut file)
+        };
+        Ok(match reply { Ok(reply) => reply, Err(error) => { let mut reply = Reply::failure(error); reply.effect = engine.effect; reply } })
     })();
     c_reply(result.unwrap_or_else(Reply::failure))
 }

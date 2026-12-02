@@ -80,6 +80,7 @@ interface Reply { ok: boolean; error: string; effect: string; plugin?: HttpTaskV
 export class HttpTaskView {
   job: HttpTaskReceipt | null = null;
   history: HttpTaskReceipt[] = [];
+  otherSession?: boolean;
   result?: HttpTaskResult;
   previewOpen?: boolean;
   preview?: HttpPreviewChunk;

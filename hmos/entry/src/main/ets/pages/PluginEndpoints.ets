@@ -9,6 +9,7 @@ import { EndpointDraft, EndpointLimit, EndpointRecord, EndpointRequestError, dis
 import { uiText } from '../model/UiStrings';
 import { PluginFormPalette } from './PluginForm';
 import { PluginHttpTasks } from './PluginHttpTasks';
+import { PluginFileTasks } from './PluginFileTasks';
 import { PluginCredentials } from './PluginCredentials';
 
 @Extend(Button)
@@ -356,6 +357,8 @@ export struct PluginEndpoints {
       PluginHttpTasks({ active: this.active, endpointsReady: this.trusted && !this.busy && !this.form,
         endpoints: this.entries, credentials: this.credentials, credentialsTrusted: this.credentialsTrusted,
         plugins: this.plugins, catalogRevision: this.catalogRevision,
+        locale: this.locale, palette: this.palette })
+      PluginFileTasks({ active: this.active, plugins: this.plugins, catalogRevision: this.catalogRevision,
         locale: this.locale, palette: this.palette })
     }.id('plugin-endpoints').alignItems(HorizontalAlign.Start).width('100%')
       .onAreaChange((_, area: Area): void => { this.wide = Number(area.width) >= 600; })

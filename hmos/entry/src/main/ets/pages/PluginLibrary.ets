@@ -378,7 +378,8 @@ export struct PluginLibrary {
           Text(entry.version + (entry.enabled ? this.text(' · 已启用', ' · Enabled') : this.text(' · 已停用', ' · Disabled')))
             .id('plugin-state:' + entry.id).fontSize(11).fontColor(this.muted)
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        if (entry.supportsHttp || (!entry.ioOnly && (entry.enabled || entry.declared.length === 0))) {
+        if (entry.supportsHttp || (entry.fileHandlers?.length ?? 0) > 0 ||
+          (!entry.ioOnly && (entry.enabled || entry.declared.length === 0))) {
           Button(entry.enabled ? this.text('停用', 'Disable') : this.text('启用', 'Enable'), { type: ButtonType.Normal })
             .id('plugin-enable:' + entry.id).height(36).fontSize(11).fontColor(this.accent).backgroundColor(Color.Transparent)
             .enabled(this.available() && !this.view.preview)

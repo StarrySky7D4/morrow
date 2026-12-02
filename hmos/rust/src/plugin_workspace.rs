@@ -12,7 +12,8 @@ use morrow_core::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Result, err, hex, plugin_card_task, plugin_credentials, plugin_edit_proposal::{self, Proposal}, plugin_endpoints, plugin_http_task,
+use crate::{Result, err, hex, plugin_card_task, plugin_credentials, plugin_edit_proposal::{self, Proposal}, plugin_endpoints,
+    plugin_file_task, plugin_http_task,
     plugin_form::{self, Form}, pure_transform::{self, Runtime}, theme_runtime};
 
 const PAGE_SIZE: usize = 12;
@@ -42,6 +43,8 @@ pub(crate) struct Request {
     credential: Option<plugin_credentials::Request>,
     #[serde(rename = "httpTask")]
     http_task: Option<plugin_http_task::Request>,
+    #[serde(rename = "fileTask")]
+    file_task: Option<plugin_file_task::Request>,
     handler: String,
     input: String,
     form: plugin_form::Request,
@@ -66,6 +69,7 @@ pub(crate) struct Workspace {
     form: Option<Form>,
     edit: Option<Proposal>,
     http: plugin_http_task::Session,
+    file: plugin_file_task::Session,
 }
 
 pub(crate) struct Session {
@@ -148,6 +152,7 @@ fn entry(package: &Package, selection: Option<&Selection>, runnable: bool, depen
         "approved": selection.map_or_else(Vec::new, |selection| permission_names(&selection.approved)),
         "ioOnly": io_only,
         "supportsHttp": plugin_http_task::supports(package),
+        "fileHandlers": plugin_file_task::handlers(package),
         "declaredIo": io_permission_names(package.io_capabilities()),
         "approvedIo": selection.map_or_else(Vec::new, |selection| io_permission_names(&selection.approved_io)),
         "supportsForm": !io_only && plugin_form::supports(package),
@@ -176,7 +181,8 @@ impl Workspace {
         let catalog_path = root.join("packages");
         let catalog = Catalog::open(&catalog_path).map_err(err)?;
         let registry = Registry::open(&root.join("registry"), Catalog::open(&catalog_path).map_err(err)?).map_err(err)?;
-        Ok(Self { catalog, registry, form: None, edit: None, http: plugin_http_task::Session::default() })
+        Ok(Self { catalog, registry, form: None, edit: None, http: plugin_http_task::Session::default(),
+            file: plugin_file_task::Session::default() })
     }
 
     fn revision(&self, request: &Request) -> Result<u64> {
@@ -341,8 +347,13 @@ impl Workspace {
         let approved = request.approved.as_deref().map(parse_permissions).transpose()?;
         if request.enabled {
             let package = self.catalog.load(digest).map_err(err)?;
-            let runtime = if package.io_declaration().is_some() { Runtime::new_http(package)? }
-                else { Runtime::new(package)? };
+            let runtime = if plugin_http_task::supports(&package) {
+                Runtime::new_http(package)?
+            } else if !plugin_file_task::handlers(&package).is_empty() {
+                Runtime::new_io(package)?
+            } else if package.io_declaration().is_some() {
+                return Err("PluginIoRuntimeUnavailable".into());
+            } else { Runtime::new(package)? };
             if let Some(approved) = approved {
                 if !approved.is_subset(runtime.package().capabilities()) {
                     return Err("PluginApprovalInvalid".into());
@@ -381,10 +392,12 @@ impl Workspace {
         let close_form = self.form_uses(&request.id) && self.registry.selection(&request.id)
             .is_some_and(|selection| selection.digest != package.digest());
         self.catalog.install(&package).map_err(err)?;
-        if self.registry.selection(&request.id).is_some_and(|selection| selection.digest != package.digest()) {
+        let replaced = self.registry.selection(&request.id).is_some_and(|selection| selection.digest != package.digest());
+        if replaced {
             self.http.revoke(&request.id);
         }
         self.registry.select(package.digest(), revision).map_err(err)?;
+        if replaced { self.file.revoke(&request.id); }
         if close_form { self.form = None; }
         Ok(json!({"revision": self.registry.revision().to_string()}))
     }
@@ -478,12 +491,14 @@ impl Workspace {
             "plugin_io_approve" => {
                 let names = request.approved_io.as_deref().ok_or("PluginIoApprovalInvalid")?;
                 let approved = parse_io_permissions(names)?;
+                let approve_file = approved.contains(&IoCapability::FileRead);
                 if !approved.contains(&IoCapability::HttpRequest) { self.http.revoke(&request.id); }
                 else if !approved.contains(&IoCapability::CredentialUse) { self.http.revoke_credential(&request.id); }
                 self.registry.approve_io(&request.id, digest, approved, revision).map_err(|error| match error {
                     Error::Invalid(_) => "PluginIoApprovalInvalid".into(),
                     error => err(error),
                 })?;
+                if !approve_file { self.file.revoke(&request.id); }
                 return Ok(json!({"revision": self.registry.revision().to_string()}));
             }
             "plugin_dependency_candidates" => return self.candidates(&request, digest),
@@ -499,11 +514,14 @@ impl Workspace {
         let configuration_failure = match action {
             "plugin_enable" => {
                 if !request.enabled { self.http.revoke(&request.id); }
-                self.configure(&request, digest, revision)?
+                let failure = self.configure(&request, digest, revision)?;
+                if !request.enabled { self.file.revoke(&request.id); }
+                failure
             }
             "plugin_remove" => {
                 self.http.revoke(&request.id);
                 self.registry.remove(&request.id, revision).map_err(err)?;
+                self.file.revoke(&request.id);
                 None
             }
             "plugin_dependency_bind" => {
@@ -538,7 +556,12 @@ impl Workspace {
         &mut self, host: &mut HostRuntime, action: &str, mut request: Request, effect: &mut &'static str,
     ) -> Result<Value> {
         let task = request.http_task.take().ok_or("PluginHttpRequestRequired")?;
-        if action != "plugin_http_start" { return self.http.control(action, task); }
+        if action != "plugin_http_start" {
+            let mut reply = self.http.control(action, task)?;
+            reply["otherSession"] = json!(self.file.occupied());
+            return Ok(reply);
+        }
+        if self.file.occupied() { return Err("PluginIoOtherSession".into()); }
         self.revision(&request)?;
         let digest = self.selected(&request)?;
         let (package, selection) = self.registry.resolve_enabled(&request.id).map_err(err)?;
@@ -550,6 +573,24 @@ impl Workspace {
         let reply = self.http.start(host.store_local_mut(), package, task, credential_approved)?;
         *effect = "committed";
         Ok(reply)
+    }
+
+    pub(crate) fn start_file(&mut self, mut request: Request, source: std::fs::File) -> Result<Value> {
+        if self.http.occupied() { return Err("PluginIoOtherSession".into()); }
+        self.revision(&request)?;
+        let digest = self.selected(&request)?;
+        let (package, selection) = self.registry.resolve_enabled(&request.id).map_err(err)?;
+        if selection.digest != digest { return Err("PluginSelectionChanged".into()); }
+        if !selection.approved_io.contains(&IoCapability::FileRead) {
+            return Err("PluginFileApprovalRequired".into());
+        }
+        let task = request.file_task.take().ok_or("PluginFileRequestRequired")?;
+        self.file.start(package, &request.handler, task, source)
+    }
+
+    pub(crate) fn file_control(&mut self, action: &str, request: Request) -> Result<Value> {
+        let task = request.file_task.ok_or("PluginFileRequestRequired")?;
+        self.file.control(action, task, self.http.occupied())
     }
 }
 

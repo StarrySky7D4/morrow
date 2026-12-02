@@ -47,7 +47,7 @@ export class CapturedPluginFile {
   }
 }
 
-export async function choosePluginFile(context: common.UIAbilityContext, limit: number, packages: boolean): Promise<CapturedPluginFile | undefined> {
+async function selectPluginUri(context: common.UIAbilityContext, packages: boolean): Promise<string | undefined> {
   const options = new picker.DocumentSelectOptions();
   options.maxSelectNumber = 1;
   options.selectMode = picker.DocumentSelectMode.FILE;
@@ -55,7 +55,33 @@ export async function choosePluginFile(context: common.UIAbilityContext, limit: 
   const uris = await new picker.DocumentViewPicker(context).select(options);
   if (uris.length === 0) { return undefined; }
   if (uris.length !== 1) { throw new Error('Select one plugin file'); }
-  const uri = uris[0];
+  return uris[0];
+}
+
+export class SelectedPluginFile {
+  readonly name: string;
+  private source: fs.File;
+
+  constructor(source: fs.File, name: string) {
+    this.source = source;
+    this.name = name;
+  }
+
+  get fd(): number { return this.source.fd; }
+
+  async close(): Promise<void> { await fs.close(this.source); }
+}
+
+export async function choosePluginFileHandle(context: common.UIAbilityContext): Promise<SelectedPluginFile | undefined> {
+  const uri = await selectPluginUri(context, false);
+  if (!uri) { return undefined; }
+  const source = await fs.open(uri, fs.OpenMode.READ_ONLY);
+  return new SelectedPluginFile(source, displayName(uri.slice(uri.lastIndexOf('/') + 1)));
+}
+
+export async function choosePluginFile(context: common.UIAbilityContext, limit: number, packages: boolean): Promise<CapturedPluginFile | undefined> {
+  const uri = await selectPluginUri(context, packages);
+  if (!uri) { return undefined; }
   const source = await fs.open(uri, fs.OpenMode.READ_ONLY);
   let captured: CapturedPluginFile | undefined;
   try {

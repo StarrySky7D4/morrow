@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-03 **v98 / dev88**「网络与文件访问」新增「文件读取与校验」。从系统选择器选取文件，由获批插件分块读取，查看校验进度、SHA-256 和前 64 字节预览。[v98 验证](reports/ui-source/v98/validation.md)
+
 2026-12-03 **v97 / dev87**「网络与文件访问」新增 API 凭据。可创建、替换、停用受鸿蒙密钥库保护的请求头凭据，并将其绑定到获批的 API 端点。[v97 验证](reports/ui-source/v97/validation.md)
 
 2026-12-03 **v96 / dev86** HTTP 任务在请求运行中显示 SSE 文本预览。完整响应继续通过任务结果读取，可核对状态、响应头与正文。[v96 验证](reports/ui-source/v96/validation.md)

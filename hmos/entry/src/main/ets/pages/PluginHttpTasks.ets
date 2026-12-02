@@ -66,7 +66,7 @@ export struct PluginHttpTasks {
   private schedule(): void {
     this.stopTimer();
     if (this.alive && this.active && this.open && this.ready &&
-      (this.view.job?.state === 'running' || this.view.job?.state === 'stopping')) {
+      (this.view.job?.state === 'running' || this.view.job?.state === 'stopping' || this.view.otherSession)) {
       this.timer = setTimeout((): void => { this.control('plugin_http_status'); }, 750);
     }
   }
@@ -147,7 +147,7 @@ export struct PluginHttpTasks {
   private ask(): void {
     const endpoint = this.selected();
     const plugin = endpoint ? httpTaskPlugin(endpoint, this.plugins) : undefined;
-    if (!endpoint || !plugin || !this.canControl() || !this.ready || this.pending || this.view.job ||
+    if (!endpoint || !plugin || !this.canControl() || !this.ready || this.pending || this.view.job || this.view.otherSession ||
       !this.endpointsReady) { return; }
     try {
       const revision = this.catalogRevision;
@@ -158,7 +158,7 @@ export struct PluginHttpTasks {
         message: this.method + ' ' + endpoint.policy.origin + this.target,
         primaryButton: { value: this.t('取消'), action: (): void => {} },
         secondaryButton: { value: this.t('确认执行'), action: (): void => {
-          if (this.alive && this.canControl() && this.ready && this.endpointsReady && !this.view.job &&
+          if (this.alive && this.canControl() && this.ready && this.endpointsReady && !this.view.job && !this.view.otherSession &&
             revision === this.catalogRevision && this.selected()?.revision === endpoint.revision &&
             this.selected()?.reference === endpoint.reference) {
             this.submit(command);
@@ -181,6 +181,9 @@ export struct PluginHttpTasks {
         if ((error as HttpTaskError).uncertain) {
           this.ready = false;
           this.notice = '提交结果未知，已保留本次身份。请查询状态核对同一任务，请求不会再次发送。';
+        } else if ((error as HttpTaskError).message === 'PluginIoOtherSession') {
+          this.view.otherSession = true;
+          this.notice = '';
         } else {
           this.notice = '请根据批准额度检查所选端点、方法、相对目标、普通请求头、正文编码与超时。';
         }
@@ -325,6 +328,8 @@ export struct PluginHttpTasks {
               this.pending = '';
               this.notice = '用户已结束观察。此前远端效果仍未确认，本次尝试未被重发。';
             })
+        } else if (this.view.otherSession) {
+          this.label(this.t('文件读取与校验') + ' · ' + this.t('确认任务结束'))
         } else if (this.ready && this.endpointsReady) {
           if (this.choices().length) { this.requestForm() }
           else { this.label('没有端点匹配当前已启用、已批准的 HTTP 转发插件。') }

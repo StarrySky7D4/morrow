@@ -54,7 +54,7 @@ enum Imports<'run, 'registry> {
     Registered,
     Dependencies(DependencyCall<'run, 'registry>),
     Command(CommandExchange<'run>),
-    Http(CommandExchange<'run>),
+    Io(CommandExchange<'run>),
 }
 
 struct Exchange<'run, 'registry> {
@@ -148,11 +148,11 @@ fn call_command(
     exchange_response(caller, memory, output, capacity, response)
 }
 
-fn call_http(
+fn call_io(
     mut caller: Caller<'_, Exchange<'_, '_>>, input: u32, length: u32, output: u32, capacity: u32,
 ) -> std::result::Result<i32, wasmi::Error> {
     let (memory, request) = exchange_input(&caller, input, length, output, capacity, io::MAX_FRAME_BYTES)?;
-    let Imports::Http(dispatch) = &mut caller.data_mut().imports else { return Err(transport_error()); };
+    let Imports::Io(dispatch) = &mut caller.data_mut().imports else { return Err(transport_error()); };
     let response = dispatch(&request);
     exchange_response(caller, memory, output, capacity, response)
 }
@@ -271,6 +271,13 @@ impl Runtime {
 
     pub(crate) fn new_http(package: Package) -> Result<Self> {
         if !crate::plugin_http_task::supports(&package) { return Err("PluginIoRuntimeUnavailable".into()); }
+        Self::new_io(package).map_err(|error| {
+            if error == "PluginIoGuestInvalid" { "PluginHttpGuestInvalid".into() } else { error }
+        })
+    }
+
+    pub(crate) fn new_io(package: Package) -> Result<Self> {
+        if package.io_declaration().is_none() { return Err("PluginIoRuntimeUnavailable".into()); }
         let module = compile(&package)?;
         let expected = [
             ("morrow_task_v1", "read_input", 2),
@@ -283,15 +290,15 @@ impl Runtime {
                 item.module() == *namespace && item.name() == *name
                     && matches!(item.ty(), ExternType::Func(ty) if ty.params().len() == *arity
                         && ty.params().iter().all(|ty| *ty == ValType::I32) && ty.results() == [ValType::I32])
-            }) else { return Err("PluginHttpGuestInvalid".into()); };
-            if !found.insert(index) { return Err("PluginHttpGuestInvalid".into()); }
+            }) else { return Err("PluginIoGuestInvalid".into()); };
+            if !found.insert(index) { return Err("PluginIoGuestInvalid".into()); }
         }
-        if found.len() != expected.len() { return Err("PluginHttpGuestInvalid".into()); }
+        if found.len() != expected.len() { return Err("PluginIoGuestInvalid".into()); }
         Ok(Self { package, module })
     }
 
-    pub(crate) fn run_http(&self, request: &io::Request, dispatch: CommandExchange<'_>) -> Result<Vec<u8>> {
-        self.execute_bytes(request.bytes(), Imports::Http(dispatch))
+    pub(crate) fn run_io(&self, request: &io::Request, dispatch: CommandExchange<'_>) -> Result<Vec<u8>> {
+        self.execute_bytes(request.bytes(), Imports::Io(dispatch))
     }
 
     pub(crate) fn validate_command_package(package: &Package) -> Result<()> {
@@ -377,19 +384,19 @@ impl Runtime {
         let mut linker = Linker::new(self.module.engine());
         linker.func_wrap("morrow_task_v1", "read_input", read_input).map_err(runtime_error)?;
         linker.func_wrap("morrow_task_v1", "complete", complete).map_err(runtime_error)?;
-        if !matches!(imports, Imports::Isolated | Imports::Http(_)) {
+        if !matches!(imports, Imports::Isolated | Imports::Io(_)) {
             linker.func_wrap("morrow_v1", "exchange", call_command).map_err(runtime_error)?;
         }
         if matches!(imports, Imports::Dependencies(_)) {
             linker.func_wrap("morrow_dependency_v1", "call", call_dependency).map_err(runtime_error)?;
         }
-        if matches!(imports, Imports::Http(_)) {
-            linker.func_wrap("morrow_io_v1", "call", call_http).map_err(runtime_error)?;
+        if matches!(imports, Imports::Io(_)) {
+            linker.func_wrap("morrow_io_v1", "call", call_io).map_err(runtime_error)?;
         } else {
             store.data_mut().input = Some(input.into());
         }
         let instance = linker.instantiate_and_start(&mut store, &self.module).map_err(runtime_error)?;
-        if matches!(imports, Imports::Http(_)) { store.data_mut().input = Some(input.into()); }
+        if matches!(imports, Imports::Io(_)) { store.data_mut().input = Some(input.into()); }
         store.data_mut().imports = imports;
         let run = instance.get_typed_func::<(), i32>(&store, &self.package.manifest().entrypoint).map_err(runtime_error)?;
         let status = run.call(&mut store, ()).map_err(|error| {
