@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-03 **v96 / dev86** HTTP 任务在请求运行中显示 SSE 文本预览。完整响应继续通过任务结果读取，可核对状态、响应头与正文。[v96 验证](reports/ui-source/v96/validation.md)
+
 2026-12-03 **v95 / dev85**「网络与文件访问」新增 HTTP 任务。可用原版 Windows HTTP 转发插件向已批准端点发送单次请求，查看状态、取消、读取响应和确认结束。[v95 验证](reports/ui-source/v95/validation.md)
 
 2026-12-03 **v94 / dev84** 设置新增「网络与文件访问」。可逐项保存插件权限，为获批的插件版本创建、替换和停用 API 端点批准。[v94 验证](reports/ui-source/v94/validation.md)

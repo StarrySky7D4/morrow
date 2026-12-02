@@ -57,6 +57,7 @@ async fn addresses(target: &Url, local: bool) -> Result<Vec<SocketAddr>, Status>
 pub(crate) async fn send(
     endpoint: &Endpoint, request: HttpSubmission, target: Url,
     begin: impl FnOnce() -> Result<(), Status>,
+    observe: Option<&dyn Fn(&[u8])>,
 ) -> Result<HttpOutcome, Status> {
     let mut headers = HeaderMap::new();
     for header in request.headers {
@@ -95,6 +96,12 @@ pub(crate) async fn send(
     {
         return Err(Status::Quota);
     }
+    let observer = observe.filter(|_| {
+        response.status().is_success() && response.headers().get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("text/event-stream"))
+    });
     let mut headers = Vec::new();
     let mut header_bytes = 0;
     for (name, value) in response.headers() {
@@ -113,6 +120,7 @@ pub(crate) async fn send(
             return Err(Status::Quota);
         }
         body.extend_from_slice(&chunk);
+        if let Some(receive) = observer { receive(&chunk); }
     }
     Ok(HttpOutcome { status: Status::Completed, http_status: status, headers, body })
 }
@@ -161,7 +169,7 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(2), send(&endpoint, submission, target, || {
                 boundary.store(true, Ordering::Release);
                 Ok(())
-            })).await.unwrap().unwrap()
+            }, None)).await.unwrap().unwrap()
         });
         assert!(boundary.load(Ordering::Acquire));
         assert_eq!(result.http_status, 302);

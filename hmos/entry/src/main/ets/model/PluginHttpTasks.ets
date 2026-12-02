@@ -26,6 +26,40 @@ export interface HttpTaskResult {
   bodyBytes: number;
 }
 
+interface HttpPreviewChunk { offset: number; nextOffset: number; bytes: string; }
+const previewPageBytes: number = 16 * 1024;
+const previewPrefixBytes: number = 64 * 1024;
+const visiblePreviewUnits: number = 8192;
+
+export class HttpStreamPreview {
+  private decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
+  private position: number = 0;
+  private text: string = '';
+
+  offset(): number { return this.position; }
+
+  reset(): void {
+    this.decoder = util.TextDecoder.create('utf-8');
+    this.position = 0;
+    this.text = '';
+  }
+
+  append(chunk?: HttpPreviewChunk): string {
+    if (!chunk || chunk.offset !== this.position) { return this.text; }
+    const bytes = new util.Base64Helper().decodeSync(chunk.bytes);
+    if (bytes.length !== chunk.nextOffset - chunk.offset) {
+      throw new HttpTaskError('PluginHttpReplyUnavailable', true);
+    }
+    const content = this.text + this.decoder.decodeWithStream(bytes, { stream: true });
+    let start = Math.max(0, content.length - visiblePreviewUnits);
+    const lead = content.charCodeAt(start);
+    if (lead >= 0xDC00 && lead <= 0xDFFF) { start++; }
+    this.text = content.slice(start);
+    this.position = chunk.nextOffset;
+    return this.text;
+  }
+}
+
 interface RequestHeader { name: string; value: string; }
 interface TaskArgs {
   submission?: string;
@@ -37,6 +71,7 @@ interface TaskArgs {
   body?: string;
   bodyBase64?: boolean;
   timeoutMs?: number;
+  previewOffset?: number;
 }
 interface PluginArgs { revision: string; id?: string; digest?: string; httpTask: TaskArgs; }
 export interface HttpTaskCommand { action: string; plugin: PluginArgs; }
@@ -46,6 +81,8 @@ export class HttpTaskView {
   job: HttpTaskReceipt | null = null;
   history: HttpTaskReceipt[] = [];
   result?: HttpTaskResult;
+  previewOpen?: boolean;
+  preview?: HttpPreviewChunk;
 }
 
 export class HttpTaskError extends Error {
@@ -139,8 +176,19 @@ export async function submitHttpTask(command: HttpTaskCommand): Promise<HttpTask
   }
 }
 
-export async function controlHttpTask(action: string, submission: string = ''): Promise<HttpTaskView> {
-  const view = await call({ action, plugin: { revision: '', httpTask: { submission } } });
+export async function controlHttpTask(action: string, submission: string = '', previewOffset?: number): Promise<HttpTaskView> {
+  const view = await call({ action, plugin: { revision: '', httpTask: { submission, previewOffset } } });
+  if (view.previewOpen && (action !== 'plugin_http_status' || !submission || view.job?.submission !== submission ||
+    view.job.state !== 'running')) {
+    throw new HttpTaskError('PluginHttpReplyUnavailable', true);
+  }
+  const chunk = view.preview;
+  if (chunk && (!view.previewOpen || !Number.isInteger(chunk.offset) || chunk.offset !== previewOffset ||
+    !Number.isInteger(chunk.nextOffset) || chunk.offset < 0 || chunk.nextOffset <= chunk.offset ||
+    chunk.nextOffset > previewPrefixBytes || chunk.nextOffset - chunk.offset > previewPageBytes ||
+    typeof chunk.bytes !== 'string' || chunk.bytes.length !== 4 * Math.ceil((chunk.nextOffset - chunk.offset) / 3))) {
+    throw new HttpTaskError('PluginHttpReplyUnavailable', true);
+  }
   if (action === 'plugin_http_read' && (view.job?.submission !== submission || !view.job.delivered || !view.result)) {
     throw new HttpTaskError('PluginHttpReplyUnavailable', true);
   }

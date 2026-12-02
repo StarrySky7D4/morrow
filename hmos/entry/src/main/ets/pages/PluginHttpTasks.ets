@@ -1,6 +1,6 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { EndpointRecord } from '../model/PluginEndpoints';
-import { HttpTaskCommand, HttpTaskError, HttpTaskHeader, HttpTaskReceipt, HttpTaskResult, HttpTaskView,
+import { HttpStreamPreview, HttpTaskCommand, HttpTaskError, HttpTaskHeader, HttpTaskReceipt, HttpTaskResult, HttpTaskView,
   clearHttpPendingSubmission, controlHttpTask, httpPendingSubmission, httpTaskPlugin, prepareHttpTask,
   submitHttpTask } from '../model/PluginHttpTasks';
 import { PluginEntry } from '../model/PluginWorkbench';
@@ -35,6 +35,8 @@ export struct PluginHttpTasks {
   @State private notice: string = '';
   @State private view: HttpTaskView = new HttpTaskView();
   @State private result: HttpTaskResult | undefined = undefined;
+  @State private previewText: string = '';
+  private readonly streamPreview: HttpStreamPreview = new HttpStreamPreview();
   private alive: boolean = false;
   private timer: number = -1;
 
@@ -49,6 +51,7 @@ export struct PluginHttpTasks {
 
   private visibilityChanged(): void {
     this.stopTimer();
+    if (!this.active || !this.open) { this.clearPreview(); }
     if (this.alive && this.active && this.open) { this.control('plugin_http_status'); }
   }
 
@@ -66,6 +69,12 @@ export struct PluginHttpTasks {
   }
 
   private apply(view: HttpTaskView): void {
+    if (!this.open || !this.active || !view.previewOpen || view.job?.submission !== this.view.job?.submission) {
+      this.clearPreview();
+    } else {
+      this.previewText = this.streamPreview.append(view.preview);
+    }
+    view.preview = undefined;
     if (view.job?.submission !== this.view.job?.submission || view.job?.status !== 'completed') {
       this.result = undefined;
     }
@@ -77,16 +86,27 @@ export struct PluginHttpTasks {
 
   private canControl(): boolean { return this.active && this.open && !this.busy; }
 
+  private clearPreview(): void {
+    if (this.streamPreview.offset() !== 0) { this.streamPreview.reset(); }
+    this.previewText = '';
+  }
+
   private async control(action: string): Promise<void> {
     if (!this.canControl()) { return; }
     this.stopTimer();
     this.busy = true;
     const submission = this.view.job?.submission ?? '';
     try {
-      const next = await controlHttpTask(action, submission);
-      if (this.alive) { this.apply(next); if (action !== 'plugin_http_status') { this.notice = ''; } }
+      const offset = action === 'plugin_http_status' && submission ? this.streamPreview.offset() : undefined;
+      const next = await controlHttpTask(action, submission, offset);
+      if (this.alive) {
+        const recovering = !this.ready;
+        this.apply(next);
+        if (recovering || action !== 'plugin_http_status') { this.notice = ''; }
+      }
     } catch (_) {
       if (this.alive) {
+        this.clearPreview();
         this.ready = false;
         this.notice = action === 'plugin_http_read'
           ? '无法确认读取结果，结果可能已被消费。不会再次读取，仍可核对状态及退出情况。'
@@ -286,6 +306,11 @@ export struct PluginHttpTasks {
         if (this.busy) { LoadingProgress().height(18).width(18).color(this.palette.accent) }
         if (this.view.job) {
           this.receipt()
+          if (this.previewText) {
+            this.label(this.t('响应正文：纯文本预览') + ' · SSE')
+            Text(this.previewText).id('http-task-stream-preview').fontSize(12).fontColor(this.palette.ink)
+              .wordBreak(WordBreak.BREAK_ALL).maxLines(24).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+          }
           if (this.result) { this.output() }
         } else if (this.pending) {
           this.label('提交结果未知，已保留本次身份。请查询状态核对同一任务，请求不会再次发送。')

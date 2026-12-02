@@ -1,7 +1,7 @@
 //! One user-submitted HTTP forward job using the desktop guest and shared I/O frames.
 use std::{
     collections::{BTreeSet, VecDeque},
-    sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc::{self, Receiver, TryRecvError}},
+    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc::{self, Receiver, TryRecvError}},
     time::{Duration, Instant},
 };
 
@@ -22,6 +22,7 @@ use crate::{Result, draft_bridge::number, err, http_client, plugin_endpoints, pu
 const PROFILE: &str = "morrow.http.forward.v1";
 const MAX_SUBMISSIONS: usize = 512;
 const MAX_HISTORY: usize = 5;
+const PREVIEW_PAGE_BYTES: usize = 16 * 1024;
 
 pub(crate) fn supports(package: &Package) -> bool {
     let manifest = package.manifest();
@@ -49,6 +50,7 @@ pub(crate) struct Request {
     body: String,
     body_base64: bool,
     timeout_ms: u64,
+    preview_offset: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -122,6 +124,35 @@ fn empty(status: Status) -> HttpOutcome {
     HttpOutcome { status, http_status: 0, headers: Vec::new(), body: Vec::new() }
 }
 
+// The desktop HTTP task observes a bounded response prefix. It remains separate
+// from the authoritative frame delivered to the guest at completion.
+#[derive(Clone, Default)]
+struct SsePreview(Arc<Mutex<Vec<u8>>>);
+
+impl SsePreview {
+    fn for_submission(submission: &HttpSubmission) -> Option<Self> {
+        (submission.method == "POST" && submission.headers.iter().any(|header| {
+            header.name.eq_ignore_ascii_case("accept") && header.value.eq_ignore_ascii_case(b"text/event-stream")
+        })).then(Self::default)
+    }
+
+    fn append(&self, chunk: &[u8]) {
+        if let Ok(mut bytes) = self.0.lock() {
+            let count = chunk.len().min(io::MAX_PAYLOAD_BYTES - bytes.len());
+            bytes.extend_from_slice(&chunk[..count]);
+        }
+    }
+
+    fn read(&self, offset: usize) -> Option<Value> {
+        let bytes = self.0.lock().ok()?;
+        let remaining = bytes.get(offset..)?;
+        let count = remaining.len().min(PREVIEW_PAGE_BYTES);
+        (count > 0).then(|| json!({
+            "offset": offset, "nextOffset": offset + count, "bytes": STANDARD.encode(&remaining[..count]),
+        }))
+    }
+}
+
 struct Execution {
     guest: Runtime,
     endpoint: Endpoint,
@@ -130,6 +161,7 @@ struct Execution {
     request: io::Request,
     job_bytes: usize,
     authority: Authority,
+    preview: Option<SsePreview>,
 }
 
 impl Execution {
@@ -143,6 +175,12 @@ impl Execution {
         let returned = self.guest.run_http(&self.request, &mut |bytes| {
             if bytes != self.request.bytes() { return Err("PluginHttpGuestRequestChanged".into()); }
             let request = submission.take().ok_or("PluginHttpGuestCallRepeated")?;
+            let observe = |chunk: &[u8]| {
+                if self.authority.before_send().is_ok() && let Some(preview) = &self.preview {
+                    preview.append(chunk);
+                }
+            };
+            let observer = self.preview.as_ref().map(|_| &observe as &dyn Fn(&[u8]));
             let result = executor.block_on(async {
                 self.authority.before_send()?;
                 tokio::select! {
@@ -157,7 +195,7 @@ impl Execution {
                             self.authority.before_send()?;
                             dispatched = true;
                             Ok(())
-                        }),
+                        }, observer),
                     ) => result.map_err(|_| Status::Expired)?,
                 }
             });
@@ -198,6 +236,7 @@ struct Job {
     pending: Receiver<HttpOutcome>,
     outcome: Option<HttpOutcome>,
     delivered: bool,
+    preview: Option<SsePreview>,
 }
 
 impl Job {
@@ -213,6 +252,9 @@ impl Job {
             && let Err(status) = self.authority.live()
         {
             self.outcome = Some(empty(status));
+        }
+        if self.outcome.is_some() || self.authority.before_send().is_err() {
+            self.preview = None;
         }
     }
 
@@ -319,14 +361,15 @@ impl Session {
             deadline: Instant::now() + Duration::from_millis(submission.deadline_ms),
         };
         let (send, pending) = mpsc::channel();
+        let preview = SsePreview::for_submission(&submission);
         let job = Job {
             submission: crate::hex(&key), package_id: endpoint.package_id.clone(),
             origin: endpoint.origin.clone(), method: submission.method.clone(),
-            authority: authority.clone(), pending, outcome: None, delivered: false,
+            authority: authority.clone(), pending, outcome: None, delivered: false, preview: preview.clone(),
         };
         let execution = Execution {
             guest: Runtime::new_http(package)?, endpoint: endpoint.clone(), submission,
-            target, request: frame, job_bytes, authority,
+            target, request: frame, job_bytes, authority, preview,
         };
         std::thread::Builder::new().name("morrow-http-task".into()).spawn(move || {
             let _ = send.send(execution.run());
@@ -342,11 +385,23 @@ impl Session {
 
     pub(crate) fn control(&mut self, action: &str, request: Request) -> Result<Value> {
         if let Some(job) = self.job.as_mut() { job.refresh(); }
-        if action == "plugin_http_status" { return Ok(self.snapshot()); }
+        if action == "plugin_http_status" {
+            let mut reply = self.snapshot();
+            if let Some(job) = self.job.as_ref().filter(|job| job.submission == request.submission)
+                && job.outcome.is_none() && job.authority.before_send().is_ok()
+                && let Some(preview) = &job.preview
+            {
+                reply["previewOpen"] = json!(true);
+                if let Some(chunk) = request.preview_offset.and_then(|offset| preview.read(offset)) {
+                    reply["preview"] = chunk;
+                }
+            }
+            return Ok(reply);
+        }
         let job = self.job.as_mut().filter(|job| job.submission == request.submission).ok_or("PluginHttpJobChanged")?;
         match action {
             "plugin_http_cancel" => {
-                if job.outcome.is_none() { job.authority.cancel.cancel(); }
+                if job.outcome.is_none() { job.authority.cancel.cancel(); job.preview = None; }
             }
             "plugin_http_read" => {
                 let outcome = job.outcome.as_mut().ok_or("PluginHttpJobPending")?;
@@ -370,5 +425,36 @@ impl Session {
             _ => return Err("UnknownPluginAction".into()),
         }
         Ok(self.snapshot())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sse_preview_requires_explicit_post_and_has_repeatable_bounded_reads() {
+        let mut input = HttpSubmission {
+            operation_id: b"test".to_vec(), endpoint: b"fixture".to_vec(), method: "GET".into(),
+            relative_target: "/".into(), body: Vec::new(), credential: Vec::new(), deadline_ms: 1000,
+            headers: vec![Header { name: "Accept".into(), value: b"Text/Event-Stream".to_vec() }],
+        };
+        assert!(SsePreview::for_submission(&input).is_none());
+        input.method = "POST".into();
+        let preview = SsePreview::for_submission(&input).unwrap();
+        assert!(preview.read(0).is_none());
+        preview.append(b"data: \xe6");
+        assert_eq!(preview.read(0).unwrap()["nextOffset"], 7);
+        let lead = preview.read(0).unwrap();
+        preview.append(b"\xb5\x81\n\n");
+        assert_eq!(STANDARD.decode(preview.read(7).unwrap()["bytes"].as_str().unwrap()).unwrap(), b"\xb5\x81\n\n");
+        assert_eq!(STANDARD.decode(lead["bytes"].as_str().unwrap()).unwrap(), b"data: \xe6");
+        preview.append(&vec![b'a'; io::MAX_PAYLOAD_BYTES]);
+        assert_eq!(preview.read(0).unwrap()["nextOffset"], PREVIEW_PAGE_BYTES);
+        assert_eq!(preview.read(io::MAX_PAYLOAD_BYTES - 1).unwrap()["nextOffset"], io::MAX_PAYLOAD_BYTES);
+        assert!(preview.read(io::MAX_PAYLOAD_BYTES).is_none());
+        assert!(preview.read(usize::MAX).is_none());
+        input.headers[0].value = b"application/json".to_vec();
+        assert!(SsePreview::for_submission(&input).is_none());
     }
 }
