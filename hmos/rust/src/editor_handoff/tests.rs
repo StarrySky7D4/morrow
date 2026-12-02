@@ -673,6 +673,169 @@ fn close_plan(e: &Engine, wire: &str) -> intent_proto::Slot {
     live.active_bytes = intent::charge(&live).unwrap();
     live
 }
+
+fn recovery_request(step: &str, proof: Option<&Value>, observed: &str) -> Value {
+    json!({"action":"draft_handoff_recovery","handoff_recovery":{"step":step,"proof":proof,"observed":observed}})
+}
+
+fn recovery_detail(e: &mut Engine, proof: &Value, step: &str, observed: &str) -> Value {
+    run(e, recovery_request(step, Some(proof), observed))["handoff_recovery"]["detail"].clone()
+}
+
+#[test]
+fn handoff_recovery_finishes_original_steps_after_restarts_and_rejects_stale_choices() {
+    let (_dir, path, mut e, _, proof, _) = fixture();
+    let parent = s2(&mut e);
+    let planned = handoff_json(&proof, &parent, "Later raw draft 🧪\r\n\r\nS3");
+    let literal = serde_json::to_string(&planned).unwrap();
+    let journal = handoff_plan(&e, &literal);
+    intent::write(&mut e, &journal, 2).unwrap();
+    let card = e.host.store_local().card(CARD).unwrap().unwrap().encode();
+    drop(e);
+
+    let mut e = Engine::open(&path).unwrap();
+    let before = usage(&e);
+    let page = run(&mut e, recovery_request("list", None, ""));
+    assert_eq!(
+        page["handoff_recovery"]["page"]["rows"][0]["status"],
+        "pending"
+    );
+    let pending = recovery_detail(&mut e, &proof, "read", "");
+    assert_eq!(pending["values"], planned["child"]["values"]);
+    assert_eq!(pending["can_cancel"], true);
+    assert_eq!(usage(&e), before);
+    let observed = pending["observed"].as_str().unwrap();
+    let child = recovery_detail(&mut e, &proof, "complete", observed);
+    assert_eq!(child["row"]["status"], "child_committed");
+    assert_eq!(child["child_active"], true);
+    assert_eq!(usage(&e).0, before.0 + 1);
+    assert_eq!(
+        e.execute(request(recovery_request("cancel", Some(&proof), observed)))
+            .unwrap_err(),
+        "HandoffRecoveryObservationChanged"
+    );
+    assert_eq!(usage(&e).0, before.0 + 1);
+    drop(e);
+
+    let mut e = Engine::open(&path).unwrap();
+    let child = recovery_detail(&mut e, &proof, "read", "");
+    assert_eq!(child["row"]["status"], "child_committed");
+    assert_eq!(child["can_cancel"], false);
+    let retired = recovery_detail(
+        &mut e,
+        &proof,
+        "retire",
+        child["observed"].as_str().unwrap(),
+    );
+    assert_eq!(retired["row"]["status"], "parent_retired");
+    assert_eq!(usage(&e).0, before.0 + 2);
+    let exact_close = serde_json::to_string(&retired_close(&proof)).unwrap();
+    let plan = close_plan(&e, &exact_close);
+    intent::write(&mut e, &plan, 3).unwrap();
+    drop(e);
+
+    let mut e = Engine::open(&path).unwrap();
+    let retired = recovery_detail(&mut e, &proof, "read", "");
+    let closed = recovery_detail(
+        &mut e,
+        &proof,
+        "close",
+        retired["observed"].as_str().unwrap(),
+    );
+    assert_eq!(closed["row"]["status"], "closed");
+    assert_eq!(closed["values"], planned["child"]["values"]);
+    assert_eq!(
+        read(&mut e, &proof, "close")["close_request_json"],
+        exact_close
+    );
+    assert_eq!(usage(&e).0, before.0 + 4);
+    assert_eq!(
+        e.host.store_local().card(CARD).unwrap().unwrap().encode(),
+        card
+    );
+    let draft = run(
+        &mut e,
+        json!({"action":"draft_read","id":CARD,"draft_id":"child"}),
+    );
+    let mut expected = planned["child"]["values"].clone();
+    expected["assets"] = json!([]);
+    assert_eq!(draft["drafts"][0]["values"], expected);
+}
+
+#[test]
+fn cancelling_an_uncommitted_handoff_keeps_parent_and_plan_and_prevents_replay() {
+    let (_dir, path, mut e, _, proof, _) = fixture();
+    let parent = s2(&mut e);
+    let planned = handoff_json(&proof, &parent, "Raw plan remains available");
+    let wire = serde_json::to_string(&planned).unwrap();
+    let journal = handoff_plan(&e, &wire);
+    intent::write(&mut e, &journal, 2).unwrap();
+    let observed = recovery_detail(&mut e, &proof, "read", "");
+    let changed = recovery_detail(
+        &mut e,
+        &proof,
+        "cancel",
+        observed["observed"].as_str().unwrap(),
+    );
+    assert_eq!(changed["row"]["status"], "cancelled");
+    assert_eq!(changed["values"], planned["child"]["values"]);
+    assert_eq!(
+        read(&mut e, &proof, "close")["close_disposition"],
+        recovery::CANCELLED
+    );
+    assert!(draft::draft_card(&e.host, CARD, "child").unwrap().is_none());
+    drop(e);
+    let mut e = Engine::open(&path).unwrap();
+    let before = usage(&e);
+    assert_eq!(recovery_detail(&mut e, &proof, "read", ""), changed);
+    assert!(e.execute(request(handoff_request(&planned))).is_err());
+    assert_eq!(usage(&e), before);
+    let unchanged = run(
+        &mut e,
+        json!({"action":"draft_read","id":CARD,"draft_id":"parent"}),
+    );
+    assert_eq!(unchanged["drafts"][0]["values"], parent["values"]);
+    let continued = run(
+        &mut e,
+        json!({"action":"draft_save","draft":raw("parent","after-cancel","2","Keep working",1,"0",json!([]))}),
+    );
+    assert_eq!(
+        continued["drafts"][0]["values"]["description"]["text"],
+        "Keep working"
+    );
+}
+
+#[test]
+fn conflicting_child_identity_can_be_reviewed_but_never_replaced() {
+    let (_dir, _path, mut e, _, proof, _) = fixture();
+    let parent = s2(&mut e);
+    let planned = handoff_json(&proof, &parent, "Saved handoff proposal");
+    let journal = handoff_plan(&e, &serde_json::to_string(&planned).unwrap());
+    intent::write(&mut e, &journal, 2).unwrap();
+    let other = run(
+        &mut e,
+        json!({"action":"draft_save","draft":raw("child","unrelated-child","0","Other draft",0,"1",json!([]))}),
+    );
+    let before = usage(&e);
+    let observed = recovery_detail(&mut e, &proof, "read", "");
+    assert_eq!(observed["row"]["status"], "conflict");
+    assert_eq!(observed["can_cancel"], true);
+    let token = observed["observed"].as_str().unwrap();
+    assert_eq!(
+        e.execute(request(recovery_request("complete", Some(&proof), token)))
+            .unwrap_err(),
+        "HandoffRecoveryStepChanged"
+    );
+    assert_eq!(usage(&e), before);
+    let cancelled = recovery_detail(&mut e, &proof, "cancel", token);
+    assert_eq!(cancelled["row"]["status"], "cancelled");
+    let child = run(
+        &mut e,
+        json!({"action":"draft_read","id":CARD,"draft_id":"child"}),
+    );
+    assert_eq!(child["drafts"][0], other["drafts"][0]);
+}
+
 #[test]
 fn competing_saved_exact_and_handoff_plans_cas_one_intent_and_freeze_the_same_parent() {
     for close_wins in [false, true] {
@@ -1033,4 +1196,6 @@ fn actual_handoff_transaction_crashes_preserve_exact_plan_pins_and_fixed_retry()
     }
 }
 
-mod reopen_history_tests { include!("reopen_history_tests.rs"); }
+mod reopen_history_tests {
+    include!("reopen_history_tests.rs");
+}

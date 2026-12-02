@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-02 **v83 / dev73** 草稿交接恢复按原保存回执、交接计划和草稿事务判断当前状态。继续时复用已记录的步骤，确认前核对当前草稿版本和原操作。取消保留原草稿及交接记录。[v83 验证](../reports/ui-source/v83/validation.md)
+
 2026-12-02 **v82 / dev72** 草稿历史沿用 Rust 的草稿记录、附件预留记录和事务回执。归档将已停用草稿及已关闭的关联记录移出日常计数，原记录仍可查看。HMOS 的 JSON 导出保留原文和历史元数据。[v82 验证](../reports/ui-source/v82/validation.md)
 
 2026-12-02 **v81 / dev71** 复用 Windows 附件放弃决定的 Protobuf 模型。HMOS 用现有 Rust 导入日志核对原请求、草稿版本和放弃回执，清理单独核对。[v81 验证](../reports/ui-source/v81/validation.md)

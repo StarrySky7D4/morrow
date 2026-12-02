@@ -11,6 +11,8 @@ use prost::Message;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub(crate) mod recovery;
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Envelope {
@@ -399,6 +401,9 @@ pub(crate) fn validate_intent_shape(
             && live.close_request_json.is_empty()
             && live.close_plan_operation.is_empty()
             && live.close_disposition.is_empty() => {}
+        2 if handoff && live.close_disposition == recovery::CANCELLED => {
+            recovery::validate_cancellation(first, live)?;
+        }
         4 | 2 => {
             let c: intent::CloseLiteral = serde_json::from_str(&live.close_request_json)
                 .map_err(|_| "BusinessIntentCloseSchema")?;
@@ -632,7 +637,7 @@ fn resolve_imports(engine: &mut Engine, card: &str, parent: &str) -> Result<()> 
 }
 pub(crate) fn require_mutable(host: &HostRuntime, card: &str, parent: &str) -> Result<()> {
     for s in intent::all(host)? {
-        if s.card_id != card {
+        if s.card_id != card || s.close_disposition == recovery::CANCELLED {
             continue;
         }
         let planned = if !s.handoff_request_json.is_empty() {
@@ -669,6 +674,9 @@ fn registered(
         .ok_or("BusinessPlanHistoryMissing")?;
     if plan.phase != 3 || plan.generation != 3 {
         return Err("BusinessPlanHistoryShape".into());
+    }
+    if live.close_disposition == recovery::CANCELLED {
+        return Err("BusinessHandoffPlanCancelled".into());
     }
     let (h, c) = parse_handoff(&plan.handoff_request_json)?;
     if link_for(&first, &h, &c, &plan.handoff_request_json)? != *link
@@ -1269,6 +1277,7 @@ pub(crate) fn close(engine: &mut Engine, wire: &str, c: intent::CloseLiteral) ->
 pub(crate) fn reject_other_envelope(r: &Request) -> Result<()> {
     if r.business_handoff.is_some() && r.action != "draft_continue_business"
         || r.business_retirement.is_some() && r.action != "draft_continue_business_retire"
+        || r.handoff_recovery.is_some() && r.action != "draft_handoff_recovery"
     {
         return Err("BusinessHandoffEnvelopeActionMismatch".into());
     }

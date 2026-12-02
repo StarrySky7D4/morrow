@@ -118,8 +118,8 @@ function validateView(view: EditorIntentView, part: string): void {
     (view.retirement_request_json ?? '') !== '' && part !== 'retirement') { throw new Error('Intent reply mixes payload parts'); }
   // This domain-derived identity is present even before issue or after cancel.
   id(view.issue_operation);
-  if (view.phase === 'closed' ? !['cancel_prepared', 'saved_exact', 'handoff_retired'].includes(view.close_disposition) ||
-    view.current_generation !== (view.close_disposition === 'cancel_prepared' ? '2' : view.close_disposition === 'saved_exact' ? '4' : '5') :
+  if (view.phase === 'closed' ? !['cancel_prepared', 'saved_exact', 'handoff_retired', 'handoff_cancelled'].includes(view.close_disposition) ||
+    view.current_generation !== (view.close_disposition === 'cancel_prepared' ? '2' : view.close_disposition === 'handoff_retired' ? '5' : '4') :
     view.phase === 'close_planned' ? !['saved_exact', 'handoff_retired'].includes(view.close_disposition) ||
       view.current_generation !== (view.close_disposition === 'saved_exact' ? '3' : '4') : view.close_disposition !== '') {
     throw new Error('Unsupported intent close disposition');

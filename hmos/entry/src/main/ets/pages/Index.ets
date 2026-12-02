@@ -79,9 +79,12 @@ import { Values as DraftValues, TextValue as DraftTextValue, DraftScope, DraftRe
 import { EditorDraftForkCoordinator } from '../model/EditorDraftFork';
 import { DraftHistoryCommand, DraftHistoryPage, DraftHistoryRow, copyHistoryProof, validDraftHistoryPage,
   sameDraftHistoryProof, matchesRetiredDraft } from '../model/DraftHistory';
+import { HandoffDetail, HandoffOperationRejected, HandoffPage, HandoffRecoveryCommand, HandoffRow, HandoffStep, handoffActionLabel,
+  handoffActionPrompt, handoffResult, handoffStatusLabel, handoffSteps, validateHandoffDetail,
+  validateHandoffPage } from '../model/DraftHandoffRecovery';
 import { EditorBusinessFields, EditorBusinessSubmission } from '../model/EditorBusiness';
 import { EditorBusinessSessionCoordinator, EditorBusinessSessionHooks, EditorBusinessSessionReply, EditorBusinessSessionOwnerHooks,
-  EditorIntentView, EditorIntentProof } from '../model/EditorBusinessSession';
+  EditorIntentView, EditorIntentProof, sameEditorIntentProof } from '../model/EditorBusinessSession';
 import { EditorBusinessHandoffCoordinator, EditorBusinessHandoffHooks, EditorBusinessHandoffReply } from '../model/EditorBusinessHandoff';
 import { EditorBusinessRecoveryCoordinator, EditorBusinessRecoveryReady } from '../model/EditorBusinessRecovery';
 
@@ -287,6 +290,12 @@ struct Index {
   @State draftHistoryCursor: string = '';
   @State draftHistoryNotice: string = '';
   private draftHistoryArchiveCommand: DraftHistoryCommand | undefined = undefined;
+  @State handoffRecoveryOpen: boolean = false;
+  @State handoffRecoveryPage: HandoffPage | undefined = undefined;
+  @State handoffRecoveryDetail: HandoffDetail | undefined = undefined;
+  @State handoffRecoveryAfter: string = '';
+  @State handoffRecoveryNotice: string = '';
+  @State handoffRecoveryReadRequired: boolean = false;
   @State importDecisionOpen: boolean = false;
   @State importDecisionBusy: boolean = false;
   @State importDecisions: ImportDecision[] = [];
@@ -949,6 +958,13 @@ struct Index {
   }
   private closeDrafts(): void {
     if (!this.draftsOpen || this.draftActionBusy || this.attachmentWorking || this.studioClosing) { return; }
+    if (this.handoffRecoveryOpen) {
+      if (this.handoffRecoveryDetail && !this.handoffRecoverySplit()) {
+        this.handoffRecoveryDetail = undefined; this.handoffRecoveryNotice = ''; return;
+      }
+      this.handoffRecoveryOpen = false; this.handoffRecoveryDetail = undefined;
+      return;
+    }
     if (this.draftHistoryOpen) {
       if (this.draftHistorySelected && !this.draftHistorySplit()) { this.clearDraftHistorySelection(); return; }
       this.draftHistoryOpen = false;
@@ -962,6 +978,7 @@ struct Index {
   private openDrafts(): void {
     this.draftReview = undefined;
     this.draftHistoryOpen = false;
+    this.handoffRecoveryOpen = false;
     this.draftsOpen = true;
     this.loadBusinessIntents();
     this.refreshDraftList();
@@ -1140,6 +1157,115 @@ struct Index {
     } catch (error) {
       if (this.pageAlive) {
         this.draftHistoryNotice = error instanceof ExportDestinationError ? '草稿导出结果待核对，请检查目标文件。' : '草稿导出未完成。';
+      }
+    } finally { this.draftActionBusy = false; }
+  }
+  private handoffRecoveryCurrent(): boolean {
+    return this.pageAlive && this.foreground && this.draftsOpen && this.handoffRecoveryOpen;
+  }
+  private handoffRecoverySplit(): boolean { return this.studioDialogWidth(668) >= 620; }
+  private openHandoffRecovery(): void {
+    if (!this.draftActionsAvailable()) { return; }
+    this.handoffRecoveryOpen = true; this.handoffRecoveryPage = undefined; this.handoffRecoveryDetail = undefined;
+    this.handoffRecoveryAfter = ''; this.handoffRecoveryNotice = ''; this.handoffRecoveryReadRequired = false;
+    this.refreshHandoffRecovery('');
+  }
+  private async readHandoffRecoveryPage(after: string): Promise<void> {
+    const reply = await workbench.send(JSON.stringify(new HandoffRecoveryCommand('list', after)));
+    const page = reply.handoff_recovery?.page;
+    if (!reply.ok || reply.effect !== 'not_committed' || !page || reply.handoff_recovery?.detail !== null) {
+      throw new Error('Incomplete handoff page');
+    }
+    validateHandoffPage(page, after);
+    if (this.handoffRecoveryCurrent()) {
+      this.handoffRecoveryPage = page; this.handoffRecoveryAfter = after;
+    }
+  }
+  private async readHandoffRecoveryDetail(row: HandoffRow, step: string = 'read', observed: string = ''): Promise<HandoffDetail> {
+    const reply = await workbench.send(JSON.stringify(new HandoffRecoveryCommand(step, '', row.proof, observed)));
+    const detail = reply.handoff_recovery?.detail;
+    if (!reply.ok && reply.effect === 'not_committed') { throw new HandoffOperationRejected(reply.error); }
+    if (!reply.ok || reply.effect !== (step === 'read' ? 'not_committed' : 'committed') ||
+      !detail || reply.handoff_recovery?.page !== null) { throw new Error('Incomplete handoff detail'); }
+    validateHandoffDetail(detail, row);
+    return detail;
+  }
+  private async refreshHandoffRecovery(after: string, keepSelected: boolean = false): Promise<void> {
+    if (!this.handoffRecoveryCurrent() || !this.draftActionsAvailable()) { return; }
+    const row = keepSelected ? this.handoffRecoveryDetail?.row : undefined;
+    if (!row) { this.handoffRecoveryDetail = undefined; }
+    this.draftActionBusy = true; this.handoffRecoveryNotice = '';
+    try {
+      await this.readHandoffRecoveryPage(after);
+      if (row && this.handoffRecoveryCurrent()) {
+        const detail = await this.readHandoffRecoveryDetail(row);
+        if (this.handoffRecoveryCurrent()) { this.handoffRecoveryDetail = detail; }
+      }
+      if (this.handoffRecoveryCurrent()) { this.handoffRecoveryReadRequired = false; }
+    } catch (_) {
+      if (this.handoffRecoveryCurrent()) {
+        this.handoffRecoveryReadRequired = !!row;
+        this.handoffRecoveryNotice = '无法完成操作，请刷新并核对记录。';
+      }
+    } finally { this.draftActionBusy = false; }
+  }
+  private async selectHandoffRecovery(row: HandoffRow): Promise<void> {
+    if (!this.handoffRecoveryCurrent() || !this.draftActionsAvailable()) { return; }
+    this.draftActionBusy = true; this.handoffRecoveryNotice = '';
+    try {
+      const detail = await this.readHandoffRecoveryDetail(row);
+      if (this.handoffRecoveryCurrent()) {
+        this.handoffRecoveryDetail = detail; this.handoffRecoveryReadRequired = false;
+      }
+    } catch (_) {
+      if (this.handoffRecoveryCurrent()) {
+        this.handoffRecoveryDetail = undefined;
+        this.handoffRecoveryNotice = '无法完成操作，请刷新并核对记录。';
+      }
+    } finally { this.draftActionBusy = false; }
+  }
+  private canActOnHandoff(detail: HandoffDetail, step: HandoffStep): boolean {
+    const session = this.businessSession, current = this.handoffRecoveryDetail;
+    return this.handoffRecoveryCurrent() && this.draftActionsAvailable() && this.editorIdleForRead() &&
+      !this.handoffRecoveryReadRequired && !this.businessHandoff && !!current && current.observed === detail.observed &&
+      handoffSteps(detail).includes(step) && (!this.businessPending() ||
+        !!session?.proof && !session.unknown && !session.saving && sameEditorIntentProof(session.proof, detail.row.proof));
+  }
+  private confirmHandoffRecovery(detail: HandoffDetail, step: HandoffStep): void {
+    if (!this.canActOnHandoff(detail, step)) { return; }
+    this.getUIContext().showAlertDialog({ title: this.t('确认处理草稿交接'), message: this.t(handoffActionPrompt(step)),
+      primaryButton: { value: this.t('返回'), action: () => {} },
+      secondaryButton: { value: this.t(handoffActionLabel(step)), action: () => { this.actOnHandoffRecovery(detail, step); } } });
+  }
+  private async actOnHandoffRecovery(detail: HandoffDetail, step: HandoffStep): Promise<void> {
+    if (!this.canActOnHandoff(detail, step)) { return; }
+    this.draftActionBusy = true; this.handoffRecoveryNotice = '';
+    try {
+      const updated = await this.readHandoffRecoveryDetail(detail.row, step, detail.observed);
+      if (updated.row.status !== handoffResult(step)) { throw new Error('Handoff result status differs'); }
+      const original = this.businessSession?.proof;
+      if (original && sameEditorIntentProof(original, detail.row.proof)) {
+        this.businessRecovery?.dispose(); this.businessRecovery = undefined; this.businessRecoverySession = undefined;
+        this.businessSession = undefined; this.businessBinding = undefined; this.businessChanged();
+      }
+      if (!this.pageAlive || !this.handoffRecoveryOpen) { return; }
+      this.handoffRecoveryDetail = updated;
+      if (!this.handoffRecoveryCurrent()) {
+        this.handoffRecoveryNotice = '操作已确认，但列表尚未刷新。请刷新查看最新状态。';
+        return;
+      }
+      this.handoffRecoveryNotice = '操作已确认保存。';
+      try {
+        await this.loadDrafts(); await this.loadBusinessIntents();
+        await this.readHandoffRecoveryPage(this.handoffRecoveryAfter);
+      } catch (_) {
+        if (this.handoffRecoveryCurrent()) { this.handoffRecoveryNotice = '操作已确认，但列表尚未刷新。请刷新查看最新状态。'; }
+      }
+    } catch (error) {
+      if (this.pageAlive && this.handoffRecoveryOpen) {
+        this.handoffRecoveryReadRequired = true;
+        this.handoffRecoveryNotice = error instanceof HandoffOperationRejected ?
+          '无法完成操作，请刷新并核对记录。' : '交接结果尚未确认，请刷新核对原记录。';
       }
     } finally { this.draftActionBusy = false; }
   }
@@ -3043,6 +3169,7 @@ struct Index {
   private businessChanged(): void {
     const session = this.businessSession;
     if (!session) { this.businessStatus = ''; return; }
+    if (session.view?.close_disposition === 'handoff_cancelled') { this.businessStatus = this.t('交接已取消'); return; }
     this.businessStatus = this.businessHandoff?.unknown ? '卡片已保存，草稿接续或关闭尚未确认；请核对原步骤，完整输入仍保留。' :
       session.qualified ? '卡片已确认保存；草稿关闭或后续输入接续以各自回执为准。' :
       session.committed ? '已收到保存事实，完整结果尚待核对；当前输入仍保留。' :
@@ -6732,7 +6859,7 @@ struct Index {
     if (this.businessStatus.length > 0) {
       Column({ space: 8 }) {
         Text(this.businessStatus).fontSize(11).fontColor(this.muted()).width('100%')
-        if (this.businessSession || this.businessHandoff) {
+        if ((this.businessSession || this.businessHandoff) && this.businessSession?.view?.close_disposition !== 'handoff_cancelled') {
           Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
             if (!this.editorOpen) {
               Button('恢复原草稿', { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
@@ -6780,9 +6907,11 @@ struct Index {
       if (this.draftDrawerStatus) {
         Text(this.t(this.draftDrawerStatus)).fontSize(12).fontColor(this.accent()).width('100%').id('draft-archive-status')
       }
-      Row({ space: 6 }) {
+      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
         Button(this.t('草稿历史'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
           .enabled(this.draftActionsAvailable()).onClick(() => this.openDraftHistory()).id('draft-list-history')
+        Button(this.t('草稿交接恢复'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
+          .enabled(this.draftActionsAvailable()).onClick(() => this.openHandoffRecovery()).id('draft-list-handoff')
         Button(this.t('核对附件放弃决定'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
           .enabled(this.canOpenImportDecisions()).onClick(() => this.openImportDecisions()).id('draft-list-import-decisions')
       }.width('100%')
@@ -6853,7 +6982,10 @@ struct Index {
   @Builder
   DraftsSurface() {
     Stack() {
-      if (this.draftHistoryOpen) {
+      if (this.handoffRecoveryOpen) {
+        this.Rim('', 28, 'draft-handoff-panel')
+        this.HandoffRecoveryPanel()
+      } else if (this.draftHistoryOpen) {
         this.Rim('', 28, 'draft-history-panel')
         this.DraftHistoryPanel()
       } else if (this.draftReview) {
@@ -6987,6 +7119,107 @@ struct Index {
     }.padding(24).width(this.studioDialogWidth(760)).height(Math.min(620, this.studioDialogHeight()))
       .studioSurface().onAreaChange((_, area: Area) => this.rememberSurface('draft-history-panel', 28, area))
       .onClick((): void => {}).id('draft-history-panel')
+  }
+  @Builder
+  HandoffRecoveryList() {
+    Scroll() {
+      Column({ space: 8 }) {
+        if (this.handoffRecoveryPage && this.handoffRecoveryPage.rows.length === 0) {
+          Text(this.t('没有待查看的交接记录')).fontSize(13).fontColor(this.muted()).width('100%')
+        }
+        ForEach(this.handoffRecoveryPage?.rows ?? [], (row: HandoffRow) => {
+          Button({ type: ButtonType.Normal }) {
+            Column({ space: 6 }) {
+              Text(row.title || row.card_id).fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.ink())
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+              Text(this.t(handoffStatusLabel(row.status))).fontSize(12).fontColor(this.accent()).width('100%')
+            }.width('100%').alignItems(HorizontalAlign.Start)
+          }.width('100%').padding(12).borderRadius(this.round(12))
+            .backgroundColor(alpha(this.accent(), this.handoffRecoveryDetail?.row.proof.intent_id === row.proof.intent_id ? .16 : .05))
+            .accessibilityText(this.t('查看与核对') + ' · ' + (row.title || row.card_id) + ' · ' + this.t(handoffStatusLabel(row.status)))
+            .enabled(this.draftActionsAvailable()).onClick(() => this.selectHandoffRecovery(row))
+            .id('draft-handoff-row:' + row.proof.intent_id)
+        }, (row: HandoffRow): string => row.proof.intent_id + ':' + row.status)
+      }.width('100%').alignItems(HorizontalAlign.Start)
+    }.layoutWeight(1).width('100%').align(Alignment.TopStart).scrollBar(BarState.Off).id('draft-handoff-list')
+  }
+  @Builder
+  HandoffRecoveryDetails(detail: HandoffDetail) {
+    Scroll() {
+      Column({ space: 14 }) {
+        Text(detail.values.title.text || this.t('还没起名字的想法')).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+          .fontSize(20).fontWeight(FontWeight.Medium).fontColor(this.ink()).copyOption(CopyOptions.LocalDevice)
+          .width('100%').id('draft-handoff-name')
+        Text(this.t(handoffStatusLabel(detail.row.status))).fontSize(13).fontColor(this.accent())
+          .width('100%').id('draft-handoff-status')
+        Text(this.t(detail.values.category) + ' · ' + this.t(detail.values.stage)).fontSize(12).fontColor(this.muted()).width('100%')
+        this.DraftReviewField('正文 · Markdown', detail.values.description.text, 'draft-handoff-description')
+        this.DraftReviewField('假设 / 想试什么', detail.values.hypothesis.text, 'draft-handoff-hypothesis')
+        this.DraftReviewField('观察 / 留下发现', detail.values.conclusion.text, 'draft-handoff-conclusion')
+        this.DraftReviewField('待办', detail.values.todos.text, 'draft-handoff-todos')
+        if (detail.asset_names.length > 0) {
+          Text(this.t('已固定附件')).fontSize(12).fontColor(this.accent()).width('100%')
+          ForEach(detail.asset_names, (asset: string) => {
+            Text(asset).fontSize(12).fontColor(this.ink()).width('100%').copyOption(CopyOptions.LocalDevice)
+          }, (asset: string, index: number): string => asset + ':' + index.toString())
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start)
+    }.layoutWeight(1).width('100%').align(Alignment.TopStart).scrollBar(BarState.Off).id('draft-handoff-detail')
+  }
+  @Builder
+  HandoffRecoveryPanel() {
+    Column({ space: 12 }) {
+      this.StudioHeader(0xf4a1, this.t('草稿交接恢复'), 'draft-handoff-title', 'draft-handoff-back',
+        this.handoffRecoveryDetail && !this.handoffRecoverySplit() ? '返回历史列表' : '返回草稿列表',
+        this.draftActionsAvailable(), () => this.closeDrafts())
+      if (this.draftActionBusy) {
+        LoadingProgress().width(20).height(20).color(this.accent()).id('draft-handoff-busy')
+      }
+      if (this.handoffRecoveryNotice) {
+        Text(this.t(this.handoffRecoveryNotice)).fontSize(12).fontColor(this.accent()).width('100%').id('draft-handoff-notice')
+      }
+      Row({ space: 18 }) {
+        if (this.handoffRecoverySplit() || !this.handoffRecoveryDetail) {
+          Column() { this.HandoffRecoveryList() }.layoutWeight(1).height('100%')
+        }
+        if (this.handoffRecoveryDetail) {
+          Column() {
+            ForEach([this.handoffRecoveryDetail], (detail: HandoffDetail) => {
+              this.HandoffRecoveryDetails(detail)
+            }, (detail: HandoffDetail): string => detail.observed)
+          }.layoutWeight(1).height('100%')
+        }
+      }.layoutWeight(1).width('100%').alignItems(VerticalAlign.Top)
+      Row({ space: 4 }) {
+        if (this.handoffRecoverySplit() || !this.handoffRecoveryDetail) {
+          Button(this.t('第一页'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
+            .enabled(!!this.handoffRecoveryAfter && this.draftActionsAvailable()).onClick(() => this.refreshHandoffRecovery(''))
+            .id('draft-handoff-first')
+          Button(this.t('下一页'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
+            .enabled(!!this.handoffRecoveryPage?.next_after && this.draftActionsAvailable())
+            .onClick(() => this.refreshHandoffRecovery(this.handoffRecoveryPage?.next_after ?? '')).id('draft-handoff-next')
+        }
+        Blank()
+        Button(this.t('刷新列表'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
+          .enabled(this.draftActionsAvailable())
+          .onClick(() => this.refreshHandoffRecovery(this.handoffRecoveryAfter, true)).id('draft-handoff-refresh')
+      }.width('100%')
+      if (this.handoffRecoveryDetail && handoffSteps(this.handoffRecoveryDetail).length > 0) {
+        Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End }) {
+          ForEach(handoffSteps(this.handoffRecoveryDetail), (step: HandoffStep) => {
+            Button(this.t(handoffActionLabel(step)), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent())
+              .backgroundColor(step === 'cancel' ? Color.Transparent : alpha(this.accent(), .14)).borderRadius(this.round(12))
+              .enabled(!!this.handoffRecoveryDetail && this.canActOnHandoff(this.handoffRecoveryDetail, step))
+              .onClick(() => {
+                const detail = this.handoffRecoveryDetail;
+                if (detail) { this.confirmHandoffRecovery(detail, step); }
+              }).id('draft-handoff-action:' + step)
+          }, (step: HandoffStep): string => step)
+        }.width('100%')
+      }
+    }.padding(24).width(this.studioDialogWidth(668)).height(Math.min(620, this.studioDialogHeight()))
+      .studioSurface().onAreaChange((_, area: Area) => this.rememberSurface('draft-handoff-panel', 28, area))
+      .onClick((): void => {}).id('draft-handoff-panel')
   }
   @Builder
   DraftReviewPanel(record: DraftRecord) {

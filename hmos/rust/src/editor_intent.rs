@@ -64,7 +64,7 @@ pub struct Query {
 pub struct Close {
     pub request_json: String,
 }
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CloseLiteral {
     pub schema_version: u32,

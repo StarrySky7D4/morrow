@@ -2,6 +2,7 @@ import native from 'libmorrow.so';
 import { util } from '@kit.ArkTS';
 import { DraftRecord } from './EditorDraft';
 import { DraftHistoryReply } from './DraftHistory';
+import { HandoffReply } from './DraftHandoffRecovery';
 import { MarkdownDoc } from './Markdown';
 import { AssetView, ImportRequest, ImportRecord, ImportDecision } from './Attachments';
 import { readWorkspace, WorkspaceProjection } from './WorkspaceCatalog';
@@ -29,6 +30,7 @@ export interface Reply {
   markdown: MarkdownDoc; paste_text: string;
   imports: ImportRecord[];
   draft_history?: DraftHistoryReply;
+  handoff_recovery?: HandoffReply;
   import_decisions?: ImportDecision[];
   import_decision_next_after?: string;
   workspace?: WorkspaceProjection;

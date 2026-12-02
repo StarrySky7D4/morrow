@@ -90,6 +90,7 @@ pub struct Request {
     editor_intent_close: Option<editor_intent::Close>,
     business_handoff: Option<editor_handoff::Envelope>,
     business_retirement: Option<editor_handoff::Envelope>,
+    handoff_recovery: Option<editor_handoff::recovery::Command>,
     music: Option<music_bridge::Command>,
     font: Option<font::Save>,
     workspace: Option<workspace::PageRequest>,
@@ -178,6 +179,8 @@ pub struct Reply {
     #[serde(skip_serializing_if = "Option::is_none")]
     draft_history: Option<editor_draft_history::View>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    handoff_recovery: Option<editor_handoff::recovery::View>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     editor_commit: Option<editor_business::CommitView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     editor_intents: Option<Vec<editor_intent::View>>,
@@ -207,7 +210,7 @@ impl Reply {
             profile: "development-unsealed",
             effect: "unknown",
             imports: vec![], import_decisions: None, import_decision_next_after: None, draft_history: None,
-            editor_commit: None, editor_intents: None, intent_next_after: None, music: None, font: None, workspace: None,
+            handoff_recovery: None, editor_commit: None, editor_intents: None, intent_next_after: None, music: None, font: None, workspace: None,
         }
     }
 }
@@ -419,6 +422,7 @@ impl Engine {
         if r.action == "music" { return music_bridge::execute(self, music_bridge::take_command(r)?); }
         if matches!(r.action.as_str(), "music_import" | "music_export") { return Err("MusicFileDescriptorRequired".into()); }
         if matches!(r.action.as_str(), "draft_continue_business" | "draft_continue_business_retire") { return editor_handoff::execute(self, r); }
+        if r.action == "draft_handoff_recovery" { return editor_handoff::recovery::execute(self, r); }
         if r.action.starts_with("editor_intent_") { return editor_intent::execute(self, r); }
         if r.action == "editor_save" || r.action == "editor_commit_inspect" { return editor_business::execute(self, r); }
         if r.id.starts_with("morrow-host-") { return Err("HostOwnedIdentity".into()); }
