@@ -40,6 +40,7 @@ mod music_metadata;
 mod theme_runtime;
 mod theme_workspace;
 mod plugin_card_task;
+mod plugin_content_task;
 mod plugin_edit_proposal;
 mod plugin_endpoints;
 mod plugin_credentials;
@@ -424,7 +425,7 @@ impl Engine {
                     .card(&id)
                     .map_err(err)?
                     .ok_or("NotFound")?;
-                if !workspace::auxiliary(&card)? {
+                if !workspace::skip_in_idea_workspace(&card)? {
                     ids.push(id);
                 }
             }
@@ -479,6 +480,8 @@ impl Engine {
             let request = r.plugin.ok_or("PluginRequestRequired")?;
             let value = if r.action.starts_with("plugin_card_") {
                 workspace.card_task(&mut self.host, &r.action, request, self.start, &mut self.effect)?
+            } else if r.action.starts_with("plugin_content_") {
+                workspace.content_task(&mut self.host, &r.action, request, self.start, &mut self.effect)?
             } else if r.action.starts_with("plugin_credential_") {
                 workspace.credential(&mut self.host, &r.action, request, &mut self.effect)?
             } else if r.action.starts_with("plugin_endpoint_") {

@@ -4,7 +4,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use morrow_core::{
     dispatch::HostRuntime,
     lifecycle::{GrantKind, InstancePhase},
-    response::Outcome,
+    response::{Outcome, Response},
     runtime::{Command, ReadAttachment, ReadContent, RenameRequest},
     task::Invocation,
     transaction::{Lookup, Receipt},
@@ -139,47 +139,12 @@ pub(crate) fn run(
             return Err("PluginCardAttachmentChanged".into());
         }
     }
-    let invocation = Invocation::new(&request.operation, &command).map_err(err)?;
-    let mut connection = host.connect_package_approved(runtime.package(), approved).map_err(err)?;
-    let clock = || (started.elapsed().as_millis().min(u64::MAX as u128) as u64).saturating_add(1);
-    let now = clock();
-    let expires = now.saturating_add(TASK_LIFETIME_MS);
-    let grant = if let Command::ReadAttachment(attachment) = &command {
-        host.grant_attachment(&mut connection, &request.card, &attachment.attachment_id, expires, now)
-    } else {
-        host.grant(&mut connection, permission, &request.card, expires, now)
-    };
-    if let Err(error) = grant {
-        host.disconnect(&connection).map_err(err)?;
-        return Err(err(error));
-    }
-
-    let mut invoked = false;
-    let mut response = None;
-    let execution = runtime.run_command(&invocation, &mut |input| {
-        if invoked || input != invocation.command_bytes() { return Err("PluginCardTaskRequestChanged".into()); }
-        invoked = true;
-        if rename { *effect = "unknown"; }
-        let bytes = host.dispatch_guarded(&connection, input, clock, |current, _| {
-            if current == &command { Ok(()) } else { Err(morrow_core::Error::Integrity) }
-        }).map_err(err)?;
-        response = Some(bytes.clone());
-        Ok(bytes)
-    });
-    let live = host.connection_phase(&connection) == Ok(InstancePhase::Ready) && clock() < expires;
-    let closed = host.disconnect(&connection);
-    let completed = match (execution, response) {
-        (Ok(completion), Some(response)) if live && closed.is_ok() => {
-            invocation.verify_completion(&completion, &response).map_err(|_| "PluginCardTaskReplyInvalid".into())
-        }
-        (Err(error), _) => Err(error),
-        _ => Err("PluginCardTaskExecutionFailed".into()),
-    };
+    let completed = exchange(host, started, runtime, approved, permission, &command, effect);
     let base = |value: Value| json!({
         "card": request.card, "operation": request.operation, "kind": kind, "result": value,
     });
-    if rename && invoked {
-        // The guest can stop after dispatch. The store receipt is authoritative in that case.
+    if rename && *effect == "unknown" {
+        // A guest can stop after dispatch. The store receipt is authoritative.
         let lookup = host.store_local().lookup_for_card(&request.card, &request.operation).map_err(err)?;
         if let Lookup::Committed(receipt) = lookup {
             *effect = "committed";
@@ -190,6 +155,49 @@ pub(crate) fn run(
     let result = completed?;
     if rename && matches!(&result.outcome, Outcome::Rejected(_)) { *effect = "not_committed"; }
     Ok(base(outcome_value(result.outcome)?))
+}
+
+pub(crate) fn exchange(
+    host: &mut HostRuntime, started: Instant, runtime: &Runtime, approved: &BTreeSet<GrantKind>,
+    permission: GrantKind, command: &Command, effect: &mut &'static str,
+) -> Result<Response> {
+    let invocation = Invocation::new(command.request_id(), command).map_err(err)?;
+    let mut connection = host.connect_package_approved(runtime.package(), approved).map_err(err)?;
+    let clock = || (started.elapsed().as_millis().min(u64::MAX as u128) as u64).saturating_add(1);
+    let now = clock();
+    let expires = now.saturating_add(TASK_LIFETIME_MS);
+    let grant = if let Command::ReadAttachment(attachment) = command {
+        host.grant_attachment(&mut connection, command.card_id(), &attachment.attachment_id, expires, now)
+    } else {
+        host.grant(&mut connection, permission, command.card_id(), expires, now)
+    };
+    if let Err(error) = grant {
+        host.disconnect(&connection).map_err(err)?;
+        return Err(err(error));
+    }
+
+    let mut invoked = false;
+    let mut response = None;
+    let writes = matches!(command, Command::Rename(_) | Command::CreateContent(_) | Command::EditContent(_));
+    let execution = runtime.run_command(&invocation, &mut |input| {
+        if invoked || input != invocation.command_bytes() { return Err("PluginCardTaskRequestChanged".into()); }
+        invoked = true;
+        if writes { *effect = "unknown"; }
+        let bytes = host.dispatch_guarded(&connection, input, clock, |current, _| {
+            if current == command { Ok(()) } else { Err(morrow_core::Error::Integrity) }
+        }).map_err(err)?;
+        response = Some(bytes.clone());
+        Ok(bytes)
+    });
+    let live = host.connection_phase(&connection) == Ok(InstancePhase::Ready) && clock() < expires;
+    let closed = host.disconnect(&connection);
+    match (execution, response) {
+        (Ok(completion), Some(response)) if live && closed.is_ok() => {
+            invocation.verify_completion(&completion, &response).map_err(|_| "PluginCardTaskReplyInvalid".into())
+        }
+        (Err(error), _) => Err(error),
+        _ => Err("PluginCardTaskExecutionFailed".into()),
+    }
 }
 
 #[cfg(test)]

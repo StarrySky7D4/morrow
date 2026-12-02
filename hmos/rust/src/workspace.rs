@@ -1,6 +1,6 @@
 use crate::{
     CardView, Engine, Reply, Result, editor_draft, editor_draft_staging, editor_intent, err, font,
-    music_bridge, query_plan_v2, query_v2,
+    music_bridge, plugin_content_task, query_plan_v2, query_v2,
 };
 use morrow_core::{
     content::{CardRecord, MAX_RECORD_BYTES},
@@ -15,7 +15,7 @@ pub(crate) const WORKSPACE_CARD_LIMIT: usize = 10_000;
 const PAGE_ROWS: usize = 32;
 const PAGE_BYTES: usize = crate::LIMIT - 1024;
 
-pub(crate) fn auxiliary(card: &CardRecord) -> Result<bool> {
+pub(crate) fn skip_in_idea_workspace(card: &CardRecord) -> Result<bool> {
     if editor_draft::is_journal(card) {
         editor_draft::validate_journal(card).map_err(err)?;
     } else if editor_draft_staging::is_journal(card) {
@@ -29,7 +29,7 @@ pub(crate) fn auxiliary(card: &CardRecord) -> Result<bool> {
     } else if music_bridge::is_library(card) {
         music_bridge::validate_library(card)?;
     } else if !font::is_preference(card) {
-        return Ok(false);
+        return Ok(plugin_content_task::is_external_card(card));
     }
     Ok(true)
 }
@@ -60,7 +60,7 @@ impl Source {
     pub(crate) fn next_card(&mut self) -> Result<Option<FrozenCard>> {
         loop {
             for entry in self.entries.by_ref() {
-                if auxiliary(entry.card())? {
+                if skip_in_idea_workspace(entry.card())? {
                     continue;
                 }
                 if self.count == self.limit {

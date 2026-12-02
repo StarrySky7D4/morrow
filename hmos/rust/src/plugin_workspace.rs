@@ -12,7 +12,7 @@ use morrow_core::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Result, err, hex, plugin_card_task, plugin_credentials, plugin_directory_task, plugin_edit_proposal::{self, Proposal}, plugin_endpoints,
+use crate::{Result, err, hex, plugin_card_task, plugin_content_task, plugin_credentials, plugin_directory_task, plugin_edit_proposal::{self, Proposal}, plugin_endpoints,
     plugin_file_task, plugin_http_task,
     plugin_form::{self, Form}, pure_transform::{self, Runtime}, theme_runtime};
 
@@ -54,6 +54,10 @@ pub(crate) struct Request {
     card_task: Option<plugin_card_task::Request>,
     #[serde(rename = "editProof")]
     edit_proof: String,
+    #[serde(rename = "contentTask")]
+    content_task: Option<plugin_content_task::Request>,
+    #[serde(rename = "contentReview")]
+    content_review: String,
     slot: String,
     #[serde(rename = "providerId")]
     provider_id: String,
@@ -74,6 +78,7 @@ pub(crate) struct Workspace {
     registry: Registry,
     form: Option<Form>,
     edit: Option<Proposal>,
+    content_review: Option<plugin_content_task::Review>,
     http: plugin_http_task::Session,
     file: plugin_file_task::Session,
     directory: plugin_directory_task::Session,
@@ -164,6 +169,7 @@ fn entry(package: &Package, selection: Option<&Selection>, runnable: bool, depen
         "declaredIo": io_permission_names(package.io_capabilities()),
         "approvedIo": selection.map_or_else(Vec::new, |selection| io_permission_names(&selection.approved_io)),
         "supportsForm": !io_only && plugin_form::supports(package),
+        "supportsContentTask": plugin_content_task::supports(package),
         "commandOnly": !io_only && manifest.transform_handlers.is_empty(),
         "handlers": handlers,
         "dependencies": dependencies,
@@ -189,7 +195,7 @@ impl Workspace {
         let catalog_path = root.join("packages");
         let catalog = Catalog::open(&catalog_path).map_err(err)?;
         let registry = Registry::open(&root.join("registry"), Catalog::open(&catalog_path).map_err(err)?).map_err(err)?;
-        Ok(Self { catalog, registry, form: None, edit: None, http: plugin_http_task::Session::default(),
+        Ok(Self { catalog, registry, form: None, edit: None, content_review: None, http: plugin_http_task::Session::default(),
             file: plugin_file_task::Session::default(), directory: plugin_directory_task::Session::default() })
     }
 
@@ -334,6 +340,34 @@ impl Workspace {
                 let result = edit.commit(host, started, &self.registry, &package, &selection.approved, task, effect)?;
                 self.edit = None;
                 Ok(result)
+            }
+            _ => Err("UnknownPluginAction".into()),
+        }
+    }
+
+    pub(crate) fn content_task(
+        &mut self, host: &mut HostRuntime, action: &str, request: Request, started: Instant, effect: &mut &'static str,
+    ) -> Result<Value> {
+        if action == "plugin_content_cancel" {
+            self.content_review.take_if(|review| review.has_token(&request.content_review));
+            return Ok(json!({}));
+        }
+        let revision = self.revision(&request)?;
+        let digest = self.selected(&request)?;
+        let (package, selection) = self.registry.resolve_enabled(&request.id).map_err(err)?;
+        if selection.digest != digest { return Err("PluginSelectionChanged".into()); }
+        match action {
+            "plugin_content_review" => {
+                let task = request.content_task.ok_or("PluginContentTaskRequired")?;
+                let (review, preview) = plugin_content_task::Review::prepare(&package, &selection.approved, revision, task)?;
+                self.content_review = Some(review);
+                Ok(preview)
+            }
+            "plugin_content_run" => {
+                if request.content_task.is_some() { return Err("PluginContentReviewChanged".into()); }
+                let review = self.content_review.take_if(|review| review.matches(&request.content_review, digest, revision))
+                    .ok_or("PluginContentReviewChanged")?;
+                review.run(host, started, &Runtime::new(package)?, &selection.approved, effect)
             }
             _ => Err("UnknownPluginAction".into()),
         }

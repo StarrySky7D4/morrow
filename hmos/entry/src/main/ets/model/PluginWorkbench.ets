@@ -41,6 +41,7 @@ export interface PluginDependencyPicker {
 export interface PluginEntry extends PluginProvider {
   runnable: boolean;
   supportsForm: boolean;
+  supportsContentTask?: boolean;
   commandOnly: boolean;
   declared: string[];
   approved: string[];

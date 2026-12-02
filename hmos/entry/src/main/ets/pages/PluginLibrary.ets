@@ -1,6 +1,8 @@
 import { common } from '@kit.AbilityKit';
 import { PluginDependency, PluginDependencyPicker, PluginEntry, PluginHandler, PluginProvider,
   PluginView, PluginWorkbench } from '../model/PluginWorkbench';
+import { contentKinds } from '../model/PluginContentWorkbench';
+import { PluginContentDialog } from './PluginContentDialog';
 import { PluginForm, PluginFormPalette } from './PluginForm';
 import { PluginEndpoints } from './PluginEndpoints';
 import { uiText } from '../model/UiStrings';
@@ -100,6 +102,7 @@ export struct PluginLibrary {
   @Prop muted: string = '#777184';
   @Prop accent: string = '#7662BA';
   @Prop line: string = '#332D2543';
+  @Prop surface: string = '#FFFFFF';
   @Prop radius: number = 11;
   @Prop fontFamily: string = 'HarmonyOS Sans';
   @State view: PluginView = new PluginView();
@@ -111,6 +114,8 @@ export struct PluginLibrary {
   @State openFormDigest: string = '';
   @State dependencyIndex: number = -1;
   private workbench: PluginWorkbench | undefined;
+  private contentDialog: CustomDialogController | undefined;
+  private contentBusy: boolean = false;
 
   aboutToAppear(): void {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -132,6 +137,7 @@ export struct PluginLibrary {
   }
 
   aboutToDisappear(): void {
+    this.closeContentTask();
     this.workbench?.dispose();
     this.workbench = undefined;
   }
@@ -154,6 +160,34 @@ export struct PluginLibrary {
 
   private formPalette(): PluginFormPalette {
     return { ink: this.ink, muted: this.muted, accent: this.accent, line: this.line, radius: this.radius, fontFamily: this.fontFamily };
+  }
+
+  private openContentTask(entry: PluginEntry): void {
+    if (this.contentDialog || !entry.runnable || !this.available() || this.view.preview || !contentKinds(entry).length) { return; }
+    const revision = this.view.revision;
+    this.contentBusy = false;
+    const dialog = new CustomDialogController({
+      builder: PluginContentDialog({
+        entry, catalogRevision: revision, locale: this.locale, surface: this.surface, palette: this.formPalette(),
+        isCurrent: (): boolean => !!this.workbench && this.available() && this.view.revision === revision && !this.view.preview,
+        onBusy: (busy: boolean): void => { this.contentBusy = busy; },
+        onClose: (): void => { this.closeContentTask(); }
+      }),
+      autoCancel: false, alignment: DialogAlignment.Center, customStyle: true,
+      onWillDismiss: (action: DismissDialogAction): void => {
+        if (!this.contentBusy) { action.dismiss(); }
+      },
+      onDidDisappear: (): void => {
+        if (this.contentDialog === dialog) { this.contentDialog = undefined; }
+      }
+    });
+    this.contentDialog = dialog;
+    dialog.open();
+  }
+
+  private closeContentTask(): void {
+    this.contentDialog?.close();
+    this.contentDialog = undefined;
   }
 
   private select(entry: PluginEntry): void {
@@ -408,6 +442,13 @@ export struct PluginLibrary {
       if (!entry.ioOnly && entry.enabled && !entry.runnable) {
         Text(this.text('请绑定并启用必需的依赖插件。', 'Bind and enable the required plugin dependencies.'))
           .id('plugin-dependency-required:' + entry.id).fontSize(11).fontColor(this.muted).width('100%')
+      }
+      if (entry.supportsContentTask) {
+        Button(this.text('卡片任务', 'Card task'), { type: ButtonType.Normal }).id('plugin-content:' + entry.id)
+          .width('100%').height(38).fontSize(11).fontColor(this.accent).backgroundColor(Color.Transparent)
+          .border({ width: 1, radius: this.radius, color: this.line })
+          .enabled(entry.runnable && contentKinds(entry).length > 0 && this.available() && !this.view.preview)
+          .onClick((): void => { this.openContentTask(entry); })
       }
       if (entry.runnable && this.transforms(entry).length > 0) {
         Button(this.selectedId === entry.id && this.selectedDigest === entry.digest ? this.text('收起转换工具', 'Close transform') :

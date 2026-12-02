@@ -6786,7 +6786,8 @@ struct Index {
               Column({ space: 12 }) {
                 PluginLibrary({ ioMode: this.settingsPage === '网络与文件访问',
                   foreground: this.foreground, locale: this.locale, ink: this.ink(), muted: this.muted(),
-                  accent: this.accent(), line: this.line(), radius: this.round(11), fontFamily: this.fontFamily || 'HarmonyOS Sans' })
+                  accent: this.accent(), line: this.line(), surface: this.surface(),
+                  radius: this.round(11), fontFamily: this.fontFamily || 'HarmonyOS Sans' })
                 if (this.settingsPage === '插件管理') {
                   Divider().color(this.line())
                   this.ThemeSettings()
