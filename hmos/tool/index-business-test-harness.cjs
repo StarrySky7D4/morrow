@@ -50,7 +50,10 @@ names.push('sameTaskRows', 'taskCardCurrent', 'taskWriteReady', 'canSubmitTask',
   'bindDetailTasks', 'detailTaskReady', 'beginDetailTaskRename', 'detailTaskTextChanged', 'detailTaskInputCurrent',
   'finishDetailTaskInput', 'taskCommandForCard', 'submitDetailTaskText', 'detailTaskStageValue', 'chooseDetailTaskStage',
   'saveDetailTaskStage', 'confirmDetailTask', 'moveDetailTask', 'submitTaskOrder', 'copyTask', 'openTaskRename', 'moveSelectedTask',
-  'removeSelectedTask', 'startSavedTaskDrag', 'finishSavedTaskDrag', 'moveSavedTaskDrag', 'savedTaskRowId', 'dropSavedTask');
+  'removeSelectedTask', 'startSavedTaskDrag', 'ownsSavedTaskDrag', 'matchingSavedTaskDrag', 'savedTaskRowId',
+  'savedTaskViewport', 'rememberSavedTaskRow', 'savedTaskInsertionAt', 'showSavedTaskInsertion', 'hoverSavedTasks',
+  'scrollHeldTask', 'savedTasksScrolled', 'dropSavedTasks', 'stopSavedTaskDragScroll', 'leaveSavedTaskViewport',
+  'finishSavedTaskDrag', 'dragPayloadMatches', 'dragBounds', 'scrollAtDragEdge');
 // Shared current Save entrypoint for the existing field/todo integration
 // suites. Every helper here is extracted verbatim from the same freeze.
 for (const name of ['editorInputChanged', 'draftTextChanged', 'restoreSelection', 'fieldCountIndex', 'setFieldCount', 'fieldCountLabel',
@@ -102,7 +105,7 @@ function harness(options = {}) {
   }
   const m = { ...load('EditorDraft'), ...load('EditorFieldPolicy'), ...load('EditorBusiness'), ...load('EditorBusinessSession'),
     ...load('EditorDraftFork'), ...load('EditorPaste'), ...load('EditorBusinessHandoff'), ...load('EditorBusinessRecovery'),
-    ...load('WorkspaceCatalog') };
+    ...load('WorkspaceCatalog'), ...load('CardOrder') };
   const wb = load('Workbench'), actualSend = wb.workbench.send.bind(wb.workbench);
   wb.workbench.send = wire => {
     const action = JSON.parse(wire).action; calls.push(wire); events.push({ kind: 'admit', action, wire }); return actualSend(wire);
@@ -234,7 +237,10 @@ function harness(options = {}) {
   draft.resumeWrites = () => { events.push({ kind: 'resume' }); return resume(); };
   const context = vm.createContext({ exports: {}, ...m, uiText: load('UiStrings').uiText, DraftValues: m.Values, DraftTextValue: m.TextValue, Command: wb.Command,
     workbench: wb.workbench, util: { generateRandomUUID: () => 'index-op-' + (++uuid) }, setTimeout: fn => { const id = ++timer; timers.set(id, fn); return id; },
-    clearTimeout: id => timers.delete(id) }); vm.runInContext(pageCode, context, { filename: sourcePath }); page = new context.exports.ActualIndexBusiness();
+    clearTimeout: id => timers.delete(id), setInterval: fn => { const id = ++timer; timers.set(id, fn); return id; },
+    clearInterval: id => timers.delete(id), DragResult: { DROP_DISABLED: 'disabled', DROP_ENABLED: 'enabled', DRAG_FAILED: 'failed', DRAG_SUCCESSFUL: 'moved' },
+    DragBehavior: { MOVE: 'move' } }); vm.runInContext(pageCode, context, { filename: sourcePath }); page = new context.exports.ActualIndexBusiness();
+  Object.assign(page, { savedTaskDragTimer: -1, visibleSavedTaskRows: new Set() });
   const fieldPolicy = new m.EditorFieldPolicy(async wire => { const request = JSON.parse(wire); events.push({ kind: 'field', request });
     if (options.fieldIntercept) await options.fieldIntercept(request, page, draft); return JSON.stringify(fieldReply(request.field, request.text)); });
   Object.assign(page, { ready: true, pageAlive: true, foreground: true, textureMotionReduced: true, editorOpen: true, editorDraft: draft, editorValues: m.copyValues(values), fieldPolicy,

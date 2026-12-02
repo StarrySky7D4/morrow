@@ -210,17 +210,68 @@ test('details reorder, confirm removal and apply a chosen stage with all tasks c
  assert.equal(JSON.parse(h.wires[2]).task_id,'task-b');assert.deepEqual(plain(p.cards[0].tasks.map(task=>task.id)),['task-a']);
 });
 
-test('a saved task drag is confined to its original card revision, owner and target row',async t=>{
- const h=detailFixture(t),{p}=h;const s=h.snapshot(),[first,second]=s.card.tasks;
- p.verticalBounds=()=>[20,50];
- p.startSavedTaskDrag(s.card,first,'',s.epoch);
- p.dropSavedTask(s.card,second,'',s.epoch,{getWindowY:()=>55});
- assert.equal(h.wires.length,0);
- p.startSavedTaskDrag(s.card,first,'',s.epoch);
- p.dropSavedTask(s.card,second,'',s.epoch,{getWindowY:()=>45});await settle();
+function taskDragEvent(x,y) {
+ return {getWindowX:()=>x,getWindowY:()=>y,setResult(result){this.result=result;}};
+}
+
+test('saved tasks accept only the current drag, view and visible target row',async t=>{
+ const h=detailFixture(t),{p}=h,s=h.snapshot(),[first,second]=s.card.tasks;
+ const viewport={left:10,top:0,right:300,bottom:300};
+ const target={left:30,top:85,right:260,bottom:185};
+ p.dragBounds=id=>id==='detail-scroll'?viewport:id===p.savedTaskRowId(second,'')?target:undefined;
+ assert.ok(!p.startSavedTaskDrag(s.card,first,'replaced-editor').extraInfo);
+ const getPayload=()=>JSON.stringify({extraInfo:p.startSavedTaskDrag(s.card,first,'').extraInfo});
+ const release=()=>taskDragEvent(100,160);
+ const payload=getPayload();
+ p.rememberSavedTaskRow(p.savedTaskRowId(second,''),true);
+ const wrongOwner=release();p.dropSavedTasks('replaced-editor',wrongOwner,payload);
+ assert.equal(wrongOwner.result,'failed');
+ const wrongNonce=release();p.dropSavedTasks('',wrongNonce,JSON.stringify({extraInfo:'earlier drag'}));
+ assert.equal(wrongNonce.result,'failed');
+ const outside=taskDragEvent(285,160);p.dropSavedTasks('',outside,payload);
+ assert.equal(outside.result,'failed');
+ assert.equal(p.savedTaskDrag,undefined);
+ const invisible=getPayload();p.rememberSavedTaskRow(p.savedTaskRowId(second,''),false);
+ const covered=release();p.dropSavedTasks('',covered,invisible);
+ assert.equal(covered.result,'failed');
+ const oldRevision=getPayload();p.editorInputEpoch++;
+ const stale=release();p.dropSavedTasks('',stale,oldRevision);
+ assert.equal(stale.result,'failed');
+ p.finishSavedTaskDrag();
+ assert.deepEqual(h.wires,[]);
+});
+
+test('a saved task drag scrolls its viewport and recomputes the insertion from the current bounds',async t=>{
+ const h=detailFixture(t),{p}=h,s=h.snapshot(),[first,second]=s.card.tasks;
+ const viewport={left:10,top:0,right:300,bottom:300};
+ const target={left:30,top:261,right:260,bottom:295};
+ p.dragBounds=id=>id==='detail-scroll'?viewport:id===p.savedTaskRowId(second,'')?target:undefined;
+ p.rememberSavedTaskRow(p.savedTaskRowId(second,''),true);
+ let delta=0;
+ p.detailScroller={isAtEnd:()=>false,scrollBy(x,y){
+  assert.equal(x,0);delta+=y;target.top-=y;target.bottom-=y;
+  p.savedTasksScrolled('');
+ }};
+ p.editorInputEpoch++;
+ const payload=JSON.stringify({extraInfo:p.startSavedTaskDrag(s.card,first,'').extraInfo});
+ assert.equal(p.savedTaskDrag.epoch,p.editorInputEpoch,'keeps the epoch at gesture start, after the row was rendered');
+ const hover=taskDragEvent(100,254);p.hoverSavedTasks('',hover,payload);
+ assert.equal(hover.result,'enabled');
+ assert.equal(p.savedTaskInsertion,undefined,'a hover gap does not show a guide');
+ assert.ok(p.savedTaskDragTimer>0);
+ p.scrollHeldTask(p.savedTaskDrag);
+ assert.equal(delta,12);
+ assert.equal(p.savedTaskInsertion.side,'before');
+ p.scrollHeldTask(p.savedTaskDrag);
+ assert.equal(delta,24);
+ assert.equal(p.savedTaskInsertion.side,'after');
+ const drop=taskDragEvent(100,254);p.dropSavedTasks('',drop,payload);await settle();
+ assert.equal(drop.result,'moved');
  assert.deepEqual(JSON.parse(h.wires[0]).order,['task-b','task-a']);
- p.startSavedTaskDrag(s.card,first,'',s.epoch);assert.equal(p.savedTaskDrag,undefined);
- assert.equal(h.wires.length,1);
+ assert.equal(p.savedTaskDrag,undefined);
+ assert.equal(p.savedTaskInsertion,undefined);
+ assert.equal(p.savedTaskDragTimer,-1);
+ assert.ok(!p.startSavedTaskDrag(s.card,first,'').extraInfo);
 });
 test('Unknown outcome before/after commit blocks replacement direction and retry reuses original wire/CAS/operation/flag',async t=>{
  for(const committed of [false,true]){let fail=true;const h=fixture(t,{reply:(wire,c,receive,base)=>{if(fail){fail=false;if(committed){const r=receive();base.page.cards=plain(r.cards);}throw Error('Lost task response');}return receive();}}),s=h.snapshot();

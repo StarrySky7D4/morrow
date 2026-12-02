@@ -65,7 +65,7 @@ import { mergeWorkspaceCard } from '../model/WorkspaceCatalog';
 import { CardDataSource, WorkspaceCard } from '../model/CardDataSource';
 import { cardAttachmentLabel, cardCoverKey, cardCoverTargets, firstCardImage } from '../model/CardAttachments';
 import { CardDragBounds, CardDragPoint, CardDropSide, CardOrderPreferences, cardDragScrollDelta, cardDropSide,
-  cardOrderPage } from '../model/CardOrder';
+  cardOrderPage, moveRelative } from '../model/CardOrder';
 import { ATTACHMENT_EXPORT_LIMIT, AttachmentFiles, PreparedAttachment, VerifiedPreview, AttachmentRecoveryDiagnostic,
   ClipboardConversion } from '../model/AttachmentFiles';
 import { AssetView, ImportRecord, ImportCommand, attachmentKind, attachmentSize, attachmentIcon, attachmentDetails,
@@ -106,8 +106,8 @@ class CardDrag {
     this.card = card; this.token = token; this.revision = revision; this.nonce = nonce;
   }
 }
-interface CardDragExtra { extraInfo?: string; }
-interface CardInsertion { target: string; side: CardDropSide; }
+interface DragExtra { extraInfo?: string; }
+interface DragInsertion { target: string; side: CardDropSide; }
 interface SettingsSliderOptions {
   min?: number;
   step?: number;
@@ -118,7 +118,14 @@ interface SettingsSliderOptions {
 interface RawForkRetirementIdentity { operation_id: string; }
 interface RawForkRetirementCommand { fork_retirement: RawForkRetirementIdentity; }
 interface DetailTaskInput { incarnation: number; taskId: string; source: string; text: string; composing: boolean; }
-interface SavedTaskDrag { card: CardView; task: TaskView; owner: string; epoch: number; }
+interface SavedTaskDrag {
+  card: CardView;
+  task: TaskView;
+  owner: string;
+  epoch: number;
+  nonce: string;
+  point?: CardDragPoint;
+}
 
 interface QuickCaptureRequest {
   input: string;
@@ -160,7 +167,7 @@ struct Index {
   @State orderWorking: boolean = false;
   @State orderError: string = '';
   @State dragSource: string = '';
-  @State private cardInsertion: CardInsertion | undefined = undefined;
+  @State private cardInsertion: DragInsertion | undefined = undefined;
   private heldCard: CardDrag | undefined = undefined;
   private cardDragPoint: CardDragPoint | undefined = undefined;
   private cardDragTimer: number = -1;
@@ -183,6 +190,9 @@ struct Index {
   @State private detailTaskRename: DetailTaskInput | undefined = undefined;
   private detailTaskIncarnation: number = 0;
   private savedTaskDrag: SavedTaskDrag | undefined = undefined;
+  @State private savedTaskInsertion: DragInsertion | undefined = undefined;
+  private savedTaskDragTimer: number = -1;
+  private visibleSavedTaskRows: Set<string> = new Set();
   @State fieldCountLabels: string[] = ['', '', '', '', '', ''];
   @State fieldValidationWorking: boolean = false;
   private fieldPolicy: EditorFieldPolicy = new EditorFieldPolicy((request: string): Promise<string> => native.editorField(request));
@@ -707,6 +717,7 @@ struct Index {
   aboutToDisappear(): void {
     this.finishGlassPaint();
     if (this.heldCard) { this.endCardDrag(); }
+    if (this.savedTaskDrag) { this.finishSavedTaskDrag(); }
     this.unsubscribeFont?.();
     this.unsubscribeFont = undefined;
     this.revokeFontRoute();
@@ -757,6 +768,7 @@ struct Index {
     if (!this.foreground) {
       this.finishGlassPaint();
       if (this.heldCard) { this.endCardDrag(); }
+      if (this.savedTaskDrag) { this.finishSavedTaskDrag(); }
     }
     if (this.foreground) {
       const pickerReturn = this.fontPickerReturn;
@@ -3967,34 +3979,105 @@ struct Index {
     if (!this.canTaskAction(c, task, owner, epoch)) { return; }
     if (owner) { this.confirmTaskChange(task, c, owner, epoch); } else { this.confirmDetailTask(c, epoch, task); }
   }
-  private startSavedTaskDrag(c: CardView, task: TaskView, owner: string, epoch: number): DragItemInfo {
+  private startSavedTaskDrag(c: CardView, task: TaskView, owner: string): DragItemInfo {
     this.finishSavedTaskDrag();
-    if (this.canTaskAction(c, task, owner, epoch)) { this.savedTaskDrag = { card: c, task, owner, epoch }; }
-    return { extraInfo: '' };
+    // A selection callback can run after this row is built. The drag owns
+    // the exact current editor and card revision from the start of the gesture.
+    const epoch = this.editorInputEpoch;
+    if (c.tasks.length < 2 || !this.canTaskAction(c, task, owner, epoch)) { return {}; }
+    const nonce = util.generateRandomUUID(true);
+    this.savedTaskDrag = { card: c, task, owner, epoch, nonce };
+    return { extraInfo: nonce, builder: (): void => { this.DragPreview(task.text); } };
+  }
+  private ownsSavedTaskDrag(held: SavedTaskDrag): boolean {
+    return this.savedTaskDrag === held && this.canTaskAction(held.card, held.task, held.owner, held.epoch);
+  }
+  private matchingSavedTaskDrag(owner: string, extra: string | undefined): SavedTaskDrag | undefined {
+    const held = this.savedTaskDrag;
+    return held && held.owner === owner && this.dragPayloadMatches(extra, held.nonce) && this.ownsSavedTaskDrag(held)
+      ? held : undefined;
+  }
+  private savedTaskRowId(task: TaskView, owner: string): string { return (owner ? 'editor-task-row:' : 'detail-task-row:') + task.id; }
+  private savedTaskViewport(owner: string): string { return owner ? 'editor-scroll' : 'detail-scroll'; }
+  private rememberSavedTaskRow(id: string, visible: boolean): void {
+    if (visible) { this.visibleSavedTaskRows.add(id); }
+    else { this.visibleSavedTaskRows.delete(id); }
+  }
+  private savedTaskInsertionAt(held: SavedTaskDrag, point: CardDragPoint,
+    viewport: CardDragBounds | undefined): DragInsertion | undefined {
+    if (!viewport || !cardDropSide(point, viewport)) { return undefined; }
+    for (const task of held.card.tasks) {
+      const id = this.savedTaskRowId(task, held.owner);
+      if (task.id === held.task.id || !this.visibleSavedTaskRows.has(id)) { continue; }
+      const bounds = this.dragBounds(id);
+      const side = bounds ? cardDropSide(point, bounds) : undefined;
+      if (side) { return { target: task.id, side }; }
+    }
+    return undefined;
+  }
+  private showSavedTaskInsertion(insertion: DragInsertion | undefined): void {
+    if (this.savedTaskInsertion?.target !== insertion?.target || this.savedTaskInsertion?.side !== insertion?.side) {
+      this.savedTaskInsertion = insertion;
+    }
+  }
+  private hoverSavedTasks(owner: string, event: DragEvent, extra: string | undefined): void {
+    if (!this.savedTaskDrag) { return; }
+    const held = this.matchingSavedTaskDrag(owner, extra);
+    if (!held) { event.setResult(DragResult.DROP_DISABLED); return; }
+    const point: CardDragPoint = { x: event.getWindowX(), y: event.getWindowY() };
+    held.point = point;
+    const viewport = this.dragBounds(this.savedTaskViewport(owner));
+    const insertion = this.savedTaskInsertionAt(held, point, viewport);
+    this.showSavedTaskInsertion(insertion);
+    // Keep the scroll viewport eligible while rows move under the pointer.
+    // The drop handler validates the current row and rejects gaps.
+    event.setResult(DragResult.DROP_ENABLED);
+    event.dragBehavior = DragBehavior.MOVE;
+    if (viewport && cardDragScrollDelta(point, viewport) && this.savedTaskDragTimer === -1) {
+      this.savedTaskDragTimer = setInterval((): void => this.scrollHeldTask(held), 16);
+    }
+  }
+  private scrollHeldTask(held: SavedTaskDrag): void {
+    if (this.savedTaskDrag !== held) { return; }
+    if (!this.ownsSavedTaskDrag(held)) { this.finishSavedTaskDrag(); return; }
+    const scroller = held.owner ? this.editorScroller : this.detailScroller;
+    if (!this.scrollAtDragEdge(held.point, this.savedTaskViewport(held.owner), scroller)) { this.stopSavedTaskDragScroll(); }
+  }
+  private savedTasksScrolled(owner: string): void {
+    const held = this.savedTaskDrag;
+    if (held?.owner !== owner) { return; }
+    if (!this.ownsSavedTaskDrag(held)) { this.finishSavedTaskDrag(); return; }
+    if (held.point) {
+      this.showSavedTaskInsertion(this.savedTaskInsertionAt(held, held.point, this.dragBounds(this.savedTaskViewport(owner))));
+    }
+  }
+  private dropSavedTasks(owner: string, event: DragEvent, extra: string | undefined): void {
+    if (!this.savedTaskDrag) { return; }
+    const held = this.matchingSavedTaskDrag(owner, extra);
+    if (!held) { event.setResult(DragResult.DRAG_FAILED); return; }
+    const point: CardDragPoint = { x: event.getWindowX(), y: event.getWindowY() };
+    const insertion = this.savedTaskInsertionAt(held, point, this.dragBounds(this.savedTaskViewport(owner)));
+    event.setResult(insertion ? DragResult.DRAG_SUCCESSFUL : DragResult.DRAG_FAILED);
+    this.finishSavedTaskDrag();
+    if (insertion) {
+      const order = held.card.tasks.map((task: TaskView): string => task.id);
+      this.submitTaskOrder(held.card, moveRelative(order, held.task.id, insertion.target, insertion.side === 'after'), owner, held.epoch);
+    }
+  }
+  private stopSavedTaskDragScroll(): void {
+    if (this.savedTaskDragTimer !== -1) { clearInterval(this.savedTaskDragTimer); this.savedTaskDragTimer = -1; }
+  }
+  private leaveSavedTaskViewport(owner: string): void {
+    const held = this.savedTaskDrag;
+    if (held?.owner !== owner) { return; }
+    held.point = undefined;
+    this.showSavedTaskInsertion(undefined);
+    this.stopSavedTaskDragScroll();
   }
   private finishSavedTaskDrag(): void {
     if (!this.savedTaskDrag) { return; }
+    this.leaveSavedTaskViewport(this.savedTaskDrag.owner);
     this.savedTaskDrag = undefined;
-    this.todoDragPosition('', 0, false);
-  }
-  private moveSavedTaskDrag(event: DragEvent): void {
-    const held = this.savedTaskDrag;
-    if (!held || !this.canTaskAction(held.card, held.task, held.owner, held.epoch)) { this.finishSavedTaskDrag(); return; }
-    this.scrollTaskDrag(held.owner ? this.editorScroller : this.detailScroller, held.owner ? 'editor-scroll' : 'detail-scroll', event.getWindowY(),
-      (): boolean => this.savedTaskDrag === held && this.canTaskAction(held.card, held.task, held.owner, held.epoch));
-  }
-  private savedTaskRowId(task: TaskView, owner: string): string { return (owner ? 'editor-task-row:' : 'detail-task-row:') + task.id; }
-  private dropSavedTask(c: CardView, target: TaskView, owner: string, epoch: number, event: DragEvent): void {
-    const held = this.savedTaskDrag; this.finishSavedTaskDrag();
-    if (!held || held.card.id !== c.id || held.card.source !== c.source || held.owner !== owner || held.epoch !== epoch ||
-      held.task.id === target.id || !this.canTaskAction(held.card, held.task, owner, epoch) || !this.canTaskAction(c, target, owner, epoch)) { return; }
-    const bounds = this.verticalBounds(this.savedTaskRowId(target, owner)), y = event.getWindowY();
-    if (bounds.length !== 2 || !Number.isFinite(y) || y < bounds[0] || y > bounds[1]) { return; }
-    const order = c.tasks.filter((task: TaskView): boolean => task.id !== held.task.id).map((task: TaskView): string => task.id);
-    const targetIndex = order.indexOf(target.id);
-    if (targetIndex < 0) { return; }
-    order.splice(targetIndex + (y >= (bounds[0] + bounds[1]) / 2 ? 1 : 0), 0, held.task.id);
-    this.submitTaskOrder(c, order, owner, epoch);
   }
   private detailTaskInputEnabled(c: CardView, input: DetailTaskInput, epoch: number): boolean {
     return this.taskCardCurrent(c, '', epoch) && this.taskWriteReady(c, '') &&
@@ -4017,33 +4100,39 @@ struct Index {
   }
   @Builder
   SavedTaskRow(c: CardView, task: TaskView, owner: string, epoch: number) {
-    Column({ space: 4 }) {
-      Row({ space: 8 }) {
-        if (c.content_kind === 'v2' && !c.deleted) {
-          Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf6e3, 19, () => this.muted()) }
-            .width(32).height(36).padding(0).backgroundColor(Color.Transparent)
-            .id((owner ? 'editor-task-drag:' : 'detail-task-drag:') + task.id).accessibilityText(this.t('拖拽排序') + '：' + task.text)
-            .enabled(c.tasks.length > 1 && this.canTaskAction(c, task, owner, epoch))
-            .draggable(c.tasks.length > 1 && this.canTaskAction(c, task, owner, epoch))
-            .onDragStart((): DragItemInfo => this.startSavedTaskDrag(c, task, owner, epoch))
-            .onDragMove((event: DragEvent): void => this.moveSavedTaskDrag(event)).onDragEnd((): void => this.finishSavedTaskDrag())
-        }
-        this.TaskCompletionControl(c, task, owner, epoch)
-        Text(task.text).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.ink()).layoutWeight(1)
-          .copyOption(CopyOptions.LocalDevice).bindContextMenuByResponseType(this.taskMenu(c, task, owner, epoch), ResponseType.RightClick)
-        if (c.content_kind === 'v2') {
-          Button('···', { type: ButtonType.Normal }).fontSize(20).fontColor(this.muted()).width(36).height(36).padding(0).backgroundColor(Color.Transparent)
-            .id((owner ? 'editor-task-menu:' : 'detail-task-menu:') + task.id).accessibilityText(this.t('待办操作') + '：' + task.text)
-            .enabled(this.taskContextCurrent(c, task, owner, epoch)).bindMenu(this.taskMenu(c, task, owner, epoch))
+    Stack() {
+      Column({ space: 4 }) {
+        Row({ space: 8 }) {
+          if (c.content_kind === 'v2' && !c.deleted) {
+            Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf6e3, 19, () => this.muted()) }
+              .width(36).height(40).padding(0).backgroundColor(Color.Transparent)
+              .id((owner ? 'editor-task-drag:' : 'detail-task-drag:') + task.id).accessibilityText(this.t('拖拽排序') + '：' + task.text)
+              .enabled(c.tasks.length > 1 && this.canTaskAction(c, task, owner, this.editorInputEpoch))
+              .draggable(c.tasks.length > 1 && this.canTaskAction(c, task, owner, this.editorInputEpoch))
+              .onDragStart((): DragItemInfo => this.startSavedTaskDrag(c, task, owner))
+              .onDragEnd((): void => this.finishSavedTaskDrag())
+          }
+          this.TaskCompletionControl(c, task, owner, epoch)
+          Text(task.text).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.ink()).layoutWeight(1)
+            .copyOption(CopyOptions.LocalDevice).bindContextMenuByResponseType(this.taskMenu(c, task, owner, epoch), ResponseType.RightClick)
+          if (c.content_kind === 'v2') {
+            Button('···', { type: ButtonType.Normal }).fontSize(20).fontColor(this.muted()).width(36).height(36).padding(0).backgroundColor(Color.Transparent)
+              .id((owner ? 'editor-task-menu:' : 'detail-task-menu:') + task.id).accessibilityText(this.t('待办操作') + '：' + task.text)
+              .enabled(this.taskContextCurrent(c, task, owner, epoch)).bindMenu(this.taskMenu(c, task, owner, epoch))
+          }
+        }.width('100%')
+        this.TaskPendingDecision(c, task, owner, epoch)
+        if (!owner && this.detailTaskRename?.taskId === task.id) {
+          ForEach([this.detailTaskRename!], (input: DetailTaskInput) => { this.DetailTaskText(c, input, epoch) },
+            (input: DetailTaskInput): string => input.incarnation.toString())
         }
       }.width('100%')
-      this.TaskPendingDecision(c, task, owner, epoch)
-      if (!owner && this.detailTaskRename?.taskId === task.id) {
-        ForEach([this.detailTaskRename!], (input: DetailTaskInput) => { this.DetailTaskText(c, input, epoch) },
-          (input: DetailTaskInput): string => input.incarnation.toString())
+      if (this.savedTaskInsertion?.target === task.id && this.savedTaskDrag?.owner === owner) {
+        this.ReorderGuide(owner ? 'editor-task-insert:' : 'detail-task-insert:', this.savedTaskInsertion!)
       }
     }.width('100%').id(this.savedTaskRowId(task, owner))
-      .onDrop((event: DragEvent): void => this.dropSavedTask(c, task, owner, epoch, event))
+      .onVisibleAreaChange([0], (visible: boolean): void => this.rememberSavedTaskRow(this.savedTaskRowId(task, owner), visible))
+      .onDisAppear((): void => this.rememberSavedTaskRow(this.savedTaskRowId(task, owner), false))
   }
   @Builder
   DetailTaskText(c: CardView, input: DetailTaskInput, epoch: number) {
@@ -4194,7 +4283,7 @@ struct Index {
     if (!this.canOrderCards() || !this.canChangeCard(c)) { return {}; }
     this.heldCard = new CardDrag(c, this.cardViewToken(), this.cardOrder.revision, util.generateRandomUUID(true));
     this.dragSource = c.id;
-    return { extraInfo: this.heldCard.nonce, builder: (): void => { this.CardDragPreview(c); } };
+    return { extraInfo: this.heldCard.nonce, builder: (): void => { this.DragPreview(c.title); } };
   }
   private ownsCardDrag(held: CardDrag): boolean {
     return this.heldCard === held && this.canOrderCards() && this.canChangeCard(held.card) &&
@@ -4202,11 +4291,14 @@ struct Index {
   }
   private matchingCardDrag(extra: string | undefined): CardDrag | undefined {
     const held = this.heldCard;
-    if (!held || !extra || !this.ownsCardDrag(held)) { return undefined; }
-    try { return (JSON.parse(extra) as CardDragExtra).extraInfo === held.nonce ? held : undefined; }
-    catch (_) { return undefined; }
+    return held && this.dragPayloadMatches(extra, held.nonce) && this.ownsCardDrag(held) ? held : undefined;
   }
-  private cardDragBounds(id: string): CardDragBounds | undefined {
+  private dragPayloadMatches(extra: string | undefined, nonce: string): boolean {
+    if (!extra) { return false; }
+    try { return (JSON.parse(extra) as DragExtra).extraInfo === nonce; }
+    catch (_) { return false; }
+  }
+  private dragBounds(id: string): CardDragBounds | undefined {
     try {
       const context = this.getUIContext();
       const rect = context.getComponentUtils().getRectangleById(id);
@@ -4216,8 +4308,15 @@ struct Index {
         right > left && bottom > top) {
         return { left, top, right, bottom };
       }
-    } catch (_) { /* Lazy cards may leave the tree between frames. */ }
+    } catch (_) { /* A drag row may leave the component tree between frames. */ }
     return undefined;
+  }
+  private scrollAtDragEdge(point: CardDragPoint | undefined, viewportId: string, scroller: Scroller): boolean {
+    const viewport = this.dragBounds(viewportId);
+    const delta = point && viewport ? cardDragScrollDelta(point, viewport) : 0;
+    if (!delta || (delta > 0 && scroller.isAtEnd()) || (delta < 0 && scroller.currentOffset().yOffset <= 0)) { return false; }
+    scroller.scrollBy(0, delta);
+    return true;
   }
   private rememberCardNode(item: WorkspaceCard, visible: boolean): void {
     const saved = this.visibleCardNodes.get(item.key);
@@ -4254,18 +4353,18 @@ struct Index {
     if (this.section !== '收藏' || card.deleted) { return []; }
     return this.workspaceCoverViews.filter((view: VerifiedImageView): boolean => view.phase === 'ready' && view.id === cardCoverKey(card));
   }
-  private workspaceInsertion(held: CardDrag, point: CardDragPoint, viewport: CardDragBounds | undefined): CardInsertion | undefined {
+  private workspaceInsertion(held: CardDrag, point: CardDragPoint, viewport: CardDragBounds | undefined): DragInsertion | undefined {
     if (!viewport || !cardDropSide(point, viewport)) { return undefined; }
     for (const item of this.visibleCardNodes.values()) {
       const card = item.card;
       if (item.key !== this.section + ':' + card.id || card.id === held.card.id || card.deleted) { continue; }
-      const bounds = this.cardDragBounds('workspace-card:' + card.id);
+      const bounds = this.dragBounds('workspace-card:' + card.id);
       const side = bounds ? cardDropSide(point, bounds) : undefined;
       if (side && this.canChangeCard(card)) { return { target: card.id, side }; }
     }
     return undefined;
   }
-  private showCardInsertion(insertion: CardInsertion | undefined): void {
+  private showCardInsertion(insertion: DragInsertion | undefined): void {
     if (this.cardInsertion?.target !== insertion?.target || this.cardInsertion?.side !== insertion?.side) {
       this.cardInsertion = insertion;
     }
@@ -4275,7 +4374,7 @@ struct Index {
     if (!held) { event.setResult(DragResult.DROP_DISABLED); return; }
     const point: CardDragPoint = { x: event.getWindowX(), y: event.getWindowY() };
     this.cardDragPoint = point;
-    const viewport = this.cardDragBounds('workspace-scroll');
+    const viewport = this.dragBounds('workspace-scroll');
     const insertion = this.workspaceInsertion(held, point, viewport);
     this.showCardInsertion(insertion);
     event.setResult(insertion ? DragResult.DROP_ENABLED : DragResult.DROP_DISABLED);
@@ -4286,26 +4385,21 @@ struct Index {
   }
   private scrollHeldCard(held: CardDrag): void {
     if (!this.ownsCardDrag(held)) { this.endCardDrag(); return; }
-    const point = this.cardDragPoint, viewport = this.cardDragBounds('workspace-scroll');
-    const delta = point && viewport ? cardDragScrollDelta(point, viewport) : 0;
-    if (!delta || (delta > 0 && this.workspaceScroller.isAtEnd()) ||
-      (delta < 0 && this.workspaceScroller.currentOffset().yOffset <= 0)) {
+    if (!this.scrollAtDragEdge(this.cardDragPoint, 'workspace-scroll', this.workspaceScroller)) {
       this.stopCardDragScroll();
-      return;
     }
-    this.workspaceScroller.scrollBy(0, delta);
   }
   private workspaceScrolled(): void {
     this.rememberWorkspace();
     const held = this.heldCard, point = this.cardDragPoint;
     if (held && point && this.ownsCardDrag(held)) {
-      this.showCardInsertion(this.workspaceInsertion(held, point, this.cardDragBounds('workspace-scroll')));
+      this.showCardInsertion(this.workspaceInsertion(held, point, this.dragBounds('workspace-scroll')));
     }
   }
   private dropWorkspace(event: DragEvent, extra: string | undefined): void {
     const held = this.matchingCardDrag(extra);
     const point: CardDragPoint = { x: event.getWindowX(), y: event.getWindowY() };
-    const insertion = held ? this.workspaceInsertion(held, point, this.cardDragBounds('workspace-scroll')) : undefined;
+    const insertion = held ? this.workspaceInsertion(held, point, this.dragBounds('workspace-scroll')) : undefined;
     event.setResult(insertion ? DragResult.DRAG_SUCCESSFUL : DragResult.DRAG_FAILED);
     this.endCardDrag();
     if (held && insertion) {
@@ -4857,13 +4951,20 @@ struct Index {
     if (this.sortLabel() === '自定义顺序') { Text('长按拖动柄调整顺序，或在卡片菜单中前移、后移。').fontSize(10).fontColor(this.muted()).width('100%') }
   }
   @Builder
-  CardDragPreview(c: CardView) {
+  DragPreview(label: string) {
     Row({ space: 8 }) {
       this.Glyph(() => 0xf6e3, 18, () => this.accent())
-      Text(c.title).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).fontColor(this.ink())
+      Text(label).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).fontColor(this.ink())
         .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
     }.width(240).padding({ left: 16, right: 16, top: 12, bottom: 12 })
       .backgroundColor(this.surface()).border({ width: 1, color: this.accent(), radius: this.round(14) })
+  }
+  @Builder
+  ReorderGuide(prefix: string, insertion: DragInsertion) {
+    Divider().color(this.accent()).strokeWidth(3).id(prefix + insertion.side + ':' + insertion.target)
+      .position({ left: 0, right: 0, top: insertion.side === 'before' ? 0 : undefined,
+        bottom: insertion.side === 'after' ? 0 : undefined })
+      .hitTestBehavior(HitTestMode.None)
   }
   private cardMenu(c: CardView): MenuElement[] {
     const current = (): boolean => this.workbenchShortcutAvailable() &&
@@ -5026,10 +5127,7 @@ struct Index {
                 }.width('100%')
               }.width('100%').opacity(this.dragSource === item.card.id ? .55 : 1)
               if (this.cardInsertion?.target === item.card.id) {
-                Divider().color(this.accent()).strokeWidth(3).id('card-insert:' + this.cardInsertion?.side + ':' + item.card.id)
-                  .position({ left: 0, right: 0, top: this.cardInsertion?.side === 'before' ? 0 : undefined,
-                    bottom: this.cardInsertion?.side === 'after' ? 0 : undefined })
-                  .hitTestBehavior(HitTestMode.None)
+                this.ReorderGuide('card-insert:', this.cardInsertion!)
               }
             }.width('100%').id('workspace-card:' + item.card.id)
               .onVisibleAreaChange([0], (visible: boolean): void => this.rememberCardNode(item, visible))
@@ -6013,7 +6111,12 @@ struct Index {
         }.alignItems(HorizontalAlign.Start).width('100%')
       }.height('auto').constraintSize({ maxHeight: Math.max(48, this.studioDialogHeight() - 270) }).width('100%').scrollBar(BarState.Off)
         .align(Alignment.TopStart).id('detail-scroll')
-        .onDidScroll(() => { this.detailOffset = this.detailScroller.currentOffset().yOffset; })
+        .onDidScroll(() => { this.detailOffset = this.detailScroller.currentOffset().yOffset; this.savedTasksScrolled(''); })
+        .onDragEnter((event: DragEvent, extra?: string): void => this.hoverSavedTasks('', event, extra))
+        .onDragMove((event: DragEvent, extra?: string): void => this.hoverSavedTasks('', event, extra))
+        .onDragLeave((): void => this.leaveSavedTaskViewport(''))
+        .onDrop((event: DragEvent, extra?: string): void => this.dropSavedTasks('', event, extra))
+        .onDisAppear((): void => { if (this.savedTaskDrag?.owner === '') { this.finishSavedTaskDrag(); } })
         .onAppear(() => {
           const offset = this.detailOffset;
           setTimeout(() => { if (this.pageAlive && this.detailId === c.id) { this.detailScroller.scrollTo({ xOffset: 0, yOffset: offset }); } }, 16);
@@ -6391,6 +6494,12 @@ struct Index {
           }
         }.padding({ left: 24, right: 24, bottom: 16 }).width('100%')
       }.layoutWeight(1).width('100%').scrollBar(BarState.Off).align(Alignment.TopStart).id('editor-scroll')
+        .onDidScroll((): void => this.savedTasksScrolled(owner))
+        .onDragEnter((event: DragEvent, extra?: string): void => this.hoverSavedTasks(owner, event, extra))
+        .onDragMove((event: DragEvent, extra?: string): void => this.hoverSavedTasks(owner, event, extra))
+        .onDragLeave((): void => this.leaveSavedTaskViewport(owner))
+        .onDrop((event: DragEvent, extra?: string): void => this.dropSavedTasks(owner, event, extra))
+        .onDisAppear((): void => { if (this.savedTaskDrag?.owner === owner) { this.finishSavedTaskDrag(); } })
       if (this.inputRulesMessage.length > 0) {
         Row() {
           Text(this.inputRulesMessage).fontSize(11).fontColor(this.muted()).layoutWeight(1).id('editor-input-rule-status')
