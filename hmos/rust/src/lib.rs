@@ -46,6 +46,7 @@ mod plugin_credentials;
 mod plugin_form;
 mod plugin_http_task;
 mod plugin_file_task;
+mod plugin_directory_task;
 mod plugin_workspace;
 mod pure_transform;
 mod http_client;
@@ -286,10 +287,14 @@ impl Engine {
         editor_business::reject_other_envelope(&request)?;
         editor_intent::reject_other_envelope(&request)?;
         editor_handoff::reject_other_envelope(&request)?;
-        if request.action != plugin_file_task::START || request.theme.is_some() {
+        if !plugin_workspace::is_selected_source_start(&request.action) || request.theme.is_some() {
             return Err("PluginFileRequestInvalid".into());
         }
-        let value = self.plugin_workspace()?.start_file(request.plugin.ok_or("PluginRequestRequired")?, source)?;
+        let plugin = request.plugin.ok_or("PluginRequestRequired")?;
+        let workspace = self.plugin_workspace()?;
+        let value = if request.action == plugin_directory_task::START {
+            workspace.start_directory(plugin, source)?
+        } else { workspace.start_file(plugin, source)? };
         self.effect = "committed";
         Ok(Reply { plugin: Some(value), ..Reply::empty(self.effect) })
     }
@@ -465,7 +470,7 @@ impl Engine {
         editor_business::reject_other_envelope(&r)?;
         editor_intent::reject_other_envelope(&r)?;
         editor_handoff::reject_other_envelope(&r)?;
-        if plugin_workspace::is_package_action(&r.action) || r.action == plugin_file_task::START {
+        if plugin_workspace::is_package_action(&r.action) || plugin_workspace::is_selected_source_start(&r.action) {
             return Err("PluginFileDescriptorRequired".into());
         }
         if r.action.starts_with("plugin_") {
@@ -482,6 +487,8 @@ impl Engine {
                 workspace.http(&mut self.host, &r.action, request, &mut self.effect)?
             } else if r.action.starts_with("plugin_file_") {
                 workspace.file_control(&r.action, request)?
+            } else if r.action.starts_with("plugin_directory_") {
+                workspace.directory_control(&r.action, request)?
             } else {
                 workspace.execute(&mut self.host, &r.action, request)?
             };
@@ -1117,7 +1124,7 @@ pub unsafe extern "C" fn morrow_hmos_import(input: *const c_char, owned_fd: i32)
         }
         let mut slot = SESSION.lock().map_err(|_| "SessionUnavailable")?;
         let engine = slot.as_mut().ok_or("NotOpen")?;
-        let reply = if request.action == plugin_file_task::START {
+        let reply = if plugin_workspace::is_selected_source_start(&request.action) {
             engine.start_plugin_file(request, file)
         } else {
             engine.import_from(request, &mut file)

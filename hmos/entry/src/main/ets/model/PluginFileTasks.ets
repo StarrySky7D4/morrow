@@ -18,6 +18,10 @@ export interface FileTaskReceipt {
   received: number;
   sha256: string | null;
   preview: string | null;
+  entries?: number | null;
+  metadataBytes?: number;
+  listed?: number;
+  pages?: number;
 }
 
 export class FileTaskView {
@@ -26,8 +30,21 @@ export class FileTaskView {
   otherSession: boolean = false;
 }
 
-interface TaskArgs { submission: string; maxBytes?: number; timeoutMs?: number; }
-interface PluginArgs { revision: string; id?: string; digest?: string; handler?: string; fileTask: TaskArgs; }
+interface TaskArgs {
+  submission: string;
+  maxBytes?: number;
+  maxEntries?: number;
+  maxMetadataBytes?: number;
+  timeoutMs?: number;
+}
+interface PluginArgs {
+  revision: string;
+  id?: string;
+  digest?: string;
+  handler?: string;
+  fileTask?: TaskArgs;
+  directoryTask?: TaskArgs;
+}
 export interface FileTaskCommand { action: string; plugin: PluginArgs; }
 interface Reply { ok: boolean; error: string; effect: string; plugin?: FileTaskView; }
 
@@ -40,42 +57,67 @@ export class FileTaskError extends Error {
 }
 
 const maxFileBytes: number = 256 * 1024 * 1024;
-const activePhases: string[] = ['capturing', 'reading', 'finishing', 'stopping'];
-const terminalPhases: string[] = ['verified', 'cancelled', 'revoked', 'expired', 'quota', 'source', 'guest',
-  'integrity', 'unknown'];
+const maxDirectoryEntries: number = 1024;
+const maxDirectoryBytes: number = 1024 * 1024;
+const failures: string[] = ['cancelled', 'revoked', 'expired', 'quota', 'source', 'guest', 'unknown'];
 let pendingSubmission: string = '';
+let pendingDirectory: string = '';
 
-export function filePendingSubmission(): string { return pendingSubmission; }
-
-export function clearFilePendingSubmission(submission: string): void {
-  if (pendingSubmission === submission) { pendingSubmission = ''; }
+export function filePendingSubmission(directory: boolean = false): string {
+  return directory ? pendingDirectory : pendingSubmission;
 }
 
-export function fileTaskChoices(plugins: PluginEntry[]): FileTaskChoice[] {
+export function clearFilePendingSubmission(submission: string, directory: boolean = false): void {
+  if (filePendingSubmission(directory) !== submission) { return; }
+  if (directory) { pendingDirectory = ''; } else { pendingSubmission = ''; }
+}
+
+export function fileTaskChoices(plugins: PluginEntry[], directory: boolean = false): FileTaskChoice[] {
   const result: FileTaskChoice[] = [];
   for (const plugin of plugins) {
-    if (!plugin.enabled || plugin.approvedIo?.includes('file-read') !== true) { continue; }
-    for (const handler of plugin.fileHandlers ?? []) {
+    if (!plugin.enabled || plugin.approvedIo?.includes(directory ? 'file-list' : 'file-read') !== true) { continue; }
+    const handlers = directory ? plugin.directoryHandlers : plugin.fileHandlers;
+    for (const handler of handlers ?? []) {
       result.push({ key: plugin.digest + ':' + handler, label: plugin.name + ' · ' + handler, plugin, handler });
     }
   }
   return result;
 }
 
-export function prepareFileTask(revision: string, choice: FileTaskChoice, ceiling: string, timeout: string): FileTaskCommand {
-  if (!/^\d{1,9}$/.test(ceiling) || Number(ceiling) > maxFileBytes || !/^[1-9]\d{0,4}$/.test(timeout) ||
-    Number(timeout) > 30000) {
+export function prepareFileTask(revision: string, choice: FileTaskChoice, ceiling: string, timeout: string,
+  metadata?: string): FileTaskCommand {
+  const directory = metadata !== undefined;
+  if (!/^\d{1,9}$/.test(ceiling) || Number(ceiling) > (directory ? maxDirectoryEntries : maxFileBytes) ||
+    !/^[1-9]\d{0,4}$/.test(timeout) || Number(timeout) > 30000 ||
+    (directory && (!/^\d{1,7}$/.test(metadata!) || Number(metadata) > maxDirectoryBytes))) {
     throw new FileTaskError('PluginFileOptionsInvalid', false);
   }
   const submission = (util.generateRandomUUID(true) + util.generateRandomUUID(true)).replace(/-/g, '').toLowerCase();
-  return { action: 'plugin_file_start', plugin: { revision, id: choice.plugin.id, digest: choice.plugin.digest,
-    handler: choice.handler, fileTask: { submission, maxBytes: Number(ceiling), timeoutMs: Number(timeout) } } };
+  const plugin: PluginArgs = { revision, id: choice.plugin.id, digest: choice.plugin.digest, handler: choice.handler };
+  if (directory) {
+    plugin.directoryTask = { submission, maxEntries: Number(ceiling), maxMetadataBytes: Number(metadata),
+      timeoutMs: Number(timeout) };
+  } else { plugin.fileTask = { submission, maxBytes: Number(ceiling), timeoutMs: Number(timeout) }; }
+  return { action: directory ? 'plugin_directory_start' : 'plugin_file_start', plugin };
 }
 
-function validReceipt(value: FileTaskReceipt, history: boolean): boolean {
-  if (!value || !/^[0-9a-f]{64}$/.test(value.submission) ||
-    !(value.terminal ? terminalPhases : activePhases).includes(value.phase) ||
-    typeof value.terminal !== 'boolean' || !Number.isInteger(value.received) || value.received < 0 ||
+function boundedCount(value: number | undefined, ceiling: number): boolean {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= ceiling;
+}
+
+function validReceipt(value: FileTaskReceipt, history: boolean, directory: boolean): boolean {
+  if (!value || !/^[0-9a-f]{64}$/.test(value.submission) || typeof value.terminal !== 'boolean') { return false; }
+  if (directory) {
+    const phase = value.terminal ? value.phase === 'completed' || failures.includes(value.phase)
+      : ['capturing', 'running', 'stopping'].includes(value.phase);
+    if (!phase || !boundedCount(value.metadataBytes, maxDirectoryBytes) ||
+      !boundedCount(value.pages, maxDirectoryEntries) || !boundedCount(value.listed, value.entries ?? 0)) { return false; }
+    return value.entries === null ? value.metadataBytes === 0 && value.pages === 0 && value.phase !== 'completed'
+      : boundedCount(value.entries, maxDirectoryEntries);
+  }
+  const phase = value.terminal ? ['verified', 'integrity'].includes(value.phase) || failures.includes(value.phase)
+    : ['capturing', 'reading', 'finishing', 'stopping'].includes(value.phase);
+  if (!phase || !Number.isInteger(value.received) || value.received < 0 ||
     (value.length === null ? value.received !== 0 : !Number.isInteger(value.length) ||
       value.length < value.received || value.length > maxFileBytes)) { return false; }
   if (value.phase === 'verified') {
@@ -87,6 +129,7 @@ function validReceipt(value: FileTaskReceipt, history: boolean): boolean {
 }
 
 async function call(command: FileTaskCommand, file?: SelectedPluginFile): Promise<FileTaskView> {
+  const directory = command.action.startsWith('plugin_directory_');
   let reply: Reply;
   try {
     const serialized = JSON.stringify(command);
@@ -99,38 +142,42 @@ async function call(command: FileTaskCommand, file?: SelectedPluginFile): Promis
     throw new FileTaskError(reply?.error || 'PluginFileReplyUnavailable', reply?.effect !== 'not_committed');
   }
   const view = reply.plugin;
-  if (!view || typeof view.otherSession !== 'boolean' || (view.job !== null && !validReceipt(view.job!, false)) ||
+  if (!view || typeof view.otherSession !== 'boolean' || (view.job !== null && !validReceipt(view.job!, false, directory)) ||
     !Array.isArray(view.history) || view.history.length > 5 ||
-    view.history.some((receipt: FileTaskReceipt): boolean => !validReceipt(receipt, true) || !receipt.terminal)) {
+    view.history.some((receipt: FileTaskReceipt): boolean => !validReceipt(receipt, true, directory) || !receipt.terminal)) {
     throw new FileTaskError('PluginFileReplyUnavailable', true);
   }
   return view;
 }
 
 export async function submitFileTask(command: FileTaskCommand, file: SelectedPluginFile): Promise<FileTaskView> {
-  if (pendingSubmission) { throw new FileTaskError('PluginFileJobActive', false); }
-  const submission = command.plugin.fileTask.submission;
-  pendingSubmission = submission;
+  const directory = command.action === 'plugin_directory_start';
+  if (filePendingSubmission(directory)) { throw new FileTaskError('PluginFileJobActive', false); }
+  const submission = (directory ? command.plugin.directoryTask! : command.plugin.fileTask!).submission;
+  if (directory) { pendingDirectory = submission; } else { pendingSubmission = submission; }
   try {
     const view = await call(command, file);
     if (view.job?.submission !== submission) { throw new FileTaskError('PluginFileReplyUnavailable', true); }
-    clearFilePendingSubmission(submission);
+    clearFilePendingSubmission(submission, directory);
     return view;
   } catch (error) {
     const failure = error as FileTaskError;
-    if (!failure.uncertain) { clearFilePendingSubmission(submission); }
+    if (!failure.uncertain) { clearFilePendingSubmission(submission, directory); }
     throw failure;
   }
 }
 
 export async function controlFileTask(action: string, submission: string): Promise<FileTaskView> {
-  const view = await call({ action, plugin: { revision: '', fileTask: { submission } } });
-  if (action === 'plugin_file_cancel' && view.job?.submission !== submission) {
+  const directory = action.startsWith('plugin_directory_');
+  const args: PluginArgs = { revision: '' };
+  if (directory) { args.directoryTask = { submission }; } else { args.fileTask = { submission }; }
+  const view = await call({ action, plugin: args });
+  if (action.endsWith('_cancel') && view.job?.submission !== submission) {
     throw new FileTaskError('PluginFileReplyUnavailable', true);
   }
-  if (action === 'plugin_file_acknowledge' && (view.job || view.history[0]?.submission !== submission)) {
+  if (action.endsWith('_acknowledge') && (view.job || view.history[0]?.submission !== submission)) {
     throw new FileTaskError('PluginFileReplyUnavailable', true);
   }
-  if (view.job) { clearFilePendingSubmission(view.job.submission); }
+  if (view.job) { clearFilePendingSubmission(view.job.submission, directory); }
   return view;
 }

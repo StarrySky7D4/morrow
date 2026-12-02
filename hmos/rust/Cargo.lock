@@ -974,6 +974,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "morrow-fs-directory-request-v1"
+version = "0.1.0"
+dependencies = [
+ "capnp",
+ "capnpc",
+ "morrow-fs-directory-v1",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "morrow-fs-directory-v1"
+version = "0.1.0"
+dependencies = [
+ "capnp",
+ "capnpc",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "morrow-hmos"
 version = "0.1.0"
 dependencies = [
@@ -982,9 +1001,12 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "html5ever",
+ "libc",
  "morrow-core",
  "morrow-editor-draft-model",
  "morrow-editor-draft-staging-model",
+ "morrow-fs-directory-request-v1",
+ "morrow-fs-directory-v1",
  "morrow-workbench-plugin",
  "prost",
  "pulldown-cmark",

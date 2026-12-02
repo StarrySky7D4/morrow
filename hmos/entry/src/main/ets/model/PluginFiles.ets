@@ -79,6 +79,21 @@ export async function choosePluginFileHandle(context: common.UIAbilityContext): 
   return new SelectedPluginFile(source, displayName(uri.slice(uri.lastIndexOf('/') + 1)));
 }
 
+export async function choosePluginFolderHandle(context: common.UIAbilityContext): Promise<SelectedPluginFile | undefined> {
+  if (!canIUse('SystemCapability.FileManagement.UserFileService.FolderSelection')) {
+    throw new Error('Folder selection unavailable');
+  }
+  const options = new picker.DocumentSelectOptions();
+  options.maxSelectNumber = 1;
+  options.selectMode = picker.DocumentSelectMode.FOLDER;
+  const uris = await new picker.DocumentViewPicker(context).select(options);
+  if (uris.length === 0) { return undefined; }
+  if (uris.length !== 1) { throw new Error('Select one plugin folder'); }
+  const uri = uris[0];
+  const folder = await fs.open(uri, fs.OpenMode.READ_ONLY);
+  return new SelectedPluginFile(folder, displayName(uri.replace(/\/$/, '').split('/').pop() ?? ''));
+}
+
 export async function choosePluginFile(context: common.UIAbilityContext, limit: number, packages: boolean): Promise<CapturedPluginFile | undefined> {
   const uri = await selectPluginUri(context, packages);
   if (!uri) { return undefined; }

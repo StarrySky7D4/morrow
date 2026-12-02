@@ -360,6 +360,8 @@ export struct PluginEndpoints {
         locale: this.locale, palette: this.palette })
       PluginFileTasks({ active: this.active, plugins: this.plugins, catalogRevision: this.catalogRevision,
         locale: this.locale, palette: this.palette })
+      PluginFileTasks({ active: this.active, plugins: this.plugins, catalogRevision: this.catalogRevision,
+        locale: this.locale, palette: this.palette, directoryMode: true })
     }.id('plugin-endpoints').alignItems(HorizontalAlign.Start).width('100%')
       .onAreaChange((_, area: Area): void => { this.wide = Number(area.width) >= 600; })
   }

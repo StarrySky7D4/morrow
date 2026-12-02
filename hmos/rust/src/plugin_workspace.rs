@@ -12,7 +12,7 @@ use morrow_core::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Result, err, hex, plugin_card_task, plugin_credentials, plugin_edit_proposal::{self, Proposal}, plugin_endpoints,
+use crate::{Result, err, hex, plugin_card_task, plugin_credentials, plugin_directory_task, plugin_edit_proposal::{self, Proposal}, plugin_endpoints,
     plugin_file_task, plugin_http_task,
     plugin_form::{self, Form}, pure_transform::{self, Runtime}, theme_runtime};
 
@@ -45,6 +45,8 @@ pub(crate) struct Request {
     http_task: Option<plugin_http_task::Request>,
     #[serde(rename = "fileTask")]
     file_task: Option<plugin_file_task::Request>,
+    #[serde(rename = "directoryTask")]
+    directory_task: Option<plugin_directory_task::Request>,
     handler: String,
     input: String,
     form: plugin_form::Request,
@@ -63,6 +65,10 @@ pub(crate) fn is_package_action(action: &str) -> bool {
     matches!(action, "plugin_inspect" | "plugin_import")
 }
 
+pub(crate) fn is_selected_source_start(action: &str) -> bool {
+    matches!(action, plugin_file_task::START | plugin_directory_task::START)
+}
+
 pub(crate) struct Workspace {
     catalog: Catalog,
     registry: Registry,
@@ -70,6 +76,7 @@ pub(crate) struct Workspace {
     edit: Option<Proposal>,
     http: plugin_http_task::Session,
     file: plugin_file_task::Session,
+    directory: plugin_directory_task::Session,
 }
 
 pub(crate) struct Session {
@@ -153,6 +160,7 @@ fn entry(package: &Package, selection: Option<&Selection>, runnable: bool, depen
         "ioOnly": io_only,
         "supportsHttp": plugin_http_task::supports(package),
         "fileHandlers": plugin_file_task::handlers(package),
+        "directoryHandlers": plugin_directory_task::handlers(package),
         "declaredIo": io_permission_names(package.io_capabilities()),
         "approvedIo": selection.map_or_else(Vec::new, |selection| io_permission_names(&selection.approved_io)),
         "supportsForm": !io_only && plugin_form::supports(package),
@@ -182,7 +190,7 @@ impl Workspace {
         let catalog = Catalog::open(&catalog_path).map_err(err)?;
         let registry = Registry::open(&root.join("registry"), Catalog::open(&catalog_path).map_err(err)?).map_err(err)?;
         Ok(Self { catalog, registry, form: None, edit: None, http: plugin_http_task::Session::default(),
-            file: plugin_file_task::Session::default() })
+            file: plugin_file_task::Session::default(), directory: plugin_directory_task::Session::default() })
     }
 
     fn revision(&self, request: &Request) -> Result<u64> {
@@ -351,6 +359,8 @@ impl Workspace {
                 Runtime::new_http(package)?
             } else if !plugin_file_task::handlers(&package).is_empty() {
                 Runtime::new_io(package)?
+            } else if !plugin_directory_task::handlers(&package).is_empty() {
+                Runtime::new_directory(package)?
             } else if package.io_declaration().is_some() {
                 return Err("PluginIoRuntimeUnavailable".into());
             } else { Runtime::new(package)? };
@@ -397,7 +407,7 @@ impl Workspace {
             self.http.revoke(&request.id);
         }
         self.registry.select(package.digest(), revision).map_err(err)?;
-        if replaced { self.file.revoke(&request.id); }
+        if replaced { self.revoke_selected_sources(&request.id); }
         if close_form { self.form = None; }
         Ok(json!({"revision": self.registry.revision().to_string()}))
     }
@@ -492,6 +502,7 @@ impl Workspace {
                 let names = request.approved_io.as_deref().ok_or("PluginIoApprovalInvalid")?;
                 let approved = parse_io_permissions(names)?;
                 let approve_file = approved.contains(&IoCapability::FileRead);
+                let approve_directory = approved.contains(&IoCapability::FileList);
                 if !approved.contains(&IoCapability::HttpRequest) { self.http.revoke(&request.id); }
                 else if !approved.contains(&IoCapability::CredentialUse) { self.http.revoke_credential(&request.id); }
                 self.registry.approve_io(&request.id, digest, approved, revision).map_err(|error| match error {
@@ -499,6 +510,7 @@ impl Workspace {
                     error => err(error),
                 })?;
                 if !approve_file { self.file.revoke(&request.id); }
+                if !approve_directory { self.directory.revoke(&request.id); }
                 return Ok(json!({"revision": self.registry.revision().to_string()}));
             }
             "plugin_dependency_candidates" => return self.candidates(&request, digest),
@@ -515,13 +527,13 @@ impl Workspace {
             "plugin_enable" => {
                 if !request.enabled { self.http.revoke(&request.id); }
                 let failure = self.configure(&request, digest, revision)?;
-                if !request.enabled { self.file.revoke(&request.id); }
+                if !request.enabled { self.revoke_selected_sources(&request.id); }
                 failure
             }
             "plugin_remove" => {
                 self.http.revoke(&request.id);
                 self.registry.remove(&request.id, revision).map_err(err)?;
-                self.file.revoke(&request.id);
+                self.revoke_selected_sources(&request.id);
                 None
             }
             "plugin_dependency_bind" => {
@@ -558,10 +570,10 @@ impl Workspace {
         let task = request.http_task.take().ok_or("PluginHttpRequestRequired")?;
         if action != "plugin_http_start" {
             let mut reply = self.http.control(action, task)?;
-            reply["otherSession"] = json!(self.file.occupied());
+            reply["otherSession"] = json!(self.file.occupied() || self.directory.occupied());
             return Ok(reply);
         }
-        if self.file.occupied() { return Err("PluginIoOtherSession".into()); }
+        if self.file.occupied() || self.directory.occupied() { return Err("PluginIoOtherSession".into()); }
         self.revision(&request)?;
         let digest = self.selected(&request)?;
         let (package, selection) = self.registry.resolve_enabled(&request.id).map_err(err)?;
@@ -576,7 +588,7 @@ impl Workspace {
     }
 
     pub(crate) fn start_file(&mut self, mut request: Request, source: std::fs::File) -> Result<Value> {
-        if self.http.occupied() { return Err("PluginIoOtherSession".into()); }
+        if self.http.occupied() || self.directory.occupied() { return Err("PluginIoOtherSession".into()); }
         self.revision(&request)?;
         let digest = self.selected(&request)?;
         let (package, selection) = self.registry.resolve_enabled(&request.id).map_err(err)?;
@@ -590,7 +602,30 @@ impl Workspace {
 
     pub(crate) fn file_control(&mut self, action: &str, request: Request) -> Result<Value> {
         let task = request.file_task.ok_or("PluginFileRequestRequired")?;
-        self.file.control(action, task, self.http.occupied())
+        self.file.control(action, task, self.http.occupied() || self.directory.occupied())
+    }
+
+    pub(crate) fn start_directory(&mut self, mut request: Request, source: std::fs::File) -> Result<Value> {
+        if self.file.occupied() || self.http.occupied() { return Err("PluginIoOtherSession".into()); }
+        self.revision(&request)?;
+        let digest = self.selected(&request)?;
+        let (package, selection) = self.registry.resolve_enabled(&request.id).map_err(err)?;
+        if selection.digest != digest { return Err("PluginSelectionChanged".into()); }
+        if !selection.approved_io.contains(&IoCapability::FileList) {
+            return Err("PluginDirectoryApprovalRequired".into());
+        }
+        let task = request.directory_task.take().ok_or("PluginDirectoryRequestRequired")?;
+        self.directory.start(package, &request.handler, task, source)
+    }
+
+    pub(crate) fn directory_control(&mut self, action: &str, request: Request) -> Result<Value> {
+        let task = request.directory_task.ok_or("PluginDirectoryRequestRequired")?;
+        self.directory.control(action, task, self.http.occupied() || self.file.occupied())
+    }
+
+    fn revoke_selected_sources(&mut self, id: &str) {
+        self.file.revoke(id);
+        self.directory.revoke(id);
     }
 }
 

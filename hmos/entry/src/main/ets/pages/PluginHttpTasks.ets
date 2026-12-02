@@ -329,7 +329,7 @@ export struct PluginHttpTasks {
               this.notice = '用户已结束观察。此前远端效果仍未确认，本次尝试未被重发。';
             })
         } else if (this.view.otherSession) {
-          this.label(this.t('文件读取与校验') + ' · ' + this.t('确认任务结束'))
+          this.label(this.t('忙碌') + ' · ' + this.t('确认任务结束'))
         } else if (this.ready && this.endpointsReady) {
           if (this.choices().length) { this.requestForm() }
           else { this.label('没有端点匹配当前已启用、已批准的 HTTP 转发插件。') }

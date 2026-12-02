@@ -12,6 +12,7 @@ pub const TRANSFORM_HANDLERS_FEATURE: &str = "transform-handlers-v1";
 pub const MAX_TRANSFORM_HANDLERS: usize = 16;
 pub const DEPENDENCY_CALLS_FEATURE: &str = "dependency-calls-v1";
 pub const DEPENDENCIES_FEATURE: &str = "dependencies-v1";
+pub const DIRECTORY_REQUEST_FEATURE: &str = "fs-directory-request-v1";
 pub const MAX_DEPENDENCIES: usize = 16;
 pub const MAX_MODULE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
@@ -204,6 +205,7 @@ impl Package {
                 f != TRANSFORM_HANDLERS_FEATURE
                     && f != DEPENDENCIES_FEATURE
                     && f != DEPENDENCY_CALLS_FEATURE
+                    && f != DIRECTORY_REQUEST_FEATURE
                     && f != io::FEATURE
                     && f != io::SERVICE_RUN_FEATURE
                     && f != io::SERVICE_RUN_BUDGET_FEATURE
@@ -336,6 +338,20 @@ impl Package {
         } else {
             BTreeSet::new()
         };
+        if manifest.required_features.iter().any(|feature| feature == DIRECTORY_REQUEST_FEATURE)
+            && (manifest.guest_abi_version != 2
+                || !io_feature
+                || !manifest.requested_capabilities.is_empty()
+                || io_ceiling != BTreeSet::from([io::IoCapability::FileList])
+                || manifest.required_features.iter().any(|feature| {
+                    !matches!(feature.as_str(), io::FEATURE | DIRECTORY_REQUEST_FEATURE | TRANSFORM_HANDLERS_FEATURE)
+                })
+                || manifest.io_declaration.as_ref().is_none_or(|declaration| {
+                    declaration.service_run.is_some() || !declaration.service_schema_sha256.is_empty()
+                }))
+        {
+            return Err(Error::Invalid("directory request feature combination"));
+        }
         if manifest
             .required_features
             .iter()

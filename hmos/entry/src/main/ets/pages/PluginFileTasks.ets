@@ -1,5 +1,5 @@
 import { common } from '@kit.AbilityKit';
-import { choosePluginFileHandle, SelectedPluginFile } from '../model/PluginFiles';
+import { choosePluginFileHandle, choosePluginFolderHandle, SelectedPluginFile } from '../model/PluginFiles';
 import { clearFilePendingSubmission, controlFileTask, FileTaskChoice, FileTaskCommand, FileTaskError, FileTaskReceipt,
   filePendingSubmission, fileTaskChoices, FileTaskView, prepareFileTask, submitFileTask } from '../model/PluginFileTasks';
 import { PluginEntry } from '../model/PluginWorkbench';
@@ -16,6 +16,7 @@ export struct PluginFileTasks {
   @Prop @Watch('visibilityChanged') active: boolean = true;
   @Prop @Watch('catalogChanged') catalogRevision: string = '';
   @Prop plugins: PluginEntry[] = [];
+  @Prop directoryMode: boolean = false;
   @Prop locale: string = 'zh';
   @Prop palette: PluginFormPalette = new PluginFormPalette();
   @State private open: boolean = false;
@@ -25,6 +26,8 @@ export struct PluginFileTasks {
   @State private handlerKey: string = '';
   @State private fileName: string = '';
   @State private ceiling: string = '262144';
+  @State private entryCeiling: string = '1024';
+  @State private metadataCeiling: string = '1048576';
   @State private timeout: string = '10000';
   @State private notice: string = '';
   @State private pending: string = '';
@@ -34,7 +37,7 @@ export struct PluginFileTasks {
   private pickerEpoch: number = 0;
   private timer: number = -1;
 
-  aboutToAppear(): void { this.alive = true; this.pending = filePendingSubmission(); }
+  aboutToAppear(): void { this.alive = true; this.pending = filePendingSubmission(this.directoryMode); }
 
   aboutToDisappear(): void {
     this.alive = false;
@@ -44,13 +47,21 @@ export struct PluginFileTasks {
 
   private t(label: string): string { return uiText(label, this.locale); }
 
+  private taskId(suffix: string): string { return (this.directoryMode ? 'directory-task-' : 'file-task-') + suffix; }
+
+  private taskAction(suffix: string): string { return (this.directoryMode ? 'plugin_directory_' : 'plugin_file_') + suffix; }
+
+  private formError(): string {
+    return this.directoryMode ? '请核对文件夹、插件、上限和任务有效时间。' : '无法选择或提交文件，请检查选择、字节上限与期限。';
+  }
+
   private stopTimer(): void {
     if (this.timer >= 0) { clearTimeout(this.timer); this.timer = -1; }
   }
 
   private visibilityChanged(): void {
     this.stopTimer();
-    if (this.alive && this.active && this.open) { this.control('plugin_file_status'); }
+    if (this.alive && this.active && this.open) { this.control(this.taskAction('status')); }
   }
 
   private catalogChanged(): void {
@@ -79,7 +90,7 @@ export struct PluginFileTasks {
     this.stopTimer();
     if (this.alive && this.active && this.open && this.ready &&
       ((this.view.job && !this.view.job.terminal) || this.view.otherSession)) {
-      this.timer = setTimeout((): void => { this.control('plugin_file_status'); }, 500);
+      this.timer = setTimeout((): void => { this.control(this.taskAction('status')); }, 500);
     }
   }
 
@@ -87,10 +98,10 @@ export struct PluginFileTasks {
 
   private canEdit(): boolean {
     return this.canControl() && this.ready && !!this.catalogRevision && !this.pending && !this.view.job &&
-      !this.view.otherSession;
+      !this.view.otherSession && (!this.directoryMode || canIUse('SystemCapability.FileManagement.UserFileService.FolderSelection'));
   }
 
-  private choices(): FileTaskChoice[] { return fileTaskChoices(this.plugins); }
+  private choices(): FileTaskChoice[] { return fileTaskChoices(this.plugins, this.directoryMode); }
 
   private selected(): FileTaskChoice | undefined {
     return this.choices().find((choice: FileTaskChoice): boolean => choice.key === this.handlerKey);
@@ -103,7 +114,7 @@ export struct PluginFileTasks {
     this.notice = '';
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      const source = await choosePluginFileHandle(context);
+      const source = this.directoryMode ? await choosePluginFolderHandle(context) : await choosePluginFileHandle(context);
       if (!source) { return; }
       if (!this.alive || !this.open || epoch !== this.pickerEpoch) {
         await source.close();
@@ -115,7 +126,7 @@ export struct PluginFileTasks {
       if (previous) { await previous.close(); }
     } catch (_) {
       if (this.alive && epoch === this.pickerEpoch) {
-        this.notice = '无法选择或提交文件，请检查选择、字节上限与期限。';
+        this.notice = this.formError();
       }
     } finally {
       if (this.alive && epoch === this.pickerEpoch) { this.picking = false; this.schedule(); }
@@ -124,7 +135,7 @@ export struct PluginFileTasks {
 
   private apply(view: FileTaskView): void {
     this.view = view;
-    this.pending = filePendingSubmission();
+    this.pending = filePendingSubmission(this.directoryMode);
     this.ready = true;
   }
 
@@ -137,8 +148,8 @@ export struct PluginFileTasks {
       if (this.alive) {
         const recovering = !this.ready;
         this.apply(next);
-        if (recovering || action !== 'plugin_file_status') { this.notice = ''; }
-        if (action === 'plugin_file_acknowledge') { this.fileName = ''; }
+        if (recovering || action !== this.taskAction('status')) { this.notice = ''; }
+        if (action === this.taskAction('acknowledge')) { this.fileName = ''; }
       }
     } catch (_) {
       if (this.alive) {
@@ -154,11 +165,12 @@ export struct PluginFileTasks {
     const choice = this.selected();
     if (!this.canEdit() || !choice || !this.source) { return; }
     try {
-      const command = prepareFileTask(this.catalogRevision, choice, this.ceiling, this.timeout);
+      const command = prepareFileTask(this.catalogRevision, choice, this.directoryMode ? this.entryCeiling : this.ceiling,
+        this.timeout, this.directoryMode ? this.metadataCeiling : undefined);
       const source = this.source;
       this.source = undefined;
       this.submit(command, source);
-    } catch (_) { this.notice = '无法选择或提交文件，请检查选择、字节上限与期限。'; }
+    } catch (_) { this.notice = this.formError(); }
   }
 
   private async submit(command: FileTaskCommand, source: SelectedPluginFile): Promise<void> {
@@ -171,7 +183,7 @@ export struct PluginFileTasks {
     } catch (error) {
       if (this.alive) {
         const failure = error as FileTaskError;
-        this.pending = filePendingSubmission();
+        this.pending = filePendingSubmission(this.directoryMode);
         if (failure.uncertain) {
           this.ready = false;
           this.notice = '结果未知，不会自动重试';
@@ -183,7 +195,7 @@ export struct PluginFileTasks {
           if (failure.message === 'PluginIoOtherSession') {
             this.view.otherSession = true;
           } else {
-            this.notice = '无法选择或提交文件，请检查选择、字节上限与期限。';
+            this.notice = this.formError();
           }
         }
       }
@@ -195,7 +207,9 @@ export struct PluginFileTasks {
 
   private status(phase: string): string {
     switch (phase) {
-      case 'capturing': return this.t('正在捕获选中文件');
+      case 'capturing': return this.t(this.directoryMode ? '正在读取选中文件夹' : '正在捕获选中文件');
+      case 'running': return this.t('结果待定');
+      case 'completed': return this.t('已完成');
       case 'reading': return this.t('等待或正在读取并校验');
       case 'finishing': return this.t('正在结束文件会话');
       case 'stopping': return this.t('正在停止，等待后台线程实际退出');
@@ -206,7 +220,7 @@ export struct PluginFileTasks {
       case 'quota': return this.t('已达到限额');
       case 'integrity': return this.t('文件偏移、长度、结束标记或摘要校验失败。');
       case 'unknown': return this.t('结果未知，不会自动重试');
-      default: return this.t('文件校验或任务未完成');
+      default: return this.t(this.directoryMode ? '失败' : '文件校验或任务未完成');
     }
   }
 
@@ -219,37 +233,58 @@ export struct PluginFileTasks {
   form() {
     if (this.choices().length > 0) {
       Select(this.choices().map((choice: FileTaskChoice): SelectOption => { return { value: choice.label }; }))
-        .id('file-task-handler').value(this.selected()?.label ?? this.t('选择文件处理器'))
+        .id(this.taskId('handler')).value(this.selected()?.label ??
+          this.t(this.directoryMode ? '选择已批准的目录插件' : '选择文件处理器'))
         .backgroundColor(Color.Transparent).width('100%').enabled(this.canEdit())
         .onSelect((index: number): void => { this.handlerKey = this.choices()[index]?.key ?? ''; })
     } else {
-      this.note(this.t('选择文件处理器'))
+      this.note(this.t(this.directoryMode ? '选择已批准的目录插件' : '选择文件处理器'))
     }
-    Button(this.t('选择文件'), { type: ButtonType.Normal }).id('file-task-pick').fileAction(this.palette)
+    Button(this.t(this.directoryMode ? '选择文件夹' : '选择文件'), { type: ButtonType.Normal })
+      .id(this.taskId('pick')).fileAction(this.palette)
       .enabled(this.canEdit() && this.choices().length > 0).onClick((): void => { this.choose(); })
     if (this.fileName) {
-      Text(this.fileName).id('file-task-selected').fontSize(12).fontColor(this.palette.ink).width('100%')
+      Text(this.fileName).id(this.taskId('selected')).fontSize(12).fontColor(this.palette.ink).width('100%')
     }
-    this.note(this.t('文件上限（字节，最多 256 MiB）'))
-    TextInput({ text: this.ceiling }).id('file-task-ceiling').type(InputType.Number).maxLength(9)
-      .accessibilityText(this.t('文件上限（字节，最多 256 MiB）'))
-      .fontSize(13).fontColor(this.palette.ink).backgroundColor(Color.Transparent).height(40).width('100%')
-      .enabled(this.canEdit()).onChange((value: string): void => { this.ceiling = value; })
+    if (this.directoryMode) {
+      this.note(this.t('条目上限（最多 1024）'))
+      TextInput({ text: this.entryCeiling }).id(this.taskId('entries')).type(InputType.Number).maxLength(4)
+        .accessibilityText(this.t('条目上限（最多 1024）'))
+        .fontSize(13).fontColor(this.palette.ink).backgroundColor(Color.Transparent).height(40).width('100%')
+        .enabled(this.canEdit()).onChange((value: string): void => { this.entryCeiling = value; })
+      this.note(this.t('元数据上限（字节，最多 1 MiB）'))
+      TextInput({ text: this.metadataCeiling }).id(this.taskId('metadata')).type(InputType.Number).maxLength(7)
+        .accessibilityText(this.t('元数据上限（字节，最多 1 MiB）'))
+        .fontSize(13).fontColor(this.palette.ink).backgroundColor(Color.Transparent).height(40).width('100%')
+        .enabled(this.canEdit()).onChange((value: string): void => { this.metadataCeiling = value; })
+    } else {
+      this.note(this.t('文件上限（字节，最多 256 MiB）'))
+      TextInput({ text: this.ceiling }).id(this.taskId('ceiling')).type(InputType.Number).maxLength(9)
+        .accessibilityText(this.t('文件上限（字节，最多 256 MiB）'))
+        .fontSize(13).fontColor(this.palette.ink).backgroundColor(Color.Transparent).height(40).width('100%')
+        .enabled(this.canEdit()).onChange((value: string): void => { this.ceiling = value; })
+    }
     this.note(this.t('任务期限（1–30000 毫秒）'))
-    TextInput({ text: this.timeout }).id('file-task-timeout').type(InputType.Number).maxLength(5)
+    TextInput({ text: this.timeout }).id(this.taskId('timeout')).type(InputType.Number).maxLength(5)
       .accessibilityText(this.t('任务期限（1–30000 毫秒）'))
       .fontSize(13).fontColor(this.palette.ink).backgroundColor(Color.Transparent).height(40).width('100%')
       .enabled(this.canEdit()).onChange((value: string): void => { this.timeout = value; })
-    this.note(this.t('实际可读大小和期限仍受插件批准额度限制。校验只保留摘要和最多 4096 字节预览。'))
-    Button(this.t('读取并校验所选文件'), { type: ButtonType.Normal }).id('file-task-start').fileAction(this.palette)
+    if (!this.directoryMode) { this.note(this.t('实际可读大小和期限仍受插件批准额度限制。校验只保留摘要和最多 4096 字节预览。')) }
+    Button(this.t(this.directoryMode ? '读取目录并运行插件' : '读取并校验所选文件'), { type: ButtonType.Normal })
+      .id(this.taskId('start')).fileAction(this.palette)
       .enabled(this.canEdit() && !!this.selected() && !!this.source).onClick((): void => { this.start(); })
   }
 
   @Builder
   result() {
-    Text(this.status(this.view.job!.phase)).id('file-task-state').fontSize(13).fontColor(this.palette.ink).width('100%')
+    Text(this.status(this.view.job!.phase)).id(this.taskId('state')).fontSize(13).fontColor(this.palette.ink).width('100%')
     if (this.fileName) { this.note(this.fileName) }
-    if (this.view.job!.length !== null) {
+    if (this.directoryMode && this.view.job!.entries !== null) {
+      Text(this.t('已捕获条目：{count}').replace('{count}', String(this.view.job!.entries)))
+        .id(this.taskId('count')).fontSize(12).fontColor(this.palette.muted).width('100%')
+      Text(this.view.job!.listed + ' / ' + this.view.job!.entries + ' · ' + this.view.job!.metadataBytes + ' B')
+        .id(this.taskId('progress')).fontSize(12).fontColor(this.palette.muted).width('100%')
+    } else if (!this.directoryMode && this.view.job!.length !== null) {
       Text(this.view.job!.received + ' / ' + this.view.job!.length + ' B').id('file-task-progress')
         .fontSize(12).fontColor(this.palette.muted).width('100%')
     }
@@ -263,30 +298,34 @@ export struct PluginFileTasks {
         .fontSize(12).fontColor(this.palette.muted).wordBreak(WordBreak.BREAK_ALL).width('100%')
     }
     if (this.view.job!.terminal) {
-      Button(this.t('确认任务结束'), { type: ButtonType.Normal }).id('file-task-acknowledge').fileAction(this.palette)
-        .enabled(this.canControl() && this.ready).onClick((): void => { this.control('plugin_file_acknowledge'); })
+      Button(this.t('确认任务结束'), { type: ButtonType.Normal }).id(this.taskId('acknowledge')).fileAction(this.palette)
+        .enabled(this.canControl() && this.ready).onClick((): void => { this.control(this.taskAction('acknowledge')); })
     } else if (this.view.job!.phase !== 'stopping') {
-      Button(this.t('请求取消'), { type: ButtonType.Normal }).id('file-task-cancel').fileAction(this.palette)
-        .enabled(this.canControl() && this.ready).onClick((): void => { this.control('plugin_file_cancel'); })
+      Button(this.t('请求取消'), { type: ButtonType.Normal }).id(this.taskId('cancel')).fileAction(this.palette)
+        .enabled(this.canControl() && this.ready).onClick((): void => { this.control(this.taskAction('cancel')); })
     }
   }
 
   build() {
     Column({ space: 8 }) {
       Divider().color(this.palette.line)
-      Button(this.t('文件读取与校验') + (this.open ? ' ▾' : ' ›'), { type: ButtonType.Normal }).id('plugin-file-tasks')
+      Button(this.t(this.directoryMode ? '目录读取' : '文件读取与校验') + (this.open ? ' ▾' : ' ›'),
+        { type: ButtonType.Normal }).id(this.directoryMode ? 'plugin-directory-tasks' : 'plugin-file-tasks')
         .fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.palette.ink).height(40)
         .padding({ left: 0, right: 12 }).backgroundColor(Color.Transparent).alignSelf(ItemAlign.Start)
         .onClick((): void => { this.toggle(); })
       if (this.open) {
-        this.note(this.t('选择一个文件，通过当前已批准的插件读取并校验。不会修改源文件。'))
+        this.note(this.t(this.directoryMode ? '仅向插件提供所选文件夹直属条目的名称和元数据，不读取文件内容或子文件夹内的内容。'
+          : '选择一个文件，通过当前已批准的插件读取并校验。不会修改源文件。'))
         if (this.notice) {
-          Text(this.t(this.notice)).id('file-task-notice').fontSize(12).fontColor(this.palette.muted).width('100%')
+          Text(this.t(this.notice)).id(this.taskId('notice')).fontSize(12).fontColor(this.palette.muted).width('100%')
         }
-        Button(this.t('刷新任务状态'), { type: ButtonType.Normal }).id('file-task-refresh').fileAction(this.palette)
-          .enabled(this.canControl()).onClick((): void => { this.control('plugin_file_status'); })
+        Button(this.t('刷新任务状态'), { type: ButtonType.Normal }).id(this.taskId('refresh')).fileAction(this.palette)
+          .enabled(this.canControl()).onClick((): void => { this.control(this.taskAction('status')); })
         if (this.busy || this.picking || (this.view.job && !this.view.job.terminal)) {
-          Progress({ value: this.view.job?.received ?? 0, total: Math.max(1, this.view.job?.length ?? 0), type: ProgressType.Linear })
+          Progress({ value: (this.directoryMode ? this.view.job?.listed : this.view.job?.received) ?? 0,
+            total: Math.max(1, (this.directoryMode ? this.view.job?.entries : this.view.job?.length) ?? 0),
+            type: ProgressType.Linear })
             .width('100%').color(this.palette.accent)
         }
         if (this.view.job) {
@@ -295,22 +334,27 @@ export struct PluginFileTasks {
           this.note(this.t('当前任务不属于此文件会话，请在原任务面板操作。'))
         } else if (this.pending) {
           this.note(this.t('结果未知，不会自动重试'))
-          Button(this.t('结束本次尝试的观察'), { type: ButtonType.Normal }).id('file-task-clear-unknown').fileAction(this.palette)
+          Button(this.t('结束本次尝试的观察'), { type: ButtonType.Normal })
+            .id(this.taskId('clear-unknown')).fileAction(this.palette)
             .enabled(this.canControl() && this.ready).onClick((): void => {
-              clearFilePendingSubmission(this.pending);
+              clearFilePendingSubmission(this.pending, this.directoryMode);
               this.pending = '';
               this.notice = '';
               this.fileName = '';
             })
         } else {
           this.form()
-          this.note(this.t('尚未开始文件任务'))
+          if (!this.directoryMode) { this.note(this.t('尚未开始文件任务')) }
         }
         ForEach(this.view.history, (receipt: FileTaskReceipt): void => {
-          this.note(this.t('此前文件任务') + ' · ' + this.status(receipt.phase) + ' · ' +
-            receipt.received + ' / ' + (receipt.length ?? '—') + ' B' + (receipt.sha256 ? ' · ' + receipt.sha256 : ''))
+          if (this.directoryMode) {
+            this.note(this.status(receipt.phase) + ' · ' + this.t('已捕获条目：{count}').replace('{count}', String(receipt.entries ?? '—')))
+          } else {
+            this.note(this.t('此前文件任务') + ' · ' + this.status(receipt.phase) + ' · ' +
+              receipt.received + ' / ' + (receipt.length ?? '—') + ' B' + (receipt.sha256 ? ' · ' + receipt.sha256 : ''))
+          }
         }, (receipt: FileTaskReceipt): string => receipt.submission)
       }
-    }.id('file-task-panel').width('100%').alignItems(HorizontalAlign.Start)
+    }.id(this.taskId('panel')).width('100%').alignItems(HorizontalAlign.Start)
   }
 }

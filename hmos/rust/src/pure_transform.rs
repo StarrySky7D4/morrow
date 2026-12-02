@@ -5,10 +5,11 @@ use morrow_core::{
     dispatch::HostRuntime,
     io,
     lifecycle::{GrantKind, InstancePhase},
-    plugin_package::{DEPENDENCY_CALLS_FEATURE, Package, registry::Registry},
+    plugin_package::{DEPENDENCY_CALLS_FEATURE, DIRECTORY_REQUEST_FEATURE, Package, registry::Registry},
     runtime::MAX_MESSAGE_BYTES,
     task::{Invocation, MAX_TASK_BYTES, Transform, TransformResult},
 };
+use morrow_fs_directory_request_v1 as directory;
 use wasmi::{Caller, Config, Engine, ExternType, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, ValType};
 
 use crate::{Result, hex};
@@ -49,12 +50,31 @@ pub(crate) fn command_profile(package: &Package) -> bool {
 
 type CommandExchange<'run> = &'run mut dyn FnMut(&[u8]) -> Result<Vec<u8>>;
 
+#[derive(Clone, Copy)]
+enum IoAbi {
+    Standard,
+    Directory,
+}
+
+impl IoAbi {
+    fn module(self) -> &'static str {
+        match self { Self::Standard => "morrow_io_v1", Self::Directory => directory::IMPORT_MODULE }
+    }
+
+    fn frame_limits(self) -> (usize, usize) {
+        match self {
+            Self::Standard => (io::MAX_FRAME_BYTES, io::MAX_FRAME_BYTES),
+            Self::Directory => (directory::MAX_REQUEST_BYTES, directory::MAX_RESPONSE_BYTES),
+        }
+    }
+}
+
 enum Imports<'run, 'registry> {
     Isolated,
     Registered,
     Dependencies(DependencyCall<'run, 'registry>),
     Command(CommandExchange<'run>),
-    Io(CommandExchange<'run>),
+    Io(IoAbi, CommandExchange<'run>),
 }
 
 struct Exchange<'run, 'registry> {
@@ -74,12 +94,24 @@ fn guest_memory(caller: &Caller<'_, Exchange<'_, '_>>) -> std::result::Result<Me
 fn read_input(mut caller: Caller<'_, Exchange<'_, '_>>, offset: u32, capacity: u32) -> std::result::Result<i32, wasmi::Error> {
     let input = caller.data_mut().input.take().ok_or_else(transport_error)?;
     if input.len() > capacity as usize { return Err(transport_error()); }
-    guest_memory(&caller)?.write(&mut caller, offset as usize, &input).map_err(|_| transport_error())?;
+    let memory = guest_memory(&caller)?;
+    if matches!(caller.data().imports, Imports::Io(IoAbi::Directory, _)) {
+        const DIRECTORY_INPUT_CAPACITY: usize = 131072;
+        if (capacity as usize) < DIRECTORY_INPUT_CAPACITY
+            || (offset as usize).checked_add(DIRECTORY_INPUT_CAPACITY).is_none_or(|end| end > memory.data(&caller).len())
+        {
+            return Err(transport_error());
+        }
+    }
+    memory.write(&mut caller, offset as usize, &input).map_err(|_| transport_error())?;
     Ok(input.len() as i32)
 }
 
 fn complete(mut caller: Caller<'_, Exchange<'_, '_>>, offset: u32, length: u32) -> std::result::Result<i32, wasmi::Error> {
-    if length == 0 || length as usize > MAX_TASK_BYTES
+    let limit = if matches!(caller.data().imports, Imports::Io(IoAbi::Directory, _)) {
+        directory::MAX_RESPONSE_BYTES
+    } else { MAX_TASK_BYTES };
+    if length == 0 || length as usize > limit
         || caller.data().input.is_some() || caller.data().output.is_some()
     {
         return Err(transport_error());
@@ -96,10 +128,11 @@ fn exchange_input(
     length: u32,
     output: u32,
     capacity: u32,
-    limit: usize,
+    limits: (usize, usize),
 ) -> std::result::Result<(Memory, Vec<u8>), wasmi::Error> {
+    let (request_limit, response_limit) = limits;
     if caller.data().input.is_some() || caller.data().output.is_some()
-        || length == 0 || length as usize > limit || capacity as usize != limit
+        || length == 0 || length as usize > request_limit || capacity as usize != response_limit
     {
         return Err(transport_error());
     }
@@ -107,7 +140,7 @@ fn exchange_input(
     let input = input as usize;
     let output = output as usize;
     let input_end = input.checked_add(length as usize).ok_or_else(transport_error)?;
-    let output_end = output.checked_add(limit).ok_or_else(transport_error)?;
+    let output_end = output.checked_add(response_limit).ok_or_else(transport_error)?;
     let data = memory.data(caller);
     if input_end > data.len() || output_end > data.len() || (input < output_end && output < input_end) {
         return Err(transport_error());
@@ -133,7 +166,7 @@ fn exchange_response(
 fn call_dependency(
     mut caller: Caller<'_, Exchange<'_, '_>>, input: u32, length: u32, output: u32, capacity: u32,
 ) -> std::result::Result<i32, wasmi::Error> {
-    let (memory, request) = exchange_input(&caller, input, length, output, capacity, MAX_FRAME_BYTES)?;
+    let (memory, request) = exchange_input(&caller, input, length, output, capacity, (MAX_FRAME_BYTES, MAX_FRAME_BYTES))?;
     let Imports::Dependencies(dependency) = &mut caller.data_mut().imports else { return Err(transport_error()); };
     let response = dependency.call(&request);
     exchange_response(caller, memory, output, capacity, response)
@@ -142,7 +175,7 @@ fn call_dependency(
 fn call_command(
     mut caller: Caller<'_, Exchange<'_, '_>>, input: u32, length: u32, output: u32, capacity: u32,
 ) -> std::result::Result<i32, wasmi::Error> {
-    let (memory, request) = exchange_input(&caller, input, length, output, capacity, MAX_MESSAGE_BYTES)?;
+    let (memory, request) = exchange_input(&caller, input, length, output, capacity, (MAX_MESSAGE_BYTES, MAX_MESSAGE_BYTES))?;
     let Imports::Command(dispatch) = &mut caller.data_mut().imports else { return Err(transport_error()); };
     let response = dispatch(&request);
     exchange_response(caller, memory, output, capacity, response)
@@ -151,8 +184,9 @@ fn call_command(
 fn call_io(
     mut caller: Caller<'_, Exchange<'_, '_>>, input: u32, length: u32, output: u32, capacity: u32,
 ) -> std::result::Result<i32, wasmi::Error> {
-    let (memory, request) = exchange_input(&caller, input, length, output, capacity, io::MAX_FRAME_BYTES)?;
-    let Imports::Io(dispatch) = &mut caller.data_mut().imports else { return Err(transport_error()); };
+    let Imports::Io(abi, _) = &caller.data().imports else { return Err(transport_error()); };
+    let (memory, request) = exchange_input(&caller, input, length, output, capacity, abi.frame_limits())?;
+    let Imports::Io(_, dispatch) = &mut caller.data_mut().imports else { return Err(transport_error()); };
     let response = dispatch(&request);
     exchange_response(caller, memory, output, capacity, response)
 }
@@ -278,11 +312,22 @@ impl Runtime {
 
     pub(crate) fn new_io(package: Package) -> Result<Self> {
         if package.io_declaration().is_none() { return Err("PluginIoRuntimeUnavailable".into()); }
+        Self::new_io_abi(package, IoAbi::Standard)
+    }
+
+    pub(crate) fn new_directory(package: Package) -> Result<Self> {
+        if !package.manifest().required_features.iter().any(|feature| feature == DIRECTORY_REQUEST_FEATURE) {
+            return Err("PluginDirectoryGuestInvalid".into());
+        }
+        Self::new_io_abi(package, IoAbi::Directory)
+    }
+
+    fn new_io_abi(package: Package, abi: IoAbi) -> Result<Self> {
         let module = compile(&package)?;
         let expected = [
             ("morrow_task_v1", "read_input", 2),
             ("morrow_task_v1", "complete", 2),
-            ("morrow_io_v1", "call", 4),
+            (abi.module(), "call", 4),
         ];
         let mut found = BTreeSet::new();
         for item in module.imports() {
@@ -298,7 +343,11 @@ impl Runtime {
     }
 
     pub(crate) fn run_io(&self, request: &io::Request, dispatch: CommandExchange<'_>) -> Result<Vec<u8>> {
-        self.execute_bytes(request.bytes(), Imports::Io(dispatch))
+        self.execute_bytes(request.bytes(), Imports::Io(IoAbi::Standard, dispatch))
+    }
+
+    pub(crate) fn run_directory(&self, request: &[u8], dispatch: CommandExchange<'_>) -> Result<Vec<u8>> {
+        self.execute_bytes(request, Imports::Io(IoAbi::Directory, dispatch))
     }
 
     pub(crate) fn validate_command_package(package: &Package) -> Result<()> {
@@ -384,19 +433,19 @@ impl Runtime {
         let mut linker = Linker::new(self.module.engine());
         linker.func_wrap("morrow_task_v1", "read_input", read_input).map_err(runtime_error)?;
         linker.func_wrap("morrow_task_v1", "complete", complete).map_err(runtime_error)?;
-        if !matches!(imports, Imports::Isolated | Imports::Io(_)) {
+        if !matches!(imports, Imports::Isolated | Imports::Io(..)) {
             linker.func_wrap("morrow_v1", "exchange", call_command).map_err(runtime_error)?;
         }
         if matches!(imports, Imports::Dependencies(_)) {
             linker.func_wrap("morrow_dependency_v1", "call", call_dependency).map_err(runtime_error)?;
         }
-        if matches!(imports, Imports::Io(_)) {
-            linker.func_wrap("morrow_io_v1", "call", call_io).map_err(runtime_error)?;
+        if let Imports::Io(abi, _) = &imports {
+            linker.func_wrap(abi.module(), "call", call_io).map_err(runtime_error)?;
         } else {
             store.data_mut().input = Some(input.into());
         }
         let instance = linker.instantiate_and_start(&mut store, &self.module).map_err(runtime_error)?;
-        if matches!(imports, Imports::Io(_)) { store.data_mut().input = Some(input.into()); }
+        if matches!(imports, Imports::Io(..)) { store.data_mut().input = Some(input.into()); }
         store.data_mut().imports = imports;
         let run = instance.get_typed_func::<(), i32>(&store, &self.package.manifest().entrypoint).map_err(runtime_error)?;
         let status = run.call(&mut store, ()).map_err(|error| {
