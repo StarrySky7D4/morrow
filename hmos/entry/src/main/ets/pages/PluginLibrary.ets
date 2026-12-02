@@ -1,5 +1,6 @@
 import { common } from '@kit.AbilityKit';
-import { PluginEntry, PluginHandler, PluginView, PluginWorkbench } from '../model/PluginWorkbench';
+import { PluginDependency, PluginDependencyPicker, PluginEntry, PluginHandler, PluginProvider,
+  PluginView, PluginWorkbench } from '../model/PluginWorkbench';
 import { PluginForm, PluginFormPalette } from './PluginForm';
 
 @Component
@@ -19,13 +20,21 @@ export struct PluginLibrary {
   @State input: string = '';
   @State openFormId: string = '';
   @State openFormDigest: string = '';
+  @State dependencyIndex: number = -1;
   private workbench: PluginWorkbench | undefined;
 
   aboutToAppear(): void {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     this.workbench = new PluginWorkbench(context, (view: PluginView): void => {
+      if (view.revision !== this.view.revision) {
+        this.dependencyIndex = -1;
+        if (view.activeForm !== this.openFormId) {
+          this.openFormId = '';
+          this.openFormDigest = '';
+        }
+      }
       this.view = view;
-      if (this.openFormId && !view.entries.some((entry: PluginEntry): boolean => this.isFormOpen(entry) && entry.enabled)) {
+      if (this.openFormId && !view.entries.some((entry: PluginEntry): boolean => this.isFormOpen(entry) && entry.runnable)) {
         this.openFormId = '';
         this.openFormDigest = '';
       }
@@ -82,9 +91,99 @@ export struct PluginLibrary {
       case 'PluginPackageInvalid': return this.text('无法读取这个 Morrow 插件包。', 'Could not read this Morrow plugin package.');
       case 'PluginTransformInputLimit': return this.text('输入超出此转换工具的字节限制。', 'The input exceeds this tool’s byte limit.');
       case 'PluginLibraryRevisionChanged': return this.text('插件列表已更新，请核对当前版本后重试。', 'The plugin list changed. Review the current version and retry.');
+      case 'PluginDependencyUnavailable': return this.text('插件调用的依赖还未绑定或已停用。', 'A dependency requested by this plugin is unbound or disabled.');
+      case 'PluginDependencyIncompatible': return this.text('这个版本不满足依赖要求，或绑定会形成必需依赖循环。', 'This version does not match the requirement, or the binding creates a required dependency cycle.');
+      case 'PluginDependencyCycle': return this.text('插件调用形成依赖循环。', 'Plugin calls form a dependency cycle.');
+      case 'PluginDependencyLimit': return this.text('插件依赖调用超出限制。', 'The plugin exceeded its dependency call limit.');
+      case 'PluginDependencyProviderFailed': return this.text('依赖插件未返回有效结果。', 'The dependency plugin did not return a valid result.');
       case 'PureTransformResultInvalid': return this.text('插件未返回有效的转换结果。', 'The plugin did not return a valid result.');
       default: return this.text('插件操作未完成，请刷新核对。', 'Plugin operation incomplete. Refresh to check its state.');
     }
+  }
+
+  private providerLabel(provider: PluginProvider): string {
+    return provider.name + ' · ' + provider.version + (provider.enabled ? '' : this.text(' · 已停用', ' · Disabled'));
+  }
+
+  private picking(entry: PluginEntry, dependency: PluginDependency): boolean {
+    const picker = this.view.dependencyPicker;
+    return picker?.id === entry.id && picker.digest === entry.digest && picker.slot === dependency.slot;
+  }
+
+  private entryKey(entry: PluginEntry): string {
+    const providers = entry.dependencies.map((dependency: PluginDependency): string =>
+      (dependency.provider?.digest ?? '') + ':' + (dependency.provider?.enabled ?? false).toString());
+    return entry.id + ':' + entry.digest + ':' + entry.enabled.toString() + ':' + entry.runnable.toString() + ':' + providers.join(',');
+  }
+
+  @Builder
+  Requirement(dependency: PluginDependency) {
+    Text(dependency.slot + ' · ' + (dependency.optional ? this.text('可选', 'Optional') : this.text('必需', 'Required')))
+      .fontSize(12).fontFamily(this.fontFamily).fontWeight(FontWeight.Medium).fontColor(this.ink).width('100%')
+    Text(dependency.handler + ' · ' + dependency.inputType + ' → ' + dependency.outputType + ' · ' + dependency.versionRange)
+      .fontSize(11).fontFamily(this.fontFamily).fontColor(this.muted).width('100%').wordBreak(WordBreak.BREAK_WORD)
+  }
+
+  @Builder
+  Candidates(entry: PluginEntry, picker: PluginDependencyPicker) {
+    if (picker.candidates.length > 0) {
+      Select(picker.candidates.map((provider: PluginProvider): SelectOption => {
+        return { value: this.providerLabel(provider) + ' · ' + provider.id };
+      })).id('plugin-dependency-provider-select').selected(this.dependencyIndex)
+        .value(picker.candidates[this.dependencyIndex] ? this.providerLabel(picker.candidates[this.dependencyIndex]) : this.text('选择插件版本', 'Choose plugin version'))
+        .font({ size: 12 }).fontColor(this.ink).backgroundColor(Color.Transparent).width('100%')
+        .enabled(this.available() && !this.view.preview).onSelect((index: number): void => { this.dependencyIndex = index; })
+      if (picker.candidates[this.dependencyIndex]) {
+        Text(picker.candidates[this.dependencyIndex].id + ' · ' + picker.candidates[this.dependencyIndex].digest)
+          .fontSize(10).fontFamily('monospace').fontColor(this.muted).width('100%').wordBreak(WordBreak.BREAK_ALL)
+        Button(this.text('绑定此版本', 'Bind this version'), { type: ButtonType.Normal }).id('plugin-dependency-bind')
+          .width('100%').height(38).fontColor(this.accent).fontSize(11).backgroundColor(Color.Transparent)
+          .border({ width: 1, radius: this.radius, color: this.accent }).enabled(this.available() && !this.view.preview)
+          .onClick((): void => {
+            const provider = picker.candidates[this.dependencyIndex];
+            if (provider) { this.workbench?.updateDependency(entry, picker.slot, picker.revision, provider); }
+          })
+      }
+    } else if (!picker.after) {
+      Text(this.text('没有已安装的兼容插件版本。', 'No compatible plugin version is installed.'))
+        .fontSize(11).fontFamily(this.fontFamily).fontColor(this.muted).width('100%')
+    }
+    if (picker.after) {
+      Button(this.text('加载更多候选版本', 'Load more versions'), { type: ButtonType.Normal })
+        .id('plugin-dependency-load-more').width('100%').height(38).fontSize(11).fontColor(this.accent)
+        .backgroundColor(Color.Transparent).enabled(this.available() && !this.view.preview)
+        .onClick((): void => { this.workbench?.moreCandidates(); })
+    }
+  }
+
+  @Builder
+  Dependency(entry: PluginEntry, dependency: PluginDependency) {
+    Column({ space: 5 }) {
+      this.Requirement(dependency)
+      Text(dependency.provider ? this.providerLabel(dependency.provider) : this.text('尚未绑定', 'Unbound'))
+        .id('plugin-dependency-provider:' + entry.id + ':' + dependency.slot)
+        .fontSize(11).fontFamily(this.fontFamily).fontColor(this.muted).width('100%')
+      Row({ space: 6 }) {
+        Button(this.picking(entry, dependency) ? this.text('收起选项', 'Close options') : this.text('选择版本', 'Choose version'),
+          { type: ButtonType.Normal }).id('plugin-dependency-choose:' + entry.id + ':' + dependency.slot)
+          .layoutWeight(1).height(36).fontSize(11).fontColor(this.accent).backgroundColor(Color.Transparent)
+          .border({ width: 1, radius: this.radius, color: this.line }).enabled(this.available() && !this.view.preview)
+          .onClick((): void => {
+            this.dependencyIndex = -1;
+            this.workbench?.toggleDependency(entry, dependency.slot);
+          })
+        if (dependency.provider) {
+          Button(this.text('解除绑定', 'Unbind'), { type: ButtonType.Normal })
+            .id('plugin-dependency-unbind:' + entry.id + ':' + dependency.slot)
+            .layoutWeight(1).height(36).fontSize(11).fontColor(this.muted).backgroundColor(Color.Transparent)
+            .enabled(this.available() && !this.view.preview)
+            .onClick((): void => { this.workbench?.updateDependency(entry, dependency.slot, this.view.revision); })
+        }
+      }.width('100%')
+      if (this.picking(entry, dependency) && this.view.dependencyPicker) {
+        this.Candidates(entry, this.view.dependencyPicker)
+      }
+    }.alignItems(HorizontalAlign.Start).width('100%').padding({ top: 3 })
   }
 
   @Builder
@@ -99,6 +198,8 @@ export struct PluginLibrary {
         Text(handler.name + ' · ' + handler.inputType + ' → ' + handler.outputType).fontSize(11)
           .fontFamily(this.fontFamily).fontColor(this.ink).width('100%')
       }, (handler: PluginHandler): string => handler.name)
+      ForEach(entry.dependencies, (dependency: PluginDependency) => { this.Requirement(dependency) },
+        (dependency: PluginDependency): string => dependency.slot)
     }.alignItems(HorizontalAlign.Start).width('100%')
   }
 
@@ -178,7 +279,13 @@ export struct PluginLibrary {
           .fontSize(11).fontColor(this.muted).backgroundColor(Color.Transparent)
           .enabled(this.available() && !this.view.preview).onClick((): void => this.remove(entry))
       }.width('100%')
-      if (entry.enabled && this.transforms(entry).length > 0) {
+      ForEach(entry.dependencies, (dependency: PluginDependency) => { this.Dependency(entry, dependency) },
+        (dependency: PluginDependency): string => dependency.slot)
+      if (entry.enabled && !entry.runnable) {
+        Text(this.text('请绑定并启用必需的依赖插件。', 'Bind and enable the required plugin dependencies.'))
+          .id('plugin-dependency-required:' + entry.id).fontSize(11).fontColor(this.muted).width('100%')
+      }
+      if (entry.runnable && this.transforms(entry).length > 0) {
         Button(this.selectedId === entry.id && this.selectedDigest === entry.digest ? this.text('收起转换工具', 'Close transform') :
           this.text('使用转换工具', 'Use transform'), { type: ButtonType.Normal })
           .id('plugin-form:' + entry.id).width('100%').height(38).fontColor(this.accent).fontSize(11)
@@ -186,7 +293,7 @@ export struct PluginLibrary {
           .enabled(this.available() && !this.view.preview).onClick((): void => this.select(entry))
         if (this.selectedId === entry.id && this.selectedDigest === entry.digest) { this.Transform(entry, this.transforms(entry)) }
       }
-      if (entry.enabled && entry.supportsForm) {
+      if (entry.runnable && entry.supportsForm) {
         Button(this.isFormOpen(entry) ? this.text('关闭表单', 'Close form') : this.text('打开表单', 'Open form'),
           { type: ButtonType.Normal }).id('plugin-ui:' + entry.id).width('100%').height(38)
           .fontColor(this.accent).fontSize(11).backgroundColor(Color.Transparent)
@@ -226,7 +333,7 @@ export struct PluginLibrary {
         }.width('100%').padding(11).border({ width: 1, radius: this.radius, color: this.line })
       }
       ForEach(this.view.entries, (entry: PluginEntry) => { this.Entry(entry) },
-        (entry: PluginEntry): string => entry.id + ':' + entry.digest + ':' + entry.enabled.toString())
+        (entry: PluginEntry): string => this.entryKey(entry))
       if (this.view.hasMore) {
         Button(this.text('加载更多', 'Load more'), { type: ButtonType.Normal }).id('plugin-load-more')
           .width('100%').height(38).fontSize(11).fontColor(this.accent).backgroundColor(Color.Transparent)

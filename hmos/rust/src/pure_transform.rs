@@ -1,19 +1,31 @@
+use std::collections::BTreeSet;
+
 use morrow_core::{
-    plugin_package::Package,
+    dependency_call::{MAX_FRAME_BYTES, MAX_PAYLOAD_BYTES, Request},
+    plugin_package::{DEPENDENCY_CALLS_FEATURE, Package, registry::Registry},
     task::{Invocation, MAX_TASK_BYTES, Transform, TransformResult},
 };
 use wasmi::{Caller, Config, Engine, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder};
 
-use crate::Result;
+use crate::{Result, hex};
+
+// Same graph limits as the Windows dynamic dependency runner.
+const MAX_DEPENDENCY_DEPTH: usize = 4;
+const MAX_DEPENDENCY_CALLS: usize = 16;
+const MAX_CALLS_PER_INVOCATION: usize = 8;
+
+fn dependency_abi(package: &Package) -> bool {
+    package.manifest().required_features.iter().any(|feature| feature == DEPENDENCY_CALLS_FEATURE)
+}
 
 pub(crate) fn validate_profile(package: &Package) -> Result<()> {
     let manifest = package.manifest();
+    let dynamic = dependency_abi(package);
     if manifest.guest_abi_version != 2
         || manifest.transform_handlers.is_empty()
-        || manifest.budget.as_ref().is_none_or(|budget| budget.host_calls < 2)
-        || !package.capabilities().is_empty()
+        || manifest.budget.as_ref().is_none_or(|budget| budget.host_calls < 2 && !dynamic)
+        || (!dynamic && !package.capabilities().is_empty())
         || !package.io_capabilities().is_empty()
-        || !manifest.dependencies.is_empty()
         || package.io_declaration().is_some()
     {
         return Err("PureTransformPackageRequired".into());
@@ -21,26 +33,28 @@ pub(crate) fn validate_profile(package: &Package) -> Result<()> {
     Ok(())
 }
 
-struct Exchange {
+struct Exchange<'run, 'registry> {
     limits: StoreLimits,
     input: Option<Vec<u8>>,
     output: Option<Vec<u8>>,
+    dependency: Option<DependencyCall<'run, 'registry>>,
+    dependency_error: Option<String>,
 }
 
 fn transport_error() -> wasmi::Error { wasmi::Error::new("Pure transform task transport") }
 
-fn guest_memory(caller: &Caller<'_, Exchange>) -> std::result::Result<Memory, wasmi::Error> {
+fn guest_memory(caller: &Caller<'_, Exchange<'_, '_>>) -> std::result::Result<Memory, wasmi::Error> {
     caller.get_export("memory").and_then(|value| value.into_memory()).ok_or_else(transport_error)
 }
 
-fn read_input(mut caller: Caller<'_, Exchange>, offset: u32, capacity: u32) -> std::result::Result<i32, wasmi::Error> {
+fn read_input(mut caller: Caller<'_, Exchange<'_, '_>>, offset: u32, capacity: u32) -> std::result::Result<i32, wasmi::Error> {
     let input = caller.data_mut().input.take().ok_or_else(transport_error)?;
     if input.len() > capacity as usize { return Err(transport_error()); }
     guest_memory(&caller)?.write(&mut caller, offset as usize, &input).map_err(|_| transport_error())?;
     Ok(input.len() as i32)
 }
 
-fn complete(mut caller: Caller<'_, Exchange>, offset: u32, length: u32) -> std::result::Result<i32, wasmi::Error> {
+fn complete(mut caller: Caller<'_, Exchange<'_, '_>>, offset: u32, length: u32) -> std::result::Result<i32, wasmi::Error> {
     if length == 0 || length as usize > MAX_TASK_BYTES
         || caller.data().input.is_some() || caller.data().output.is_some()
     {
@@ -52,12 +66,106 @@ fn complete(mut caller: Caller<'_, Exchange>, offset: u32, length: u32) -> std::
     Ok(0)
 }
 
+fn call_dependency(
+    mut caller: Caller<'_, Exchange<'_, '_>>,
+    input: u32,
+    length: u32,
+    output: u32,
+    capacity: u32,
+) -> std::result::Result<i32, wasmi::Error> {
+    if caller.data().input.is_some() || caller.data().output.is_some()
+        || length == 0 || length as usize > MAX_FRAME_BYTES || capacity as usize != MAX_FRAME_BYTES
+    {
+        return Err(transport_error());
+    }
+    let memory = guest_memory(&caller)?;
+    let input = input as usize;
+    let output = output as usize;
+    let input_end = input.checked_add(length as usize).ok_or_else(transport_error)?;
+    let output_end = output.checked_add(MAX_FRAME_BYTES).ok_or_else(transport_error)?;
+    let data = memory.data(&caller);
+    if input_end > data.len() || output_end > data.len() || (input < output_end && output < input_end) {
+        return Err(transport_error());
+    }
+    let request = data[input..input_end].to_vec();
+    let dependency = caller.data_mut().dependency.as_mut().ok_or_else(transport_error)?;
+    let response = match dependency.call(&request) {
+        Ok(response) => response,
+        Err(error) => {
+            caller.data_mut().dependency_error = Some(error);
+            return Err(transport_error());
+        }
+    };
+    memory.write(&mut caller, output, &response).map_err(|_| transport_error())?;
+    Ok(response.len() as i32)
+}
+
+struct Graph<'registry> {
+    registry: &'registry Registry,
+    active: Vec<String>,
+    calls: usize,
+}
+
+impl Graph<'_> {
+    fn invoke(&mut self, runtime: &Runtime, task: &str, transform: Transform, limit: usize) -> Result<TransformResult> {
+        self.active.push(runtime.package().manifest().package_id.clone());
+        let result = runtime.run(task, transform, limit, Some(self));
+        self.active.pop();
+        result
+    }
+}
+
+struct DependencyCall<'run, 'registry> {
+    graph: &'run mut Graph<'registry>,
+    caller: &'run Package,
+    task_digest: [u8; 32],
+    call_ids: BTreeSet<String>,
+    max_calls: usize,
+}
+
+impl DependencyCall<'_, '_> {
+    fn call(&mut self, bytes: &[u8]) -> Result<Vec<u8>> {
+        if self.graph.calls >= MAX_DEPENDENCY_CALLS || self.call_ids.len() >= self.max_calls
+            || self.graph.active.len() > MAX_DEPENDENCY_DEPTH
+        {
+            return Err("PluginDependencyLimit".into());
+        }
+        self.graph.calls += 1;
+        let request = Request::decode(bytes).map_err(|_| "PluginDependencyRequestInvalid")?;
+        if !self.call_ids.insert(request.call_id().to_owned()) {
+            return Err("PluginDependencyRequestInvalid".into());
+        }
+        let requirement = self.caller.dependency(request.slot()).map_err(|_| "PluginDependencyRequestInvalid")?;
+        let (lock, package, _) = self.graph.registry
+            .resolve_dependency(&self.caller.manifest().package_id, request.slot())
+            .map_err(|_| "PluginDependencyUnavailable")?;
+        if lock.caller_digest != self.caller.digest() {
+            return Err("PluginDependencyUnavailable".into());
+        }
+        if self.graph.active.contains(&lock.provider_id) {
+            return Err("PluginDependencyCycle".into());
+        }
+        let runtime = Runtime::new(package)?;
+        let task_id = format!("{}-{}", hex(&self.task_digest), self.call_ids.len());
+        let transform = Transform {
+            handler: requirement.handler.clone(),
+            input_type: requirement.input_type.clone(),
+            output_type: requirement.output_type.clone(),
+            input: request.input().to_vec(),
+        };
+        let result = self.graph.invoke(&runtime, &task_id, transform, MAX_PAYLOAD_BYTES)?;
+        let TransformResult::Output(output) = result else {
+            return Err("PluginDependencyProviderFailed".into());
+        };
+        request.encode_response(&output.type_id, &output.bytes).map_err(crate::err)
+    }
+}
+
 fn runtime_error(_: impl std::fmt::Display) -> String { "PureTransformRuntimeFailed".into() }
 
 pub(crate) struct Runtime {
     package: Package,
     module: Module,
-    linker: Linker<Exchange>,
 }
 
 impl Runtime {
@@ -67,35 +175,65 @@ impl Runtime {
         config.consume_fuel(true);
         let engine = Engine::new(&config);
         let module = Module::new(&engine, package.module()).map_err(runtime_error)?;
-        let mut linker = Linker::new(&engine);
-        linker.func_wrap("morrow_task_v1", "read_input", read_input).map_err(runtime_error)?;
-        linker.func_wrap("morrow_task_v1", "complete", complete).map_err(runtime_error)?;
-        Ok(Self { package, module, linker })
+        Ok(Self { package, module })
     }
 
     pub(crate) fn package(&self) -> &Package { &self.package }
 
     pub(crate) fn invoke(&self, task_id: &str, transform: Transform, limit: usize) -> Result<Vec<u8>> {
-        match self.invoke_result(task_id, transform, limit)? {
+        match self.run(task_id, transform, limit, None)? {
             TransformResult::Output(value) => Ok(value.bytes),
             TransformResult::Failure(_) => Err("PureTransformResultInvalid".into()),
         }
     }
 
-    pub(crate) fn invoke_result(&self, task_id: &str, transform: Transform, limit: usize) -> Result<TransformResult> {
+    pub(crate) fn invoke_registered(
+        &self, registry: &Registry, task_id: &str, transform: Transform, limit: usize,
+    ) -> Result<TransformResult> {
+        if !dependency_abi(&self.package) {
+            return self.run(task_id, transform, limit, None);
+        }
+        Graph { registry, active: Vec::new(), calls: 0 }.invoke(self, task_id, transform, limit)
+    }
+
+    fn run<'run, 'registry>(
+        &'run self, task_id: &str, transform: Transform, limit: usize,
+        graph: Option<&'run mut Graph<'registry>>,
+    ) -> Result<TransformResult> {
         let handler = self.package.transform_handler(&transform).map_err(crate::err)?;
         let budget = self.package.manifest().budget.as_ref().ok_or("PureTransformPackageRequired")?;
         let invocation = Invocation::new_transform(task_id, transform).map_err(crate::err)?;
         let limits = StoreLimitsBuilder::new().memory_size(budget.memory_bytes as usize)
             .memories(1).tables(1).table_elements(1024).instances(1).build();
         let mut store = Store::new(self.module.engine(), Exchange {
-            limits, input: Some(invocation.bytes().into()), output: None,
+            limits, input: Some(invocation.bytes().into()), output: None, dependency: None, dependency_error: None,
         });
         store.limiter(|state| &mut state.limits);
         store.set_fuel(budget.fuel).map_err(runtime_error)?;
-        let instance = self.linker.instantiate_and_start(&mut store, &self.module).map_err(runtime_error)?;
+        let mut linker = Linker::new(self.module.engine());
+        linker.func_wrap("morrow_task_v1", "read_input", read_input).map_err(runtime_error)?;
+        linker.func_wrap("morrow_task_v1", "complete", complete).map_err(runtime_error)?;
+        let dependency = if dependency_abi(&self.package) {
+            // Dynamic transforms can declare workbench permissions. This task mode issues none.
+            linker.func_wrap("morrow_v1", "exchange", |_: u32, _: u32, _: u32, _: u32| {
+                Err::<i32, _>(transport_error())
+            }).map_err(runtime_error)?;
+            linker.func_wrap("morrow_dependency_v1", "call", call_dependency).map_err(runtime_error)?;
+            Some(DependencyCall {
+                graph: graph.ok_or("PluginDependencyUnavailable")?,
+                caller: &self.package,
+                task_digest: invocation.digest(),
+                call_ids: BTreeSet::new(),
+                max_calls: MAX_CALLS_PER_INVOCATION.min(budget.host_calls as usize),
+            })
+        } else { None };
+        let instance = linker.instantiate_and_start(&mut store, &self.module).map_err(runtime_error)?;
+        store.data_mut().dependency = dependency;
         let run = instance.get_typed_func::<(), i32>(&store, &self.package.manifest().entrypoint).map_err(runtime_error)?;
-        if run.call(&mut store, ()).map_err(runtime_error)? != 0 { return Err("PureTransformRuntimeFailed".into()); }
+        let status = run.call(&mut store, ()).map_err(|error| {
+            store.data_mut().dependency_error.take().unwrap_or_else(|| runtime_error(error))
+        })?;
+        if status != 0 { return Err("PureTransformRuntimeFailed".into()); }
         let output = store.data_mut().output.take().ok_or("PureTransformRuntimeFailed")?;
         let result = invocation.verify_transform_result(&output).map_err(crate::err)?;
         if let TransformResult::Output(value) = &result {

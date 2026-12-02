@@ -11,14 +11,38 @@ export interface PluginHandler {
   maxOutputBytes: number;
 }
 
-export interface PluginEntry {
+export interface PluginProvider {
   id: string;
   name: string;
   version: string;
   digest: string;
   enabled: boolean;
+}
+
+export interface PluginDependency {
+  slot: string;
+  handler: string;
+  inputType: string;
+  outputType: string;
+  versionRange: string;
+  optional: boolean;
+  provider: PluginProvider | null;
+}
+
+export interface PluginDependencyPicker {
+  id: string;
+  digest: string;
+  slot: string;
+  revision: string;
+  candidates: PluginProvider[];
+  after: string;
+}
+
+export interface PluginEntry extends PluginProvider {
+  runnable: boolean;
   supportsForm: boolean;
   handlers: PluginHandler[];
+  dependencies: PluginDependency[];
 }
 
 export interface PluginOutput {
@@ -38,9 +62,22 @@ interface PluginBody {
   handler?: string;
   output?: string;
   bytes?: number;
+  activeForm?: string | null;
+  candidates?: PluginProvider[];
 }
 interface PluginReply { ok: boolean; error: string; plugin?: PluginBody; }
-interface PluginArgs { revision: string; id?: string; digest?: string; after?: string; enabled?: boolean; handler?: string; input?: string; }
+interface PluginArgs {
+  revision: string;
+  id?: string;
+  digest?: string;
+  after?: string;
+  enabled?: boolean;
+  handler?: string;
+  input?: string;
+  slot?: string;
+  providerId?: string;
+  providerDigest?: string;
+}
 interface PluginCommand { action: string; plugin: PluginArgs; }
 interface PendingPackage { file: CapturedPluginFile; entry: PluginEntry; revision: string; }
 interface InputFile { name: string; bytes: Uint8Array; }
@@ -53,6 +90,8 @@ export class PluginView {
   revision: string = '';
   entries: PluginEntry[] = [];
   hasMore: boolean = false;
+  activeForm: string = '';
+  dependencyPicker?: PluginDependencyPicker;
   preview?: PluginEntry;
   inputName: string = '';
   inputSize: number = 0;
@@ -70,6 +109,8 @@ export class PluginWorkbench {
   private revision: string = '';
   private entries: PluginEntry[] = [];
   private after: string = '';
+  private activeForm: string = '';
+  private dependencyPicker: PluginDependencyPicker | undefined;
   private pending: PendingPackage | undefined;
   private input: InputFile | undefined;
   private output: PluginOutput | undefined;
@@ -87,6 +128,8 @@ export class PluginWorkbench {
     view.revision = this.revision;
     view.entries = this.entries;
     view.hasMore = this.after.length > 0;
+    view.activeForm = this.activeForm;
+    view.dependencyPicker = this.dependencyPicker;
     view.preview = this.pending?.entry;
     view.inputName = this.input?.name ?? '';
     view.inputSize = this.input?.bytes.length ?? 0;
@@ -118,6 +161,8 @@ export class PluginWorkbench {
     }
     this.entries = after ? this.entries.concat(body.entries) : body.entries;
     this.after = body.after ?? '';
+    this.activeForm = body.activeForm ?? '';
+    if (body.revision !== this.revision) { this.dependencyPicker = undefined; }
     this.revision = body.revision;
     this.ready = true;
   }
@@ -161,7 +206,8 @@ export class PluginWorkbench {
         const body = await file.read((fd: number): Promise<PluginBody> => this.call('plugin_inspect', { revision: this.revision }, fd));
         const entry = body.preview;
         if (!entry || !entry.id || !entry.name || !entry.version || !/^[0-9a-f]{64}$/.test(entry.digest) ||
-          !Array.isArray(entry.handlers) || entry.handlers.length === 0 || body.revision !== this.revision) {
+          !Array.isArray(entry.handlers) || entry.handlers.length === 0 || !Array.isArray(entry.dependencies) ||
+          body.revision !== this.revision) {
           throw new Error('PluginPreviewInvalid');
         }
         this.pending = { file, entry, revision: body.revision };
@@ -194,6 +240,48 @@ export class PluginWorkbench {
     return this.run(async (): Promise<void> => {
       this.output = undefined;
       await this.call(action, { revision: this.revision, id: entry.id, digest: entry.digest, enabled });
+      await this.read();
+    }, true);
+  }
+
+  private async readCandidates(picker: PluginDependencyPicker): Promise<void> {
+    const body = await this.call('plugin_dependency_candidates', {
+      revision: picker.revision, id: picker.id, digest: picker.digest, slot: picker.slot, after: picker.after
+    });
+    if (body.revision !== picker.revision || !Array.isArray(body.candidates)) {
+      throw new Error('PluginLibraryRevisionChanged');
+    }
+    this.dependencyPicker = {
+      revision: picker.revision, id: picker.id, digest: picker.digest, slot: picker.slot,
+      candidates: picker.candidates.concat(body.candidates), after: body.after ?? ''
+    };
+  }
+
+  toggleDependency(entry: PluginEntry, slot: string): Promise<void> {
+    return this.run(async (): Promise<void> => {
+      const previous = this.dependencyPicker;
+      this.dependencyPicker = undefined;
+      if (previous?.id === entry.id && previous.digest === entry.digest && previous.slot === slot) { return; }
+      await this.readCandidates({ id: entry.id, digest: entry.digest, slot,
+        revision: this.revision, candidates: [], after: '' });
+    }, true);
+  }
+
+  moreCandidates(): Promise<void> {
+    return this.run(async (): Promise<void> => {
+      const picker = this.dependencyPicker;
+      if (picker?.after) { await this.readCandidates(picker); }
+    }, true);
+  }
+
+  updateDependency(entry: PluginEntry, slot: string, revision: string, provider?: PluginProvider): Promise<void> {
+    return this.run(async (): Promise<void> => {
+      if (revision !== this.revision) { throw new Error('PluginLibraryRevisionChanged'); }
+      this.output = undefined;
+      await this.call(provider ? 'plugin_dependency_bind' : 'plugin_dependency_unbind', {
+        revision, slot, id: entry.id, digest: entry.digest, providerId: provider?.id, providerDigest: provider?.digest
+      });
+      this.dependencyPicker = undefined;
       await this.read();
     }, true);
   }

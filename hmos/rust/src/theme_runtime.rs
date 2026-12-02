@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use morrow_core::{plugin_package::Package, task::Transform};
+use morrow_core::{plugin_package::{DEPENDENCY_CALLS_FEATURE, Package}, task::Transform};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use crate::{Result, hex, pure_transform::{self, Runtime}};
@@ -91,6 +91,10 @@ fn request(handler: &str, input: Vec<u8>) -> Transform {
 }
 
 pub(crate) fn validate_profile(package: &Package) -> Result<()> {
+    let manifest = package.manifest();
+    if !manifest.dependencies.is_empty() || manifest.required_features.iter().any(|feature| feature == DEPENDENCY_CALLS_FEATURE) {
+        return Err("ThemePackageProfile".into());
+    }
     pure_transform::validate_profile(package).map_err(|_| "ThemePackageProfile")?;
     package.transform_handler(&request(DESCRIBE, vec![])).map_err(|_| "ThemePackageProfile")?;
     Ok(())

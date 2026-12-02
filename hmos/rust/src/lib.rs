@@ -448,7 +448,9 @@ impl Engine {
         if r.action.starts_with("plugin_") {
             if r.theme.is_some() { return Err("UnexpectedThemeRequest".into()); }
             let value = self.plugin_workspace()?.execute(&r.action, r.plugin.ok_or("PluginRequestRequired")?)?;
-            if matches!(r.action.as_str(), "plugin_enable" | "plugin_remove") { self.effect = "committed"; }
+            if matches!(r.action.as_str(), "plugin_enable" | "plugin_remove" | "plugin_dependency_bind" | "plugin_dependency_unbind") {
+                self.effect = "committed";
+            }
             return Ok(Reply { plugin: Some(value), ..Reply::empty(self.effect) });
         }
         if r.plugin.is_some() { return Err("UnexpectedPluginRequest".into()); }

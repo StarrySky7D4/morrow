@@ -1,9 +1,10 @@
-use std::{io::Read, path::{Path, PathBuf}};
+use std::{collections::BTreeSet, io::Read, path::{Path, PathBuf}};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use morrow_core::{
+    Error,
     plugin_package::{MAX_PACKAGE_BYTES, Package, catalog::Catalog, registry::Registry},
-    task::{MAX_VALUE_BYTES, Transform},
+    task::{MAX_VALUE_BYTES, Transform, TransformResult},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -24,6 +25,11 @@ pub(crate) struct Request {
     handler: String,
     input: String,
     form: plugin_form::Request,
+    slot: String,
+    #[serde(rename = "providerId")]
+    provider_id: String,
+    #[serde(rename = "providerDigest")]
+    provider_digest: String,
 }
 
 pub(crate) fn is_package_action(action: &str) -> bool {
@@ -50,7 +56,13 @@ impl Session {
     }
 }
 
-fn entry(package: &Package, enabled: bool) -> Value {
+fn provider_entry(package: &Package, enabled: bool) -> Value {
+    let manifest = package.manifest();
+    json!({"id": manifest.package_id, "name": manifest.display_name, "version": manifest.package_version,
+        "digest": hex(&package.digest()), "enabled": enabled})
+}
+
+fn entry(package: &Package, enabled: bool, runnable: bool, dependencies: Vec<Value>) -> Value {
     let manifest = package.manifest();
     let handlers: Vec<Value> = manifest.transform_handlers.iter().map(|handler| json!({
         "name": handler.handler,
@@ -65,8 +77,10 @@ fn entry(package: &Package, enabled: bool) -> Value {
         "version": manifest.package_version,
         "digest": hex(&package.digest()),
         "enabled": enabled,
+        "runnable": runnable,
         "supportsForm": plugin_form::supports(package),
         "handlers": handlers,
+        "dependencies": dependencies,
     })
 }
 
@@ -100,6 +114,23 @@ impl Workspace {
         Ok(selection.digest)
     }
 
+    fn dependencies(&self, package: &Package, installed: bool) -> Result<Vec<Value>> {
+        let id = &package.manifest().package_id;
+        package.manifest().dependencies.iter().map(|requirement| {
+            let mut provider = None;
+            if let Some(lock) = self.registry.dependency(id, &requirement.slot)
+                .filter(|lock| installed && lock.caller_digest == package.digest())
+            {
+                let selection = self.registry.selection(&lock.provider_id).ok_or("PluginDependencyUnavailable")?;
+                let selected = self.catalog.load(lock.provider_digest).map_err(err)?;
+                provider = Some(provider_entry(&selected, selection.enabled));
+            }
+            Ok(json!({"slot": requirement.slot, "handler": requirement.handler, "inputType": requirement.input_type,
+                "outputType": requirement.output_type, "versionRange": requirement.provider_version,
+                "optional": requirement.optional, "provider": provider}))
+        }).collect()
+    }
+
     fn list(&self, request: &Request) -> Result<Value> {
         if !request.after.is_empty() {
             self.revision(request)?;
@@ -111,11 +142,50 @@ impl Workspace {
         let mut after = None;
         for selection in remaining.by_ref().take(PAGE_SIZE) {
             let package = self.catalog.load(selection.digest).map_err(err)?;
-            entries.push(entry(&package, selection.enabled));
+            let runnable = selection.enabled && (
+                package.manifest().dependencies.iter().all(|requirement| requirement.optional)
+                    || self.registry.resolve_enabled(&selection.package_id).is_ok()
+            );
+            entries.push(entry(&package, selection.enabled, runnable, self.dependencies(&package, true)?));
             after = Some(selection.package_id.as_str());
         }
         let next = if remaining.next().is_some() { after } else { None };
-        Ok(json!({"revision": self.registry.revision().to_string(), "entries": entries, "after": next}))
+        let active_form = self.form.as_ref().map(|form| &form.package().manifest().package_id);
+        Ok(json!({"revision": self.registry.revision().to_string(), "entries": entries, "after": next, "activeForm": active_form}))
+    }
+
+    fn candidates(&self, request: &Request, digest: [u8; 32]) -> Result<Value> {
+        let caller = self.catalog.load(digest).map_err(err)?;
+        caller.dependency(&request.slot).map_err(|_| "PluginDependencyRequestInvalid")?;
+        if !request.after.is_empty() {
+            self.registry.selection(&request.after).ok_or("PluginPageChanged")?;
+        }
+        let mut selections = self.registry.selections()
+            .skip_while(|selection| selection.package_id.as_str() <= request.after.as_str());
+        let mut candidates = Vec::new();
+        let mut after = None;
+        for selection in selections.by_ref().take(PAGE_SIZE) {
+            after = Some(selection.package_id.as_str());
+            if selection.package_id == request.id { continue; }
+            let provider = self.catalog.load(selection.digest).map_err(err)?;
+            if validate_tool(&provider).is_ok() && caller.check_dependency(&request.slot, &provider).is_ok() {
+                candidates.push(provider_entry(&provider, selection.enabled));
+            }
+        }
+        let next = if selections.next().is_some() { after } else { None };
+        Ok(json!({"revision": request.revision, "candidates": candidates, "after": next}))
+    }
+
+    fn bind_dependency(&mut self, request: &Request, digest: [u8; 32], revision: u64) -> Result<()> {
+        let provider = self.registry.selection(&request.provider_id).ok_or("PluginSelectionChanged")?;
+        if request.provider_digest != hex(&provider.digest) || request.id == request.provider_id {
+            return Err("PluginSelectionChanged".into());
+        }
+        self.registry.approve_dependency(&request.id, digest, &request.slot, &request.provider_id, provider.digest, revision)
+            .map_err(|error| match error {
+                Error::Invalid(_) | Error::UnsupportedVersion => "PluginDependencyIncompatible".into(),
+                error => err(error),
+            })
     }
 
     pub(crate) fn import(&mut self, action: &str, request: Request, reader: &mut impl Read) -> Result<Value> {
@@ -125,14 +195,17 @@ impl Workspace {
         let package = Package::decode(&bytes).map_err(|_| "PluginPackageInvalid")?;
         validate_tool(&package)?;
         if action == "plugin_inspect" {
-            return Ok(json!({"revision": request.revision, "preview": entry(&package, false)}));
+            let dependencies = self.dependencies(&package, false)?;
+            return Ok(json!({"revision": request.revision, "preview": entry(&package, false, false, dependencies)}));
         }
         if request.id != package.manifest().package_id || request.digest != hex(&package.digest()) {
             return Err("PluginSelectionChanged".into());
         }
+        let close_form = self.form_uses(&request.id) && self.registry.selection(&request.id)
+            .is_some_and(|selection| selection.digest != package.digest());
         self.catalog.install(&package).map_err(err)?;
         self.registry.select(package.digest(), revision).map_err(err)?;
-        self.revoke_inactive_form();
+        if close_form { self.form = None; }
         Ok(json!({"revision": self.registry.revision().to_string()}))
     }
 
@@ -157,17 +230,38 @@ impl Workspace {
             handler: handler.handler.clone(), input_type: handler.input_type.clone(),
             output_type: handler.output_type.clone(), input,
         };
-        let output = Runtime::new(package)?.invoke("plugin-transform", transform, MAX_VALUE_BYTES)?;
+        let result = Runtime::new(package)?.invoke_registered(&self.registry, "plugin-transform", transform, MAX_VALUE_BYTES)?;
+        let TransformResult::Output(output) = result else { return Err("PureTransformResultInvalid".into()); };
         Ok(json!({"id": request.id, "digest": request.digest, "handler": request.handler,
-            "revision": request.revision, "output": STANDARD.encode(&output), "bytes": output.len()}))
+            "revision": request.revision, "output": STANDARD.encode(&output.bytes), "bytes": output.bytes.len()}))
     }
 
-    fn revoke_inactive_form(&mut self) {
-        if self.form.as_ref().is_some_and(|form| {
-            let package = form.package();
-            self.registry.selection(&package.manifest().package_id)
-                .is_none_or(|selection| !selection.enabled || selection.digest != package.digest())
-        }) { self.form = None; }
+    // A registry mutation must close a form before it can run against altered dependencies.
+    fn form_uses(&self, changed: &str) -> bool {
+        let Some(form) = &self.form else { return false; };
+        let root = form.package();
+        let root_id = root.manifest().package_id.as_str();
+        let mut seen = BTreeSet::from([root_id.to_owned()]);
+        let mut pending = vec![(root_id.to_owned(), root.digest())];
+        while let Some((id, digest)) = pending.pop() {
+            if id == changed { return true; }
+            let loaded;
+            let package = if id == root_id {
+                root
+            } else {
+                let Ok(provider) = self.catalog.load(digest) else { return true; };
+                loaded = provider;
+                &loaded
+            };
+            for requirement in &package.manifest().dependencies {
+                if let Some(lock) = self.registry.dependency(&id, &requirement.slot) {
+                    if seen.insert(lock.provider_id.clone()) {
+                        pending.push((lock.provider_id.clone(), lock.provider_digest));
+                    }
+                }
+            }
+        }
+        false
     }
 
     fn submit_form(&mut self, request: Request) -> Result<Value> {
@@ -176,7 +270,7 @@ impl Workspace {
         if form.package().manifest().package_id != request.id || form.package().digest() != digest {
             return Err("PluginFormChanged".into());
         }
-        let reply = form.submit(request.form)?;
+        let reply = form.submit(&self.registry, request.form)?;
         Ok(json!({"revision": self.registry.revision().to_string(), "form": reply}))
     }
 
@@ -200,20 +294,27 @@ impl Workspace {
         let revision = self.revision(&request)?;
         let digest = self.selected(&request)?;
         match action {
+            "plugin_dependency_candidates" => return self.candidates(&request, digest),
+            "plugin_transform" => return self.transform(request, digest),
+            "plugin_ui_open" => {
+                let (form, reply) = Form::open(&self.registry, self.enabled_package(&request.id, digest)?, request.input)?;
+                self.form = Some(form);
+                return Ok(json!({"revision": revision.to_string(), "form": reply}));
+            }
+            _ => {}
+        }
+        let close_form = self.form_uses(&request.id);
+        match action {
             "plugin_enable" => {
                 if request.enabled { Runtime::new(self.catalog.load(digest).map_err(err)?)?; }
                 self.registry.set_enabled(&request.id, digest, request.enabled, revision).map_err(err)?;
             }
             "plugin_remove" => self.registry.remove(&request.id, revision).map_err(err)?,
-            "plugin_transform" => return self.transform(request, digest),
-            "plugin_ui_open" => {
-                let (form, reply) = Form::open(self.enabled_package(&request.id, digest)?, request.input)?;
-                self.form = Some(form);
-                return Ok(json!({"revision": revision.to_string(), "form": reply}));
-            }
+            "plugin_dependency_bind" => self.bind_dependency(&request, digest, revision)?,
+            "plugin_dependency_unbind" => self.registry.remove_dependency(&request.id, &request.slot, revision).map_err(err)?,
             _ => return Err("UnknownPluginAction".into()),
         }
-        self.revoke_inactive_form();
+        if close_form { self.form = None; }
         Ok(json!({"revision": self.registry.revision().to_string()}))
     }
 }
@@ -227,6 +328,13 @@ mod tests {
         include_bytes!("../tests/fixtures/transforms/c-transform.mplugin"),
         include_bytes!("../tests/fixtures/transforms/cpp-transform.mplugin"),
     ];
+    const DEPENDENCY_GUESTS: [&[u8]; 3] = [
+        include_bytes!("../tests/fixtures/dependencies/rust-dependency.mplugin"),
+        include_bytes!("../tests/fixtures/dependencies/c-dependency.mplugin"),
+        include_bytes!("../tests/fixtures/dependencies/cpp-dependency.mplugin"),
+    ];
+    const PROVIDER_ARCHIVE: &[u8] = include_bytes!("../tests/fixtures/dependencies/rust-provider.mplugin");
+    const WRAP: &str = "bytes.dependency-wrap";
 
     fn selected(workspace: &Workspace, package: &Package) -> Request {
         Request {
@@ -239,6 +347,98 @@ mod tests {
 
     fn input(workspace: &Workspace, package: &Package, handler: &str, bytes: &[u8]) -> Request {
         Request { handler: handler.into(), input: STANDARD.encode(bytes), ..selected(workspace, package) }
+    }
+
+    fn install_enabled(workspace: &mut Workspace, package: &Package) {
+        workspace.import("plugin_import", selected(workspace, package), &mut package.archive()).unwrap();
+        workspace.execute("plugin_enable", Request { enabled: true, ..selected(workspace, package) }).unwrap();
+    }
+
+    fn binding(workspace: &Workspace, caller: &Package, provider: &Package) -> Request {
+        Request { slot: "reverse".into(), provider_id: provider.manifest().package_id.clone(),
+            provider_digest: hex(&provider.digest()), ..selected(workspace, caller) }
+    }
+
+    #[test]
+    fn stock_dependency_guests_use_only_the_approved_version_and_restore_the_binding() {
+        for caller_archive in DEPENDENCY_GUESTS {
+            let root = tempfile::tempdir().unwrap();
+            let mut workspace = Workspace::open(root.path()).unwrap();
+            let caller = Package::decode(caller_archive).unwrap();
+            let provider = Package::decode(PROVIDER_ARCHIVE).unwrap();
+            install_enabled(&mut workspace, &caller);
+            install_enabled(&mut workspace, &provider);
+            let preview = workspace.import("plugin_inspect", selected(&workspace, &caller), &mut caller.archive()).unwrap();
+            assert_eq!(preview["preview"]["dependencies"][0]["slot"], "reverse");
+            assert!(preview["preview"]["dependencies"][0]["provider"].is_null());
+            assert!(workspace.execute("plugin_transform", input(&workspace, &caller, WRAP, b"abc")).is_err());
+
+            let choices = workspace.execute("plugin_dependency_candidates", Request {
+                slot: "reverse".into(), ..selected(&workspace, &caller)
+            }).unwrap();
+            assert_eq!(choices["candidates"].as_array().unwrap().len(), 1);
+            assert_eq!(choices["candidates"][0]["digest"], hex(&provider.digest()));
+            assert_eq!(workspace.execute("plugin_dependency_bind", Request {
+                provider_digest: "0".repeat(64), ..binding(&workspace, &caller, &provider)
+            }).unwrap_err(), "PluginSelectionChanged");
+            let approval = binding(&workspace, &caller, &provider);
+            workspace.execute("plugin_dependency_bind", binding(&workspace, &caller, &provider)).unwrap();
+            assert_eq!(workspace.execute("plugin_dependency_bind", approval).unwrap_err(), "PluginLibraryRevisionChanged");
+
+            let outcome = workspace.execute("plugin_transform", input(&workspace, &caller, WRAP, &[b'a', 0, 255, b'z'])).unwrap();
+            assert_eq!(outcome["output"], STANDARD.encode([b'A', b'[', b'B', b':', b'Z', 255, 0, b'A', b']']));
+            drop(workspace);
+
+            let mut workspace = Workspace::open(root.path()).unwrap();
+            let list = workspace.execute("plugin_list", Request::default()).unwrap();
+            let entry = list["entries"].as_array().unwrap().iter()
+                .find(|entry| entry["id"] == caller.manifest().package_id).unwrap();
+            assert_eq!(entry["runnable"], true);
+            assert_eq!(entry["dependencies"][0]["provider"]["digest"], hex(&provider.digest()));
+            let outcome = workspace.execute("plugin_transform", input(&workspace, &caller, WRAP, b"abc")).unwrap();
+            assert_eq!(outcome["output"], STANDARD.encode(b"A[B:CBA]"));
+            workspace.execute("plugin_enable", selected(&workspace, &provider)).unwrap();
+            assert!(workspace.execute("plugin_transform", input(&workspace, &caller, WRAP, b"abc")).is_err());
+            workspace.execute("plugin_enable", Request { enabled: true, ..selected(&workspace, &provider) }).unwrap();
+            workspace.execute("plugin_dependency_unbind", binding(&workspace, &caller, &provider)).unwrap();
+            assert!(workspace.execute("plugin_transform", input(&workspace, &caller, WRAP, b"abc")).is_err());
+        }
+    }
+
+    #[test]
+    fn optional_graph_routes_nested_calls_and_stops_on_cycles_and_provider_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let mut workspace = Workspace::open(root.path()).unwrap();
+        let package = Package::decode(DEPENDENCY_GUESTS[0]).unwrap();
+        let mut manifest = package.manifest().clone();
+        manifest.dependencies[0].optional = true;
+        manifest.dependencies[0].handler = WRAP.into();
+        let caller = Package::build(manifest, package.module()).unwrap();
+        let package = Package::decode(DEPENDENCY_GUESTS[1]).unwrap();
+        let mut manifest = package.manifest().clone();
+        manifest.dependencies[0].optional = true;
+        let middle = Package::build(manifest.clone(), package.module()).unwrap();
+        let last = Package::decode(PROVIDER_ARCHIVE).unwrap();
+        for package in [&caller, &middle, &last] { install_enabled(&mut workspace, package); }
+        workspace.execute("plugin_dependency_bind", binding(&workspace, &caller, &middle)).unwrap();
+        assert_eq!(workspace.execute("plugin_transform", input(&workspace, &caller, WRAP, b"abc")).unwrap_err(),
+            "PluginDependencyUnavailable");
+        workspace.execute("plugin_dependency_bind", binding(&workspace, &middle, &last)).unwrap();
+        let output = workspace.execute("plugin_transform", input(&workspace, &caller, WRAP, b"abc")).unwrap();
+        assert_eq!(output["output"], STANDARD.encode(b"A[A[B:CBA]]"));
+
+        let version = semver::Version::parse(&manifest.package_version).unwrap();
+        manifest.package_version = format!("{}.{}.{}", version.major, version.minor, version.patch + 1);
+        manifest.dependencies[0].handler = WRAP.into();
+        let upgraded = Package::build(manifest, middle.module()).unwrap();
+        install_enabled(&mut workspace, &upgraded);
+        assert!(workspace.registry.dependency(&caller.manifest().package_id, "reverse").is_none());
+        assert_eq!(workspace.execute("plugin_transform", input(&workspace, &caller, WRAP, b"abc")).unwrap_err(),
+            "PluginDependencyUnavailable");
+        workspace.execute("plugin_dependency_bind", binding(&workspace, &caller, &upgraded)).unwrap();
+        workspace.execute("plugin_dependency_bind", binding(&workspace, &upgraded, &caller)).unwrap();
+        assert_eq!(workspace.execute("plugin_transform", input(&workspace, &caller, WRAP, b"abc")).unwrap_err(),
+            "PluginDependencyCycle");
     }
 
     #[test]
@@ -310,6 +510,31 @@ mod tests {
     fn form_event(reply: &Value, serial: &str, kind: &str, node: &str, action: &str, text: &str) -> plugin_form::Request {
         serde_json::from_value(json!({"view": reply["form"]["view"], "generation": reply["form"]["generation"],
             "revision": reply["form"]["revision"], "serial": serial, "kind": kind, "node": node, "action": action, "text": text})).unwrap()
+    }
+
+    #[test]
+    fn form_is_revoked_when_its_bound_provider_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let mut workspace = Workspace::open(root.path()).unwrap();
+        let form = Package::decode(include_bytes!("../tests/fixtures/forms/rust-ui.mplugin")).unwrap();
+        let caller = Package::decode(DEPENDENCY_GUESTS[0]).unwrap();
+        let mut manifest = form.manifest().clone();
+        manifest.required_features.push("dependencies-v1".into());
+        manifest.dependencies = caller.manifest().dependencies.clone();
+        let form = Package::build(manifest, form.module()).unwrap();
+        let provider = Package::decode(PROVIDER_ARCHIVE).unwrap();
+        let unrelated = Package::decode(GUESTS[1]).unwrap();
+        for package in [&form, &provider, &unrelated] { install_enabled(&mut workspace, package); }
+        workspace.execute("plugin_dependency_bind", binding(&workspace, &form, &provider)).unwrap();
+        let open = workspace.execute("plugin_ui_open", selected(&workspace, &form)).unwrap();
+        assert_eq!(open["form"]["revision"], "1");
+        workspace.execute("plugin_enable", selected(&workspace, &unrelated)).unwrap();
+        assert!(workspace.form.is_some());
+        workspace.execute("plugin_enable", selected(&workspace, &provider)).unwrap();
+        assert!(workspace.form.is_none());
+        assert_eq!(workspace.execute("plugin_ui_event", Request {
+            form: form_event(&open, "1", "editText", "title", "edit", "new"), ..selected(&workspace, &form)
+        }).unwrap_err(), "PluginFormChanged");
     }
 
     #[test]

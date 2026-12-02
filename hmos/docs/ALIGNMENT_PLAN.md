@@ -1,6 +1,6 @@
 # 持续追平 Windows 工作台
 
-2026-12-02 **v89 / dev79** 对齐 Windows 外部插件的标准表单入口、输入和事件回执。窄屏自动换行，停用插件或退出页面会关闭相应表单。[v89 验证](../reports/ui-source/v89/validation.md)
+2026-12-02 **v90 / dev80** 对齐 Windows SDK 的纯转换依赖协议。插件管理展示槽位、版本约束和已选版本，支持绑定、解绑和停用后的运行状态反馈。[v90 验证](../reports/ui-source/v90/validation.md)
 
 2026-12-02 **v88 / dev78** 补齐 Windows「插件管理」中的外置转换工具，可先预览包与声明，再确认导入、启用、选择文本或文件并核对结果。[v88 验证](../reports/ui-source/v88/validation.md)
 
@@ -251,7 +251,7 @@ dev.8 已接入原 `query_plan_v2` 的分页过滤、稳定排序和归并，复
 | 严格业务、当前 V2 正文与 own 接续 | v27 ordinary CardView 已据真实 decode/Origin 分类，详情重新编辑读最新完整 source/revision 并接 current_v2，保 TaskId/元数据 bytes；active原Session仍按continued_todos接续。191库+3附件和实际两类来源/迁移/新修订Store检查通过 | 不投影 old own LF，不自动重基，不把独立 plan/child/retire/close 事务称为多对象原子；本轮事务实现未改、未重跑旧fault vectors；完整设备/任务编辑/产品资格 OPEN |
 | 附件、剪贴板、Markdown/富文本、导入导出 | dev.19在dev.17/18快照/原件/富转换基础上将完整输出改为Unicode16 grapheme≤20000，回执绑定完整UTF-16/UTF-8长度和版本；完整未来选区粘贴异步preflight及pin后重检。原source限制、SHA、64MiB/20槽/sidecar保持。独立API26双指tester编译main/test HAP与10工具模型通过，未安装/执行设备手势 | 本轮Rust106和三项条件Flutter对照fresh通过；完整ETS/HAP/native身份见v19最终验证。系统富内容/Office持久闭环、dev19字段/IME与图片手势设备NOT_RUN。RTF插件仍2Mi+64KiB，无异常fallback；严格坏编码/RTF U+FFFD、直接输入formatter行为、更严格字节预算、200MiB容量、完整格式/惯性/GIF仍有差距 |
 | 音乐、歌词、解密 | v59 补齐随身听菜单、曲单展开过渡和进度条样式。模拟器验证 MP3 点按播放、切至 FLAC、暂停后跳转和页脚定时歌词。v58 支持导入时匹配用户选取的同名 LRC。v57 保存歌曲封面。v56 支持 LRCLIB 搜索及自动补全。dev25 验证 WAV 播放和后台暂停。[v59 验证](../reports/ui-source/v59/validation.md) · [v58 验证](../reports/ui-source/v58/validation.md) · [v57 验证](../reports/ui-source/v57/validation.md) · [v56 验证](../reports/ui-source/v56/validation.md) · [v35 验证](../reports/ui-source/v35/validation.md) | 补真实键鼠、其他音频格式和中断场景。按目录授权查找同名 LRC 和格式解密待实现。 |
-| 插件包、动态 UI、HTTP/服务/文件任务 | v89 接入外部插件标准表单。主题包和文本、文件转换已在 v87、v88 接入。[v89 验证](../reports/ui-source/v89/validation.md) | 工作台对象授权、依赖调用、HTTP 和其他平台服务宿主待迁移。 |
+| 插件包、动态 UI、HTTP/服务/文件任务 | v90 接入纯转换的版本绑定和多级依赖调用。v89 接入标准表单，v87、v88 接入主题包和文本、文件转换。[v90 验证](../reports/ui-source/v90/validation.md) | 工作台对象授权、依赖产出的编辑事务、HTTP 和其他平台服务宿主待迁移。 |
 | 分发与资格 | v64/dev54/1000054，双 ABI API26 调试包，214 项 Rust 检查及 1,417 项界面与工具回归通过。x86_64 模拟器验证独立库从 320 张保存到 321 张并重启读回。分支 `codex/ArkTsUI`。[v64 验证](../reports/ui-source/v64/validation.md) | 正式签名、ARM64 运行、各分区和样式的界面与交互仍待验证。 |
 
 每一轮更新源码观察与实际功能证据，保护 `shared/reference.json` 的冻结来源。上游在途代码不得未经审查直接覆盖。新版本截图、测试日志和构建输入哈希分别记录，旧图不能被当成新包验收。
