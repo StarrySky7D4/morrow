@@ -22,6 +22,7 @@ const MAX_SIDE: f32 = 1600.0;
 const MAX_PREVIEW_TEXT: usize = 2800;
 const MIN_IMAGE_BYTES: usize = 800;
 const MAX_IMAGE_BYTES: usize = 14000;
+const MAX_OCR_JPEG_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,6 +31,8 @@ struct Request {
     sha256: String,
     offset: usize,
     image_budget: usize,
+    #[serde(default)]
+    include_ocr_source: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -39,6 +42,8 @@ pub(crate) struct PdfPage {
     pages: usize,
     next_offset: Option<usize>,
     text_preview_truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ocr_jpeg: Option<String>,
 }
 
 pub(crate) fn read_page(mut file: File, input: &str) -> Result<PdfPage> {
@@ -63,10 +68,20 @@ pub(crate) fn read_page(mut file: File, input: &str) -> Result<PdfPage> {
     {
         return Err("CodexAttachmentChanged".into());
     }
-    render_page(bytes, request.offset, request.image_budget)
+    render_page(
+        bytes,
+        request.offset,
+        request.image_budget,
+        request.include_ocr_source,
+    )
 }
 
-fn render_page(bytes: Vec<u8>, offset: usize, budget: usize) -> Result<PdfPage> {
+fn render_page(
+    bytes: Vec<u8>,
+    offset: usize,
+    budget: usize,
+    include_ocr_source: bool,
+) -> Result<PdfPage> {
     let pdf = Pdf::new(bytes).map_err(|_| "CodexAttachmentPdfUnreadable")?;
     let pages = pdf.pages().len();
     let page = pdf
@@ -79,7 +94,6 @@ fn render_page(bytes: Vec<u8>, offset: usize, budget: usize) -> Result<PdfPage> 
     }
 
     let settings = InterpreterSettings::default();
-    let image = render_image(page, &settings, width, height, budget)?;
     let bounds = Rect::from_origin_size(Point::ZERO, (f64::from(width), f64::from(height)));
     let cache = InterpreterCache::new();
     let mut context = Context::new(
@@ -87,7 +101,7 @@ fn render_page(bytes: Vec<u8>, offset: usize, budget: usize) -> Result<PdfPage> 
         bounds,
         &cache,
         pdf.xref(),
-        settings,
+        settings.clone(),
     );
     let mut text = TextPreview {
         text: String::new(),
@@ -97,12 +111,20 @@ fn render_page(bytes: Vec<u8>, offset: usize, budget: usize) -> Result<PdfPage> 
         bounds,
     };
     interpret_page(page, &mut context, &mut text);
+    let original = render_image(page, &settings, width, height)?;
+    let text_content = text.text.trim();
+    let (image, ocr_jpeg) = encode_preview(
+        &original,
+        budget,
+        include_ocr_source && text_content.is_empty(),
+    )?;
     Ok(PdfPage {
         image,
-        text: text.text.trim().to_owned(),
+        text: text_content.to_owned(),
         pages,
         next_offset: (offset + 1 < pages).then_some(offset + 1),
         text_preview_truncated: text.truncated,
+        ocr_jpeg,
     })
 }
 
@@ -111,8 +133,7 @@ fn render_image<'a>(
     settings: &InterpreterSettings,
     width: f32,
     height: f32,
-    budget: usize,
-) -> Result<String> {
+) -> Result<RgbaImage> {
     let cache = RenderCache::new();
     let render_settings = RenderSettings::default();
     let scale = f64::from(MAX_SIDE) / f64::from(width.max(height));
@@ -139,22 +160,40 @@ fn render_image<'a>(
             bg_color: WHITE,
         },
     );
-    let original = RgbaImage::from_raw(
+    RgbaImage::from_raw(
         pixmap.width().into(),
         pixmap.height().into(),
         pixmap.data_as_u8_slice().to_vec(),
     )
-    .ok_or("CodexAttachmentPdfUnreadable")?;
-    drop(pixmap);
+    .ok_or_else(|| "CodexAttachmentPdfUnreadable".into())
+}
+
+fn encode_preview(
+    original: &RgbaImage,
+    budget: usize,
+    include_ocr_source: bool,
+) -> Result<(String, Option<String>)> {
+    let mut ocr_jpeg = None;
     let mut reduced = None;
     loop {
-        let frame = reduced.as_ref().unwrap_or(&original);
+        let frame = reduced.as_ref().unwrap_or(original);
         let mut bytes = Vec::new();
         JpegEncoder::new_with_quality(&mut bytes, 82)
             .encode_image(frame)
             .map_err(|_| "CodexAttachmentPdfUnreadable")?;
+        if include_ocr_source
+            && reduced.is_none()
+            && frame.width() > 100
+            && frame.height() > 100
+            && bytes.len() <= MAX_OCR_JPEG_BYTES
+        {
+            ocr_jpeg = Some(STANDARD.encode(&bytes));
+        }
         if bytes.len() <= budget {
-            return Ok(format!("data:image/jpeg;base64,{}", STANDARD.encode(bytes)));
+            return Ok((
+                format!("data:image/jpeg;base64,{}", STANDARD.encode(bytes)),
+                ocr_jpeg,
+            ));
         }
         if frame.width() == 1 && frame.height() == 1 {
             return Err("CodexAttachmentImageBudget".into());
@@ -162,7 +201,7 @@ fn render_image<'a>(
         let width = (frame.width() * 72 / 100).max(1);
         let height = (frame.height() * 72 / 100).max(1);
         reduced = Some(imageops::resize(
-            &original,
+            original,
             width,
             height,
             imageops::FilterType::Triangle,
@@ -315,16 +354,18 @@ mod tests {
     #[test]
     fn pdf_returns_the_requested_page_text_and_a_budgeted_image() {
         let bytes = fixture_pdf();
-        let first = render_page(bytes.clone(), 0, 2800).unwrap();
+        let first = render_page(bytes.clone(), 0, 2800, true).unwrap();
         assert_eq!(first.pages, 3);
         assert_eq!(first.next_offset, Some(1));
         assert_eq!(first.text, "Page one\nNext line");
-        let second = render_page(bytes.clone(), 1, 2800).unwrap();
+        assert!(first.ocr_jpeg.is_none());
+        let second = render_page(bytes.clone(), 1, 2800, false).unwrap();
         assert_eq!(second.text, "Second page");
         assert_eq!(second.next_offset, Some(2));
-        let image_only = render_page(bytes.clone(), 2, 800).unwrap();
+        let image_only = render_page(bytes.clone(), 2, 800, false).unwrap();
         assert_eq!(image_only.next_offset, None);
         assert_eq!(image_only.text, "");
+        assert!(image_only.ocr_jpeg.is_none());
         for (page, budget) in [(&first, 2800), (&second, 2800), (&image_only, 800)] {
             assert!(!page.text_preview_truncated);
             let jpeg = STANDARD
@@ -338,9 +379,24 @@ mod tests {
         }
         assert_ne!(first.image, second.image);
         assert_eq!(
-            render_page(bytes, 3, 14000).unwrap_err(),
+            render_page(bytes, 3, 14000, true).unwrap_err(),
             "CodexAttachmentPdfPageInvalid"
         );
+    }
+
+    #[test]
+    fn scanned_page_ocr_source_keeps_the_original_resolution_without_changing_the_send_budget() {
+        let page = render_page(fixture_pdf(), 2, 800, true).unwrap();
+        let source = STANDARD.decode(page.ocr_jpeg.unwrap()).unwrap();
+        let preview = STANDARD
+            .decode(page.image.strip_prefix("data:image/jpeg;base64,").unwrap())
+            .unwrap();
+        assert!(source.len() <= MAX_OCR_JPEG_BYTES);
+        assert!(preview.len() <= 800);
+        let source = image::load_from_memory(&source).unwrap();
+        let preview = image::load_from_memory(&preview).unwrap();
+        assert_eq!((source.width(), source.height()), (1200, 1600));
+        assert!(preview.width() < source.width() && preview.height() < source.height());
     }
 
     #[test]
@@ -361,7 +417,7 @@ mod tests {
             "CodexAttachmentChanged"
         );
         assert_eq!(
-            render_page(b"Invalid PDF".to_vec(), 0, 2800).unwrap_err(),
+            render_page(b"Invalid PDF".to_vec(), 0, 2800, true).unwrap_err(),
             "CodexAttachmentPdfUnreadable"
         );
     }

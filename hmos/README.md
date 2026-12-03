@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-03 **v125 / dev115** Codex 读取扫描版 PDF 时，可在支持的鸿蒙设备上取得本机识别的文字，同时保留原有的页图和页码。[v125 验证](reports/ui-source/v125/validation.md)
+
 2026-12-03 **v124 / dev114** Codex 输入区增加可移除的卡片引用和操作标签，输入框随草稿增长。`Ctrl+Enter` 打开发送确认，已有会话切换连接或模型时会明确提示。[v124 验证](reports/ui-source/v124/validation.md)
 
 2026-12-03 **v123 / dev113** Codex 按需加载打开的会话问答。单个会话的问答读失败时可在原处重试，其他会话和已保存的草稿仍可使用。[v123 验证](reports/ui-source/v123/validation.md)

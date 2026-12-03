@@ -18,7 +18,7 @@ function load(name, imports = {}, globals = {}) {
   vm.runInNewContext(source, { ...globals, exports, require(specifier) {
     assert.ok(Object.hasOwn(imports, specifier), 'unexpected import ' + specifier);
     return imports[specifier];
-  }, setTimeout }, { filename: path });
+  }, setTimeout, clearTimeout }, { filename: path });
   return exports;
 }
 
@@ -28,7 +28,10 @@ const kit = { util: {
   TextEncoder: class { encodeInto(str) { return new TextEncoder().encode(str); } },
   TextDecoder: { create() { const decoder = new TextDecoder('utf-8', { fatal: true });
     return { decodeWithStream(bytes, options) { return decoder.decode(bytes, options); } }; } },
-  Base64Helper: class { decodeSync(text) { return new Uint8Array(Buffer.from(text, 'base64')); } }
+  Base64Helper: class {
+    decodeSync(text) { return new Uint8Array(Buffer.from(text, 'base64')); }
+    encodeToStringSync(bytes) { return Buffer.from(bytes).toString('base64'); }
+  }
 } };
 const codexModels = load('CodexModels', { '@kit.ArkTS': kit });
 const event = value => 'data: ' + JSON.stringify(value) + '\r\n\r\n';
@@ -756,7 +759,7 @@ test('attachment pagination follows Rust Unicode scalar offsets on ArkTS', async
   const { readCodexAttachment } = load('CodexAttachment', {
     'libmorrow.so': {},
     './CodexText': codexText,
-    '@kit.ArkTS': kit, '@kit.CoreFileKit': {}, '@kit.ImageKit': {}, '@kit.PDFKit': {},
+    '@kit.ArkTS': kit, '@kit.CoreFileKit': {}, '@kit.CoreVisionKit': {}, '@kit.ImageKit': {}, '@kit.PDFKit': {},
     './AttachmentFiles': { ATTACHMENT_EXPORT_LIMIT: 200 * 1024 * 1024 },
     './Workbench': { workbench: { async sendRaw(wire) {
       const request = JSON.parse(wire);
@@ -789,7 +792,7 @@ test('PDF without PDFKit uses the verified private descriptor and releases it on
       calls.push('read');
       return JSON.stringify(result);
     } } },
-    '@kit.ArkTS': kit, '@kit.ImageKit': {}, '@kit.PDFKit': {},
+    '@kit.ArkTS': kit, '@kit.CoreVisionKit': {}, '@kit.ImageKit': {}, '@kit.PDFKit': {},
     '@kit.CoreFileKit': { fileIo: { OpenMode: { READ_ONLY: 0, NOFOLLOW: 65536 },
       async open(path, flags) {
         assert.equal(path, '/private/Review.pdf');
@@ -817,6 +820,95 @@ test('PDF without PDFKit uses the verified private descriptor and releases it on
   await assert.rejects(readCodexAttachment(files, snapshot, asset, 1, 2800), /CodexAttachmentPdfUnreadable/);
   const lifecycle = ['verified-preview', 'open', 'read', 'close', 'release'];
   assert.deepEqual(calls, [...lifecycle, ...lifecycle]);
+});
+
+function opticalAttachment({ usePdfKit = false, text = '', recognize, init = async () => true }) {
+  const events = [];
+  const large = Buffer.alloc(3000, 0x41), small = Buffer.alloc(900, 0x42);
+  const sentImage = 'data:image/jpeg;base64,' + small.toString('base64');
+  const frame = { async release() { events.push('release pixels'); } };
+  const { readCodexAttachment } = load('CodexAttachment', {
+    './CodexText': codexText,
+    './AttachmentFiles': { ATTACHMENT_EXPORT_LIMIT: 200 * 1024 * 1024 },
+    './Workbench': {},
+    'libmorrow.so': { default: { async codexPdf(wire, fd) {
+      assert.equal(fd, 81);
+      assert.deepEqual(JSON.parse(wire), { byte_length: 1024, sha256: asset.sha256, offset: 1,
+        image_budget: 1000, include_ocr_source: true });
+      return JSON.stringify({ ok: true, page: { text, pages: 2, next_offset: null, image: sentImage,
+        text_preview_truncated: false, ocr_jpeg: large.toString('base64') } });
+    } } },
+    '@kit.ArkTS': kit,
+    '@kit.CoreFileKit': { fileIo: { OpenMode: { READ_ONLY: 0, NOFOLLOW: 65536 },
+      async open() { return { fd: 81 }; },
+      async close() { events.push('close verified fd'); }
+    } },
+    '@kit.CoreVisionKit': { textRecognition: {
+      async init() { events.push('init OCR'); return init(); },
+      async recognizeText(info) { assert.equal(info.pixelMap, frame); events.push('recognize'); return recognize(); },
+      async release() { events.push('release OCR'); }
+    } },
+    '@kit.ImageKit': { image: {
+      PixelMapFormat: { RGBA_8888: 3 },
+      createImageSource(buffer) {
+        assert.deepEqual(Buffer.from(buffer), large);
+        return {
+          async getImageInfo() { return {size: {width: 1200, height: 1600}}; },
+          async createPixelMap(options) { assert.equal(options.desiredPixelFormat, 3); return frame; },
+          async release() { events.push('release image source'); }
+        };
+      },
+      createImagePacker() {
+        let count = 0;
+        return { async packToData() { return Uint8Array.from(count++ === 0 ? large : small).buffer; },
+          async release() { events.push('release image packer'); } };
+      }
+    } },
+    '@kit.PDFKit': { pdfService: { PdfMatrix: class {}, ParseResult: {PARSE_SUCCESS: 0}, PdfDocument: class {
+      loadDocument() { return 0; }
+      getPageCount() { return 2; }
+      getPage(offset) {
+        assert.equal(offset, 1);
+        return { getWidth: () => 300, getHeight: () => 400, getTextContent: () => text,
+          getAreaPixelMap(_matrix, width, height) {
+            events.push([width, height]);
+            return { async release() {} };
+          },
+          release() { events.push('release PDF page'); }
+        };
+      }
+      releaseDocument() { events.push('release PDF'); }
+    } } }
+  }, { canIUse: cap => cap === 'SystemCapability.AI.OCR.TextRecognition' || usePdfKit });
+  const files = {
+    async previewFile() { return { path: '/private/Review.pdf', token: 'verified' }; },
+    async releasePreview(token) { assert.equal(token, 'verified'); events.push('release verified preview'); }
+  };
+  return { events, sentImage, read: () => readCodexAttachment(files, { ...card, revision: 'rev' }, asset, 1, 1000) };
+}
+
+test('scanned PDF pages use the original raster and only return the budgeted image and bounded OCR text', async () => {
+  const body = '字'.repeat(2799) + '🧪';
+  for (const usePdfKit of [false, true]) {
+    const { events, sentImage, read } = opticalAttachment({ usePdfKit,
+      recognize: async () => ({value: ' ' + body + '\u0000尾\n'}) });
+    assert.deepEqual(plain(await read()), { image: sentImage, text: body, pages: 2, next_offset: null,
+      text_preview_truncated: true });
+    if (usePdfKit) {
+      assert.deepEqual(events.slice(0, 5), [[1200, 1600], [864, 1152], 'release image packer', 'release PDF page', 'release PDF']);
+    } else { assert.equal(events[0], 'close verified fd'); }
+    assert.deepEqual(events.slice(-6), ['init OCR', 'recognize', 'release OCR', 'release pixels', 'release image source', 'release verified preview']);
+  }
+});
+
+test('PDF text layers skip recognition and a rejected OCR call preserves the budgeted scan', async () => {
+  const embedded = opticalAttachment({ text: 'digital text', recognize: async () => assert.fail('OCR read a digital page') });
+  assert.equal((await embedded.read()).text, 'digital text');
+  assert.deepEqual(embedded.events, ['close verified fd', 'release verified preview']);
+  const unavailable = opticalAttachment({ recognize: async () => { throw new Error('OCR busy'); } });
+  assert.deepEqual(plain(await unavailable.read()), { text: '', image: unavailable.sentImage, pages: 2, next_offset: null,
+    text_preview_truncated: false });
+  assert.deepEqual(unavailable.events.slice(-4), ['release OCR', 'release pixels', 'release image source', 'release verified preview']);
 });
 
 test('attachment references keep the card revision, attachment identity and page offset', async () => {
