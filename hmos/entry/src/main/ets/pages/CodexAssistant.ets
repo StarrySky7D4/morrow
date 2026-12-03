@@ -19,7 +19,7 @@ import { EndpointRecord, readEndpointApprovals } from '../model/PluginEndpoints'
 import { PluginEntry, PluginView, PluginWorkbench } from '../model/PluginWorkbench';
 import { CardView } from '../model/Workbench';
 
-interface SendReview { connection: CodexConnection; origin: string; chat: CodexChat; turn: CodexTurn; }
+interface SendReview { connection: CodexConnection; origin: string; chat: CodexChat; history: CodexTurn[]; turn: CodexTurn; }
 
 function sameConnection(left: CodexConnection | undefined, right: CodexConnection): boolean {
   return !!left && left.reference === right.reference && left.revision === right.revision &&
@@ -53,6 +53,7 @@ export struct CodexAssistant {
   @State private endpoints: EndpointRecord[] = [];
   @State private digest: string = '';
   @State @Watch('initialChanged') private busy: boolean = false;
+  @State private loadingTurns: boolean = false;
   @State private runningChat: string = '';
   @State private status: string = '';
   @State private choosing: boolean = false;
@@ -63,6 +64,7 @@ export struct CodexAssistant {
   @State private preview: string = '';
   private library?: PluginWorkbench;
   private history?: CodexHistory;
+  private historyRead: number = 0;
   private runner?: CodexRun;
   private alive: boolean = false;
   private appliedInitial: string = '';
@@ -115,6 +117,7 @@ export struct CodexAssistant {
     this.closeMessageDialog();
     this.closeModelPicker();
     this.closeConnection();
+    this.historyRead++;
     this.alive = false;
     this.runner?.stop();
     this.library?.dispose();
@@ -171,8 +174,12 @@ export struct CodexAssistant {
 
   private activityChanged(): void {
     if (!this.alive) { return; }
-    if (this.active) { this.initialChanged(); }
-    else { this.flushDraft(); this.closeSessionDialog(); this.closeMessageDialog(); this.closeModelPicker(); this.closeConnection(); }
+    if (this.active) { this.readCurrentTurns(); this.initialChanged(); }
+    else {
+      this.historyRead++;
+      this.loadingTurns = false;
+      this.flushDraft(); this.closeSessionDialog(); this.closeMessageDialog(); this.closeModelPicker(); this.closeConnection();
+    }
   }
 
   private cancelDraftWrite(): void {
@@ -185,6 +192,30 @@ export struct CodexAssistant {
     this.question = chat?.draft ?? '';
     this.action = chat?.action ?? codexActions[0];
     this.choosing = false; this.search = ''; this.matches = []; this.status = '';
+    this.readCurrentTurns();
+  }
+
+  private async readCurrentTurns(): Promise<void> {
+    const request = ++this.historyRead;
+    const history = this.history;
+    const chat = this.chat();
+    if (!this.alive || !this.active || !history || !chat || chat.turns) { this.loadingTurns = false; return; }
+    const id = chat.id;
+    const current = (): boolean => this.alive && this.active && this.historyRead === request && this.journal?.current === id;
+    this.loadingTurns = true;
+    if (this.status === 'CodexTurnsUnavailable') { this.status = ''; }
+    try {
+      const turns = await history.readTurns(id, current);
+      const journal = this.journal;
+      if (!turns || !current() || !journal) { return; }
+      // A draft or another conversation's running reply may have changed during the read.
+      this.journal = { version: journal.version, current: journal.current, connection: journal.connection,
+        chats: journal.chats.map((item: CodexChat): CodexChat => item.id === id ? updateCodexChat(item, { turns }) : item) };
+    } catch (_) {
+      if (current()) { this.status = 'CodexTurnsUnavailable'; }
+    } finally {
+      if (current()) { this.loadingTurns = false; }
+    }
   }
 
   private editPrompt(id: string, question: string, action: string): void {
@@ -521,12 +552,13 @@ export struct CodexAssistant {
   private confirmSend(): void {
     const connection = this.selectedConnection();
     const endpoint = connection ? this.connectionEndpoint(connection) : undefined;
-    if (!this.active || this.busy || !this.chat() || !connection || !endpoint || !this.assistant() ||
+    if (!this.active || this.busy || !this.chat()?.turns || !connection || !endpoint || !this.assistant() ||
       !canAskCodex(this.action, this.chat()!.links.length, this.prompt()) || !this.flushDraft()) { return; }
     const chat = this.chat()!;
-    const turn: CodexTurn = { number: chat.turns.length + 1, question: this.prompt(), action: this.action,
+    const history = chat.turns!;
+    const turn: CodexTurn = { number: history.length + 1, question: this.prompt(), action: this.action,
       references: chat.links.slice(), state: 'sending', answer: '', error: '' };
-    const review: SendReview = { connection, origin: endpoint.policy.origin, chat, turn };
+    const review: SendReview = { connection, origin: endpoint.policy.origin, chat, history, turn };
     const scope = turn.references.map((link: CodexLink): string => link.title).join('\n');
     this.getUIContext().showAlertDialog({ title: this.t('确认发送', 'Confirm send'),
       message: this.t('本次发送允许模型按需读取此会话的历史、列出的卡片和这些卡片的附件。',
@@ -562,14 +594,14 @@ export struct CodexAssistant {
         if (!card || card.deleted || card.source !== reference.source) { throw new Error('CodexReferenceChanged'); }
       }
       if (!this.active || !this.alive) { return; }
-      admitted = this.changeChat(review.chat.id, { title, draft: '', action: codexActions[0], turns: review.chat.turns.concat(turn) });
+      admitted = this.changeChat(review.chat.id, { title, draft: '', action: codexActions[0], turns: review.history.concat(turn) });
       if (!admitted) { return; }
       this.useCurrentChat();
       const provider: CodexProvider = { endpoint, transport, revision: this.catalog.revision, connection: review.connection };
       const id = review.chat.id;
       this.runningChat = id;
       this.runner = new CodexRun(provider, (): boolean => this.alive && this.active && this.runningChat === id);
-      answer = await this.runner.run(library, assistant, turn, review.chat.turns, this.readCard, (value: string): void => {
+      answer = await this.runner.run(library, assistant, turn, review.history, this.readCard, (value: string): void => {
         if (!this.alive || this.runningChat !== id || this.preview === value) { return; }
         this.preview = value;
         const now = Date.now();
@@ -591,11 +623,13 @@ export struct CodexAssistant {
 
   private recordReply(id: string, number: number, state: string, answer: string, error: string): void {
     const chat = this.journal?.chats.find((item: CodexChat): boolean => item.id === id);
-    const pending = chat?.turns[chat.turns.length - 1];
-    if (!chat || !pending || pending.number !== number || pending.state !== 'sending') { return; }
+    const turns = chat?.turns;
+    if (!turns) { return; }
+    const pending = turns[turns.length - 1];
+    if (!pending || pending.number !== number || pending.state !== 'sending') { return; }
     const turn: CodexTurn = { number, question: pending.question, action: pending.action, references: pending.references,
       state, answer, error };
-    this.changeChat(id, { turns: chat.turns.slice(0, -1).concat(turn) });
+    this.changeChat(id, { turns: turns.slice(0, -1).concat(turn) });
   }
 
   private async review(turn: CodexTurn, create: boolean): Promise<void> {
@@ -614,6 +648,7 @@ export struct CodexAssistant {
   private message(error: string): string {
     switch (error) {
       case 'CodexHistoryUnavailable': return this.t('会话记录未能读取或保存。', 'The conversation could not be read or saved.');
+      case 'CodexTurnsUnavailable': return this.t('此会话的问答加载失败。', 'The messages for this conversation could not be loaded.');
       case 'CodexCopyFailed': return this.t('未能复制回答。', 'Could not copy the answer.');
       case 'CodexInvalidConnection': return this.t('请检查模型名称和请求路径。', 'Check the model name and request path.');
       case 'CodexReferenceChanged': return this.t('卡片已更新，请重新引用后发送。', 'A card changed. Link it again before sending.');
@@ -691,7 +726,7 @@ export struct CodexAssistant {
           Button(this.t('停止', 'Stop')).fontSize(11).id('codex-stop').onClick(() => this.runner?.stop())
         } else {
           Button(this.t('发送', 'Send')).id('codex-send').fontSize(11).backgroundColor(this.accent)
-            .enabled(this.active && !this.busy && !!this.journal?.connection &&
+            .enabled(this.active && !this.busy && !!this.chat()?.turns && !!this.journal?.connection &&
               !!this.connectionEndpoint(this.journal.connection) && canAskCodex(this.action, this.chat()?.links.length ?? 0, this.prompt()))
             .onClick(() => this.confirmSend())
         }
@@ -740,13 +775,24 @@ export struct CodexAssistant {
         this.SessionBar()
         ForEach([this.chat()!], (chat: CodexChat) => {
           if (this.choosing) { this.LinkPicker() }
-          CodexTranscript({ turns: this.chat()?.turns ?? [], preview: this.runningChat === chat.id ? this.preview : '',
-            busy: this.busy, locale: this.locale,
-            family: this.family, ink: this.ink, muted: this.muted, accent: this.accent, line: this.line,
-            onReadQuestion: (turn: CodexTurn): void => this.openMessageDialog(chat.id, turn.question, false),
-            onCopyAnswer: (text: string): void => { this.copyAnswer(text); }, onOpenLink: this.onOpenLink,
-            onReview: (turn: CodexTurn, create: boolean): void => { this.review(turn, create); },
-            errorMessage: (error: string): string => this.message(error) })
+          if (this.chat()?.turns) {
+            CodexTranscript({ turns: this.chat()?.turns ?? [], preview: this.runningChat === chat.id ? this.preview : '',
+              busy: this.busy, locale: this.locale,
+              family: this.family, ink: this.ink, muted: this.muted, accent: this.accent, line: this.line,
+              onReadQuestion: (turn: CodexTurn): void => this.openMessageDialog(chat.id, turn.question, false),
+              onCopyAnswer: (text: string): void => { this.copyAnswer(text); }, onOpenLink: this.onOpenLink,
+              onReview: (turn: CodexTurn, create: boolean): void => { this.review(turn, create); },
+              errorMessage: (error: string): string => this.message(error) })
+          } else {
+            Column() {
+              if (this.loadingTurns) {
+                LoadingProgress().width(24).height(24).color(this.accent).id('codex-history-loading')
+              } else {
+                Button(this.t('重试加载问答', 'Retry loading messages'), { type: ButtonType.Normal }).id('codex-history-retry')
+                  .fontColor(this.accent).backgroundColor(Color.Transparent).enabled(this.active).onClick(() => this.readCurrentTurns())
+              }
+            }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center)
+          }
           this.Compose(chat.id)
         }, (chat: CodexChat): string => chat.id)
       } else if (!this.status) { LoadingProgress().width(22).height(22).color(this.accent) }

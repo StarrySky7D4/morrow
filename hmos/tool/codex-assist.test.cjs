@@ -207,14 +207,25 @@ function sessionHistory(journal) {
   const files = new Map(journal === undefined ? [] : [[path, JSON.stringify(journal)]]);
   let serial = 0;
   let rejectRename = false;
+  let beforeRead;
   const writes = [];
+  const reads = [];
+  const readFile = name => {
+    if (!files.has(name)) throw Object.assign(new Error('absent'), { code: 13900002 });
+    return files.get(name);
+  };
   const fs = {
     OpenMode: { CREATE: 1, WRITE_ONLY: 2, NOFOLLOW: 4 },
     mkdirSync() {},
     listFileSync(name) { return [...files.keys()].filter(file => file.startsWith(name + '/')).map(file => file.slice(name.length + 1)); },
     readTextSync(name) {
-      if (!files.has(name)) throw Object.assign(new Error('absent'), { code: 13900002 });
-      return files.get(name);
+      reads.push({ name, mode: 'sync' });
+      return readFile(name);
+    },
+    async readText(name) {
+      reads.push({ name, mode: 'async' });
+      if (beforeRead) await beforeRead(name);
+      return readFile(name);
     },
     openSync(name) { files.set(name, ''); return { fd: name }; },
     writeSync(fd, bytes) {
@@ -234,16 +245,23 @@ function sessionHistory(journal) {
     '@kit.ArkTS': { util: { ...kit.util, generateRandomUUID: () => 'f0000000-0000-4000-8000-' + (++serial).toString(16).padStart(12, '0') } },
     '@kit.CoreFileKit': { fileIo: fs }, './CodexAssist': assistant(), './CodexModels': codexModels
   });
-  return { ...api, open: () => new api.CodexHistory('/fixture'), files, path, directory, indexPath, writes,
+  return { ...api, open: () => new api.CodexHistory('/fixture'), files, path, directory, indexPath, reads, writes,
     index: () => JSON.parse(files.get(indexPath)),
+    holdReads(callback) { beforeRead = callback; },
     rejectRename(value) { rejectRename = value; } };
+}
+
+async function readConversationBook(store) {
+  const journal = store.load();
+  for (const chat of journal.chats) if (!chat.turns) chat.turns = await store.readTurns(chat.id);
+  return journal;
 }
 
 const savedSession = { id: 'a', title: 'Previous', links: [{ id: 'card', title: 'Local card', source: 'revision' }],
   turns: [{ number: 1, question: 'Previous question', action: 'codex.assist.ask', state: 'complete',
     answer: 'Previous answer', error: '', references: [] }] };
 
-test('legacy conversation survives archive, restart and restore with replies, links and unsent draft', () => {
+test('legacy conversation survives archive, restart and restore with replies, links and unsent draft', async () => {
   const fixture = sessionHistory({ version: 1, current: 'a', chats: [savedSession, { id: 'b', title: '', links: [], turns: [] }] });
   const store = fixture.open();
   const legacy = store.load();
@@ -259,7 +277,7 @@ test('legacy conversation survives archive, restart and restore with replies, li
   const restored = fixture.changeCodexSession(loaded, 'a', 'restore');
   reopened.save(restored);
   assert.equal(fixture.open().load().current, 'a');
-  assert.deepEqual(plain(restored.chats[0]), { ...savedSession, title: 'Renamed', draft: 'Unsent\nquestion',
+  assert.deepEqual(plain({ ...restored.chats[0], turns: await reopened.readTurns('a') }), { ...savedSession, title: 'Renamed', draft: 'Unsent\nquestion',
     action: 'codex.assist.breakdown', archived: false });
 });
 
@@ -307,7 +325,7 @@ test('a stale panel or failed journal replacement cannot lose the last confirmed
   assert.equal(fixture.open().load().chats[0].draft, 'new unsent text');
 });
 
-test('migration publishes the legacy journal only after the new index and keeps all old fields on a failed commit', () => {
+test('migration publishes the legacy journal only after the new index and keeps all old fields on a failed commit', async () => {
   const journal = { version: 1, current: 'a', chats: [savedSession, { ...savedSession, id: 'archive', archived: true }] };
   const fixture = sessionHistory(journal);
   const history = fixture.open();
@@ -319,10 +337,10 @@ test('migration publishes the legacy journal only after the new index and keeps 
   history.save(legacy);
   assert.equal(fixture.index().version, 2);
   assert.equal(fixture.files.has(fixture.path), false);
-  assert.deepEqual(plain(fixture.open().load()), journal);
+  assert.deepEqual(plain(await readConversationBook(fixture.open())), journal);
 });
 
-test('editing a draft and streaming one turn leave the other conversation and earlier replies on their original files', () => {
+test('editing a draft and streaming one turn leave the other conversation and earlier replies on their original files', async () => {
   const prior = { ...savedSession.turns[0], answer: 'long previous text 🧪'.repeat(25000) };
   const pending = { ...savedSession.turns[0], number: 2, question: 'Stream here', answer: '', state: 'sending' };
   const journal = { version: 1, current: 'a', chats: [{ ...savedSession, turns: [prior] }, { ...savedSession, id: 'b' }] };
@@ -350,14 +368,14 @@ test('editing a draft and streaming one turn leave the other conversation and ea
   assert.equal(checkpoint.chats[0].metadata, submitted.chats[0].metadata);
   assert.equal(checkpoint.chats[0].turns[0], submitted.chats[0].turns[0]);
   assert.equal(fixture.files.has(fixture.directory + submitted.chats[0].turns[1] + '.json'), false);
-  const restored = fixture.open().load();
+  const restored = await readConversationBook(fixture.open());
   assert.equal(restored.current, 'b');
   assert.equal(restored.chats[1].draft, value.chats[1].draft);
   assert.equal(restored.chats[0].turns[0].answer, prior.answer);
   assert.deepEqual(plain(restored.chats[0].turns[1]), { ...pending, state: 'interrupted', error: 'CodexUnconfirmedRequest' });
 });
 
-test('confirmed deletion removes its records and startup only collects unreferenced history files', () => {
+test('confirmed deletion removes its records and verified history permits orphan collection', async () => {
   const fixture = sessionHistory({ version: 1, current: 'a', chats: [savedSession, { ...savedSession, id: 'b' }] });
   const store = fixture.open();
   const value = store.load();
@@ -373,14 +391,17 @@ test('confirmed deletion removes its records and startup only collects unreferen
   const staging = fixture.directory + 'f0000000-0000-4000-8000-123456789abd.tmp';
   const unrelated = fixture.directory + 'note.txt';
   for (const file of [orphan, staging, unrelated]) fixture.files.set(file, 'unreferenced');
-  assert.equal(fixture.open().load().current, 'b');
+  const reopened = fixture.open();
+  assert.equal(reopened.load().current, 'b');
+  assert.equal(fixture.files.has(orphan), true);
+  await reopened.readTurns('b');
   assert.equal(fixture.files.has(orphan), false);
   assert.equal(fixture.files.has(staging), false);
   assert.equal(fixture.files.has(unrelated), true);
   assert.equal(fixture.files.has(fixture.directory + survivor.turns[0] + '.json'), true);
 });
 
-test('a published index with a missing or invalid record stays authoritative and preserves its evidence', () => {
+test('a published index with a missing or invalid record stays authoritative and preserves its evidence', async () => {
   const journal = { version: 1, current: 'a', chats: [savedSession] };
   const fixture = sessionHistory(journal);
   const history = fixture.open();
@@ -389,12 +410,78 @@ test('a published index with a missing or invalid record stays authoritative and
   const entry = index.chats[0];
   fixture.files.set(fixture.path, JSON.stringify(journal));
   fixture.files.delete(fixture.directory + entry.turns[0] + '.json');
-  assert.throws(() => fixture.open().load(), /CodexHistoryUnavailable/);
+  const reopened = fixture.open();
+  assert.equal(reopened.load().chats[0].turns, undefined);
+  await assert.rejects(reopened.readTurns('a'), /absent/);
   assert.equal(fixture.files.has(fixture.path), true);
   assert.equal(fixture.files.has(fixture.directory + entry.metadata + '.json'), true);
   entry.turns[0] = '../codex-assist-v1';
   fixture.files.set(fixture.indexPath, JSON.stringify(index));
   assert.throws(() => fixture.open().load(), /CodexHistoryUnavailable/);
+});
+
+test('loading reads only metadata until a session opens and isolates a missing answer from other sessions', async () => {
+  const journal = { version: 1, current: 'a', chats: [savedSession, { ...savedSession, id: 'b' }] };
+  const fixture = sessionHistory(journal);
+  const first = fixture.open();
+  first.save(first.load());
+  const [a, b] = fixture.index().chats;
+  const aTurn = fixture.directory + a.turns[0] + '.json';
+  const bTurn = fixture.directory + b.turns[0] + '.json';
+  const preserved = fixture.files.get(bTurn);
+  fixture.files.delete(bTurn);
+  fixture.reads.length = 0;
+  const history = fixture.open();
+  const value = history.load();
+  assert.equal(value.chats[0].turns, undefined);
+  assert.equal(value.chats[1].turns, undefined);
+  assert.ok(!fixture.reads.some(op => op.name === aTurn || op.name === bTurn));
+  assert.deepEqual(plain(await history.readTurns('a')), savedSession.turns);
+  assert.deepEqual(fixture.reads.filter(op => op.name === aTurn || op.name === bTurn), [{ name: aTurn, mode: 'async' }]);
+  value.chats[0].draft = 'Kept while a different session is unavailable';
+  history.save(value);
+  assert.deepEqual(fixture.index().chats[1], b);
+  await assert.rejects(history.readTurns('b'), /absent/);
+  fixture.files.set(bTurn, preserved);
+  assert.deepEqual(plain(await history.readTurns('b')), savedSession.turns);
+});
+
+test('switching away cancels the remaining pages and unrelated saves preserve an in-flight read', async () => {
+  const manyTurns = Array.from({ length: 18 }, (_, index) => ({ ...savedSession.turns[0], number: index + 1 }));
+  const fixture = sessionHistory({ version: 1, current: 'a', chats: [savedSession, { ...savedSession, id: 'b', turns: manyTurns }] });
+  const first = fixture.open();
+  first.save(first.load());
+  const history = fixture.open();
+  const value = history.load();
+  let release;
+  const blocked = new Promise(resolve => { release = resolve; });
+  fixture.holdReads(() => blocked);
+  let current = true;
+  const abandoned = history.readTurns('b', () => current);
+  current = false;
+  release();
+  assert.equal(await abandoned, undefined);
+  assert.equal(fixture.reads.filter(op => op.mode === 'async').length, 8);
+
+  const continuing = history.readTurns('b');
+  value.chats[0].draft = 'Saved while another conversation is reading';
+  history.save(value);
+  assert.deepEqual(plain(await continuing), manyTurns);
+  const loaded = history.load();
+  assert.equal(loaded.chats[0].draft, value.chats[0].draft);
+  assert.equal(loaded.chats[1].turns, undefined);
+});
+
+test('a reopened empty conversation can append its first turn without mutating the stored snapshot', async () => {
+  const fixture = sessionHistory();
+  const first = fixture.open();
+  first.save(first.load());
+  const reopened = fixture.open();
+  const journal = reopened.load();
+  journal.chats[0].turns.push(savedSession.turns[0]);
+  reopened.save(journal);
+  assert.equal(fixture.index().chats[0].turns.length, 1);
+  assert.deepEqual(plain(await reopened.readTurns(journal.current)), savedSession.turns);
 });
 
 test('session loading rejects an archived current session or malformed optional composer fields', () => {
@@ -420,7 +507,7 @@ test('model discovery follows the exact API suffix and only shows valid distinct
   assert.throws(() => codexModels.parseCodexModelList('{"data":{}}'), /CodexModelListUnavailable/);
 });
 
-test('a selected model survives session updates and restart at its own approved origin and API path', () => {
+test('a selected model survives session updates and restart at its own approved origin and API path', async () => {
   const connection = { reference: modelScope.reference, revision: '1', model: 'legacy-default',
     target: '/v1/responses', format: 'responses' };
   const fixture = sessionHistory({ version: 1, connection, current: 'a', chats: [savedSession, { ...savedSession, id: 'b' }] });
@@ -431,7 +518,7 @@ test('a selected model survives session updates and restart at its own approved 
   journal.chats[0] = fixture.updateCodexChat(journal.chats[0], { models: codexModels.chooseCodexModel(picks, otherPath, 'fixture-2') });
   journal.chats[0] = fixture.updateCodexChat(journal.chats[0], { draft: 'Existing draft', title: 'Renamed session' });
   store.save(journal);
-  const read = fixture.open().load();
+  const read = await readConversationBook(fixture.open());
   assert.equal(codexModels.modelForScope(read.chats[0].models, modelScope), 'fixture-1');
   assert.equal(codexModels.modelForScope(read.chats[0].models, otherPath), 'fixture-2');
   assert.equal(codexModels.modelForScope(read.chats[0].models, { ...modelScope, origin: 'http://127.0.0.1:18744' }), undefined);

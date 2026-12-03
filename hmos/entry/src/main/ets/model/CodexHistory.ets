@@ -8,7 +8,7 @@ interface CodexChatMetadata {
   id: string; title: string; links: CodexLink[];
   archived?: boolean; draft?: string; action?: string; models?: CodexModelChoice[];
 }
-export interface CodexChat extends CodexChatMetadata { turns: CodexTurn[]; }
+export interface CodexChat extends CodexChatMetadata { turns?: CodexTurn[]; }
 export interface CodexChatUpdate {
   title?: string; links?: CodexLink[]; turns?: CodexTurn[];
   archived?: boolean; draft?: string; action?: string; models?: CodexModelChoice[];
@@ -18,7 +18,7 @@ export type CodexSessionChange = 'archive' | 'restore' | 'delete';
 
 interface HistoryEntry { id: string; metadata: string; turns: string[]; }
 interface HistoryIndex { version: number; current: string; connection?: CodexConnection; chats: HistoryEntry[]; }
-interface SavedChat { entry: HistoryEntry; metadata: string; turns: CodexTurn[]; }
+interface SavedChat { entry: HistoryEntry; metadata: string; turns?: CodexTurn[]; }
 
 const recordId: RegExp = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const encoder = new util.TextEncoder();
@@ -35,7 +35,7 @@ export function updateCodexChat(chat: CodexChat, update: CodexChatUpdate): Codex
 
 export function changeCodexSession(journal: CodexJournal, id: string, change: CodexSessionChange): CodexJournal | undefined {
   const target = journal.chats.find((chat: CodexChat): boolean => chat.id === id);
-  if (!target || target.turns.some((turn: CodexTurn): boolean => turn.state === 'sending') ||
+  if (!target || target.turns?.some((turn: CodexTurn): boolean => turn.state === 'sending') ||
     (change === 'archive' && target.archived) || (change === 'restore' && !target.archived)) { return undefined; }
   const chats = change === 'delete' ? journal.chats.filter((chat: CodexChat): boolean => chat.id !== id) :
     journal.chats.map((chat: CodexChat): CodexChat => chat.id === id ? updateCodexChat(chat, { archived: change === 'archive' }) : chat);
@@ -54,7 +54,13 @@ function validateLinks(links: CodexLink[]): boolean {
     new Set<string>(links.map((link: CodexLink): string => link.id)).size === links.length;
 }
 
-function validateJournal(value: CodexJournal): void {
+function validateTurn(turn: CodexTurn, index: number): void {
+  if (!turn || turn.number !== index + 1 || typeof turn.question !== 'string' || typeof turn.answer !== 'string' ||
+    typeof turn.error !== 'string' || !codexActions.includes(turn.action) || !validateLinks(turn.references) ||
+    !['sending', 'complete', 'stopped', 'failed', 'interrupted'].includes(turn.state)) { throw new Error('CodexHistoryUnavailable'); }
+}
+
+function validateJournal(value: CodexJournal, legacy: boolean = false): void {
   if (!value || value.version !== 1 || !Array.isArray(value.chats) ||
     !value.chats.some((chat: CodexChat): boolean => chat?.id === value.current && !chat?.archived) ||
     new Set<string>(value.chats.map((chat: CodexChat): string => chat?.id)).size !== value.chats.length ||
@@ -64,14 +70,11 @@ function validateJournal(value: CodexJournal): void {
       (chat.archived !== undefined && typeof chat.archived !== 'boolean') ||
       (chat.draft !== undefined && typeof chat.draft !== 'string') ||
       (chat.action !== undefined && !codexActions.includes(chat.action)) ||
-      !validCodexModelChoices(chat.models) || !validateLinks(chat.links) || !Array.isArray(chat.turns)) {
+      !validCodexModelChoices(chat.models) || !validateLinks(chat.links) ||
+      ((legacy || chat.turns !== undefined) && !Array.isArray(chat.turns))) {
       throw new Error('CodexHistoryUnavailable');
     }
-    chat.turns.forEach((turn: CodexTurn, index: number): void => {
-      if (!turn || turn.number !== index + 1 || typeof turn.question !== 'string' || typeof turn.answer !== 'string' ||
-        typeof turn.error !== 'string' || !codexActions.includes(turn.action) || !validateLinks(turn.references) ||
-        !['sending', 'complete', 'stopped', 'failed', 'interrupted'].includes(turn.state)) { throw new Error('CodexHistoryUnavailable'); }
-    });
+    chat.turns?.forEach(validateTurn);
   }
 }
 
@@ -80,9 +83,15 @@ function chatMetadata(chat: CodexChat): CodexChatMetadata {
     action: chat.action, models: chat.models };
 }
 
-function withTurns(meta: CodexChatMetadata, turns: CodexTurn[]): CodexChat {
+function withTurns(meta: CodexChatMetadata, turns?: CodexTurn[]): CodexChat {
   return { id: meta.id, title: meta.title, links: meta.links, archived: meta.archived, draft: meta.draft,
     action: meta.action, models: meta.models, turns };
+}
+
+function recoverInterrupted(turns: CodexTurn[]): void {
+  for (const turn of turns) {
+    if (turn.state === 'sending') { turn.state = 'interrupted'; turn.error = 'CodexUnconfirmedRequest'; }
+  }
 }
 
 function snapshotTurn(turn: CodexTurn): CodexTurn {
@@ -108,6 +117,7 @@ export class CodexHistory {
   private confirmedLegacy: string | undefined;
   private records: Map<string, SavedChat> = new Map<string, SavedChat>();
   private liveFiles: Set<string> = new Set<string>();
+  private cleanupPending: boolean = false;
 
   constructor(root: string) {
     this.legacy = root + '/codex-assist-v1.json';
@@ -123,12 +133,9 @@ export class CodexHistory {
     }
   }
 
-  private readRecord(id: string, seen: Set<string>): string {
+  private verifyRecordId(id: string, seen: Set<string>): void {
     if (typeof id !== 'string' || !recordId.test(id) || seen.has(id)) { throw new Error('CodexHistoryUnavailable'); }
-    const text = this.read(this.directory + '/' + id + '.json');
-    if (text === undefined) { throw new Error('CodexHistoryUnavailable'); }
     seen.add(id);
-    return text;
   }
 
   private loadIndex(text: string): CodexJournal {
@@ -139,16 +146,18 @@ export class CodexHistory {
     const chats: CodexChat[] = [];
     for (const entry of index.chats) {
       if (!entry || !Array.isArray(entry.turns)) { throw new Error('CodexHistoryUnavailable'); }
-      const metadata = this.readRecord(entry.metadata, seen);
+      this.verifyRecordId(entry.metadata, seen);
+      for (const id of entry.turns) { this.verifyRecordId(id, seen); }
+      const metadata = this.read(this.directory + '/' + entry.metadata + '.json');
+      if (metadata === undefined) { throw new Error('CodexHistoryUnavailable'); }
       const meta = JSON.parse(metadata) as CodexChatMetadata;
       if (!meta || meta.id !== entry.id) { throw new Error('CodexHistoryUnavailable'); }
-      const turns = entry.turns.map((ref: string): CodexTurn => JSON.parse(this.readRecord(ref, seen)) as CodexTurn);
-      chats.push(withTurns(meta, turns));
-      entries.set(entry.id, { entry, metadata, turns });
+      const hasHistory = entry.turns.length > 0;
+      chats.push(withTurns(meta, hasHistory ? undefined : []));
+      entries.set(entry.id, { entry, metadata, turns: hasHistory ? undefined : [] });
     }
     const journal: CodexJournal = { version: 1, current: index.current, connection: index.connection, chats };
     validateJournal(journal);
-    for (const saved of entries.values()) { saved.turns = saved.turns.map(snapshotTurn); }
     this.records = entries;
     this.liveFiles = seen;
     return journal;
@@ -156,6 +165,7 @@ export class CodexHistory {
 
   load(): CodexJournal {
     this.loaded = false;
+    this.cleanupPending = true;
     this.records.clear();
     this.liveFiles.clear();
     this.confirmedIndex = this.read(this.indexPath);
@@ -164,20 +174,44 @@ export class CodexHistory {
     if (this.confirmedIndex !== undefined) { journal = this.loadIndex(this.confirmedIndex); }
     else if (this.confirmedLegacy !== undefined) {
       journal = JSON.parse(this.confirmedLegacy) as CodexJournal;
-      validateJournal(journal);
+      validateJournal(journal, true);
+      for (const chat of journal.chats) { recoverInterrupted(chat.turns!); }
     } else {
       const fresh = newCodexChat();
       journal = { version: 1, current: fresh.id, chats: [fresh] };
     }
-    for (const chat of journal.chats) {
-      for (const turn of chat.turns) {
-        if (turn.state === 'sending') { turn.state = 'interrupted'; turn.error = 'CodexUnconfirmedRequest'; }
+    this.loaded = true;
+    this.cleanupVerifiedHistory();
+    return journal;
+  }
+
+  async readTurns(id: string, current: () => boolean = (): boolean => true): Promise<CodexTurn[] | undefined> {
+    if (!current()) { return undefined; }
+    const chat = this.records.get(id);
+    if (!this.loaded || !chat) { throw new Error('CodexHistoryUnavailable'); }
+    const refs = chat.entry.turns;
+    let turns: CodexTurn[];
+    if (chat.turns) { turns = chat.turns.map(snapshotTurn); }
+    else {
+      turns = [];
+      for (let offset = 0; offset < refs.length; offset += 8) {
+        const page = await Promise.all(refs.slice(offset, offset + 8).map((ref: string): Promise<string> =>
+          fs.readText(this.directory + '/' + ref + '.json')));
+        if (!current()) { return undefined; }
+        page.forEach((value: string, index: number): void => {
+          const turn = JSON.parse(value) as CodexTurn;
+          validateTurn(turn, offset + index);
+          turns.push(turn);
+        });
       }
     }
-    this.sweep();
-    if (this.confirmedIndex !== undefined) { this.remove(this.legacy); }
-    this.loaded = true;
-    return journal;
+    const latest = this.records.get(id);
+    if (!latest || latest.entry.turns !== refs) { throw new Error('CodexHistoryUnavailable'); }
+    this.checkWritable();
+    if (!latest.turns) { latest.turns = turns.map(snapshotTurn); }
+    recoverInterrupted(turns);
+    this.cleanupVerifiedHistory();
+    return turns;
   }
 
   private remove(path: string): void {
@@ -193,6 +227,15 @@ export class CodexHistory {
         this.remove(this.directory + '/' + name);
       }
     }
+  }
+
+  private cleanupVerifiedHistory(): void {
+    if (!this.cleanupPending) { return; }
+    for (const chat of this.records.values()) { if (!chat.turns) { return; } }
+    try { this.checkWritable(); } catch (_) { return; }
+    this.sweep();
+    if (this.confirmedIndex !== undefined) { this.remove(this.legacy); }
+    this.cleanupPending = false;
   }
 
   private checkWritable(): void {
@@ -231,12 +274,17 @@ export class CodexHistory {
 
   private stageChat(chat: CodexChat, staged: string[]): SavedChat {
     const previous = this.records.get(chat.id);
+    if (!chat.turns && !previous) { throw new Error('CodexHistoryUnavailable'); }
     const metadata = JSON.stringify(chatMetadata(chat));
     const entry: HistoryEntry = { id: chat.id, metadata: previous?.metadata === metadata ? previous.entry.metadata : this.stage(metadata, staged),
       turns: [] };
+    if (!chat.turns && previous) {
+      entry.turns = previous.entry.turns;
+      return { entry, metadata, turns: previous.turns };
+    }
     const turns: CodexTurn[] = [];
-    chat.turns.forEach((turn: CodexTurn, index: number): void => {
-      const saved = previous?.turns[index];
+    chat.turns?.forEach((turn: CodexTurn, index: number): void => {
+      const saved = previous?.turns?.[index];
       if (saved && sameTurn(saved, turn)) {
         entry.turns.push(previous!.entry.turns[index]);
         turns.push(saved);
@@ -279,5 +327,6 @@ export class CodexHistory {
     if (this.confirmedLegacy !== undefined) { this.remove(this.legacy); this.confirmedLegacy = undefined; }
     this.records = records;
     this.liveFiles = live;
+    this.cleanupVerifiedHistory();
   }
 }
