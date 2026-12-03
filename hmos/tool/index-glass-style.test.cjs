@@ -41,7 +41,7 @@ const methods = ['themePalette', 'themeOverridesMaterials', 'surfaceShadow', 'su
   'muted', 'accent', 'line', 'glassEdge', 'glassBorder', 'targetGlassBorder', 'materialBlur', 'gradient', 'materialGradient', 'hasLiquidRim', 'rimHitTest',
   'liquidMotionEnabled', 'dialogGradient', 'canvasBackgroundColorValue', 'studioDialogHeight', 'studioDialogWidth',
   'studioBarrierColor', 'inputAppearance', 'editorFieldFocused', 'leaseFocusChanged', 'glassPaintTarget',
-  'captureGlassPaint', 'finishGlassPaint', 'animateGlass', 'glassPaint'];
+  'captureGlassPaint', 'finishGlassPaint', 'animateGlass', 'glassPaint', 'glassCorner'];
 const builders = ['Rim', 'DraftRim', 'MusicPanel', 'CanvasGlass', 'Editor'];
 const code = compile('export class ActualGlass {\n' + methods.map(method).join('\n') + '\n' + builders.map(builder).join('\n') + '\n}', file);
 function page(density = 1) {
@@ -279,7 +279,7 @@ test('actual glass material animates tint and blur through the displayed frame f
   assert.equal(animations.length, 2);
 });
 
-test('an edge-only style change starts a material frame and preserves the existing fill and blur', () => {
+test('style changes animate the edge and radius together while keeping fill and blur', () => {
   const { p, animations } = page();
   const previous = plain(p.glassPaint('panel:hero'));
   p.animateGlass(() => { p.visualStyle = 'brutalist'; });
@@ -288,10 +288,35 @@ test('an edge-only style change starts a material frame and preserves the existi
   animations[0].onFrame(.5);
   const middle = plain(p.glassPaint('panel:hero'));
   assert.equal(middle.border.width, 1.4);
+  assert.equal(middle.radius, (previous.radius + p.round(20, 'hero')) / 2);
   assert.equal(middle.blur, previous.blur);
   assert.deepEqual(middle.gradient, previous.gradient);
   animations[0].onFinish();
   assert.equal(p.glassBorder('hero').width, 1.8);
+});
+
+test('radius-only changes share one frame across surfaces, their rims and cast masks', () => {
+  const { p, nodes, animations, material } = page();
+  p.mode = '液体玻璃';
+  p.materials = [material('search', { radius: 10 })];
+  p.settingsPage = '材质 / 首页引导';
+  p.previewRadius = () => p.radius;
+  p.animateGlass(() => { p.radius = 8; });
+  assert.equal(p.glassCorner(28, 'dialog'), 28);
+  animations[0].onFrame(.5);
+  assert.equal(p.glassCorner(20, 'panel:hero'), 14);
+  assert.equal(p.glassCorner(20, 'preview'), 14);
+  assert.equal(p.glassCorner(12, 'panel:search'), 6);
+  p.Rim('search', 12);
+  for (const node of nodes.filter(n => n.props?.radius !== undefined || n.props?.corner !== undefined)) {
+    assert.equal(node.props.radius ?? node.props.corner, 6, node.type);
+  }
+  p.animateGlass(() => { p.radius = 20; });
+  assert.equal(p.glassCorner(20, 'panel:hero'), 14);
+  animations[1].onFrame(.5);
+  assert.equal(p.glassCorner(20, 'panel:hero'), 17);
+  animations[1].onFinish();
+  assert.equal(p.glassCorner(28, 'dialog'), 28);
 });
 
 test('actual Glass keeps style edges, palette lines and the liquid optical rim distinct', () => {

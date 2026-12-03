@@ -56,10 +56,10 @@ export struct GlassShadows {
   build() {
     if (this.panelWidth > 0 && this.panelHeight > 0) {
       Stack({ alignContent: Alignment.Center }) {
-        Stack() {}.borderRadius(this.corner).shadow(this.light ?? clearShadow)
-          .animation(glassMaterialAnimation(this.motion)).width(this.panelWidth).height(this.panelHeight)
-        Stack() {}.borderRadius(this.corner).shadow(this.shade)
-          .animation(glassMaterialAnimation(this.motion)).width(this.panelWidth).height(this.panelHeight)
+        Stack() {}.shadow(this.light ?? clearShadow).animation(glassMaterialAnimation(this.motion))
+          .borderRadius(this.corner).width(this.panelWidth).height(this.panelHeight)
+        Stack() {}.shadow(this.shade).animation(glassMaterialAnimation(this.motion))
+          .borderRadius(this.corner).width(this.panelWidth).height(this.panelHeight)
         Stack() {}.width('100%').height('100%').drawModifier(this.shadowMask)
           .blendMode(BlendMode.DST_IN, BlendApplyType.OFFSCREEN)
       }.width(this.panelWidth + 2 * paintOutset).height(this.panelHeight + 2 * paintOutset)

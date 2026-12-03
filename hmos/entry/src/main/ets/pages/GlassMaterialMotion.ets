@@ -13,6 +13,7 @@ export interface GlassPaint {
   gradient: LinearGradientOptions;
   border: GlassBorderPaint;
   liquid: number;
+  radius: number;
 }
 
 export interface GlassBorderPaint extends BorderOptions {
@@ -45,7 +46,8 @@ export function blendGlassPaint(from: GlassPaint, to: GlassPaint, t: number): Gl
     gradient: { direction: GradientDirection.RightBottom, colors },
     border: { width: from.border.width + (to.border.width - from.border.width) * t,
       color: blendGlassColor(from.border.color, to.border.color, t) },
-    liquid: from.liquid + (to.liquid - from.liquid) * t
+    liquid: from.liquid + (to.liquid - from.liquid) * t,
+    radius: from.radius + (to.radius - from.radius) * t
   };
 }
 
@@ -61,7 +63,7 @@ export class GlassPaintScene {
   get(id: string): GlassPaint { return this.specific.get(id) ?? this.standard; }
 
   same(other: GlassPaintScene): boolean {
-    const samePaint = (a: GlassPaint, b: GlassPaint): boolean => a.blur === b.blur && a.liquid === b.liquid &&
+    const samePaint = (a: GlassPaint, b: GlassPaint): boolean => a.blur === b.blur && a.liquid === b.liquid && a.radius === b.radius &&
       a.border.width === b.border.width && a.border.color === b.border.color &&
       a.gradient.colors.every((stop: [ResourceColor, number], index: number): boolean => stop[0] === b.gradient.colors[index][0]);
     if (!samePaint(this.standard, other.standard) || this.specific.size !== other.specific.size) { return false; }
