@@ -150,7 +150,7 @@ test('actual Index/lease and installed compiler identities are emitted', () => {
   assert.ok(source.includes('EditorViewLease({ owner: owner'));
   for (const field of ['title', 'description', 'todos']) assert.ok(source.includes("this.leaseTextChanged(owner, '" + field + "'"));
   const experimentFields = section('  private ExperimentInput(', '  private EditorTitleInput(');
-  assert.ok(experimentFields.includes('this.leaseTextChanged(owner, name, s, preview)'));
+  assert.ok(experimentFields.includes('this.leaseTextChanged(owner, name, value, preview)'));
   assert.ok(experimentFields.includes('this.ExperimentInput(owner, name, label, maxLines)'));
   for (const field of ['hypothesis', 'conclusion']) assert.ok(source.includes("this.ExperimentField(owner, '" + field + "'"));
   assert.ok(source.includes('this.leaseTaskRenameChanged(owner, task.id, renameOwner'));
@@ -330,7 +330,7 @@ test('a hidden body does not restore its selection until it has focus again', ()
   const h = harness();
   try {
     const page = h.page, owner = page.editorViewOwner, selection = [];
-    page.descriptionController = { caretPosition: position => selection.push(position) };
+    page.descriptionController = { setCaretOffset: position => selection.push(position) };
     page.editorValues.description.selection_base = 1;
     page.editorValues.description.selection_extent = 1;
     page.draftSelectionPending.add('description');

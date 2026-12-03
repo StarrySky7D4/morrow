@@ -22,7 +22,7 @@ import { EditorInputPolicy } from '../model/EditorInputPolicy';
 import { editorInputHash } from '../model/EditorInputHash';
 import { EditorDirectInput, EditorDirectInputProposal } from '../model/EditorDirectInput';
 import { EditorTodos } from './EditorTodos';
-import { EditorTitleField } from './EditorTitleField';
+import { EditorTextField } from './EditorTextField';
 import { StyledSelectField } from './StyledSelectField';
 import { componentDragBounds, ReorderLine, ReorderPreview } from './ReorderUi';
 import { EditorViewLease } from './EditorViewLease';
@@ -432,9 +432,9 @@ struct Index {
   @State draftCaptureIncomplete: boolean = false;
   private titleController: RichEditorStyledStringController = new RichEditorStyledStringController();
   private workspaceSearchController: TextInputController = new TextInputController();
-  private descriptionController: TextAreaController = new TextAreaController();
-  private hypothesisController: TextAreaController = new TextAreaController();
-  private conclusionController: TextAreaController = new TextAreaController();
+  private descriptionController: RichEditorStyledStringController = new RichEditorStyledStringController();
+  private hypothesisController: RichEditorStyledStringController = new RichEditorStyledStringController();
+  private conclusionController: RichEditorStyledStringController = new RichEditorStyledStringController();
   private taskController: TextInputController = new TextInputController();
   private taskRenameController: TextInputController = new TextInputController();
   private editorScroller: Scroller = new Scroller();
@@ -1760,22 +1760,25 @@ struct Index {
       !this.draftCaptureIncomplete && !this.editorDraft.unknown && this.pending.length === 0 && !this.current()?.deleted &&
       (this.lastDraftField === 'todos' && this.newCardTodos() ? this.todoBusinessReady : this.directInput.canConfirm(this.lastDraftField));
   }
-  private pasteBodyTable(editorOwner: string, text: string, event: PasteEvent): void {
-    if (!text.includes('\t') || !text.includes('\n') || !event.preventDefault || !this.ownsEditorView(editorOwner)) { return; }
-    event.preventDefault();
+  private pasteBodyTable(editorOwner: string, text: string): boolean {
+    if (!text.includes('\t') || !text.includes('\n') || !this.ownsEditorView(editorOwner)) { return false; }
     if (!this.foreground || !this.bodyInputVisible() || !this.draftFocusedFields.has('description') ||
       this.lastDraftField !== 'description' || !this.canPaste() || !this.attachmentFiles) {
-      this.message = '请完成当前编辑，再粘贴表格。'; return;
+      this.message = '请完成当前编辑，再粘贴表格。'; return true;
     }
     const range = this.descriptionController.getSelection(), value = this.draftField('description');
     // An untouched field has no recorded range. Its normal paste position is the end of its text.
     const unset = value.selection_base === -1 && value.selection_extent === -1;
     const start = unset ? value.text.length : Math.min(value.selection_base, value.selection_extent);
     const end = unset ? start : Math.max(value.selection_base, value.selection_extent);
-    if (range?.start !== start || range?.end !== end) {
-      this.message = '文字选区无法确认，请重新选择插入位置。'; return;
+    if (!range) { this.message = '文字选区无法确认，请重新选择插入位置。'; return true; }
+    const nativeStart = range.start !== undefined && range.start >= 0 ? range.start : this.descriptionController.getCaretOffset();
+    const nativeEnd = range.end !== undefined && range.end >= 0 ? range.end : this.descriptionController.getCaretOffset();
+    if (nativeStart !== start || nativeEnd !== end) {
+      this.message = '文字选区无法确认，请重新选择插入位置。'; return true;
     }
     this.pasteContent(text);
+    return true;
   }
   private interruptBodyTablePaste(owner: string): void {
     if (!this.ownsEditorView(owner)) { return; }
@@ -1827,7 +1830,7 @@ struct Index {
         commitText: async (value: DraftTextValue, _boundary: ClipboardPasteBoundary): Promise<ClipboardPasteBoundary> => {
           if (!owner()) { throw new Error('粘贴目标已变化，正文未插入。'); }
           if (fromNative) {
-            // Updating TextArea's controlled text can first move its native caret to the end.
+            // Updating the native text may first move its caret to the end.
             this.bodyPasteCaretEcho = value.selection_extent === value.text.length ? undefined :
               { owner: editor, target: value, caret: value.text.length };
           }
@@ -2068,13 +2071,11 @@ struct Index {
       if (!samePasteTarget(value, this.draftField(name))) { this.draftSelectionPending.delete(name); return; }
       this.draftSelectionPending.delete(name);
       const low = Math.min(start, end), high = Math.max(start, end);
-      if (name === 'title') {
-        if (low === high) { this.titleController.setCaretOffset(low); }
-        else { this.titleController.setSelection(low, high, { menuPolicy: MenuPolicy.HIDE }); }
-      } else if (name === 'description' || name === 'hypothesis' || name === 'conclusion') {
-        const controller = name === 'description' ? this.descriptionController : name === 'hypothesis' ? this.hypothesisController : this.conclusionController;
-        if (low === high) { controller.caretPosition(low); }
-        else { controller.setTextSelection(low, high, { menuPolicy: MenuPolicy.HIDE }); }
+      if (name === 'title' || name === 'description' || name === 'hypothesis' || name === 'conclusion') {
+        const controller = name === 'title' ? this.titleController : name === 'description' ? this.descriptionController :
+          name === 'hypothesis' ? this.hypothesisController : this.conclusionController;
+        if (low === high) { controller.setCaretOffset(low); }
+        else { controller.setSelection(low, high, { menuPolicy: MenuPolicy.HIDE }); }
       } else {
         if (low === high) { this.taskController.caretPosition(low); }
         else { this.taskController.setTextSelection(low, high, { menuPolicy: MenuPolicy.HIDE }); }
@@ -7664,22 +7665,17 @@ struct Index {
   }
   @Builder
   BodyInput(owner: string) {
-    TextArea({ text: this.description, placeholder: this.t('写下思路，或粘贴一段内容…\n\n支持 # 标题、列表、表格和代码块'), controller: this.descriptionController })
-      .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).placeholderFont({ size: 13 }).fontColor(this.ink()).placeholderColor(this.muted())
-      .backgroundColor(Color.Transparent).borderWidth(0).barState(BarState.Off).width('100%')
-      .padding({ left: 0, right: 0, top: 12, bottom: 12 }).lineHeight('22.1fp')
-      .minLines(4).maxLines(8, { overflowMode: MaxLinesMode.SCROLL }).textOverflow(TextOverflow.None)
-      .enabled(!this.attachmentWorking && (!this.pasteWorking || this.bodyTablePaste) && !this.draftRetiring && !this.draftRetirementUnknown).id('draft-description')
-      .onPaste((text: string, event: PasteEvent): void => this.pasteBodyTable(owner, text, event))
-      .onTouch((event: TouchEvent): void => { if (event.type === TouchType.Down) { this.interruptBodyTablePaste(owner); } })
-      .onMouse((event: MouseEvent): void => { if (event.action === MouseAction.Press) { this.interruptBodyTablePaste(owner); } })
-      .onKeyPreIme((event: KeyEvent): boolean => {
-        if (event.type === KeyType.Down) { this.interruptBodyTablePaste(owner); }
-        return false;
-      })
-      .onChange((s: string, preview?: PreviewText) => this.leaseTextChanged(owner, 'description', s, preview))
-      .onTextSelectionChange((start: number, end: number) => this.leaseSelectionChanged(owner, 'description', start, end))
-      .onFocus(() => this.leaseFocusChanged(owner, 'description', true)).onBlur(() => this.leaseFocusChanged(owner, 'description', false))
+    EditorTextField({ value: this.description, placeholder: this.t('写下思路，或粘贴一段内容…\n\n支持 # 标题、列表、表格和代码块'),
+      controller: this.descriptionController, fieldId: 'draft-description', singleLine: false,
+      minLines: 4, maxLines: 8, horizontalInset: 0,
+      fontFamily: this.fontFamily || 'HarmonyOS Sans', ink: this.ink(), muted: this.muted(),
+      editingEnabled: !this.attachmentWorking && (!this.pasteWorking || this.bodyTablePaste) && !this.draftRetiring && !this.draftRetirementUnknown,
+      onNativeInteraction: (): void => this.interruptBodyTablePaste(owner),
+      onTextPaste: (text: string): boolean => this.pasteBodyTable(owner, text),
+      onText: (value: string, preview?: PreviewText): void => this.leaseTextChanged(owner, 'description', value, preview),
+      onRange: (start: number, end: number): void => this.leaseSelectionChanged(owner, 'description', start, end),
+      onFieldFocus: (focused: boolean): void => this.leaseFocusChanged(owner, 'description', focused),
+      onUncaptured: (event: string): void => this.leaseUncaptured(owner, 'description', event) })
     this.FieldCounter('description')
   }
   @Builder
@@ -8348,15 +8344,14 @@ struct Index {
   }
   @Builder
   private ExperimentInput(owner: string, name: string, label: string, maxLines: number) {
-    TextArea({ text: name === 'hypothesis' ? this.hypothesis : this.conclusion,
-      controller: name === 'hypothesis' ? this.hypothesisController : this.conclusionController })
-      .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.ink()).backgroundColor(Color.Transparent)
-      .width('100%').lineHeight('22.1fp').minLines(2).maxLines(maxLines, { overflowMode: MaxLinesMode.SCROLL })
-      .textOverflow(TextOverflow.None).barState(BarState.Off).accessibilityText(this.t(label)).id('draft-' + name)
-      .enabled(this.editorTextEnabled())
-      .onChange((s: string, preview?: PreviewText) => this.leaseTextChanged(owner, name, s, preview))
-      .onTextSelectionChange((start: number, end: number) => this.leaseSelectionChanged(owner, name, start, end))
-      .onFocus(() => this.leaseFocusChanged(owner, name, true)).onBlur(() => this.leaseFocusChanged(owner, name, false))
+    EditorTextField({ value: name === 'hypothesis' ? this.hypothesis : this.conclusion,
+      controller: name === 'hypothesis' ? this.hypothesisController : this.conclusionController,
+      fieldId: 'draft-' + name, label: this.t(label), singleLine: false, maxLines,
+      fontFamily: this.fontFamily || 'HarmonyOS Sans', ink: this.ink(), muted: this.muted(), editingEnabled: this.editorTextEnabled(),
+      onText: (value: string, preview?: PreviewText): void => this.leaseTextChanged(owner, name, value, preview),
+      onRange: (start: number, end: number): void => this.leaseSelectionChanged(owner, name, start, end),
+      onFieldFocus: (focused: boolean): void => this.leaseFocusChanged(owner, name, focused),
+      onUncaptured: (event: string): void => this.leaseUncaptured(owner, name, event) })
   }
   @Builder
   private ExperimentField(owner: string, name: string, label: string, maxLines: number) {
@@ -8369,7 +8364,7 @@ struct Index {
   }
   @Builder
   private EditorTitleInput(owner: string) {
-    EditorTitleField({ value: this.title, placeholder: this.t('给它起个名字'), controller: this.titleController,
+    EditorTextField({ value: this.title, placeholder: this.t('给它起个名字'), controller: this.titleController,
       fontFamily: this.fontFamily || 'HarmonyOS Sans', ink: this.ink(), muted: this.muted(),
       editingEnabled: this.editorTextEnabled(),
       onReady: (): void => this.focusFreshEditorTitle(owner),

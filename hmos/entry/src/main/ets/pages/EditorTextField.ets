@@ -1,12 +1,18 @@
 import { LengthMetrics } from '@kit.ArkUI';
 
 @Component
-export struct EditorTitleField {
+export struct EditorTextField {
   @Prop @Watch('syncText') value: string = '';
   @Prop fontFamily: ResourceStr = 'HarmonyOS Sans';
   @Prop ink: ResourceColor = Color.Black;
   @Prop muted: ResourceColor = Color.Gray;
   @Prop placeholder: ResourceStr = '';
+  @Prop fieldId: string = 'draft-title';
+  @Prop label: string = '';
+  @Prop singleLine: boolean = true;
+  @Prop minLines: number = 2;
+  @Prop maxLines: number = 5;
+  @Prop horizontalInset: number = 12;
   @Prop editingEnabled: boolean = true;
   controller: RichEditorStyledStringController = new RichEditorStyledStringController();
   onReady: () => void = (): void => {};
@@ -14,6 +20,8 @@ export struct EditorTitleField {
   onRange: (start: number, end: number) => void = (_start: number, _end: number): void => {};
   onFieldFocus: (focused: boolean) => void = (_focused: boolean): void => {};
   onUncaptured: (event: string) => void = (_event: string): void => {};
+  onNativeInteraction: () => void = (): void => {};
+  onTextPaste: (text: string) => boolean = (_text: string): boolean => false;
 
   private ready: boolean = false;
   private settingText: boolean = false;
@@ -21,8 +29,13 @@ export struct EditorTitleField {
   private displayed: string = '';
   private activePreview: boolean = false;
   private nextPreview: PreviewText | undefined = undefined;
+  private nativePastePending: boolean = false;
 
-  aboutToDisappear(): void { this.ready = false; }
+  aboutToDisappear(): void { this.ready = false; this.nativePastePending = false; }
+
+  private fontSize(): number { return this.singleLine ? 23 : 13; }
+  private fontWeight(): FontWeight { return this.singleLine ? FontWeight.Medium : FontWeight.Normal; }
+  private fieldHeight(lines: number): number { return this.singleLine ? 64 : lines * 22.1 + 24; }
 
   private writeText(value: string): void {
     this.settingText = true;
@@ -32,11 +45,14 @@ export struct EditorTitleField {
       this.activePreview = false;
       this.nextPreview = undefined;
       const style = new TextStyle({
-        fontSize: LengthMetrics.fp(23), fontFamily: this.fontFamily, fontWeight: FontWeight.Medium, fontColor: this.ink
+        fontSize: LengthMetrics.fp(this.fontSize()), fontFamily: this.fontFamily, fontWeight: this.fontWeight(), fontColor: this.ink
       });
-      this.controller.setStyledString(value.length > 0
-        ? new StyledString(value, [{ styledKey: StyledStringKey.FONT, styledValue: style }])
-        : new StyledString(''));
+      const styles: SpanStyle[] = [{ start: 0, length: value.length, styledKey: StyledStringKey.FONT, styledValue: style }];
+      if (!this.singleLine) {
+        styles.push({ start: 0, length: value.length, styledKey: StyledStringKey.LINE_HEIGHT,
+          styledValue: new LineHeightStyle(LengthMetrics.fp(22.1)) });
+      }
+      this.controller.setStyledString(value.length > 0 ? new StyledString(value, styles) : new StyledString(''));
     } finally {
       this.settingText = false;
     }
@@ -50,7 +66,8 @@ export struct EditorTitleField {
     this.ready = true;
     this.writeText(this.value);
     this.controller.setTypingStyle({
-      fontSize: 23, fontFamily: this.fontFamily, fontWeight: FontWeight.Medium, fontColor: this.ink
+      fontSize: this.fontSize(), fontFamily: this.fontFamily, fontWeight: this.fontWeight(), fontColor: this.ink,
+      lineHeight: this.singleLine ? undefined : 22.1
     });
     this.controller.onContentChanged({
       onWillChange: (change: StyledStringChangeValue): boolean => this.prepareChange(change),
@@ -61,10 +78,13 @@ export struct EditorTitleField {
 
   private prepareChange(change: StyledStringChangeValue): boolean {
     if (!this.ready) { return false; }
+    const paste = this.nativePastePending;
+    this.nativePastePending = false;
     const insert = change.replacementString;
     if (insert.length > 0 && insert.getStyles(0, insert.length).some((style: SpanStyle): boolean =>
       style.styledKey === StyledStringKey.IMAGE || style.styledKey === StyledStringKey.CUSTOM_SPAN)) { return false; }
     const candidate = change.previewText?.getString() ?? '';
+    if (paste && !candidate && this.onTextPaste(insert.getString())) { return false; }
     const previous = this.controller.getPreviewText();
     this.nextPreview = candidate ? {
       value: candidate, offset: previous?.value.length ? previous.offset : change.range.start ?? -1
@@ -100,6 +120,12 @@ export struct EditorTitleField {
     const caret = this.controller.getCaretOffset();
     const start = range.start !== undefined && range.start >= 0 ? range.start : caret;
     const end = range.end !== undefined && range.end >= 0 ? range.end : caret;
+    if (this.nativePastePending && start === end) {
+      // Closing the selection menu for Paste can announce a caret while the
+      // controller still holds the range that the paste will replace.
+      const native = this.controller.getSelection();
+      if (native.start !== undefined && native.end !== undefined && native.start >= 0 && native.end > native.start) { return; }
+    }
     this.onRange(start, end);
   }
 
@@ -115,16 +141,31 @@ export struct EditorTitleField {
     }
   }
 
+  private userInput(): void {
+    this.nativePastePending = false;
+    this.onNativeInteraction();
+  }
+
   build() {
     RichEditor({ controller: this.controller })
-      .singleLine(true).horizontalScrolling(true).enterKeyType(EnterKeyType.Done)
-      .placeholder(this.placeholder, { font: { size: 23, family: this.fontFamily }, fontColor: this.muted })
-      .backgroundColor(Color.Transparent).padding(16).height(64).width('100%')
-      .enableKeyboardOnFocus(false).enabled(this.editingEnabled).id('draft-title')
+      .singleLine(this.singleLine).horizontalScrolling(this.singleLine)
+      .enterKeyType(this.singleLine ? EnterKeyType.Done : EnterKeyType.NEW_LINE)
+      .placeholder(this.placeholder, { font: { size: this.fontSize(), family: this.fontFamily }, fontColor: this.muted })
+      .backgroundColor(Color.Transparent).barState(BarState.Off)
+      .padding(this.singleLine ? 16 : { left: this.horizontalInset, right: this.horizontalInset, top: 12, bottom: 12 })
+      .constraintSize({ minHeight: this.fieldHeight(this.minLines), maxHeight: this.fieldHeight(this.maxLines) }).width('100%')
+      .enableKeyboardOnFocus(false).enabled(this.editingEnabled).accessibilityText(this.label).id(this.fieldId)
       .onReady(() => this.nativeReady())
+      .onPaste(() => { this.nativePastePending = this.ready; })
+      .onTouch((event: TouchEvent) => { if (event.type === TouchType.Down) { this.userInput(); } })
+      .onMouse((event: MouseEvent) => { if (event.action === MouseAction.Press) { this.userInput(); } })
+      .onKeyPreIme((event: KeyEvent) => {
+        if (event.type === KeyType.Down) { this.userInput(); }
+        return false;
+      })
       .onSelectionChange((range: RichEditorRange) => this.selectionChanged(range))
       .onEditingChange((editing: boolean) => { if (!editing) { this.editingEnded(); } })
       .onFocus(() => this.onFieldFocus(true))
-      .onBlur(() => { this.editingEnded(); this.onFieldFocus(false); })
+      .onBlur(() => { this.nativePastePending = false; this.editingEnded(); this.onFieldFocus(false); })
   }
 }
