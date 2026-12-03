@@ -31,7 +31,7 @@ function runNote(palette: PluginFormPalette) {
 export struct PluginServiceRun {
   @Prop @Watch('visibilityChanged') active: boolean = true;
   @Prop @Watch('catalogChanged') catalogRevision: string = '';
-  @Prop @Watch('catalogChanged') endpointChanges: number = 0;
+  @Prop @Watch('catalogChanged') approvalChanges: number = 0;
   @Prop locale: string = 'zh';
   @Prop palette: PluginFormPalette = new PluginFormPalette();
   @Prop plugins: PluginEntry[] = [];
@@ -106,9 +106,10 @@ export struct PluginServiceRun {
     const epoch = this.epoch;
     try {
       const state = await serviceRunRequest('status');
-      const directory = await readServiceDirectory();
       if (!this.alive || !this.open || !this.active || epoch !== this.epoch) { return; }
       this.state = state;
+      const directory = await readServiceDirectory();
+      if (!this.alive || !this.open || !this.active || epoch !== this.epoch) { return; }
       const choices: RunChoice[] = [];
       for (const config of directory.configurations) {
         if (config.disabled || !config.principals.length || config.principals.some((principal: ServicePrincipal): boolean =>
@@ -182,7 +183,8 @@ export struct PluginServiceRun {
     return this.endpoints.filter((endpoint: EndpointRecord): boolean => !endpoint.disabled && !endpoint.expired &&
       Number(endpoint.expiresMs) > now && Number(endpoint.createdMs) <= now && endpoint.policy.packageId === entry.id &&
       endpoint.policy.packageDigest === entry.digest && (!endpoint.usesCredential ||
-        (entry.declaredIo?.includes('credential-use') === true && entry.approvedIo?.includes('credential-use') === true)));
+        (entry.declaredIo?.includes('credential-use') === true && entry.approvedIo?.includes('credential-use') === true &&
+          endpoint.credentialExpiresMs !== null && Number(endpoint.credentialExpiresMs) > now)));
   }
 
   private endpointSelected(endpoint: EndpointRecord): boolean {
@@ -405,8 +407,8 @@ export struct PluginServiceRun {
     } else if (!this.availableEndpoints().length) {
       this.note(this.t('当前插件没有可用的已批准端点。', 'This plugin has no active endpoint approvals.'))
     }
-    if (!this.outboundCurrent()) {
-      Text(this.t('已选端点审批已变更，请清除后重新选择。', 'An endpoint approval changed. Clear the selection and choose again.'))
+    if (this.endpointsTrusted && !this.outboundCurrent()) {
+      Text(this.t('已选端点或凭据已失效，请清除后重新选择。', 'An endpoint or its credential is no longer active. Clear the selection and choose again.'))
         .id('service-run-outbound-stale').runNote(this.palette)
     }
     ForEach(this.availableEndpoints(), (endpoint: EndpointRecord) => {

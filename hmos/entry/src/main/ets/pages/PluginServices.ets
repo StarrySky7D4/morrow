@@ -43,6 +43,7 @@ export struct PluginServices {
   @Prop palette: PluginFormPalette = new PluginFormPalette();
   @Prop @Watch('catalogChanged') catalogRevision: string = '';
   @Prop plugins: PluginEntry[] = [];
+  onApprovalsChanged: () => void = (): void => {};
   @State private open: boolean = false;
   @State private mode: string = '';
   @State private busy: boolean = false;
@@ -225,8 +226,10 @@ export struct PluginServices {
     if (!this.canWrite() || this.token) { return; }
     this.busy = true;
     this.notice = '';
+    let submitted = false;
     try {
       if (!await this.review(title, message, confirm) || !this.alive || !this.active || !this.open || !this.trusted) { return; }
+      submitted = true;
       const token = await writeService(action, args);
       if (!this.alive) { return; }
       this.mode = '';
@@ -237,7 +240,11 @@ export struct PluginServices {
         this.notice = this.t('操作结果未确认。请核对记录后再试。', 'Operation unconfirmed. Review the records before trying again.');
       }
     } finally {
-      if (this.alive) { this.busy = false; this.refresh(); }
+      if (this.alive) {
+        this.busy = false;
+        if (submitted) { this.onApprovalsChanged(); }
+        this.refresh();
+      }
     }
   }
 
@@ -330,19 +337,19 @@ export struct PluginServices {
   }
 
   @Builder
-  field(label: string, id: string, value: string, max: number, editable: boolean, change: (value: string) => void) {
+  field(label: string, id: string, value: () => string, max: number, editable: boolean, change: (value: string) => void) {
     Column({ space: 4 }) {
       this.note(label)
-      TextInput({ text: value }).id(id).maxLength(max).fontSize(12).fontColor(this.palette.ink)
+      TextInput({ text: value() }).id(id).maxLength(max).fontSize(12).fontColor(this.palette.ink)
         .enabled(editable && !this.busy).width('100%').onChange(change)
     }.width('100%')
   }
 
   @Builder
   authEditor() {
-    this.field(this.t('访问身份', 'Principal ID'), 'service-auth-principal', this.principalId, 128,
+    this.field(this.t('访问身份', 'Principal ID'), 'service-auth-principal', (): string => this.principalId, 128,
       !this.rotating, (value: string): void => { this.principalId = value; })
-    this.field(this.t('有效天数（1–30）', 'Days valid (1–30)'), 'service-auth-days', this.authDays, 2, true,
+    this.field(this.t('有效天数（1–30）', 'Days valid (1–30)'), 'service-auth-days', (): string => this.authDays, 2, true,
       (value: string): void => { this.authDays = value; })
     Button(this.rotating ? this.t('核对并轮换', 'Review and rotate') : this.t('核对并签发', 'Review and issue'),
       { type: ButtonType.Normal }).id('service-auth-save').serviceButton(this.palette)
@@ -361,13 +368,13 @@ export struct PluginServices {
           ({ kind: item + 1, cardId: old.cardId, attachmentId: item === 3 ? old.attachmentId : '' }));
       })
     this.field(this.t('卡片 ID', 'Card ID'), 'service-scope-card:' + id + ':' + index,
-      this.scopes(id)[index]?.cardId ?? '', 256, true, (value: string): void => {
+      (): string => this.scopes(id)[index]?.cardId ?? '', 256, true, (value: string): void => {
         this.updateScope(id, index, (old: ServiceScope): ServiceScope =>
           ({ kind: old.kind, cardId: value, attachmentId: old.attachmentId }));
       })
     if (this.scopes(id)[index]?.kind === 4) {
       this.field(this.t('附件 ID', 'Attachment ID'), 'service-scope-attachment:' + id + ':' + index,
-        this.scopes(id)[index]?.attachmentId ?? '', 256, true, (value: string): void => {
+        (): string => this.scopes(id)[index]?.attachmentId ?? '', 256, true, (value: string): void => {
           this.updateScope(id, index, (old: ServiceScope): ServiceScope =>
             ({ kind: old.kind, cardId: old.cardId, attachmentId: value }));
         })
@@ -403,9 +410,9 @@ export struct PluginServices {
     } else {
       this.note(this.t('请先为声明服务处理器的插件批准监听和发布。', 'Approve listening and publication for a plugin with a service handler.'))
     }
-    this.field(this.t('服务标识', 'Service ID'), 'service-config-name', this.config.service, 256, !this.config.original,
+    this.field(this.t('服务标识', 'Service ID'), 'service-config-name', (): string => this.config.service, 256, !this.config.original,
       (value: string): void => { this.config.service = value; })
-    this.field(this.t('结果保留毫秒数', 'Result retention in milliseconds'), 'service-config-retention', this.config.retentionMs,
+    this.field(this.t('结果保留毫秒数', 'Result retention in milliseconds'), 'service-config-retention', (): string => this.config.retentionMs,
       12, true, (value: string): void => { this.config.retentionMs = value; })
     this.note(this.t('访问身份与卡片范围', 'Principals and card scopes'))
     if (this.availableAuth().length === 0) { this.note(this.t('请先签发访问令牌。', 'Issue an access token first.')) }
@@ -458,17 +465,17 @@ export struct PluginServices {
           if (config) { this.editPublication(config, config.approvalReferences[index]); }
         })
     }
-    this.field(this.t('监听地址', 'Listen address'), 'service-publication-address', this.publication.address, 64, true,
+    this.field(this.t('监听地址', 'Listen address'), 'service-publication-address', (): string => this.publication.address, 64, true,
       (value: string): void => { this.publication.address = value; })
     Select(serviceMethods.map((method: string): SelectOption => ({ value: method })))
       .id('service-publication-method').value(this.publication.method).width('100%').enabled(!this.busy)
       .onSelect((index: number): void => { this.publication.method = serviceMethods[index]; })
-    this.field(this.t('调用路径', 'Invocation path'), 'service-publication-path', this.publication.path, 8192, true,
+    this.field(this.t('调用路径', 'Invocation path'), 'service-publication-path', (): string => this.publication.path, 8192, true,
       (value: string): void => { this.publication.path = value; })
-    this.field(this.t('结果查询路径', 'Result query path'), 'service-publication-query', this.publication.query, 8192, true,
+    this.field(this.t('结果查询路径', 'Result query path'), 'service-publication-query', (): string => this.publication.query, 8192, true,
       (value: string): void => { this.publication.query = value; })
     this.field(this.t('最长有效天数（1–30）', 'Maximum days valid (1–30)'), 'service-publication-days',
-      this.publication.days, 2, true, (value: string): void => { this.publication.days = value; })
+      (): string => this.publication.days, 2, true, (value: string): void => { this.publication.days = value; })
     Row({ space: 8 }) {
       Checkbox({ name: 'tls', group: 'service-publication' }).id('service-publication-tls').enabled(!this.busy)
         .select(this.publication.tls).onChange((value: boolean): void => { this.publication.tls = value; })

@@ -14,6 +14,7 @@ export struct PluginCredentials {
   @Prop locale: string = 'zh';
   @Prop palette: PluginFormPalette = new PluginFormPalette();
   onSnapshot: (entries: CredentialRecord[], trusted: boolean) => void = (): void => {};
+  onChanged: () => void = (): void => {};
   @State private entries: CredentialRecord[] = [];
   @State private open: boolean = false;
   @State private available: boolean = false;
@@ -119,7 +120,7 @@ export struct PluginCredentials {
         }
       }
     } finally {
-      if (this.alive) { this.busy = false; }
+      if (this.alive) { this.busy = false; this.onChanged(); }
     }
   }
 

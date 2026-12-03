@@ -364,6 +364,7 @@ export struct PluginEndpoints {
   build() {
     Column({ space: 10 }) {
       PluginCredentials({ active: this.active, locale: this.locale, palette: this.palette,
+        onChanged: (): void => { this.onApprovalsChanged(); },
         onSnapshot: (entries: CredentialRecord[], trusted: boolean): void => {
           this.credentials = entries;
           this.credentialsTrusted = trusted;
@@ -371,7 +372,7 @@ export struct PluginEndpoints {
       PluginOAuthAccounts({ active: this.active, locale: this.locale, palette: this.palette,
         plugins: this.plugins, catalogRevision: this.catalogRevision,
         onCatalogChanged: (): void => { this.onCatalogChanged(); },
-        onAccountsChanged: (): void => { this.refreshOAuthCredentials(); } })
+        onAccountsChanged: (): void => { this.refreshOAuthCredentials(); this.onApprovalsChanged(); } })
       Row({ space: 8 }) {
         Text(this.t('API 端点批准')).fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.palette.ink).layoutWeight(1)
         Button(this.t('刷新'), { type: ButtonType.Normal }).id('endpoint-refresh').endpointAction(this.palette)

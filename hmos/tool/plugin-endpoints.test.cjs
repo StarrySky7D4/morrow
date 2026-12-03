@@ -18,7 +18,8 @@ const policy = { packageId: entry.id, packageDigest: entry.digest, origin: 'http
   profile: 1, methods: ['GET'], rootCertificate: '', maxRequestBytes: 65536, maxResponseBytes: 65536,
   maxHeaderBytes: 16384, maxConcurrent: 1, timeoutMs: 10000, maxFrameBytes: 131072 };
 const record = { reference: 'b'.repeat(64), revision: '1', createdMs: '1796220000000',
-  expiresMs: (1796220000000 + 7 * 86400000).toString(), disabled: false, expired: false, usesCredential: false, policy };
+  expiresMs: (1796220000000 + 7 * 86400000).toString(), disabled: false, expired: false, usesCredential: false,
+  credentialExpiresMs: null, policy };
 const snapshot = 'd'.repeat(64);
 
 function fixture() {

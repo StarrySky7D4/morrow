@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-03 **v110 / dev100** 发布审批被拒后，服务管理保留已输入的监听地址。服务运行页随发布审批、端点和凭据状态刷新，已失效的端点不能继续用于启动。[v110 验证](reports/ui-source/v110/validation.md)
+
 2026-12-03 **v109 / dev99**「服务运行」可保存、替换、选择及停用 HUKS 保护的 TLS 身份。应用重启后可选择所保存的身份启动 HTTPS。[v109 验证](reports/ui-source/v109/validation.md)
 
 2026-12-03 **v108 / dev98**「服务运行」可选择插件已获批准的出站 HTTP 端点。启动前核对地址和方法，运行页显示当次绑定的端点。[v108 验证](reports/ui-source/v108/validation.md)

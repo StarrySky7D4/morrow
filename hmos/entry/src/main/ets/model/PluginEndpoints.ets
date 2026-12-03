@@ -25,6 +25,7 @@ export interface EndpointRecord {
   disabled: boolean;
   expired: boolean;
   usesCredential: boolean;
+  credentialExpiresMs: string | null;
   policy: EndpointPolicy;
 }
 
@@ -138,6 +139,7 @@ function isRecord(record?: EndpointRecord): boolean {
   return !!record && /^[a-f0-9]{64}$/.test(record.reference) && /^[1-9]\d{0,18}$/.test(record.revision) &&
     /^[1-9]\d{0,15}$/.test(record.createdMs) && /^[1-9]\d{0,15}$/.test(record.expiresMs) &&
     typeof record.disabled === 'boolean' && typeof record.expired === 'boolean' && typeof record.usesCredential === 'boolean' &&
+    (record.credentialExpiresMs === null || (record.usesCredential && /^[1-9]\d{0,15}$/.test(record.credentialExpiresMs))) &&
     !!record.policy && typeof record.policy.packageId === 'string' && /^[a-f0-9]{64}$/.test(record.policy.packageDigest) &&
     typeof record.policy.origin === 'string' && Array.isArray(record.policy.methods) && typeof record.policy.rootCertificate === 'string' &&
     (record.usesCredential ? /^[a-f0-9]{64}$/.test(record.policy.credentialReference ?? '') : !record.policy.credentialReference);

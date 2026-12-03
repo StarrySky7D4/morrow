@@ -200,9 +200,16 @@ fn policy(
     })
 }
 
-fn record_json(record: &Record, now: u64) -> Result<Value> {
+fn record_json(store: &Store, registry: &Registry, record: &Record, now: u64) -> Result<Value> {
     let value = record.value();
     let Some(Kind::Endpoint(endpoint)) = value.kind.as_ref() else { return Err("PluginEndpointTypeInvalid".into()); };
+    let credential_expires_ms = endpoint.credential_reference.as_slice().try_into().ok().and_then(|reference| {
+        let selection = registry.selection(&endpoint.package_id).filter(|selection|
+            selection.digest.as_slice() == endpoint.package_sha256 &&
+            selection.approved_io.contains(&IoCapability::CredentialUse))?;
+        let (_, until) = crate::plugin_credentials::active_for_endpoint(store, selection, &endpoint.origin, reference, now).ok()?;
+        Some(until.to_string())
+    });
     Ok(json!({
         "reference": hex(&record.reference()),
         "revision": value.revision.to_string(),
@@ -211,11 +218,12 @@ fn record_json(record: &Record, now: u64) -> Result<Value> {
         "disabled": value.disabled,
         "expired": record.check_time(now).is_err() && !value.disabled,
         "usesCredential": !endpoint.credential_reference.is_empty(),
+        "credentialExpiresMs": credential_expires_ms,
         "policy": Policy::from(endpoint),
     }))
 }
 
-fn list(store: &mut Store, request: &Request, revision: &str) -> Result<Value> {
+fn list(store: &mut Store, registry: &Registry, request: &Request, revision: &str) -> Result<Value> {
     let after = (!request.after.is_empty()).then(|| fixed_digest(&request.after)).transpose()?;
     let snapshot = (!request.snapshot.is_empty()).then(|| fixed_digest(&request.snapshot)).transpose()?;
     if after.is_some() != snapshot.is_some() { return Err("PluginEndpointSnapshotChanged".into()); }
@@ -225,7 +233,7 @@ fn list(store: &mut Store, request: &Request, revision: &str) -> Result<Value> {
     })?;
     let now = now_ms()?;
     let entries = page.records.iter().filter(|record| matches!(record.value().kind, Some(Kind::Endpoint(_))))
-        .map(|record| record_json(record, now)).collect::<Result<Vec<_>>>()?;
+        .map(|record| record_json(store, registry, record, now)).collect::<Result<Vec<_>>>()?;
     Ok(json!({"revision": revision, "snapshot": hex(&page.snapshot), "after": page.next.map(|key| hex(&key)), "entries": entries}))
 }
 
@@ -269,7 +277,7 @@ pub(crate) fn execute(
 ) -> Result<Value> {
     let revision = registry.revision().to_string();
     let store = host.store_local_mut();
-    if action == "plugin_endpoint_list" { return list(store, &request, &revision); }
+    if action == "plugin_endpoint_list" { return list(store, registry, &request, &revision); }
     let expected = number(&request.expected_revision)?;
     let now = now_ms()?;
     let saved = match action {
@@ -310,7 +318,7 @@ pub(crate) fn execute(
         }
         _ => return Err("UnknownPluginAction".into()),
     };
-    Ok(json!({"revision": revision, "record": record_json(&saved, now)?}))
+    Ok(json!({"revision": revision, "record": record_json(store, registry, &saved, now)?}))
 }
 
 #[cfg(test)]
@@ -431,8 +439,14 @@ mod tests {
         assert_eq!(disabled["record"]["disabled"], true);
         drop(engine);
         let mut engine = Engine::open(&path).unwrap();
-        let persisted = engine.host.store_local().load_outbound_authority(&fixed_digest(reference).unwrap()).unwrap().unwrap();
-        assert_eq!(record_json(&persisted, now_ms().unwrap()).unwrap(), disabled["record"]);
+        let first = plugin(&mut engine, "plugin_endpoint_list", json!({"endpoint": {}})).unwrap();
+        let last = plugin(&mut engine, "plugin_endpoint_list", json!({"endpoint": {
+            "snapshot": first["snapshot"], "after": first["after"],
+        }})).unwrap();
+        let persisted = first["entries"].as_array().unwrap().iter().chain(last["entries"].as_array().unwrap())
+            .find(|entry| entry["reference"] == reference);
+        assert_eq!(persisted, Some(&disabled["record"]));
+        assert!(disabled["record"]["credentialExpiresMs"].is_null());
         let list = plugin(&mut engine, "plugin_list", json!({})).unwrap();
         assert_eq!(list["entries"][0]["approvedIo"], json!([]));
         assert_eq!(list["entries"][0]["enabled"], false);
