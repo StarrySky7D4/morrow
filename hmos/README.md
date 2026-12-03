@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-03 **v139 / dev129** 新建灵感、`Ctrl+N` 和首次编辑卡片会自动聚焦标题。恢复草稿时，编辑器保留原有输入并等待用户选择字段。[v139 验证](reports/ui-source/v139/validation.md)
+
 2026-12-03 **v138 / dev128** 卡片详情新增「问 Codex」，可直接把当前卡片加入会话引用。详情底部的主要操作按 Flutter 顺序排列。[v138 验证](reports/ui-source/v138/validation.md)
 
 2026-12-03 **v137 / dev127** 修复空白正文首次粘贴 TSV 被拒绝的问题。粘贴后可保留 Markdown 表格和原始附件。[v137 验证](reports/ui-source/v137/validation.md)

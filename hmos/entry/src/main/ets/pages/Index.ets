@@ -261,7 +261,7 @@ struct Index {
   @State private codexInitial: CodexLinkRequest | null = null;
   @State private codexDropHovered: boolean = false;
   @State @Watch('updateMarkdown') editorOpen: boolean = false;
-  private shortcutTitleOwner: string = '';
+  private editorTitleFocusOwner: string = '';
   @State editorFieldFocus: EditorFieldFocus | null = null;
   @State keyboardMenuAnchor: string = '';
   @State @Watch('fontSettingsOpenChanged') settingsOpen: boolean = false;
@@ -776,12 +776,13 @@ struct Index {
     catch (_) { /* The header can be unmounted while focus transfers. */ }
   }
   private newCardFromShortcut(): void {
-    if (this.workbenchShortcutAvailable() && this.newCard()) { this.shortcutTitleOwner = this.editorViewOwner; }
+    if (this.workbenchShortcutAvailable()) { this.newCard(); }
   }
-  private focusShortcutTitle(owner: string): void {
-    if (!owner || owner !== this.shortcutTitleOwner) { return; }
-    this.shortcutTitleOwner = '';
-    if (!this.foreground || !this.ownsEditorView(owner)) { return; }
+  private focusFreshEditorTitle(owner: string): void {
+    if (!owner || owner !== this.editorTitleFocusOwner) { return; }
+    this.editorTitleFocusOwner = '';
+    if (!this.foreground || !this.ownsEditorView(owner) || !this.editorViewVisible || !this.editorTextEnabled() ||
+      this.editorFieldFocus?.owner === owner) { return; }
     try { this.getUIContext().getFocusController().requestFocus('draft-title'); }
     catch (_) { /* The editor can close before the field receives focus. */ }
   }
@@ -2278,6 +2279,7 @@ struct Index {
     this.attachmentSelection?.stop(); this.attachmentSelection = undefined;
     this.attachmentEditorIdentity = util.generateRandomUUID(true); this.attachmentEditingValues = '';
     this.editorViewOwner = this.attachmentEditorIdentity; this.editorViewRevoked = true; this.editorViewVisible = true; this.editorBoundary = '';
+    this.editorTitleFocusOwner = '';
     this.attachmentSelectionState = { phase: 'idle', busy: false, total: 0, started: 0, selected: 0, retained: 0, error: '' };
     if (this.editorDraft && this.editorDraft !== preparedWriter) { this.editorDraft.dispose(); }
     this.draftConflict = false; this.draftStatus = '';
@@ -3110,6 +3112,7 @@ struct Index {
         this.previewBody = false; this.selected = card.id; this.title = card.title; this.description = card.description;
         this.hypothesis = card.hypothesis; this.conclusion = card.conclusion; this.category = card.category;
         this.dirty = false; this.editorOpen = true; this.message = ''; this.attachDraft(card);
+        this.editorTitleFocusOwner = this.editorViewOwner;
         if (body !== card.description) {
           const suggested = new DraftTextValue();
           suggested.text = body;
@@ -3158,6 +3161,7 @@ struct Index {
     this.hypothesis = ''; this.conclusion = '';
     this.category = this.cardCategories().includes(this.section) ? this.section : '灵感'; this.previewBody = false; this.editorOpen = true; this.message = ''; this.refreshPreview();
     this.attachDraft();
+    if (!quick) { this.editorTitleFocusOwner = this.editorViewOwner; }
     return true;
   }
   private codexLink(c: CardView): CodexLink {
@@ -8231,7 +8235,8 @@ struct Index {
     TextInput({ text: this.title, placeholder: this.t('给它起个名字'), controller: this.titleController })
       .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(23).placeholderFont({ size: 23 }).fontWeight(FontWeight.Medium)
       .fontColor(this.ink()).placeholderColor(this.muted()).backgroundColor(Color.Transparent).padding(16).height(64).width('100%')
-      .enabled(this.editorTextEnabled()).id('draft-title').onAppear(() => this.focusShortcutTitle(owner))
+      .enableKeyboardOnFocus(false).enabled(this.editorTextEnabled()).id('draft-title')
+      .onAppear(() => this.focusFreshEditorTitle(owner))
       .onChange((s: string, preview?: PreviewText) => this.leaseTextChanged(owner, 'title', s, preview))
       .onTextSelectionChange((start: number, end: number) => this.leaseSelectionChanged(owner, 'title', start, end))
       .onFocus(() => this.leaseFocusChanged(owner, 'title', true)).onBlur(() => this.leaseFocusChanged(owner, 'title', false))

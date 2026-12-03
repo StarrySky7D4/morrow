@@ -78,6 +78,7 @@ test('actual fresh reopen installs latest full source, empty LF and a real write
   assert.deepEqual(plain(h.page.cards[0].tasks), latest.tasks); assert.equal(h.page.cards[0].favorite, true);
   assert.deepEqual(h.calls.map(w => JSON.parse(w).action), ['list', 'draft_list']);
   assert.equal(h.page.editorViewRevoked, true); assert.equal(h.page.ownsEditorView(h.page.editorViewOwner), false);
+  assert.equal(h.page.editorTitleFocusOwner, h.page.editorViewOwner);
   h.mount(); assert.equal(h.page.ownsEditorView(h.page.editorViewOwner), true);
   assert.equal(h.page.inputReadyFor('edit'), true); assert.equal(h.page.editorMetadataReady(h.page.editorViewOwner), false);
   assert.equal(h.page.newCardTodos(), false); assert.equal(h.page.detailId, '');

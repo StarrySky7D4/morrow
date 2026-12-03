@@ -28,6 +28,7 @@ async function mountedCapture(h, input) {
   await settle();
   assert.equal(h.page.quickCapturePhase, 'saving');
   assert.equal(h.page.editorViewRevoked, true);
+  assert.equal(h.page.editorTitleFocusOwner, '');
   assert.equal(requests(h, 'editor_intent_prepare').length, 0);
   h.page.editorLeaseMounted(h.page.editorViewOwner);
   return { running };
@@ -113,6 +114,7 @@ test('restored new-card drafts preserve whether they started in Favorites', asyn
   for (const [startedIn, reopenedIn, favorite] of [['收藏', '概览', true], ['概览', '收藏', undefined]]) {
     const h = workbench(t, startedIn), page = h.page;
     assert.equal(page.newCard(), true);
+    assert.equal(page.editorTitleFocusOwner, page.editorViewOwner);
     page.editorLeaseMounted(page.editorViewOwner);
     h.adopt('title', 'Keep the original creation intent');
     const writer = page.editorDraft;
@@ -123,6 +125,7 @@ test('restored new-card drafts preserve whether they started in Favorites', asyn
 
     page.section = reopenedIn;
     page.restoreDraft(JSON.parse(JSON.stringify(writer.confirmed)));
+    assert.equal(page.editorTitleFocusOwner, '');
     page.editorLeaseMounted(page.editorViewOwner);
     assert.equal(page.editorDraft.current.initial_favorite, favorite);
     await page.save();

@@ -6,7 +6,7 @@ const { member } = require('./index-appearance-test-harness.cjs');
 const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
 
 const methods = ['foregroundSurfaceAvailable', 'workbenchShortcutAvailable', 'focusWorkbenchSearch', 'newCardFromShortcut',
-  'focusShortcutTitle', 'escapeForegroundFromShortcut', 'onBackPress', 'closeTextureLink', 'studioDialogsAnimate',
+  'focusFreshEditorTitle', 'escapeForegroundFromShortcut', 'onBackPress', 'closeTextureLink', 'studioDialogsAnimate',
   'beginStudioExit', 'finishStudioExit', 'requestMusicLyricsClose', 'requestMusicLyricsSearchClose', 'closeDrafts', 'closeImportDecisions',
   'draftHistorySplit', 'studioDialogWidth', 'clearDraftHistorySelection'];
 const code = ts.transpileModule('export class ActualShortcuts {\n' + methods.map(name => member(name)).join('\n') + '\n}', {
@@ -22,13 +22,20 @@ function page(patch = {}) {
   const view = Object.assign(new context.exports.ActualShortcuts(), {
     pageAlive: true, foreground: true, ready: true, settingsOpen: false, settingsPage: '设置', editorOpen: false, detailId: '',
     draftsOpen: false, attachmentPreviewOpen: false, textureLinkOpen: false, musicView: { lyricsOpen: false },
-    editorViewOwner: '', shortcutTitleOwner: '', keyboardMenuAnchor: '', textureMotionReduced: true, studioClosing: '', textureRouteEpoch: 0,
+    editorViewOwner: '', editorViewVisible: true, editorTitleFocusOwner: '', keyboardMenuAnchor: '', textureMotionReduced: true, studioClosing: '', textureRouteEpoch: 0,
     getUIContext: () => ({ getFocusController: () => ({
       requestFocus: id => actions.push(['focus', id]),
       clearFocus: () => actions.push(['clear-focus'])
     }) }),
-    newCard() { actions.push(['new-card']); this.editorOpen = true; this.editorViewOwner = 'editor-1'; return true; },
+    newCard() {
+      actions.push(['new-card']);
+      this.editorOpen = true;
+      this.editorViewOwner = 'editor-1';
+      this.editorTitleFocusOwner = this.editorViewOwner;
+      return true;
+    },
     ownsEditorView(owner) { return this.editorOpen && owner === this.editorViewOwner; },
+    editorTextEnabled() { return true; },
     closeDetail() { actions.push(['close-detail']); this.detailId = ''; },
     closeEditor() { actions.push(['close-editor']); this.editorOpen = false; },
     releaseStudioInput() {},
@@ -46,10 +53,19 @@ test('the shortcuts use the normal search component and new-card entry point', (
   view.focusWorkbenchSearch();
   view.newCardFromShortcut();
   view.newCardFromShortcut();
-  view.focusShortcutTitle('previous-editor');
-  view.focusShortcutTitle('editor-1');
-  view.focusShortcutTitle('editor-1');
+  view.focusFreshEditorTitle('previous-editor');
+  view.focusFreshEditorTitle('editor-1');
+  view.focusFreshEditorTitle('editor-1');
   assert.deepEqual(actions, [['focus', 'workbench-search'], ['new-card'], ['focus', 'draft-title']]);
+});
+
+test('fresh title focus yields to the field already focused in that editor', () => {
+  const { view, actions } = page({ editorFieldFocus: { owner: 'editor-1', name: 'description' } });
+  view.newCardFromShortcut();
+  view.focusFreshEditorTitle('editor-1');
+  view.editorFieldFocus = null;
+  view.focusFreshEditorTitle('editor-1');
+  assert.deepEqual(actions, [['new-card']]);
 });
 
 test('Ctrl+K and Ctrl+N leave the actual foreground modal or inactive page in control', () => {
