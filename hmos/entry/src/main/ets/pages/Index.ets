@@ -1037,6 +1037,10 @@ struct Index {
   }
   private closeDrafts(): void {
     if (!this.draftsOpen || this.draftActionBusy || this.attachmentWorking || this.studioClosing) { return; }
+    if (this.handoffRecoveryOpen && this.saveRecoveryOpen) {
+      this.handoffRecoveryOpen = false; this.handoffRecoveryDetail = undefined;
+      return;
+    }
     if (this.saveRecoveryOpen) {
       if (this.saveRecoveryDetail) { this.saveRecoveryDetail = undefined; this.saveRecoveryNotice = ''; return; }
       if (!this.draftsReturnToWorkbench) { this.saveRecoveryOpen = false; return; }
@@ -1277,24 +1281,26 @@ struct Index {
       this.handoffRecoveryPage = page; this.handoffRecoveryAfter = after;
     }
   }
-  private async readHandoffRecoveryDetail(row: HandoffRow, step: string = 'read', observed: string = ''): Promise<HandoffDetail> {
-    const reply = await workbench.send(JSON.stringify(new HandoffRecoveryCommand(step, '', row.proof, observed)));
+  private async readHandoffRecoveryDetail(proof: EditorIntentProof, cardId: string,
+    step: string = 'read', observed: string = ''): Promise<HandoffDetail> {
+    const reply = await workbench.send(JSON.stringify(new HandoffRecoveryCommand(step, '', proof, observed)));
     const detail = reply.handoff_recovery?.detail;
     if (!reply.ok && reply.effect === 'not_committed') { throw new HandoffOperationRejected(reply.error); }
     if (!reply.ok || reply.effect !== (step === 'read' ? 'not_committed' : 'committed') ||
       !detail || reply.handoff_recovery?.page !== null) { throw new Error('Incomplete handoff detail'); }
-    validateHandoffDetail(detail, row);
+    validateHandoffDetail(detail, proof, cardId);
     return detail;
   }
   private async refreshHandoffRecovery(after: string, keepSelected: boolean = false): Promise<void> {
     if (!this.handoffRecoveryCurrent() || !this.draftActionsAvailable()) { return; }
-    const row = keepSelected ? this.handoffRecoveryDetail?.row : undefined;
+    const linkedSave = this.saveRecoveryOpen ? this.saveRecoveryDetail?.row : undefined;
+    const row = linkedSave ?? (keepSelected ? this.handoffRecoveryDetail?.row : undefined);
     if (!row) { this.handoffRecoveryDetail = undefined; }
     this.draftActionBusy = true; this.handoffRecoveryNotice = '';
     try {
-      await this.readHandoffRecoveryPage(after);
+      if (!linkedSave) { await this.readHandoffRecoveryPage(after); }
       if (row && this.handoffRecoveryCurrent()) {
-        const detail = await this.readHandoffRecoveryDetail(row);
+        const detail = await this.readHandoffRecoveryDetail(row.proof, row.card_id);
         if (this.handoffRecoveryCurrent()) { this.handoffRecoveryDetail = detail; }
       }
       if (this.handoffRecoveryCurrent()) { this.handoffRecoveryReadRequired = false; }
@@ -1309,7 +1315,7 @@ struct Index {
     if (!this.handoffRecoveryCurrent() || !this.draftActionsAvailable()) { return; }
     this.draftActionBusy = true; this.handoffRecoveryNotice = '';
     try {
-      const detail = await this.readHandoffRecoveryDetail(row);
+      const detail = await this.readHandoffRecoveryDetail(row.proof, row.card_id);
       if (this.handoffRecoveryCurrent()) {
         this.handoffRecoveryDetail = detail; this.handoffRecoveryReadRequired = false;
       }
@@ -1337,7 +1343,7 @@ struct Index {
     if (!this.canActOnHandoff(detail, step)) { return; }
     this.draftActionBusy = true; this.handoffRecoveryNotice = '';
     try {
-      const updated = await this.readHandoffRecoveryDetail(detail.row, step, detail.observed);
+      const updated = await this.readHandoffRecoveryDetail(detail.row.proof, detail.row.card_id, step, detail.observed);
       if (updated.row.status !== handoffResult(step)) { throw new Error('Handoff result status differs'); }
       const original = this.businessSession?.proof;
       if (original && sameEditorIntentProof(original, detail.row.proof)) {
@@ -1353,7 +1359,7 @@ struct Index {
       this.handoffRecoveryNotice = '操作已确认保存。';
       try {
         await this.loadDrafts(); await this.loadBusinessIntents();
-        await this.readHandoffRecoveryPage(this.handoffRecoveryAfter);
+        if (!this.saveRecoveryOpen) { await this.readHandoffRecoveryPage(this.handoffRecoveryAfter); }
       } catch (_) {
         if (this.handoffRecoveryCurrent()) { this.handoffRecoveryNotice = '操作已确认，但列表尚未刷新。请刷新查看最新状态。'; }
       }
@@ -1366,7 +1372,7 @@ struct Index {
     } finally { this.draftActionBusy = false; }
   }
   private saveRecoveryCurrent(): boolean {
-    return this.pageAlive && this.foreground && this.draftsOpen && this.saveRecoveryOpen;
+    return this.pageAlive && this.foreground && this.draftsOpen && this.saveRecoveryOpen && !this.handoffRecoveryOpen;
   }
   private openSaveRecovery(): void {
     if (!this.draftActionsAvailable()) { return; }
@@ -7272,7 +7278,8 @@ struct Index {
   }
 
   @Builder
-  StudioHeader(icon: number, title: string, titleId: string, closeId: string, closeText: string, canClose: boolean, close: () => void) {
+  StudioHeader(icon: number, title: string, titleId: string, closeId: string, closeText: () => string,
+    canClose: () => boolean, close: () => void) {
     Row({ space: 12 }) {
       Row() { this.Glyph(() => icon, 21, () => this.accent()) }.width(38).height(38).justifyContent(FlexAlign.Center)
         .backgroundColor(alpha(this.accent(), .15)).borderRadius(this.round(13))
@@ -7282,8 +7289,8 @@ struct Index {
           .maxLines(3).width('100%').textOverflow({ overflow: TextOverflow.Ellipsis }).id(titleId)
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf647, 18, () => this.muted()) }
-        .width(48).height(48).padding(0).backgroundColor(Color.Transparent).accessibilityText(this.t(closeText))
-        .id(closeId).enabled(canClose).onClick(close)
+        .width(48).height(48).padding(0).backgroundColor(Color.Transparent).accessibilityText(this.t(closeText()))
+        .id(closeId).enabled(canClose()).onClick(close)
     }.width('100%')
   }
 
@@ -7302,7 +7309,7 @@ struct Index {
           .width('100%').maxLines(1).margin({ bottom: 12 }).id('attachment-preview-title')
       } else {
         this.StudioHeader(0xeea9, this.attachmentPreview?.name || this.attachmentPreviewTitle || this.t('本地附件预览'),
-          'attachment-preview-title', 'attachment-preview-header-close', '关闭', !this.attachmentPreviewExiting(),
+          'attachment-preview-title', 'attachment-preview-header-close', () => '关闭', () => !this.attachmentPreviewExiting(),
           () => this.requestAttachmentPreviewClose())
         this.StudioSubtitle('本地附件预览')
       }
@@ -7434,7 +7441,7 @@ struct Index {
   Detail(c: CardView) {
     Column() {
       this.StudioHeader(this.icon(c.category), c.title || this.t('还没起名字的想法'), 'detail-title',
-        'detail-close', '关闭详情', !this.busy, () => this.closeDetail())
+        'detail-close', () => '关闭详情', () => !this.busy, () => this.closeDetail())
       this.StudioSubtitle(this.detailPluginCard === c.id ? '插件任务' : '想法详情')
       Scroll(this.detailScroller) {
         Column({ space: 18 }) {
@@ -7764,12 +7771,12 @@ struct Index {
   @Builder
   DraftsSurface() {
     Stack() {
-      if (this.saveRecoveryOpen) {
-        this.Rim('', 28, 'editor-save-recovery-panel')
-        this.SaveRecoveryPanel()
-      } else if (this.handoffRecoveryOpen) {
+      if (this.handoffRecoveryOpen) {
         this.Rim('', 28, 'draft-handoff-panel')
         this.HandoffRecoveryPanel()
+      } else if (this.saveRecoveryOpen) {
+        this.Rim('', 28, 'editor-save-recovery-panel')
+        this.SaveRecoveryPanel()
       } else if (this.draftHistoryOpen) {
         this.Rim('', 28, 'draft-history-panel')
         this.DraftHistoryPanel()
@@ -7851,8 +7858,8 @@ struct Index {
   DraftHistoryPanel() {
     Column({ space: 12 }) {
       this.StudioHeader(0xf4a1, this.t('草稿历史'), 'draft-history-title', 'draft-history-close',
-        this.draftHistorySelected && !this.draftHistorySplit() ? '返回历史列表' : '返回草稿列表',
-        this.draftActionsAvailable(), () => this.closeDrafts())
+        () => this.draftHistorySelected && !this.draftHistorySplit() ? '返回历史列表' : '返回草稿列表',
+        () => this.draftActionsAvailable(), () => this.closeDrafts())
       if (this.draftHistoryPage) {
         Text(this.t('日常记录 {current}/256 · 已归档 {archived}/4096')
           .replace('{current}', String(this.draftHistoryPage.daily_count)).replace('{archived}', String(this.draftHistoryPage.archived_count)))
@@ -7937,11 +7944,12 @@ struct Index {
           .width('100%').id('draft-handoff-name')
         Text(this.t(handoffStatusLabel(detail.row.status))).fontSize(13).fontColor(this.accent())
           .width('100%').id('draft-handoff-status')
-        Text(this.t(detail.values.category) + ' · ' + this.t(detail.values.stage)).fontSize(12).fontColor(this.muted()).width('100%')
         this.DraftReviewField('正文 · Markdown', detail.values.description.text, 'draft-handoff-description')
         this.DraftReviewField('假设 / 想试什么', detail.values.hypothesis.text, 'draft-handoff-hypothesis')
         this.DraftReviewField('观察 / 留下发现', detail.values.conclusion.text, 'draft-handoff-conclusion')
         this.DraftReviewField('待办', detail.values.todos.text, 'draft-handoff-todos')
+        this.DraftReviewField('放在哪里', this.t(detail.values.category), 'draft-handoff-category')
+        this.DraftReviewField('项目阶段', this.t(detail.values.stage), 'draft-handoff-stage')
         if (detail.asset_names.length > 0) {
           Text(this.t('已固定附件')).fontSize(12).fontColor(this.accent()).width('100%')
           ForEach(detail.asset_names, (asset: string) => {
@@ -7955,8 +7963,9 @@ struct Index {
   HandoffRecoveryPanel() {
     Column({ space: 12 }) {
       this.StudioHeader(0xf4a1, this.t('草稿交接恢复'), 'draft-handoff-title', 'draft-handoff-back',
-        this.handoffRecoveryDetail && !this.handoffRecoverySplit() ? '返回历史列表' : this.draftRecoveryBackLabel(),
-        this.draftActionsAvailable(), () => this.closeDrafts())
+        () => this.saveRecoveryOpen ? '返回' :
+          (this.handoffRecoveryDetail && !this.handoffRecoverySplit() ? '返回历史列表' : this.draftRecoveryBackLabel()),
+        () => this.draftActionsAvailable(), () => this.closeDrafts())
       if (this.draftActionBusy) {
         LoadingProgress().width(20).height(20).color(this.accent()).id('draft-handoff-busy')
       }
@@ -7964,7 +7973,7 @@ struct Index {
         Text(this.t(this.handoffRecoveryNotice)).fontSize(12).fontColor(this.accent()).width('100%').id('draft-handoff-notice')
       }
       Row({ space: 18 }) {
-        if (this.handoffRecoverySplit() || !this.handoffRecoveryDetail) {
+        if (!this.saveRecoveryOpen && (this.handoffRecoverySplit() || !this.handoffRecoveryDetail)) {
           Column() { this.HandoffRecoveryList() }.layoutWeight(1).height('100%')
         }
         if (this.handoffRecoveryDetail) {
@@ -7976,7 +7985,7 @@ struct Index {
         }
       }.layoutWeight(1).width('100%').alignItems(VerticalAlign.Top)
       Row({ space: 4 }) {
-        if (this.handoffRecoverySplit() || !this.handoffRecoveryDetail) {
+        if (!this.saveRecoveryOpen && (this.handoffRecoverySplit() || !this.handoffRecoveryDetail)) {
           Button(this.t('第一页'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
             .enabled(!!this.handoffRecoveryAfter && this.draftActionsAvailable()).onClick(() => this.refreshHandoffRecovery(''))
             .id('draft-handoff-first')
@@ -7985,7 +7994,8 @@ struct Index {
             .onClick(() => this.refreshHandoffRecovery(this.handoffRecoveryPage?.next_after ?? '')).id('draft-handoff-next')
         }
         Blank()
-        Button(this.t('刷新列表'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
+        Button(this.t(this.saveRecoveryOpen ? '刷新' : '刷新列表'), { type: ButtonType.Normal })
+          .fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
           .enabled(this.draftActionsAvailable())
           .onClick(() => this.refreshHandoffRecovery(this.handoffRecoveryAfter, true)).id('draft-handoff-refresh')
       }.width('100%')
@@ -8053,7 +8063,8 @@ struct Index {
   SaveRecoveryPanel() {
     Column({ space: 12 }) {
       this.StudioHeader(0xf4a1, this.t('待核对编辑'), 'editor-save-recovery-title', 'editor-save-recovery-back',
-        this.saveRecoveryDetail ? '返回待核对列表' : this.draftRecoveryBackLabel(), this.draftActionsAvailable(), () => this.closeDrafts())
+        () => this.saveRecoveryDetail ? '返回待核对列表' : this.draftRecoveryBackLabel(),
+        () => this.draftActionsAvailable(), () => this.closeDrafts())
       if (this.draftActionBusy) {
         LoadingProgress().width(20).height(20).color(this.accent()).id('editor-save-recovery-busy')
       }
@@ -8085,9 +8096,7 @@ struct Index {
         if (this.saveRecoveryDetail?.row.status === 'handoff') {
           Button(this.t('草稿交接恢复'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent())
             .backgroundColor(alpha(this.accent(), .14)).borderRadius(this.round(12))
-            .enabled(this.draftActionsAvailable()).onClick(() => {
-              this.saveRecoveryOpen = false; this.openHandoffRecovery();
-            }).id('editor-save-recovery-handoff')
+            .enabled(this.draftActionsAvailable()).onClick(() => this.openHandoffRecovery()).id('editor-save-recovery-handoff')
         }
         if (this.saveRecoveryDetail) {
           ForEach(saveRecoverySteps(this.saveRecoveryDetail), (step: SaveRecoveryStep) => {
@@ -8110,7 +8119,7 @@ struct Index {
   DraftReviewPanel(record: DraftRecord) {
     Column() {
       this.StudioHeader(0xf4a1, this.t('保留的草稿'), 'draft-review-title', 'draft-review-close',
-        '返回草稿列表', !this.draftActionBusy && !this.attachmentWorking && !this.studioClosing, () => this.closeDrafts())
+        () => '返回草稿列表', () => !this.draftActionBusy && !this.attachmentWorking && !this.studioClosing, () => this.closeDrafts())
       this.StudioSubtitle('只读查看已保存的输入和附件。')
       Scroll() {
         Column({ space: 16 }) {
@@ -8159,7 +8168,7 @@ struct Index {
   ImportDecisionPanel() {
     Column({ space: 12 }) {
       this.StudioHeader(0xeea9, this.t('核对附件放弃决定'), 'import-decisions-title', 'import-decisions-close',
-        '关闭', !this.importDecisionBusy && !this.studioClosing, () => this.closeImportDecisions())
+        () => '关闭', () => !this.importDecisionBusy && !this.studioClosing, () => this.closeImportDecisions())
       if (this.importDecisionBusy) {
         LoadingProgress().width(20).height(20).color(this.accent()).id('import-decisions-busy')
       }
@@ -8327,7 +8336,7 @@ struct Index {
     Column() {
       Column() {
         this.StudioHeader(0xeea9, this.t(this.selected.length > 0 ? '让想法更清晰' : '接住一个新想法'), 'editor-title',
-          'editor-close', '关闭编辑器', !this.pasteWorking && !this.attachmentWorking, () => this.closeEditor())
+          'editor-close', () => '关闭编辑器', () => !this.pasteWorking && !this.attachmentWorking, () => this.closeEditor())
         this.StudioSubtitle('文字、表格、图片，先放在这里。让一个念头慢慢成形。')
       }.width('100%').padding({ left: 24, right: 24, top: 24 })
       Scroll(this.editorScroller) {
@@ -8639,7 +8648,7 @@ struct Index {
     Scroll() {
       Column() {
         this.StudioHeader(0xe157, this.t('从外面带一点灵感'), 'texture-link-title', 'texture-link-close',
-          '关闭', true, () => this.closeTextureLink())
+          () => '关闭', () => true, () => this.closeTextureLink())
         this.StudioSubtitle('粘贴图片、GIF 或视频的 HTTP / HTTPS 直链。网页分享链接需要先找到原始媒体地址。')
         TextureLinkDialog({ locale: this.locale, fontFamily: this.fontFamily, ink: this.ink(), muted: this.muted(),
           accent: this.accent(), line: this.line(), fieldFill: alpha(this.surface(), .13), radius: this.round(13),
@@ -8829,7 +8838,7 @@ struct Index {
   @Builder
   MusicLyricsHeader(title: string, subtitle: string, search: boolean) {
     this.StudioHeader(0xeea9, title, search ? 'music-lyrics-search-title' : 'music-lyrics-title',
-      search ? 'music-lyrics-search-header-close' : 'music-lyrics-header-close', '关闭', !this.studioClosing,
+      search ? 'music-lyrics-search-header-close' : 'music-lyrics-header-close', () => '关闭', () => !this.studioClosing,
       () => { if (search) { this.requestMusicLyricsSearchClose(); } else { this.requestMusicLyricsClose(); } })
     this.StudioSubtitle(subtitle)
   }

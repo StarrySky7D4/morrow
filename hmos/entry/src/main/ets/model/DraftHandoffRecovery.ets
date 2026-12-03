@@ -127,9 +127,9 @@ export function validateHandoffPage(page: HandoffPage, after: string): void {
   }
 }
 
-export function validateHandoffDetail(detail: HandoffDetail, selected: HandoffRow): void {
+export function validateHandoffDetail(detail: HandoffDetail, proof: EditorIntentProof, cardId: string): void {
   validateRow(detail.row);
-  if (!sameEditorIntentProof(detail.row.proof, selected.proof) || detail.row.card_id !== selected.card_id ||
+  if (!sameEditorIntentProof(detail.row.proof, proof) || detail.row.card_id !== cardId ||
     typeof detail.observed !== 'string' || !/^[0-9a-f]{64}$/.test(detail.observed) ||
     !identity(detail.parent_draft_id) || !identity(detail.child_draft_id) || detail.parent_draft_id === detail.child_draft_id ||
     typeof detail.child_active !== 'boolean' || typeof detail.can_cancel !== 'boolean' ||

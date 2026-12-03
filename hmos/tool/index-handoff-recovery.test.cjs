@@ -77,6 +77,25 @@ test('reading the recovery list and original values never dispatches a handoff a
   assert.ok(commands.every(command => command.handoff_recovery.observed === ''));
 });
 
+test('the save receipt reads and refreshes only its own handoff', async () => {
+  const saved = detail('child_committed');
+  const unrelated = { ...saved, row: { ...saved.row, card_id: 'different-card' } };
+  const { view, commands } = harness(command => {
+    assert.equal(command.step, 'read');
+    assert.deepEqual(command.proof, row.proof);
+    return detailReply(commands.length === 1 ? unrelated : saved);
+  });
+  view.saveRecoveryOpen = true;
+  view.saveRecoveryDetail = { row: { ...row, status: 'handoff' } };
+  await view.refreshHandoffRecovery('');
+  assert.equal(view.handoffRecoveryDetail, undefined);
+  assert.equal(view.handoffRecoveryReadRequired, true);
+  await view.refreshHandoffRecovery('', true);
+  assert.equal(view.handoffRecoveryReadRequired, false);
+  assert.equal(view.handoffRecoveryDetail.row.card_id, row.card_id);
+  assert.deepEqual(commands.map(command => command.handoff_recovery.step), ['read', 'read']);
+});
+
 test('an unknown action is checked by a fresh read and an old confirmation cannot target the new state', async () => {
   const pending = detail();
   const saved = detail('child_committed', 'b'.repeat(64));

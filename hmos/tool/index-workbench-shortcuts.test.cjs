@@ -281,6 +281,22 @@ test('recovery within the draft journal returns to its list', () => {
   assert.equal(view.saveRecoveryOpen, false);
 });
 
+test('a linked handoff returns to the same save receipt before closing the recovery route', () => {
+  const { view } = page();
+  const receipt = { row: { status: 'handoff' } };
+  view.openDrafts('edits');
+  view.saveRecoveryDetail = receipt;
+  view.openHandoffRecovery();
+  view.onBackPress();
+  assert.equal(view.handoffRecoveryOpen, false);
+  assert.equal(view.saveRecoveryOpen, true);
+  assert.equal(view.saveRecoveryDetail, receipt);
+  view.onBackPress();
+  assert.equal(view.saveRecoveryDetail, undefined);
+  view.onBackPress();
+  assert.equal(view.topStudioDialog(), '');
+});
+
 test('the recovery menu owns Escape and keeps workspace shortcuts behind it', () => {
   const { view, actions } = page({ keyboardMenuAnchor: 'editor-recovery' });
   const [drafts] = view.editorRecoveryMenu();
