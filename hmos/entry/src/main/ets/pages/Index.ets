@@ -7487,10 +7487,12 @@ struct Index {
   }
   @Builder
   Detail(c: CardView) {
-    Column() {
-      this.StudioHeader(this.icon(c.category), c.title || this.t('还没起名字的想法'), 'detail-title',
-        'detail-close', () => '关闭详情', () => !this.busy, () => this.closeDetail())
-      this.StudioSubtitle(this.detailPluginCard === c.id ? '插件任务' : '想法详情')
+    Flex({ direction: FlexDirection.Column, alignItems: ItemAlign.Stretch }) {
+      Column() {
+        this.StudioHeader(this.icon(c.category), c.title || this.t('还没起名字的想法'), 'detail-title',
+          'detail-close', () => '关闭详情', () => !this.busy, () => this.closeDetail())
+        this.StudioSubtitle(this.detailPluginCard === c.id ? '插件任务' : '想法详情')
+      }.width('100%').flexShrink(0)
       Scroll(this.detailScroller) {
         Column({ space: 18 }) {
           if (this.detailPluginCard === c.id) {
@@ -7544,7 +7546,7 @@ struct Index {
             if (this.pending && !this.busy) { Button(this.t('核对')).fontSize(12).backgroundColor(this.accent()).onClick(() => this.retry()) }
           }
         }.alignItems(HorizontalAlign.Start).width('100%')
-      }.height('auto').constraintSize({ maxHeight: Math.max(48, this.studioDialogHeight() - 270) }).width('100%').scrollBar(BarState.Off)
+      }.height(LayoutPolicy.wrapContent).flexShrink(1).width('100%').scrollBar(BarState.Off)
         .align(Alignment.TopStart).id('detail-scroll')
         .onDidScroll(() => { this.detailOffset = this.detailScroller.currentOffset().yOffset; this.savedTasksScrolled(''); })
         .onDragEnter((event: DragEvent, extra?: string): void => this.hoverSavedTasks('', event, extra))
@@ -7556,6 +7558,16 @@ struct Index {
           const offset = this.detailOffset;
           setTimeout(() => { if (this.pageAlive && this.detailId === c.id) { this.detailScroller.scrollTo({ xOffset: 0, yOffset: offset }); } }, 16);
         })
+      this.DetailFooter(c)
+    }.height(LayoutPolicy.wrapContent).padding(24).width(this.studioDialogWidth(this.detailPluginCard === c.id ? 668 : 460))
+      .constraintSize({ maxHeight: this.studioDialogHeight() })
+      .studioSurface().overlay(this.Rim('', 28, 'card-detail'))
+      .onAreaChange((_, area: Area) => this.rememberSurface('card-detail', 28, area)).id('card-detail')
+  }
+
+  @Builder
+  private DetailFooter(c: CardView) {
+    Column() {
       Divider().color(this.line()).margin({ top: 20, bottom: 16 })
       if (!c.deleted && this.detailPluginCard !== c.id) {
         Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End,
@@ -7596,10 +7608,7 @@ struct Index {
           .backgroundColor(alpha(this.accent(), .12)).height(40).borderRadius(this.round(12))
           .enabled(!this.busy).onClick(() => this.closeDetail())
       }.width('100%').id('detail-primary-actions')
-    }.padding(24).width(this.studioDialogWidth(this.detailPluginCard === c.id ? 668 : 460))
-      .constraintSize({ maxHeight: this.studioDialogHeight() })
-      .studioSurface().overlay(this.Rim('', 28, 'card-detail'))
-      .onAreaChange((_, area: Area) => this.rememberSurface('card-detail', 28, area)).id('card-detail')
+    }.width('100%').flexShrink(0)
   }
   @Builder
   BodyPreview() {
@@ -8160,10 +8169,12 @@ struct Index {
   }
   @Builder
   DraftReviewPanel(record: DraftRecord) {
-    Column() {
-      this.StudioHeader(0xf4a1, this.t('保留的草稿'), 'draft-review-title', 'draft-review-close',
-        () => '返回草稿列表', () => !this.draftActionBusy && !this.attachmentWorking && !this.studioClosing, () => this.closeDrafts())
-      this.StudioSubtitle('只读查看已保存的输入和附件。')
+    Flex({ direction: FlexDirection.Column, alignItems: ItemAlign.Stretch }) {
+      Column() {
+        this.StudioHeader(0xf4a1, this.t('保留的草稿'), 'draft-review-title', 'draft-review-close',
+          () => '返回草稿列表', () => !this.draftActionBusy && !this.attachmentWorking && !this.studioClosing, () => this.closeDrafts())
+        this.StudioSubtitle('只读查看已保存的输入和附件。')
+      }.width('100%').flexShrink(0)
       Scroll() {
         Column({ space: 16 }) {
           Text(record.values.title.text || this.t('还没起名字的想法')).fontFamily(this.fontFamily || 'HarmonyOS Sans')
@@ -8186,26 +8197,33 @@ struct Index {
             }, (pin: StoredAsset): string => pin.selection.asset_id)
           }
         }.width('100%').alignItems(HorizontalAlign.Start)
-      }.height(LayoutPolicy.wrapContent)
-        .constraintSize({ maxHeight: Math.max(44, this.studioDialogHeight() - (this.draftDrawerStatus ? 254 : 224)) })
+      }.height(LayoutPolicy.wrapContent).flexShrink(1)
         .width('100%').align(Alignment.TopStart).scrollBar(BarState.Off).id('draft-review-scroll')
+      this.DraftReviewFooter(record)
+    }.height(LayoutPolicy.wrapContent).padding(24).width(this.studioDialogWidth(820)).constraintSize({ maxHeight: this.studioDialogHeight() })
+      .backdropBlur(this.glassPaint('dialog').blur).linearGradient(this.glassPaint('dialog').gradient).borderRadius(this.glassCorner(28, 'dialog'))
+      .border(this.glassBorder()).onAreaChange((_, area: Area) => this.rememberSurface('draft-review-panel', 28, area))
+      .onClick((): void => {}).id('draft-review-panel')
+  }
+
+  @Builder
+  private DraftReviewFooter(record: DraftRecord) {
+    Column() {
       if (this.draftDrawerStatus) {
         Text(this.t(this.draftDrawerStatus)).fontSize(12).fontColor(this.accent()).width('100%')
           .margin({ top: 12 }).id('draft-review-status')
       }
       Divider().color(this.line()).margin({ top: 16, bottom: 12 })
-      Row({ space: 8 }) {
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End,
+        space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
         Button(this.t('导出草稿'), { type: ButtonType.Normal }).fontSize(12).height(40)
           .fontColor(this.accent()).backgroundColor(Color.Transparent).enabled(this.canExportDraft(record))
           .onClick(() => this.exportDraft(record)).id('draft-review-export')
         Button(this.t('恢复编辑'), { type: ButtonType.Normal }).fontSize(12).height(40)
           .fontColor(this.accent()).backgroundColor(alpha(this.accent(), .14)).borderRadius(this.round(12))
           .enabled(this.draftActionsAvailable()).onClick(() => this.inspectDraft(record, true)).id('draft-review-resume')
-      }.width('100%').justifyContent(FlexAlign.End)
-    }.padding(24).width(this.studioDialogWidth(820)).constraintSize({ maxHeight: this.studioDialogHeight() })
-      .backdropBlur(this.glassPaint('dialog').blur).linearGradient(this.glassPaint('dialog').gradient).borderRadius(this.glassCorner(28, 'dialog'))
-      .border(this.glassBorder()).onAreaChange((_, area: Area) => this.rememberSurface('draft-review-panel', 28, area))
-      .onClick((): void => {}).id('draft-review-panel')
+      }.width('100%').id('draft-review-actions')
+    }.width('100%').flexShrink(0)
   }
   @Builder
   ImportDecisionPanel() {
@@ -8334,13 +8352,18 @@ struct Index {
   }
   @Builder
   Editor(owner: string) {
-    Stack() {
-      this.Rim('', 28, 'studio-editor')
+    Column() {
+      this.EditorRim()
       this.EditorContents(owner)
-    }
-      .width(this.studioDialogWidth(820)).height(this.studioDialogHeight())
+    }.width(this.studioDialogWidth(820)).constraintSize({ maxHeight: this.studioDialogHeight() })
       .studioSurface()
       .onAreaChange((_, area: Area) => this.rememberSurface('studio-editor', 28, area)).id('studio-editor')
+  }
+
+  @Builder
+  private EditorRim() {
+    Stack() { this.Rim('', 28, 'studio-editor') }
+      .position({ x: 0, y: 0 }).hitTestBehavior(HitTestMode.None)
   }
   @Builder
   private ExperimentInput(owner: string, name: string, label: string, maxLines: number) {
@@ -8375,12 +8398,12 @@ struct Index {
   }
   @Builder
   EditorContents(owner: string) {
-    Column() {
+    Flex({ direction: FlexDirection.Column, alignItems: ItemAlign.Stretch }) {
       Column() {
         this.StudioHeader(0xeea9, this.t(this.selected.length > 0 ? '让想法更清晰' : '接住一个新想法'), 'editor-title',
           'editor-close', () => '关闭编辑器', () => !this.pasteWorking && !this.attachmentWorking, () => this.closeEditor())
         this.StudioSubtitle('文字、表格、图片，先放在这里。让一个念头慢慢成形。')
-      }.width('100%').padding({ left: 24, right: 24, top: 24 })
+      }.width('100%').padding({ left: 24, right: 24, top: 24 }).flexShrink(0)
       Scroll(this.editorScroller) {
         Column({ space: 16 }) {
           StyledInputFrame({ theme: this.inputAppearance(), focused: this.editorFieldFocused(owner, 'title'),
@@ -8523,13 +8546,20 @@ struct Index {
             }.width('100%')
           }
         }.padding({ left: 24, right: 24, bottom: 16 }).width('100%')
-      }.layoutWeight(1).width('100%').scrollBar(BarState.Off).align(Alignment.TopStart).id('editor-scroll')
+      }.height(LayoutPolicy.wrapContent).flexShrink(1).width('100%').scrollBar(BarState.Off).align(Alignment.TopStart).id('editor-scroll')
         .onDidScroll((): void => this.savedTasksScrolled(owner))
         .onDragEnter((event: DragEvent, extra?: string): void => this.hoverSavedTasks(owner, event, extra))
         .onDragMove((event: DragEvent, extra?: string): void => this.hoverSavedTasks(owner, event, extra))
         .onDragLeave((): void => this.leaveSavedTaskViewport(owner))
         .onDrop((event: DragEvent, extra?: string): void => this.dropSavedTasks(owner, event, extra))
         .onDisAppear((): void => { if (this.savedTaskDrag?.owner === owner) { this.finishSavedTaskDrag(); } })
+      this.EditorFooter()
+    }.width('100%').height(LayoutPolicy.wrapContent).borderRadius(this.glassCorner(28, 'dialog')).clip(true)
+  }
+
+  @Builder
+  private EditorFooter() {
+    Column() {
       if (this.inputRulesMessage.length > 0) {
         Row() {
           Text(this.inputRulesMessage).fontSize(11).fontColor(this.muted()).layoutWeight(1).id('editor-input-rule-status')
@@ -8559,22 +8589,21 @@ struct Index {
       }
       this.BusinessNotice()
       Divider().color(this.line())
-      Row({ space: 12 }) {
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End,
+        space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
         Button(this.t('放弃草稿'), { type: ButtonType.Normal }).fontSize(10).fontColor(this.muted()).backgroundColor(Color.Transparent)
           .enabled(!this.businessWorking && !this.businessPending() && !this.pasteWorking && !this.attachmentWorking && !this.busy && !this.draftWorking && !this.draftRetirementUnknown && !this.editorDraft?.unknown && this.pending.length === 0).onClick(() => this.discardDraft())
-        Blank()
         Button(this.t('保留草稿'), { type: ButtonType.Normal }).fontSize(12).height(38).fontColor(this.accent()).backgroundColor(Color.Transparent)
           .enabled(!this.pasteWorking && !this.attachmentWorking).onClick(() => this.closeEditor())
         Button(this.t(this.busy ? '正在保存…' : '保存灵感'), { type: ButtonType.Normal }).fontSize(12).height(38).padding({ left: 22, right: 22 })
           .fontColor(this.dark ? '#302D43' : '#FFFFFF').backgroundColor(this.accent()).borderRadius(this.round(10))
           .enabled(this.ready && !this.businessWorking && !this.businessPending() && !this.pasteWorking && !this.attachmentWorking && !this.fieldValidationWorking && !this.busy && !this.draftWorking && !this.draftConflict && !this.draftCaptureIncomplete && !this.draftRetirementUnknown && !this.editorDraft?.unknown && this.pending.length === 0 && !this.current()?.deleted && this.inputReadyFor(this.selected ? 'edit' : 'create')).onClick(() => this.save())
-      }.padding({ left: 24, right: 24, top: 14, bottom: 14 }).width('100%')
+      }.padding({ left: 24, right: 24, top: 14, bottom: 14 }).width('100%').id('editor-actions')
       if (this.pending.length > 0 && !this.busy) {
         Button(this.t('使用原操作重试 / 核对')).fontSize(12).backgroundColor(this.accent()).margin({ bottom: 12 })
           .enabled(!this.pasteWorking && !this.attachmentWorking).onClick(() => this.retry())
       }
-    }.width('100%').height('100%').borderRadius(this.glassCorner(28, 'dialog')).clip(true)
-
+    }.width('100%').flexShrink(0)
   }
   @Builder
   WorkspacePane() {

@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-04 **v151 / dev141** 对照 Flutter `StudioDialog` 的可滚动正文和底部操作布局，调整详情、草稿审阅与编辑器。沿用现有 Rust 卡片和草稿功能。[v151 验证](../reports/ui-source/v151/validation.md)
+
 2026-12-04 **v150 / dev140** 对照 Flutter 草稿恢复，将标题已使用的原生选区回放扩展到正文、实验假设和观察。继续使用现有 Rust 草稿记录保存文本及选区。[v150 验证](../reports/ui-source/v150/validation.md)
 
 2026-12-04 **v149 / dev139** 对照 Flutter 的玻璃装饰插值，鸿蒙共用面板和独立材质预览的外阴影与圆角、普通边线使用同一帧。宽窄屏采样覆盖概览引导和详情弹窗。[v149 验证](../reports/ui-source/v149/validation.md)

@@ -23,10 +23,12 @@ function builder(name) {
   const end = source.indexOf('\n  }', start); assert.ok(end > start);
   const actual = source.slice(start, end + '\n  }'.length);
   if (name === 'MusicPanel') return actual;
-  assert.equal((actual.match(/Stack\(\) \{/g) || []).length, 1, 'single actual outer Stack');
+  const container = name === 'Editor' ? 'Column' : 'Stack';
+  assert.equal(actual.split(container + '() {').length, 2, 'single actual outer container');
   // Retain every actual guard, child call and attribute. Only ArkUI's outer
   // Stack-child syntax becomes a JS block so it can execute at a call seam.
-  return actual.replace('Stack() {', 'const actualStack = Stack(); {').replace(/}\s*\.width\(/, '}\n    actualStack.width(');
+  return actual.replace(container + '() {', 'const actualContainer = ' + container + '(); {')
+    .replace(/}\s*\.width\(/, '}\n    actualContainer.width(');
 }
 const appearance = {}; vm.runInNewContext(compile(fs.readFileSync(modelFile, 'utf8'), modelFile), { exports: appearance });
 const motionFile = path.join(path.dirname(file), 'GlassMaterialMotion.ets');
@@ -53,7 +55,8 @@ function page(density = 1) {
   }
   function handler(node) { return { get: (_, name) => (...args) => { node.attributes[name] = args; return new Proxy({}, handler(node)); } }; }
   vm.runInNewContext(code, { exports, ...appearance, ...motion, Color: { Transparent: 'transparent' }, HitTestMode: { None: 'none', Transparent: 'transparent' }, GradientDirection: { RightBottom: 'right-bottom' },
-    Stack: () => component('Stack'), Rect: () => component('Rect'), RecessedGlassRelief: props => component('RecessedGlassRelief', props),
+    Stack: () => component('Stack'), Column: () => component('Column'), Rect: () => component('Rect'),
+    RecessedGlassRelief: props => component('RecessedGlassRelief', props),
     GlassRim: props => component('GlassRim', props), GlassMaterialRim: props => component('GlassMaterialRim', props),
     GlassShadows: props => component('GlassShadows', props),
     MusicPanelContent: props => component('MusicPanelContent', props) }, { filename: file });
@@ -495,12 +498,13 @@ test('studio dialogs use the reference viewport insets and dim texture backgroun
     assert.ok(source.includes(`.studioSurface().overlay(this.Rim('', 28, '${id}'))`));
   }
   const layers = [];
-  p.Rim = (...args) => layers.push(['rim', ...args]);
+  p.EditorRim = () => layers.push(['rim']);
   p.EditorContents = owner => layers.push(['inputs', owner]);
   p.Editor('test-editor');
-  assert.deepEqual(layers, [['rim', '', 28, 'studio-editor'], ['inputs', 'test-editor']]);
+  assert.deepEqual(layers, [['rim'], ['inputs', 'test-editor']]);
   assert.deepEqual(plain(nodes[0].attributes.width), [820]);
-  assert.deepEqual(plain(nodes[0].attributes.height), [760]);
+  assert.deepEqual(plain(nodes[0].attributes.constraintSize), [{ maxHeight: 760 }]);
+  assert.equal(nodes[0].attributes.height, undefined);
   assert.deepEqual(plain(nodes[0].attributes.studioSurface), []);
   assert.equal(nodes[0].attributes.overlay, undefined);
 });
