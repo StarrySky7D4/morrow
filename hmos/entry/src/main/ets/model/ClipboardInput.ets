@@ -33,7 +33,7 @@ const BINARY_TYPES: string[] = [
 const EXTENSIONS: string[] = ['docx', 'xlsx', 'pptx', 'doc', 'xls', 'ppt', 'pdf', 'gif', 'webp',
   'png', 'jpg', 'svg', 'tiff', 'bmp', 'mp4', 'mov', 'webm', 'mp3', 'wav', 'ogg', 'zip', 'csv', 'json'];
 
-// Only identity-registered handles minted from SystemPasteboard can be consumed.
+// Only identity-registered handles minted from a system paste can be consumed.
 // No provider URI, bytes, PixelMap or persistent retry token is exposed here.
 export class ClipboardSource {
   name: string = '';
@@ -78,18 +78,18 @@ class PixelLease {
 }
 class SnapshotEntry {
   value: ClipboardSnapshot;
-  board: pasteboard.SystemPasteboard;
+  board: pasteboard.SystemPasteboard | undefined;
   owner: () => boolean;
   count: number;
   closed: boolean = false;
   sources: ClipboardSource[] = [];
   pixels: PixelLease[] = [];
   bytes: number = 0;
-  constructor(value: ClipboardSnapshot, board: pasteboard.SystemPasteboard, owner: () => boolean, count: number) {
+  constructor(value: ClipboardSnapshot, board: pasteboard.SystemPasteboard | undefined, owner: () => boolean, count: number) {
     this.value = value; this.board = board; this.owner = owner; this.count = count;
   }
   check(): void {
-    if (this.closed || !this.owner() || this.board.getChangeCount() !== this.count || this.value.change_count !== this.count) {
+    if (this.closed || !this.owner() || (this.board && this.board.getChangeCount() !== this.count) || this.value.change_count !== this.count) {
       throw new Error('剪贴板或粘贴目标已变化，未继续读取。');
     }
   }
@@ -158,6 +158,24 @@ function textByteLength(text: string, maximum: number): number {
 }
 
 export class ClipboardInput {
+  // ArkUI supplies the text already authorized for this control's paste event.
+  // Freeze those bytes without reading the pasteboard or requesting other formats.
+  captureNativeText(text: string, owner: () => boolean): ClipboardSnapshot {
+    if (active) { throw new Error('已有粘贴读取尚未结束，请先处理原结果。'); }
+    if (!owner()) { throw new Error('粘贴目标已变化。'); }
+    if (text.length > CLIPBOARD_SOURCE_UTF16_LIMIT) { throw new Error('剪贴板文字超过读取预算。'); }
+    textByteLength(text, CLIPBOARD_SOURCE_BYTE_LIMIT);
+    const bytes = new util.TextEncoder().encodeInto(text);
+    const value = new ClipboardSnapshot();
+    const entry = new SnapshotEntry(value, undefined, owner, value.change_count);
+    const record = new ClipboardRecordInput(); record.formats = [TEXT]; record.plain_text = text;
+    record.plain = this.mint(entry, 0, TEXT, 'plain', 'file', 'tsv');
+    sources.get(record.plain)!.bytes = bytes;
+    value.formats = [TEXT]; value.records = [record];
+    active = entry; snapshots.set(value, entry);
+    return value;
+  }
+
   // Caller invokes this only from a successful authorized PasteButton event.
   // Owner is the frozen editor/field/selection/IME boundary, checked after every await.
   async readAuthorized(owner: () => boolean): Promise<ClipboardSnapshot> {

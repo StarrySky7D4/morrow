@@ -274,6 +274,16 @@ test('SDK RTF BOM bytes also count against the unchanged global payload plus sid
   assert.equal([...h.nodes.keys()].filter(name => /\/data$/.test(name)).length, 1); assert.equal(h.fds.size, 0); await c.input.dispose(s);
 });
 
+test('native table limit follows the empty failure receipt through the SDK encoder boundary', async () => {
+  const h = await prepared([{ 'text/plain': 'A\tB\n' + 'x\ty\n'.repeat(501) }]);
+  h.setConvert(async () => JSON.stringify(response(h.value, { ok: false, error: 'PasteRows', paste_text: '',
+    source_sha256: '', source_byte_length: '' })));
+  try {
+    await assert.rejects(h.files.convertPreparedClipboard(h.value, 'plain', 'description'), /剪贴板转换失败：PasteRows/);
+    assert.equal(h.fds.size, 0);
+  } finally { await h.c.input.dispose(h.snapshot); }
+});
+
 for (const [label, text, count] of [['emoji', '😀'.repeat(20000), 20000], ['combining', 'e\u0301'.repeat(20000), 20000], ['family', '👨‍👩‍👧‍👦'.repeat(5000), 5000]]) {
   test('conversion validates full native grapheme receipt for ' + label + ' above old UTF16 limit', async () => {
     const h = await prepared(); h.setConvert(async () => JSON.stringify(response(h.value, { paste_text: text })));

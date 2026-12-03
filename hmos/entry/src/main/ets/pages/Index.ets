@@ -138,6 +138,7 @@ interface SettingsSliderOptions {
 interface RawForkRetirementIdentity { operation_id: string; }
 interface RawForkRetirementCommand { fork_retirement: RawForkRetirementIdentity; }
 interface BodyPreviewPress { owner: string; source: SourceType; value: DraftTextValue; }
+interface BodyPasteCaretEcho { owner: string; target: DraftTextValue; caret: number; }
 interface EditorFieldFocus { owner: string; name: string; }
 interface DetailTaskInput { incarnation: number; taskId: string; source: string; text: string; composing: boolean; }
 interface SavedTaskDrag {
@@ -520,6 +521,8 @@ struct Index {
     }, async (token: string): Promise<void> => { await this.releaseImageToken(token); },
     (): void => { this.markdownImages = this.inlineImages.views(); });
   @State pasteWorking: boolean = false;
+  @State bodyTablePaste: boolean = false;
+  private bodyPasteCaretEcho: BodyPasteCaretEcho | undefined = undefined;
   private clipboardInput: ClipboardInput = new ClipboardInput();
   private clipboardPaste: ClipboardPaste | undefined = undefined;
   @State lastDraftField: string = 'description';
@@ -1709,10 +1712,30 @@ struct Index {
       !this.draftCaptureIncomplete && !this.editorDraft.unknown && this.pending.length === 0 && !this.current()?.deleted &&
       (this.lastDraftField === 'todos' && this.newCardTodos() ? this.todoBusinessReady : this.directInput.canConfirm(this.lastDraftField));
   }
-  private async pasteContent(): Promise<void> {
+  private pasteBodyTable(editorOwner: string, text: string, event: PasteEvent): void {
+    if (!text.includes('\t') || !text.includes('\n') || !event.preventDefault || !this.ownsEditorView(editorOwner)) { return; }
+    event.preventDefault();
+    if (!this.foreground || !this.bodyInputVisible() || !this.draftFocusedFields.has('description') ||
+      this.lastDraftField !== 'description' || !this.canPaste() || !this.attachmentFiles) {
+      this.message = '请完成当前编辑，再粘贴表格。'; return;
+    }
+    const range = this.descriptionController.getSelection(), value = this.draftField('description');
+    if (range?.start !== Math.min(value.selection_base, value.selection_extent) ||
+      range?.end !== Math.max(value.selection_base, value.selection_extent)) {
+      this.message = '文字选区无法确认，请重新选择插入位置。'; return;
+    }
+    this.pasteContent(text);
+  }
+  private interruptBodyTablePaste(owner: string): void {
+    if (!this.ownsEditorView(owner)) { return; }
+    this.bodyPasteCaretEcho = undefined;
+    if (this.bodyTablePaste) { this.editorInputEpoch++; }
+  }
+  private async pasteContent(nativeTable?: string): Promise<void> {
     if (!this.canPaste() || !this.attachmentFiles) { return; }
     const draft = this.editorDraft!, files = this.attachmentFiles, name = this.lastDraftField;
     const snapshot = copyText(this.draftField(name)), originalValues = draft.current, editor = this.attachmentEditorIdentity, inputEpoch = this.editorInputEpoch;
+    const focusIntent = this.editorFocusIntent, fromNative = nativeTable !== undefined;
     if (snapshot.composing_start !== -1 || snapshot.composing_end !== -1) {
       this.message = '请先完成输入法候选，再粘贴内容。'; return;
     }
@@ -1724,12 +1747,16 @@ struct Index {
       if (!this.pageAlive || !this.foreground || !this.editorOpen || this.editorDraft !== draft || draft.disposed || this.draftRetiring ||
         this.draftRetirementUnknown || this.draftCaptureIncomplete || draft.unknown || draft.conflicted || this.draftConflict ||
         this.attachmentEditorIdentity !== editor || this.editorInputEpoch !== inputEpoch || !samePasteTarget(snapshot, this.draftField(name))) { return false; }
+      if (fromNative && (!this.ownsEditorView(editor) || this.editorFocusIntent !== focusIntent ||
+        !this.draftFocusedFields.has(name) || !this.bodyInputVisible())) { return false; }
       const current = draft.current; current.assets = originalValues.assets;
       return sameValues(current, originalValues);
     };
-    this.pasteWorking = true;
+    this.bodyPasteCaretEcho = fromNative && snapshot.selection_base !== snapshot.selection_extent ?
+      { owner: editor, target: snapshot, caret: Math.max(snapshot.selection_base, snapshot.selection_extent) } : undefined;
+    this.bodyTablePaste = fromNative; this.pasteWorking = true;
     try {
-      input = await this.clipboardInput.readAuthorized(owner);
+      input = nativeTable === undefined ? await this.clipboardInput.readAuthorized(owner) : this.clipboardInput.captureNativeText(nativeTable, owner);
       if (!owner() || !await this.loadImports()) { throw new Error('粘贴目标或附件记录已变化，未开始导入。'); }
       const plan: ClipboardPastePlan = await this.prepareClipboardPlan(input, files, name, owner, spools);
       if (!owner() || !this.clipboardInput.isCurrent(input)) { throw new Error('剪贴板或插入位置已变化，未开始导入。'); }
@@ -1748,6 +1775,11 @@ struct Index {
           this.importClipboardAttachment(draft, files, editor, name, owner, spools, item, identity, boundary),
         commitText: async (value: DraftTextValue, _boundary: ClipboardPasteBoundary): Promise<ClipboardPasteBoundary> => {
           if (!owner()) { throw new Error('粘贴目标已变化，正文未插入。'); }
+          if (fromNative) {
+            // Updating TextArea's controlled text can first move its native caret to the end.
+            this.bodyPasteCaretEcho = value.selection_extent === value.text.length ? undefined :
+              { owner: editor, target: value, caret: value.text.length };
+          }
           this.adoptExternalInput(name, value);
           this.draftSelectionPending.add(name); await draft.flush();
           const after = this.clipboardBoundary(draft, editor, name, (): boolean => true);
@@ -1774,7 +1806,10 @@ struct Index {
             this.adoptExternalInput('title', values.title); await draft.flush();
           }
         }
-        if (name === 'description' && result.text_inserted) { this.setBodyPreview(true); this.updateMarkdown(); }
+        if (name === 'description' && result.text_inserted) {
+          if (!fromNative) { this.setBodyPreview(true); }
+          this.updateMarkdown();
+        }
         if (result.text_inserted && (name !== 'description' || this.bodyInputVisible())) { this.restoreSelection(name); }
         const count = result.selected.toString() + '/' + result.total.toString();
         this.message = result.phase === 'complete' ?
@@ -1791,7 +1826,12 @@ struct Index {
         // the existing recovery UI. Only unissued preparation is abandoned.
         if (!spool.original_request) { try { await files.release(spool); } catch (_) {} }
       }
-      this.clipboardPaste = undefined; this.pasteWorking = false; this.draftChanged(); await this.loadImports();
+      if (fromNative && owner()) {
+        this.draftSelectionPending.add(name); this.restoreSelection(name);
+      }
+      if (this.bodyPasteCaretEcho?.target === snapshot) { this.bodyPasteCaretEcho = undefined; }
+      this.clipboardPaste = undefined;
+      this.bodyTablePaste = false; this.pasteWorking = false; this.draftChanged(); await this.loadImports();
     }
   }
 
@@ -1956,7 +1996,9 @@ struct Index {
     if (this.draftCaptureBlocked.has(name) || start < -1 || end < -1 || start > field.text.length || end > field.text.length) { return; }
     // An actual focused selection supersedes a scheduled restoration. Native
     // construction events are already excluded by the focused-field guard.
-    this.draftSelectionPending.delete(name); field.selection_base = start; field.selection_extent = end;
+    this.draftSelectionPending.delete(name);
+    if (field.selection_base === start && field.selection_extent === end) { return; }
+    field.selection_base = start; field.selection_extent = end;
     this.editorInputEpoch++;
     this.editorDraft.update(copyValues(this.editorValues));
     this.captureDirectInput(name, field.composing_start !== -1 || field.composing_end !== -1);
@@ -2029,10 +2071,22 @@ struct Index {
       start > this.draftField(name).text.length || end > this.draftField(name).text.length) {
       this.leaseUncaptured(owner, name, JSON.stringify({ start: start, end: end })); return;
     }
+    const paste = this.bodyPasteCaretEcho;
+    if (name === 'description' && paste?.owner === owner) {
+      const current = this.draftField(name);
+      if (start === end && end === paste.caret && samePasteTarget(paste.target, current)) {
+        // Closing the selection overlay or updating controlled text can emit a caret change without user input.
+        this.bodyPasteCaretEcho = undefined;
+        if (!this.bodyTablePaste) { this.draftSelectionPending.add(name); this.restoreSelection(name); }
+        return;
+      }
+      if (current.selection_base !== start || current.selection_extent !== end) { this.bodyPasteCaretEcho = undefined; }
+    }
     this.draftSelectionChanged(name, start, end);
   }
   private leaseFocusChanged(owner: string, name: string, focused: boolean): void {
     if (!this.ownsEditorView(owner)) { return; }
+    if (!focused && name === 'description' && this.bodyPasteCaretEcho?.owner === owner) { this.bodyPasteCaretEcho = undefined; }
     if (focused) { this.editorFieldFocus = { owner: owner, name: name }; }
     else if (this.editorFieldFocused(owner, name)) { this.editorFieldFocus = null; }
     if (focused) { this.editorFocusIntent++; this.focusDraftField(name); } else { this.blurDraftField(name); }
@@ -7437,7 +7491,14 @@ struct Index {
       .backgroundColor(Color.Transparent).borderWidth(0).barState(BarState.Off).width('100%')
       .padding({ left: 0, right: 0, top: 12, bottom: 12 }).lineHeight('22.1fp')
       .minLines(4).maxLines(8, { overflowMode: MaxLinesMode.SCROLL }).textOverflow(TextOverflow.None)
-      .enabled(!this.attachmentWorking && !this.pasteWorking && !this.draftRetiring && !this.draftRetirementUnknown).id('draft-description')
+      .enabled(!this.attachmentWorking && (!this.pasteWorking || this.bodyTablePaste) && !this.draftRetiring && !this.draftRetirementUnknown).id('draft-description')
+      .onPaste((text: string, event: PasteEvent): void => this.pasteBodyTable(owner, text, event))
+      .onTouch((event: TouchEvent): void => { if (event.type === TouchType.Down) { this.interruptBodyTablePaste(owner); } })
+      .onMouse((event: MouseEvent): void => { if (event.action === MouseAction.Press) { this.interruptBodyTablePaste(owner); } })
+      .onKeyPreIme((event: KeyEvent): boolean => {
+        if (event.type === KeyType.Down) { this.interruptBodyTablePaste(owner); }
+        return false;
+      })
       .onChange((s: string, preview?: PreviewText) => this.leaseTextChanged(owner, 'description', s, preview))
       .onTextSelectionChange((start: number, end: number) => this.leaseSelectionChanged(owner, 'description', start, end))
       .onFocus(() => this.leaseFocusChanged(owner, 'description', true)).onBlur(() => this.leaseFocusChanged(owner, 'description', false))

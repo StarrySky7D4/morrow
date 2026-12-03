@@ -28,7 +28,7 @@ const methods = [
   section('  private draftTextChanged(', '  private draftSelectionChanged('),
   section('  private draftSelectionChanged(', '  private restoreSelection('),
   section('  private blurDraftField(', '  private ownsEditorView('),
-  section('  private ownsEditorView(', '  private editorLeaseMounted('),
+  section('  private ownsEditorView(', '  private leaseFocusChanged('),
   section('  private editorInputChanged(', '  private select('),
   section('  private async loadImports():', '  private importBoundary('),
   section('  private async acceptPreparedImport(', '  private async retryAttachment('),
@@ -185,6 +185,110 @@ test('text selection insertion uses actual Index + draft methods for every edita
       assert.equal(h.events.filter(item => item.kind === 'native-import').length, 0);
     } finally { h.close(); }
   }
+});
+test('native body table paste replaces the verified selection and retains exact TSV without reading the board', async () => {
+  const tsv = 'Name\tCount\r\nOrchid\t12', table = '| Name | Count |\n| --- | --- |\n| Orchid | 12 |';
+  const gate = deferred(), entered = deferred();
+  const h = harness([], { realDirectInput: true, convert: files => async (serialized, fd) => {
+    const request = JSON.parse(serialized), bytes = files.read(files.fdPath(fd));
+    assert.equal(request.format, 'plain');
+    assert.equal(request.section, 'description');
+    assert.equal(bytes.toString('utf8'), tsv);
+    entered.resolve(); await gate.promise;
+    return JSON.stringify(conversionReply(bytes, table));
+  } });
+  try {
+    h.page.viewportWidth = 440;
+    const adopt = h.page.adoptExternalInput.bind(h.page);
+    h.page.adoptExternalInput = (name, value) => {
+      adopt(name, value);
+      h.page.leaseSelectionChanged(h.page.editorViewOwner, name, value.text.length, value.text.length);
+    };
+    h.page.draftSelectionChanged('description', 7, 10);
+    h.page.descriptionController = { getSelection: () => ({ start: 7, end: 10 }) };
+    await settle();
+    const paste = h.page.pasteContent.bind(h.page);
+    let work, prevented = 0;
+    h.page.pasteContent = text => { work = paste(text); };
+    const event = { preventDefault: () => prevented++ };
+    h.page.pasteBodyTable(h.page.editorViewOwner, 'ordinary text', event);
+    assert.equal(prevented, 0);
+    assert.equal(work, undefined);
+    h.page.pasteBodyTable(h.page.editorViewOwner, tsv, event);
+    assert.equal(prevented, 1);
+    assert.ok(work);
+    await entered.promise;
+    h.page.leaseSelectionChanged(h.page.editorViewOwner, 'description', 7, 10);
+    h.page.leaseSelectionChanged(h.page.editorViewOwner, 'description', 10, 10);
+    assert.equal(h.draft.current.description.selection_base, 7);
+    gate.resolve();
+    await work;
+    const value = h.draft.current.description;
+    assert.equal(value.text, 'before ' + table + 'er');
+    assert.equal(value.selection_base, value.text.length - 2);
+    assert.equal(value.selection_extent, value.text.length - 2);
+    assert.equal(h.page.previewBody, false);
+    assert.equal(h.page.draftFocusedFields.has('description'), true);
+    assert.deepEqual(h.clipboard.logs, []);
+    const [imported] = h.events.filter(item => item.kind === 'native-import');
+    assert.equal(h.draft.current.assets.length, 1);
+    assert.equal(imported.request.name, 'clipboard-record-1.tsv');
+    assert.equal(imported.request.sha256, sha(Buffer.from(tsv)));
+    assert.equal(h.draft.confirmed.values.description.text, value.text);
+    assert.match(h.page.message, /表格已转换/);
+  } finally { gate.resolve(); h.close(); }
+});
+test('native body table paste refuses an uncertain selection and stops when the focused field changes', async () => {
+  const tsv = 'A\tB\nC\tD', gate = deferred(), entered = deferred();
+  const h = harness([], { convert: files => async (_serialized, fd) => {
+    entered.resolve(); await gate.promise;
+    return JSON.stringify(conversionReply(files.read(files.fdPath(fd)), '| table |'));
+  } });
+  try {
+    const paste = h.page.pasteContent.bind(h.page);
+    let work, prevented = 0;
+    h.page.pasteContent = text => { work = paste(text); };
+    const event = { preventDefault: () => prevented++ };
+    h.page.descriptionController = { getSelection: () => ({ start: 12, end: 12 }) };
+    h.page.pasteBodyTable(h.page.editorViewOwner, tsv, event);
+    assert.equal(work, undefined);
+    assert.match(h.page.message, /选区无法确认/);
+    h.page.descriptionController = { getSelection: () => ({ start: 7, end: 12 }) };
+    h.page.pasteBodyTable(h.page.editorViewOwner, tsv, event);
+    assert.equal(prevented, 2);
+    assert.ok(work);
+    await entered.promise;
+    h.page.blurDraftField('description');
+    gate.resolve();
+    await work;
+    assert.equal(h.draft.current.description.text, 'before after');
+    assert.equal(h.events.some(item => item.kind === 'native-import'), false);
+    assert.equal(h.page.pasteWorking, false);
+    assert.equal((await h.files.files.recover()).length, 0);
+  } finally { gate.resolve(); h.close(); }
+});
+test('a new pointer or key interaction supersedes the native paste overlay collapse', async () => {
+  const tsv = 'A\tB\nC\tD', gate = deferred(), entered = deferred();
+  const h = harness([], { convert: files => async (_serialized, fd) => {
+    entered.resolve(); await gate.promise;
+    return JSON.stringify(conversionReply(files.read(files.fdPath(fd)), '| table |'));
+  } });
+  try {
+    h.page.descriptionController = { getSelection: () => ({ start: 7, end: 12 }) };
+    const paste = h.page.pasteContent.bind(h.page);
+    let work;
+    h.page.pasteContent = text => { work = paste(text); };
+    h.page.pasteBodyTable(h.page.editorViewOwner, tsv, { preventDefault() {} });
+    assert.ok(work);
+    await entered.promise;
+    h.page.interruptBodyTablePaste(h.page.editorViewOwner);
+    h.page.leaseSelectionChanged(h.page.editorViewOwner, 'description', 12, 12);
+    gate.resolve();
+    await work;
+    assert.equal(h.draft.current.description.text, 'before after');
+    assert.equal(h.draft.current.description.selection_base, 12);
+    assert.equal(h.events.some(item => item.kind === 'native-import'), false);
+  } finally { gate.resolve(); h.close(); }
 });
 test('actual DirectInput remains current after paste adopts complete selection metadata', async () => {
   const h = harness([{ 'text/plain': '粘贴😀' }], { realDirectInput: true }); try {

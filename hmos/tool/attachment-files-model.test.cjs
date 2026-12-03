@@ -173,7 +173,7 @@ function harness() {
         getUriFromPath(name) { logs.push(['fileUri', name]); check('fileUri', name); return 'file://dev.morrow.hmos' + encodeURI(name); },
       } }; }
       if (id === '@kit.ArkTS') { return { util: { TextEncoder: class {
-        encodeInto(text) { return new Uint8Array(Buffer.from(text)); }
+        encodeInto(text) { return text ? new Uint8Array(Buffer.from(text)) : undefined; }
       } } }; }
       if (id === '@kit.CryptoArchitectureKit') {
         return { cryptoFramework: { createMd(name) {

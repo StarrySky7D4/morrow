@@ -58,6 +58,7 @@ class PreparedSpoolResult {
 }
 
 function clipboardOutputBytes(text: string): number {
+  if (text.length === 0) { return 0; }
   for (let index: number = 0; index < text.length; index++) {
     const code: number = text.charCodeAt(index);
     if (code >= 0xD800 && code <= 0xDBFF) {

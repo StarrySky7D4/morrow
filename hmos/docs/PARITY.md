@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-03 **v136 / dev126** 对照 Flutter 的 `PasteTextIntent`，正文输入框将系统交付的表格文本接到现有 Rust 转换、原件校验和草稿写入。预检覆盖替换后的完整正文，转换期间移动选区或切换输入目标会停止粘贴。[v136 验证](../reports/ui-source/v136/validation.md)
+
 2026-12-03 **v135 / dev125** 参照 Flutter `StyledInputBorder`，编辑器标题、实验字段和 Codex 常用文本框共用主题描边。沿用 ArkUI 原生输入，绘制按字段实测尺寸裁剪，并为新拟态、黏土和工业风复用现有凹陷绘制。[v135 验证](../reports/ui-source/v135/validation.md)
 
 2026-12-03 **v134 / dev124** 对照 Flutter 的原卡草稿审阅，鸿蒙将 Codex 拆解建议作为 Markdown 清单追加到相同卡片的编辑草稿。沿用 Rust 插件的建议转换、原卡版本校验和草稿保存事务。[v134 验证](../reports/ui-source/v134/validation.md)
