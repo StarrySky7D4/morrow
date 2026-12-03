@@ -127,6 +127,14 @@ message DevelopmentBusinessRetirement {
   string operation_id = 3;
   DevelopmentBusinessLink business_link = 4;
 }
+message WindowsImportOrigin {
+  uint32 schema_version = 1;
+  string card_id = 2;
+  string draft_id = 3;
+  uint64 draft_generation = 4;
+  uint64 source_revision = 5;
+  bool independent_copy = 6;
+}
 message Slot {
   uint32 schema_version = 1;
   WriteRequest request = 2;
@@ -146,4 +154,5 @@ message Slot {
   DevelopmentForkRetirement development_fork_retirement = 14;
   DevelopmentBusinessLink development_business_link = 15;
   DevelopmentBusinessRetirement development_business_retirement = 16;
+  WindowsImportOrigin windows_import = 17;
 }

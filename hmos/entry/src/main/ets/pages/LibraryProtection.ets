@@ -15,7 +15,7 @@ interface ProtectionStatus {
 }
 interface LibraryEntry { id: string; name: string; file_present: boolean; kind?: string; }
 interface LibraryCatalog { current: string; active?: string; supported: boolean; entries: LibraryEntry[]; }
-interface LibraryTransfer { cards: number; attachments: number; }
+interface LibraryTransfer { cards: number; attachments: number; drafts: number; draft_copies: number; }
 interface ProtectionReply {
   ok: boolean;
   error: string;
@@ -56,7 +56,11 @@ export function libraryProtectionNotice(error: string, locale: string): string {
     case 'LibraryMigrationCopyFailed':
       return zh ? '无法完整导入 Windows 卡片或附件。' : 'Could not import all Windows cards and attachments.';
     case 'LibraryMigrationNoCards':
-      return zh ? '备份里没有可导入的已保存卡片。' : 'There are no saved cards to import in this backup.';
+      return zh ? '备份里没有可导入的卡片或保留的草稿。' : 'There are no saved cards or retained drafts to import.';
+    case 'LibraryMigrationDraftInvalid':
+      return zh ? '备份中的草稿或附件未通过完整性校验。' : 'A Windows draft or attachment failed its integrity check.';
+    case 'LibraryMigrationDraftIdentityConflict':
+      return zh ? '导入的草稿与资料库记录发生冲突。' : 'An imported draft conflicts with a library record.';
     case 'LibraryBackupProtectionRequired':
       return zh ? '启用内容保护并重新打开资料库后可以备份。' : 'Enable protection and reopen the library before backing up.';
     case 'LibraryBackupSealingPending':
@@ -235,8 +239,8 @@ export struct LibraryProtection {
       this.t('重新打开应用后会使用上一个资料库。', 'Reopen the app to use the previous library.') : key ?
       this.t('请选择和原资料库配对的保护文件。需要保存备份时使用的系统密钥。',
         'Choose the protection file paired with the original library. The original system key is required.') : windows ?
-      this.t('选择一个 .morrowbackup 文件。已保存的卡片、待办和附件会导入新建的鸿蒙资料库。该库从导入时开始使用本机签名保护。',
-        'Choose a .morrowbackup file. Saved cards, checklists and attachments are imported into a new HarmonyOS library with its own system-protected signing identity.') :
+      this.t('选择一个 .morrowbackup 文件。已保存卡片、保留的草稿和附件会进入新的鸿蒙资料库。原卡片有变化的草稿将作为独立副本恢复。',
+        'Choose a .morrowbackup file. Saved cards, retained drafts and attachments go into a new HarmonyOS library. Drafts whose source card has changed open as separate copies.') :
       this.t('备份会恢复为独立副本，当前资料库可以切回。恢复需要保存备份时使用的系统密钥。',
         'The backup opens as a separate copy. You can switch back to the current library. The original system key is required.');
     this.reviewing = true;
@@ -302,6 +306,12 @@ export struct LibraryProtection {
       if (transfer) {
         this.notice = this.t('已导入 ', 'Imported ') + transfer.cards + this.t(' 张卡片，', ' cards and ') +
           transfer.attachments + this.t(' 个附件。', ' attachments.');
+        if (transfer.drafts > 0) {
+          this.notice += this.t(' 已恢复 ', ' Recovered ') + transfer.drafts + this.t(' 份草稿。', ' drafts.');
+        }
+        if (transfer.draft_copies > 0) {
+          this.notice += this.t(' 其中 ', ' Separate copies ') + transfer.draft_copies + this.t(' 份为独立副本。', '.');
+        }
       }
       if (selection && this.startup) { this.onRetry(); }
     } catch (error) {

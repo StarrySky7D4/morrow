@@ -2,12 +2,13 @@
 use crate::library_backup::{extract_database, read_manifest};
 use crate::library_catalog::{LibraryKind, Selection, directory};
 use crate::library_protection::{
-    DATABASE, LibraryOwner, private_file_options, supports_protection,
+    DATABASE, LibraryAudit, LibraryOwner, private_file_options, supports_protection,
 };
 use crate::{CardView, Result, err, hex, workspace::WORKSPACE_CARD_LIMIT};
 use morrow_core::Error;
 use morrow_core::audit::{TrustedLog, VerifyingKey};
 use morrow_core::content::CardRecord;
+use morrow_core::dispatch::HostRuntime;
 use morrow_core::store::{DesktopSnapshotCards, Store};
 use morrow_workbench_plugin::tasks_v2::{self, Baseline};
 use serde::Serialize;
@@ -15,12 +16,17 @@ use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::path::Path;
 
+#[path = "library_draft_migration.rs"]
+mod drafts;
+
 const DESKTOP_IDEA: &str = "org.morrow.idea";
 
 #[derive(Debug, Default, Serialize)]
 pub(crate) struct TransferSummary {
     cards: usize,
     attachments: usize,
+    drafts: usize,
+    draft_copies: usize,
 }
 
 fn convert(card: CardRecord) -> morrow_core::Result<CardRecord> {
@@ -42,6 +48,14 @@ fn convert(card: CardRecord) -> morrow_core::Result<CardRecord> {
         return Err(Error::Integrity);
     }
     Ok(imported)
+}
+
+fn seal_if_needed(store: &mut Store, audit: &LibraryAudit) -> morrow_core::Result<()> {
+    let (pending, bytes) = store.pending_usage()?;
+    if pending >= 32 || bytes >= 8 * 1024 * 1024 {
+        audit.flush(store, 4).map_err(|_| Error::Integrity)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn import_windows(
@@ -97,11 +111,7 @@ pub(crate) fn import_windows(
             let operation = format!("windows-import-{}", hex(&Sha256::digest(id.as_bytes())));
             store.create_local(&operation, &card)?;
             summary.cards += 1;
-            let (pending, bytes) = store.pending_usage()?;
-            if pending >= 32 || bytes >= 8 * 1024 * 1024 {
-                audit.flush(&mut store, 4).map_err(|_| Error::Integrity)?;
-            }
-            Ok(())
+            seal_if_needed(&mut store, &audit)
         })
         .map_err(|error| {
             if conversion_failed {
@@ -112,15 +122,20 @@ pub(crate) fn import_windows(
                 "LibraryMigrationCopyFailed"
             }
         })?;
-    if summary.cards == 0 {
+    let mut host = HostRuntime::new(store).map_err(err)?;
+    let journals = drafts::import(&source, &mut host, scratch.path(), &audit)?;
+    summary.drafts = journals.drafts;
+    summary.draft_copies = journals.copies;
+    summary.attachments += journals.attachments;
+    if summary.cards == 0 && summary.drafts == 0 {
         return Err("LibraryMigrationNoCards".into());
     }
-    audit.flush(&mut store, 8)?;
-    if store.pending_usage().map_err(err)?.0 != 0 {
+    audit.flush(host.store_local_mut(), 8)?;
+    if host.store_local().pending_usage().map_err(err)?.0 != 0 {
         return Err("LibraryBackupSealingPending".into());
     }
     let trust = audit.trust().clone();
-    drop(store);
+    drop(host);
     drop(owner);
     drop(Store::open_read_only_audited(&database, trust.clone()).map_err(err)?);
     private_file_options()

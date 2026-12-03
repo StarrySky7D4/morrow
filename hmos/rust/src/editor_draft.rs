@@ -160,6 +160,16 @@ pub(crate) fn decode_body(raw: &[u8]) -> Result<proto::Slot> {
         return Err("unsupported or noncanonical draft".into());
     }
     let request = slot.request.as_ref().ok_or("draft request missing")?;
+    if let Some(origin) = &slot.windows_import {
+        identity(&origin.card_id, &origin.draft_id, &request.operation_id)?;
+        if origin.schema_version != 1 || origin.draft_generation == 0
+            || (origin.independent_copy && (request.source_kind != 1 || request.card_id == origin.card_id))
+            || (!origin.independent_copy && (request.card_id != origin.card_id
+                || (request.source_kind == 0) != (origin.source_revision != 0)))
+        {
+            return Err("invalid Windows draft import origin".into());
+        }
+    }
     if let Some(link) = &slot.development_fork_link {
         if request.expected_generation == 0 { validate_fork_request(request, link)?; }
         else { phase_request(request)?; fork::validate_link(request, link)?; }
@@ -437,6 +447,43 @@ pub(crate) fn write_draft_journal(
     Ok(())
 }
 
+fn check_active_capacity(host: &HostRuntime, id: &str, active_bytes: u64, is_new: bool) -> Result<()> {
+    let journals = all_draft_metadata(host)?;
+    if is_new && journals.len().saturating_sub(crate::editor_draft_history::inventory(host)?.draft_count()) >= MAX_JOURNALS {
+        return Err("draft journal identity capacity reached".into());
+    }
+    let mut count = 0;
+    let mut total = active_bytes;
+    for other in journals.into_iter().filter(|slot| slot.active) {
+        if other.request.as_ref().is_some_and(|request| key(&request.card_id, &request.draft_id) == id) {
+            continue;
+        }
+        count += 1;
+        total = total.checked_add(other.active_bytes).ok_or("draft total overflow")?;
+    }
+    if count >= MAX_SLOTS || total > MAX_ACTIVE_BYTES {
+        return Err("draft active capacity reached".into());
+    }
+    crate::editor_intent::check_capacity(host, id, active_bytes, is_new)
+}
+
+#[cfg(unix)]
+pub(crate) fn import_windows_slot(host: &mut HostRuntime, mut slot: proto::Slot) -> Result<()> {
+    let request = slot.request.as_ref().ok_or("draft request missing")?;
+    if slot.windows_import.is_none() || !slot.active || slot.generation != 1
+        || request.expected_generation != 0 || !slot.consumed_imports.is_empty()
+    {
+        return Err("expected a new Windows draft import".into());
+    }
+    let id = key(&request.card_id, &request.draft_id);
+    let operation = request.operation_id.clone();
+    slot.active_bytes = charge(&slot)?;
+    check_active_capacity(host, &id, slot.active_bytes, true)?;
+    let start = std::time::Instant::now();
+    write_draft_journal(host, &id, &operation, 0, &slot,
+        || u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX), &mut "not_committed")
+}
+
 /// Save the exact complete raw snapshot as a private journal transaction.
 /// An error at this boundary may be after commit; callers retain the frozen
 /// request and reconcile/retry its original operation rather than replace it.
@@ -666,34 +713,12 @@ fn save_internal(
         consumed_imports,
         development_fork_link: fork_link.cloned().or_else(|| previous.as_ref().and_then(|p| p.development_fork_link.clone())),
         development_business_link: previous.as_ref().and_then(|p| p.development_business_link.clone()),
+        windows_import: previous.as_ref().or(parent).and_then(|p| p.windows_import.clone()),
         ..Default::default()
     };
     slot.active_bytes = charge(&slot)?;
     decode_body(&slot.encode_to_vec())?;
-    let journals = all_draft_metadata(host)?;
-    if previous.is_none() && journals.len().saturating_sub(crate::editor_draft_history::inventory(host)?.draft_count()) >= MAX_JOURNALS {
-        return Err("draft journal identity capacity reached".into());
-    }
-    let others = journals
-        .into_iter()
-        .filter(|other| {
-            other.active
-                && other
-                    .request
-                    .as_ref()
-                    .is_none_or(|r| key(&r.card_id, &r.draft_id) != id)
-        })
-        .collect::<Vec<_>>();
-    let mut total = slot.active_bytes;
-    for other in &others {
-        total = total
-            .checked_add(other.active_bytes)
-            .ok_or("draft total overflow")?;
-    }
-    if others.len() >= MAX_SLOTS || total > MAX_ACTIVE_BYTES {
-        return Err("draft active capacity reached".into());
-    }
-    crate::editor_intent::check_capacity(host, &id, slot.active_bytes, previous.is_none())?;
+    check_active_capacity(host, &id, slot.active_bytes, previous.is_none())?;
     write_draft_journal(
         host,
         &id,

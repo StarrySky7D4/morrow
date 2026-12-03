@@ -66,6 +66,7 @@ export class DraftRecord {
   fork_retirement: DraftForkRetirement | null = null;
   business_link: DraftBusinessLink | null = null;
   business_retirement: DraftBusinessRetirement | null = null;
+  windows_recovered_copy: boolean = false;
 }
 
 // Separate development business lineage (native slots 15/16). These hashes
@@ -160,6 +161,7 @@ export function copyRecord(record: DraftRecord): DraftRecord {
   result.fork_retirement = record.fork_retirement ? copyForkRetirement(record.fork_retirement) : null;
   result.business_link = record.business_link ? copyBusinessLink(record.business_link) : null;
   result.business_retirement = record.business_retirement ? copyBusinessRetirement(record.business_retirement) : null;
+  result.windows_recovered_copy = record.windows_recovered_copy === true;
   return result;
 }
 

@@ -318,6 +318,8 @@ pub struct View {
     fork_retirement: Option<ForkRetirementView>,
     business_link: Option<crate::editor_handoff::LinkView>,
     business_retirement: Option<crate::editor_handoff::RetirementView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    windows_recovered_copy: Option<bool>,
 }
 impl View {
     pub fn from_record(record: crate::editor_draft::DraftRecord) -> Result<Self> {
@@ -352,6 +354,8 @@ impl View {
             fork_link: record.slot.development_fork_link.as_ref().map(Into::into),
             business_link: record.slot.development_business_link.as_ref().map(crate::editor_handoff::LinkView::from_proto).transpose()?,
             business_retirement: record.slot.development_business_retirement.as_ref().map(crate::editor_handoff::RetirementView::from_proto).transpose()?,
+            windows_recovered_copy: record.slot.windows_import.as_ref()
+                .filter(|origin| origin.independent_copy).map(|_| true),
             fork_retirement: record
                 .slot
                 .development_fork_retirement

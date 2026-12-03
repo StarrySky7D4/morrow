@@ -3,7 +3,12 @@
 use super::{
     APPLICATION_ID, Store, binding, blobs, read_card, seals, sql, verify_materialized_card,
 };
-use crate::{Error, Result, audit::TrustedLog, content::CardRecord, identity};
+use crate::{
+    Error, Result,
+    audit::TrustedLog,
+    content::{Attachment, CardRecord},
+    identity,
+};
 use rusqlite::{Connection, OpenFlags};
 use std::{io::Seek, path::Path, time::Duration};
 
@@ -57,8 +62,7 @@ impl DesktopSnapshotCards {
     }
 
     /// Visit one materialized card at a time in its original creation order.
-    /// Other platform records such as drafts, settings and service state are
-    /// not passed to the importing host.
+    /// Only records of the requested application type reach the importing host.
     pub fn visit_cards(
         &self,
         type_id: &str,
@@ -89,6 +93,12 @@ impl DesktopSnapshotCards {
         Ok(())
     }
 
+    /// Compare an archived draft's exact source against this pinned snapshot.
+    pub fn current_card_matches(&self, card: &CardRecord) -> Result<bool> {
+        Ok(read_card(&self.connection, &card.summary().id)?
+            .is_some_and(|current| current.encode() == card.encode()))
+    }
+
     /// Stage the selected card's verified attachment originals on the receiving
     /// Store, holding at most one raw attachment outside either database.
     pub fn stage_attachments(
@@ -100,17 +110,29 @@ impl DesktopSnapshotCards {
         let id = card.summary().id;
         let attachments = card.attachments();
         for attachment in &attachments {
-            let mut payload = tempfile::tempfile_in(scratch).map_err(|_| Error::Io)?;
-            blobs::export_attachment(&self.connection, &id, attachment, &mut payload)?;
-            payload.rewind().map_err(|_| Error::Io)?;
-            destination.stage_blob(
-                &mut payload,
-                attachment.byte_length,
-                Some(attachment.sha256),
-                1,
-            )?;
+            self.stage_attachment(&id, attachment, destination, scratch)?;
         }
         Ok(attachments.len())
+    }
+
+    /// Stage a single selected attachment, leaving other record pins in the archive.
+    pub fn stage_attachment(
+        &self,
+        card_id: &str,
+        attachment: &Attachment,
+        destination: &mut Store,
+        scratch: &Path,
+    ) -> Result<()> {
+        let mut payload = tempfile::tempfile_in(scratch).map_err(|_| Error::Io)?;
+        blobs::export_attachment(&self.connection, card_id, attachment, &mut payload)?;
+        payload.rewind().map_err(|_| Error::Io)?;
+        destination.stage_blob(
+            &mut payload,
+            attachment.byte_length,
+            Some(attachment.sha256),
+            1,
+        )?;
+        Ok(())
     }
 }
 

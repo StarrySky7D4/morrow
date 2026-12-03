@@ -7508,7 +7508,8 @@ struct Index {
                 .enabled(this.draftActionsAvailable() && this.activeDraftSnapshot(record))
                 .onClick(() => this.inspectDraft(record)).id('draft-review:' + record.scope.draft_id)
               Row() {
-                Text(this.t(record.scope.source_kind === 1 ? '新想法' : '继续修改')).fontSize(10).fontColor(this.muted())
+                Text(record.windows_recovered_copy ? (this.locale.startsWith('zh') ? 'Windows 恢复副本' : 'Windows recovery copy') :
+                  this.t(record.scope.source_kind === 1 ? '新想法' : '继续修改')).fontSize(10).fontColor(this.muted())
                 Blank()
                 Button(this.t('导出草稿'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
                   .enabled(this.canExportDraft(record)).onClick(() => this.exportDraft(record)).id('draft-export:' + record.scope.draft_id)

@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-03 **v130 / dev120**「导入 Windows 备份」可恢复未完成的草稿及附件。原卡片仍与编辑基准一致时可继续编辑。基准冲突的草稿可作为独立副本恢复。[v130 验证](reports/ui-source/v130/validation.md)
+
 2026-12-03 **v129 / dev119**「内容保护」可从 Windows 的 `.morrowbackup` 导入已保存卡片。卡片、待办与附件进入独立的鸿蒙资料库，并从导入时开始使用本机内容保护。[v129 验证](reports/ui-source/v129/validation.md)
 
 2026-12-03 **v128 / dev118**「内容保护」可以新建并选择多个资料库。启动时找不到所选库，可以从恢复页打开另一套资料库。原库及已登记的恢复副本可在列表中再次选用。[v128 验证](reports/ui-source/v128/validation.md)

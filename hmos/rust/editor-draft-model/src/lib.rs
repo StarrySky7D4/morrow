@@ -12,6 +12,9 @@ pub mod proto {
         "/morrow.workbench.editor_draft.v1.rs"
     ));
 }
+pub mod windows_snapshot {
+    include!(concat!(env!("OUT_DIR"), "/windows/morrow.workbench.editor_draft.v1.rs"));
+}
 // A separate host journal; no ordinary/protected draft validation is widened.
 pub mod intent_proto {
     pub use crate::proto::{EditorIntentPublication as Publication, EditorIntentSlot as Slot};
