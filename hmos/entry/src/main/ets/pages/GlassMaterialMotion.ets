@@ -5,10 +5,6 @@ import { GlassRim } from './StudioArtwork';
 const duration: number = 360;
 const curve = curves.cubicBezierCurve(.645, .045, .355, 1);
 
-export function glassMaterialAnimation(motion: boolean): AnimateParam {
-  return { duration: motion ? duration : 0, curve };
-}
-
 export interface GlassPaint {
   blur: number;
   gradient: LinearGradientOptions;
@@ -16,11 +12,26 @@ export interface GlassPaint {
   liquid: number;
   radius: number;
   relief: ReliefFrame;
+  shadows: GlassShadowPaint[];
 }
 
 export interface GlassBorderPaint extends BorderOptions {
   width: number;
   color: string;
+}
+
+export interface GlassShadowPaint {
+  radius: number;
+  offsetX: number;
+  offsetY: number;
+  color: string;
+}
+
+export function glassShadowOptions(shadow: GlassShadowPaint | undefined, context: UIContext): ShadowOptions {
+  if (!shadow) { return { radius: 0, color: Color.Transparent, fill: false }; }
+  // ArkUI shadow geometry uses physical pixels.
+  return { radius: context.vp2px(shadow.radius), offsetX: context.vp2px(shadow.offsetX),
+    offsetY: context.vp2px(shadow.offsetY), color: shadow.color, fill: false };
 }
 
 function blendGlassColor(from: string, to: string, t: number): string {
@@ -37,6 +48,31 @@ function blendGlassColor(from: string, to: string, t: number): string {
 
 function blendBorder(from: InputBorderPaint, to: InputBorderPaint, t: number): InputBorderPaint {
   return { width: from.width + (to.width - from.width) * t, color: blendGlassColor(from.color, to.color, t) };
+}
+
+function scaleShadow(shadow: GlassShadowPaint, scale: number): GlassShadowPaint {
+  // BoxShadow.scale shrinks the cast toward the clipped panel outline.
+  return { radius: shadow.radius * scale, offsetX: shadow.offsetX * scale, offsetY: shadow.offsetY * scale, color: shadow.color };
+}
+
+function blendShadows(from: GlassShadowPaint[], to: GlassShadowPaint[], t: number): GlassShadowPaint[] {
+  const shadows: GlassShadowPaint[] = [];
+  const shared = Math.min(from.length, to.length);
+  for (let i = 0; i < shared; i++) {
+    const a = from[i], b = to[i];
+    shadows.push({ radius: a.radius + (b.radius - a.radius) * t,
+      offsetX: a.offsetX + (b.offsetX - a.offsetX) * t, offsetY: a.offsetY + (b.offsetY - a.offsetY) * t,
+      color: blendGlassColor(a.color, b.color, t) });
+  }
+  for (let i = shared; i < from.length; i++) { shadows.push(scaleShadow(from[i], 1 - t)); }
+  for (let i = shared; i < to.length; i++) { shadows.push(scaleShadow(to[i], t)); }
+  return shadows;
+}
+
+function sameShadows(a: GlassShadowPaint[], b: GlassShadowPaint[]): boolean {
+  return a.length === b.length && a.every((shadow: GlassShadowPaint, index: number): boolean =>
+    shadow.radius === b[index].radius && shadow.offsetX === b[index].offsetX &&
+    shadow.offsetY === b[index].offsetY && shadow.color === b[index].color);
 }
 
 export function blendInputAppearance(from: InputAppearance, to: InputAppearance, t: number): InputAppearance {
@@ -70,7 +106,8 @@ export function blendGlassPaint(from: GlassPaint, to: GlassPaint, t: number): Gl
       color: blendGlassColor(from.border.color, to.border.color, t) },
     liquid: from.liquid + (to.liquid - from.liquid) * t,
     radius: from.radius + (to.radius - from.radius) * t,
-    relief: blendReliefFrame(from.relief, to.relief, t)
+    relief: blendReliefFrame(from.relief, to.relief, t),
+    shadows: blendShadows(from.shadows, to.shadows, t)
   };
 }
 
@@ -90,7 +127,7 @@ export class GlassPaintScene {
   same(other: GlassPaintScene): boolean {
     const samePaint = (a: GlassPaint, b: GlassPaint): boolean => a.blur === b.blur && a.liquid === b.liquid && a.radius === b.radius &&
       a.border.width === b.border.width && a.border.color === b.border.color &&
-      sameReliefFrame(a.relief, b.relief) &&
+      sameReliefFrame(a.relief, b.relief) && sameShadows(a.shadows, b.shadows) &&
       a.gradient.colors.every((stop: [ResourceColor, number], index: number): boolean => stop[0] === b.gradient.colors[index][0]);
     if (!samePaint(this.standard, other.standard) || this.specific.size !== other.specific.size ||
       this.input.line !== other.input.line || this.input.accent !== other.input.accent) { return false; }

@@ -1,8 +1,7 @@
 import { drawing } from '@kit.ArkGraphics2D';
-import { glassMaterialAnimation } from './GlassMaterialMotion';
+import { GlassShadowPaint, glassShadowOptions } from './GlassMaterialMotion';
 
 const paintOutset: number = 6;
-const clearShadow: ShadowOptions = { radius: 0, color: Color.Transparent, fill: false };
 
 class GlassShadowMask extends DrawModifier {
   corner: number = 0;
@@ -41,9 +40,7 @@ export struct GlassShadows {
   @Prop panelWidth: number = 0;
   @Prop panelHeight: number = 0;
   @Prop @Watch('updateMask') corner: number = 0;
-  @Prop shade: ShadowOptions = clearShadow;
-  @Prop light: ShadowOptions | undefined = undefined;
-  @Prop motion: boolean = true;
+  @Prop shadows: GlassShadowPaint[] = [];
   private readonly shadowMask: GlassShadowMask = new GlassShadowMask();
 
   aboutToAppear(): void { this.updateMask(); }
@@ -54,12 +51,14 @@ export struct GlassShadows {
   }
 
   build() {
-    if (this.panelWidth > 0 && this.panelHeight > 0) {
+    if (this.panelWidth > 0 && this.panelHeight > 0 && this.shadows.length > 0) {
       Stack({ alignContent: Alignment.Center }) {
-        Stack() {}.shadow(this.light ?? clearShadow).animation(glassMaterialAnimation(this.motion))
+        Stack() {}.shadow(glassShadowOptions(this.shadows[0], this.getUIContext()))
           .borderRadius(this.corner).width(this.panelWidth).height(this.panelHeight)
-        Stack() {}.shadow(this.shade).animation(glassMaterialAnimation(this.motion))
-          .borderRadius(this.corner).width(this.panelWidth).height(this.panelHeight)
+        if (this.shadows.length > 1) {
+          Stack() {}.shadow(glassShadowOptions(this.shadows[1], this.getUIContext()))
+            .borderRadius(this.corner).width(this.panelWidth).height(this.panelHeight)
+        }
         Stack() {}.width('100%').height('100%').drawModifier(this.shadowMask)
           .blendMode(BlendMode.DST_IN, BlendApplyType.OFFSCREEN)
       }.width(this.panelWidth + 2 * paintOutset).height(this.panelHeight + 2 * paintOutset)

@@ -63,8 +63,8 @@ import { StudioDialogLayer } from './StudioDialogLayer';
 import { SurfaceRelief } from './SurfaceRelief';
 import { StyledInputFrame } from './StyledInputFrame';
 import { GlassShadows } from './GlassShadows';
-import { GlassBorderPaint, GlassMaterialRim, GlassMaterialAnimator, GlassPaint, GlassPaintScene, blendGlassPaint,
-  blendInputAppearance } from './GlassMaterialMotion';
+import { GlassBorderPaint, GlassMaterialRim, GlassMaterialAnimator, GlassPaint, GlassPaintScene, GlassShadowPaint,
+  blendGlassPaint, blendInputAppearance, glassShadowOptions } from './GlassMaterialMotion';
 import { RecessedGlassRelief } from './RecessedGlassRelief';
 import { AmbientBackdrop, IdeaOrb, GlassRim, PaperBackdrop } from './StudioArtwork';
 import { common } from '@kit.AbilityKit';
@@ -4372,42 +4372,41 @@ struct Index {
     return this.themeOverridesMaterials() ? undefined : resolveMaterial(this.materials, id);
   }
   private depthFor(id: string = ''): number { const depth = this.material(id)?.depth ?? -1; return depth < 0 ? this.styleDepth : depth; }
-  private surfaceShadow(id: string = '', style: string = this.visualStyle, depth: number = this.depthFor(id), mode: string = this.modeFor(id)): ShadowOptions {
+  private surfaceShadow(id: string = '', style: string = this.visualStyle, depth: number = this.depthFor(id),
+    mode: string = this.modeFor(id)): GlassShadowPaint | undefined {
     // Flutter's footer and sidebar hint only cast shadows with an explicit material.
-    if ((id === 'footer' || id === 'corner-tips') && !this.material(id)) { return { radius: 0, color: Color.Transparent }; }
+    if ((id === 'footer' || id === 'corner-tips') && !this.material(id)) { return undefined; }
     // The search Glass is recessed; _styleGlass removes its outer casts.
-    if (id === 'search' && style !== 'flat') { return { radius: 0, color: Color.Transparent }; }
+    if (id === 'search' && style !== 'flat') { return undefined; }
     const d = depth; const opacity = Math.min(1, d);
-    // SDK ShadowOptions uses physical px; Flutter Glass casts use logical px.
-    const px = (value: number): number => this.getUIContext().vp2px(value);
     switch (style) {
-      case 'neumorphism': return { radius: px(5), offsetX: px(1.5 * d), offsetY: px(1.5 * d), color: alpha(this.dark ? '#000000' : '#8A8299', (this.dark ? .24 : .12) * opacity), fill: false };
-      case 'paper': return { radius: px(1), offsetX: 0, offsetY: px(2 * d), color: alpha(this.ink(), (this.dark ? .28 : .18) * opacity), fill: false };
-      case 'clay': return { radius: px(4), offsetX: px(d), offsetY: px(2 * d), color: alpha('#000000', (this.dark ? .28 : .13) * opacity), fill: false };
-      case 'fluent': return { radius: px(4), offsetX: 0, offsetY: px(1.5 * d), color: alpha('#000000', (this.dark ? .22 : .07) * opacity), fill: false };
-      case 'brutalist': return { radius: 0, offsetX: px(2.5 * d), offsetY: px(2.5 * d), color: alpha(this.ink(), (this.dark ? .48 : .65) * opacity), fill: false };
-      case 'industrial': return { radius: px(1), offsetX: 0, offsetY: px(2 * d), color: alpha(this.ink(), (this.dark ? .28 : .18) * opacity), fill: false };
+      case 'neumorphism': return { radius: 5, offsetX: 1.5 * d, offsetY: 1.5 * d,
+        color: alpha(this.dark ? '#000000' : '#8A8299', (this.dark ? .24 : .12) * opacity) };
+      case 'paper':
+      case 'industrial': return { radius: 1, offsetX: 0, offsetY: 2 * d, color: alpha(this.ink(), (this.dark ? .28 : .18) * opacity) };
+      case 'clay': return { radius: 4, offsetX: d, offsetY: 2 * d, color: alpha('#000000', (this.dark ? .28 : .13) * opacity) };
+      case 'fluent': return { radius: 4, offsetX: 0, offsetY: 1.5 * d, color: alpha('#000000', (this.dark ? .22 : .07) * opacity) };
+      case 'brutalist': return { radius: 0, offsetX: 2.5 * d, offsetY: 2.5 * d, color: alpha(this.ink(), (this.dark ? .48 : .65) * opacity) };
       default: {
         // LiquidGlassMaterial supplies its optical rim, without the ordinary
         // frosted/clear BoxShadow. Explicit styles above still retain casts.
-        if (mode === '液体玻璃') { return { radius: 0, color: Color.Transparent }; }
+        if (mode === '液体玻璃') { return undefined; }
         const clear: boolean = mode === '超透';
-        return { radius: px(clear ? 14 : 18), offsetX: 0, offsetY: px(clear ? 4 : 8),
-          color: alpha(this.dark ? '#000000' : '#716386', clear ? .025 : .035), fill: false };
+        return { radius: clear ? 14 : 18, offsetX: 0, offsetY: clear ? 4 : 8,
+          color: alpha(this.dark ? '#000000' : '#716386', clear ? .025 : .035) };
       }
     }
   }
-  private surfaceHighlight(id: string = '', depth: number = this.depthFor(id)): ShadowOptions | undefined {
-    if (depth <= 0 || id === 'search' || ((id === 'footer' || id === 'corner-tips') && !this.material(id))) { return undefined; }
+  private surfaceHighlight(id: string = '', depth: number = this.depthFor(id)): GlassShadowPaint | undefined {
+    if (id === 'search' || ((id === 'footer' || id === 'corner-tips') && !this.material(id))) { return undefined; }
     const opacity: number = Math.min(1, depth);
-    const px = (value: number): number => this.getUIContext().vp2px(value);
     switch (this.visualStyle) {
-      case 'neumorphism': return { radius: px(5), offsetX: px(-1.5 * depth), offsetY: px(-1.5 * depth),
-        color: alpha('#FFFFFF', (this.dark ? .09 : .26) * opacity), fill: false };
-      case 'clay': return { radius: px(3), offsetX: px(-depth), offsetY: px(-1.5 * depth),
-        color: alpha('#FFFFFF', (this.dark ? .08 : .26) * opacity), fill: false };
-      case 'industrial': return { radius: 0, offsetX: 0, offsetY: px(-depth),
-        color: alpha('#FFFFFF', (this.dark ? .1 : .58) * opacity), fill: false };
+      case 'neumorphism': return { radius: 5, offsetX: -1.5 * depth, offsetY: -1.5 * depth,
+        color: alpha('#FFFFFF', (this.dark ? .09 : .26) * opacity) };
+      case 'clay': return { radius: 3, offsetX: -depth, offsetY: -1.5 * depth,
+        color: alpha('#FFFFFF', (this.dark ? .08 : .26) * opacity) };
+      case 'industrial': return { radius: 0, offsetX: 0, offsetY: -depth,
+        color: alpha('#FFFFFF', (this.dark ? .1 : .58) * opacity) };
       default: return undefined;
     }
   }
@@ -4441,6 +4440,7 @@ struct Index {
     const component = id.startsWith('panel:') ? id.substring('panel:'.length) : '';
     const preview = id === 'preview' ? this.previewMaterial() : undefined;
     const mode = id === 'preview' ? this.previewMode() : this.modeFor(component);
+    const depth = id === 'preview' ? this.previewDepth() : this.depthFor(component);
     let gradient: LinearGradientOptions;
     switch (id) {
       case 'dialog': gradient = this.dialogGradient(); break;
@@ -4448,14 +4448,19 @@ struct Index {
       case 'preview': gradient = this.materialGradient(preview, mode); break;
       default: gradient = this.gradient(component);
     }
-    return { blur: preview?.blur ?? this.materialBlur(component), gradient,
+    const shadows: GlassShadowPaint[] = [];
+    const light = this.surfaceHighlight(component, depth);
+    const shade = this.surfaceShadow(component, this.visualStyle, depth, mode);
+    if (light) { shadows.push(light); }
+    if (shade) { shadows.push(shade); }
+    return { blur: preview?.blur ?? this.materialBlur(component), gradient, shadows,
       radius: id === 'preview' ? this.previewRadius() : this.round(20, component),
-      relief: reliefFrame(this.visualStyle, id === 'preview' ? this.previewDepth() : this.depthFor(component), this.dark, this.surface()),
+      relief: reliefFrame(this.visualStyle, depth, this.dark, this.surface()),
       border: this.targetGlassBorder(mode), liquid: this.hasLiquidRim(component, mode) ? 1 : 0 };
   }
   private captureGlassPaint(): GlassPaintScene {
     const specific = new Map<string, GlassPaint>();
-    for (const id of ['dialog', 'readable', 'panel:footer', 'panel:corner-tips']) {
+    for (const id of ['dialog', 'readable', 'panel:search', 'panel:footer', 'panel:corner-tips']) {
       specific.set(id, this.glassPaintTarget(id));
     }
     if (this.settingsPage.startsWith('材质 /')) { specific.set('preview', this.glassPaintTarget('preview')); }
@@ -5475,7 +5480,7 @@ struct Index {
     Stack() {
       GlassShadows({ panelWidth: this.surfaceAreas[layoutId + ':' + base]?.[0] ?? 0,
         panelHeight: this.surfaceAreas[layoutId + ':' + base]?.[1] ?? 0, corner: this.glassCorner(base, 'panel:' + id),
-        shade: this.surfaceShadow(id), light: this.surfaceHighlight(id), motion: this.liquidMotionEnabled() })
+        shadows: this.glassPaint('panel:' + id).shadows })
       // Only the search Glass has an inset. The material highlights use the outer cast above.
       if (id === 'search') { RecessedGlassRelief({ frame: this.glassPaint('panel:' + id).relief, depthMultiplier: -1,
         radius: this.glassCorner(base, 'panel:' + id) }) }
@@ -6486,7 +6491,7 @@ struct Index {
               SurfaceRelief({ style: style, depth: this.styleDepth, dark: this.dark, radius: 13 * styleRadiusScale(style) })
             }.width(58).height(50).backgroundColor(alpha(this.surface(), .6)).borderRadius(13 * styleRadiusScale(style))
               .border({ width: style === 'brutalist' ? 1.8 : 1, color: style === 'brutalist' ? this.ink() : this.line() })
-              .shadow(this.surfaceShadow('', style)).hitTestBehavior(HitTestMode.None)
+              .shadow(glassShadowOptions(this.surfaceShadow('', style), this.getUIContext())).hitTestBehavior(HitTestMode.None)
             Column({ space: 4 }) {
               Text(this.t(visualStyleLabels[i])).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.ink())
               Text(this.t(['轻盈边界，清晰层次', '柔和双向光影，细腻浮雕触感', '哑光纸面、细边框与克制的层次', '圆润造型与柔和隆起的色彩', '半透明层次与强调色线条', '硬朗边角、醒目边框与错位阴影', '金属质感面板、紧凑控件与利落线条'][i]))
@@ -7082,8 +7087,7 @@ struct Index {
     Stack() {
       GlassShadows({ panelWidth: this.surfaceAreas['material-preview:0']?.[0] ?? 0,
         panelHeight: this.surfaceAreas['material-preview:0']?.[1] ?? 0, corner: this.glassCorner(20, 'preview'),
-        shade: this.surfaceShadow('', this.visualStyle, this.previewDepth(), this.previewMode()),
-        light: this.surfaceHighlight('', this.previewDepth()), motion: this.liquidMotionEnabled() })
+        shadows: this.glassPaint('preview').shadows })
       GlassMaterialRim({ dark: this.dark, radius: this.glassCorner(20, 'preview'), intensity: this.glassPaint('preview').liquid,
         motion: this.liquidMotionEnabled() })
     }.width(this.surfaceAreas['material-preview:0']?.[0] ?? 0).height(this.surfaceAreas['material-preview:0']?.[1] ?? 0)

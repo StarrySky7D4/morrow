@@ -34,7 +34,8 @@ const motionSource = fs.readFileSync(motionFile, 'utf8');
 const motionMethods = motionSource.slice(motionSource.indexOf('const duration'))
   .replace('@Component\nexport struct', 'export class').replace(/@(?:Prop|State|Watch\('[^']+'\)) /g, '');
 const motion = {}, paintedRims = [];
-vm.runInNewContext(compile(motionMethods, motionFile), { exports: motion, ...appearance, GradientDirection: { RightBottom: 'right-bottom' },
+vm.runInNewContext(compile(motionMethods, motionFile), { exports: motion, ...appearance, Color: { Transparent: 'transparent' },
+  GradientDirection: { RightBottom: 'right-bottom' },
   GlassRim: props => paintedRims.push(plain(props)),
   curves: { cubicBezierCurve(...controls) { assert.deepEqual(controls, [.645, .045, .355, 1]); return { interpolate: t => t }; } } });
 const methods = ['themePalette', 'themeOverridesMaterials', 'surfaceShadow', 'surfaceHighlight', 'depthFor', 'material', 'modeFor', 'round', 'surface', 'tone', 'baseColor', 'ink',
@@ -54,7 +55,7 @@ function page(density = 1) {
   vm.runInNewContext(code, { exports, ...appearance, ...motion, Color: { Transparent: 'transparent' }, HitTestMode: { None: 'none', Transparent: 'transparent' }, GradientDirection: { RightBottom: 'right-bottom' },
     Stack: () => component('Stack'), Rect: () => component('Rect'), RecessedGlassRelief: props => component('RecessedGlassRelief', props),
     GlassRim: props => component('GlassRim', props), GlassMaterialRim: props => component('GlassMaterialRim', props),
-    GlassShadows: props => component('GlassShadows', props), glassMaterialAnimation: motion => ({ duration: motion ? 360 : 0 }),
+    GlassShadows: props => component('GlassShadows', props),
     MusicPanelContent: props => component('MusicPanelContent', props) }, { filename: file });
   const p = new exports.ActualGlass(); Object.assign(p, { visualStyle: 'flat', styleDepth: 1, mode: '磨砂', dark: false,
     radius: 20, theme: '白色', themeColor: '', toneGray: 0, lightness: 88.5, materials: [], glassOpacity: 76,
@@ -103,7 +104,8 @@ test('theme plugin tokens follow light and dark while material override is indep
 test('actual Glass primary cast converts Flutter logical radius and offsets to SDK physical px', () => {
   const expected = { neumorphism: [5, 1.5, 1.5], paper: [1, 0, 2], clay: [4, 1, 2], fluent: [4, 0, 1.5], brutalist: [0, 2.5, 2.5], industrial: [1, 0, 2] };
   for (const density of [1, 2, 3]) for (const [style, [radius, x, y]] of Object.entries(expected)) {
-    const { p } = page(density); const result = p.surfaceShadow('music', style, .5);
+    const { p } = page(density);
+    const result = motion.glassShadowOptions(p.surfaceShadow('music', style, .5), p.getUIContext());
     assert.equal(result.radius, radius * density); assert.equal(result.offsetX || 0, x * .5 * density); assert.equal(result.offsetY, y * .5 * density);
     assert.equal(result.fill, false, 'cast does not fill a translucent Glass center');
   }
@@ -124,20 +126,22 @@ test('actual Glass paints the source highlight outside the panel at the same dep
   const { p, nodes, material } = page(3);
   for (const [style, [radius, x, y, day, night]] of Object.entries(expected)) {
     p.visualStyle = style; p.dark = false;
-    assert.deepEqual(plain(p.surfaceHighlight('music')), { radius: radius * 3, offsetX: x * 3, offsetY: y * 3, color: day, fill: false });
+    assert.deepEqual(plain(p.surfaceHighlight('music')), { radius, offsetX: x, offsetY: y, color: day });
     p.dark = true;
     assert.equal(p.surfaceHighlight('music').color, night);
     assert.equal(p.surfaceHighlight('search'), undefined);
     assert.equal(p.surfaceHighlight('footer'), undefined);
-    assert.equal(p.surfaceHighlight('music', 0), undefined);
+    assert.equal(p.surfaceHighlight('music', 0).color, '#00FFFFFF');
   }
   p.visualStyle = 'neumorphism'; p.dark = false;
   p.materials = [material('music', { depth: 2, radius: 10 })];
   p.Rim('music', 22);
   assert.deepEqual(plain(nodes[0].attributes.clip), [false]);
   assert.deepEqual(plain(nodes[1].props), { panelWidth: 220, panelHeight: 400, corner: 11,
-    shade: { radius: 15, offsetX: 9, offsetY: 9, color: '#1f8A8299', fill: false },
-    light: { radius: 15, offsetX: -9, offsetY: -9, color: '#42FFFFFF', fill: false }, motion: true });
+    shadows: [
+      { radius: 5, offsetX: -3, offsetY: -3, color: '#42FFFFFF' },
+      { radius: 5, offsetX: 3, offsetY: 3, color: '#1f8A8299' },
+    ] });
   for (const style of ['flat', 'paper', 'fluent', 'brutalist']) {
     p.visualStyle = style;
     assert.equal(p.surfaceHighlight('music'), undefined);
@@ -174,20 +178,25 @@ test('glass casts fade inside the shared six-point paint boundary and exclude th
     exports, Stack, drawing, DrawModifier: class { invalidate() {} },
     Color: { Transparent: 'transparent' }, Alignment: { Center: 'center' }, HitTestMode: { None: 'none' },
     BlendMode: { SRC_OVER: 'over', DST_IN: 'in' }, BlendApplyType: { OFFSCREEN: 'offscreen' },
-    glassMaterialAnimation: motion => ({ duration: motion ? 360 : 0 })
+    glassShadowOptions: motion.glassShadowOptions,
   });
   const casts = new exports.GlassShadows();
   casts.build();
   assert.equal(nodes.length, 0);
-  Object.assign(casts, { panelWidth: 137.5, panelHeight: 60, corner: 10,
-    shade: { radius: 5, color: '#20000000', fill: false }, light: { radius: 5, color: '#20FFFFFF', fill: false } });
+  Object.assign(casts, { panelWidth: 137.5, panelHeight: 60, corner: 10, getUIContext: () => ({ vp2px: value => value * 2 }) });
+  casts.build();
+  assert.equal(nodes.length, 0, 'a panel with no casts needs no offscreen mask');
+  casts.shadows = [
+    { radius: 5, offsetX: -1, offsetY: -2, color: '#20FFFFFF' },
+    { radius: 6, offsetX: 2, offsetY: 3, color: '#20000000' },
+  ];
   casts.aboutToAppear();
   casts.build();
   assert.deepEqual(plain(nodes.slice(0, 3)), [
     { options: { alignContent: 'center' }, width: 149.5, height: 72, position: { x: -6, y: -6 },
       clip: true, blendMode: ['over', 'offscreen'], hitTestBehavior: 'none', accessibilityLevel: 'no' },
-    { width: 137.5, height: 60, borderRadius: 10, shadow: casts.light, animation: { duration: 360 } },
-    { width: 137.5, height: 60, borderRadius: 10, shadow: casts.shade, animation: { duration: 360 } }
+    { width: 137.5, height: 60, borderRadius: 10, shadow: { radius: 10, offsetX: -2, offsetY: -4, color: '#20FFFFFF', fill: false } },
+    { width: 137.5, height: 60, borderRadius: 10, shadow: { radius: 12, offsetX: 4, offsetY: 6, color: '#20000000', fill: false } }
   ]);
   assert.equal(nodes.length, 4);
   const mask = nodes[3];
@@ -361,20 +370,54 @@ test('actual Glass keeps style edges, palette lines and the liquid optical rim d
 });
 
 test('actual flat frosted, clear and liquid preserve their distinct inherited Glass shadows', () => {
-  const { p } = page(3); const frosted = p.surfaceShadow('music'); assert.equal(frosted.radius, 54); assert.equal(frosted.offsetY, 24); assert.equal(frosted.color, '#09716386');
-  p.mode = '超透'; const clear = p.surfaceShadow('music'); assert.equal(clear.radius, 42); assert.equal(clear.offsetY, 12); assert.equal(clear.color, '#06716386');
+  const { p } = page(); const frosted = p.surfaceShadow('music'); assert.equal(frosted.radius, 18); assert.equal(frosted.offsetY, 8); assert.equal(frosted.color, '#09716386');
+  p.mode = '超透'; const clear = p.surfaceShadow('music'); assert.equal(clear.radius, 14); assert.equal(clear.offsetY, 4); assert.equal(clear.color, '#06716386');
   p.dark = true; assert.equal(p.surfaceShadow('music').color, '#06000000');
-  p.mode = '液体玻璃'; assert.deepEqual(plain(p.surfaceShadow('music')), { radius: 0, color: 'transparent' });
+  p.mode = '液体玻璃'; assert.equal(p.surfaceShadow('music'), undefined);
   assert.equal(p.surfaceShadow('music', 'fluent').color, '#38000000', 'an explicit visual style still retains its cast in liquid mode');
 });
 
 test('actual recessed search and default Footer suppress only their specified outer casts', () => {
   const h = page(3); for (const style of ['neumorphism', 'paper', 'clay', 'fluent', 'brutalist', 'industrial']) {
-    assert.deepEqual(plain(h.p.surfaceShadow('search', style)), { radius: 0, color: 'transparent' });
-    assert.deepEqual(plain(h.p.surfaceShadow('footer', style)), { radius: 0, color: 'transparent' });
+    assert.equal(h.p.surfaceShadow('search', style), undefined);
+    assert.equal(h.p.surfaceShadow('footer', style), undefined);
   }
-  assert.equal(h.p.surfaceShadow('search', 'flat').radius, 54, 'Flutter flat returns inherited material before recessed style changes');
-  h.p.materials = [h.material('footer', {})]; assert.equal(h.p.surfaceShadow('footer', 'clay').radius, 12);
+  assert.equal(h.p.surfaceShadow('search', 'flat').radius, 18, 'Flutter flat returns inherited material before recessed style changes');
+  h.p.materials = [h.material('footer', {})]; assert.equal(h.p.surfaceShadow('footer', 'clay').radius, 4);
+});
+
+test('outer casts follow the displayed material through style changes and interruptions', () => {
+  const { p, nodes, animations } = page();
+  p.settingsPage = '材质 / 首页引导';
+  p.previewMode = () => '超透';
+  p.animateGlass(() => { p.visualStyle = 'brutalist'; });
+  animations[0].onFrame(.5);
+
+  const halfway = { radius: 9, offsetX: 1.25, offsetY: 5.25, color: '#58514865' };
+  for (const id of ['hero', 'music', 'card:one', '']) {
+    nodes.length = 0;
+    p.Rim(id);
+    assert.deepEqual(plain(nodes.find(n => n.type === 'GlassShadows').props.shadows), [halfway]);
+  }
+  const search = [{ radius: 9, offsetX: 0, offsetY: 4, color: '#09716386' }];
+  assert.deepEqual(plain(p.glassPaint('panel:search').shadows), search);
+  assert.deepEqual(plain(p.glassPaint('panel:footer').shadows), []);
+  nodes.length = 0;
+  p.DraftRim();
+  assert.equal(nodes.find(n => n.type === 'GlassShadows').props.shadows[0].radius, 7);
+
+  p.animateGlass(() => { p.visualStyle = 'clay'; });
+  animations[0].onFrame(.95);
+  assert.deepEqual(plain(p.glassPaint('panel:hero').shadows), [halfway]);
+  assert.deepEqual(plain(p.glassPaint('panel:search').shadows), search);
+  animations[1].onFrame(.25);
+  const casts = plain(p.glassPaint('panel:hero').shadows);
+  assert.equal(casts[0].radius, 7.5);
+  assert.deepEqual(casts[1], { radius: 1, offsetX: .25, offsetY: .5, color: '#21000000' });
+  animations[1].onFinish();
+  assert.deepEqual(plain(p.glassPaint('panel:search').shadows), []);
+  assert.deepEqual(plain(p.glassPaint('panel:hero').shadows),
+    [plain(p.surfaceHighlight()), plain(p.surfaceShadow())]);
 });
 
 test('actual normal Glass has no extra relief Canvas; search retains its real shared inset', () => {
@@ -689,14 +732,14 @@ test('actual music inner uses global Appearance while outer material keeps local
   assert.equal(h.p.depthFor('music'), 2, 'local outer depth is preserved');
   assert.equal(music.attributes.shadow, undefined);
   h.p.Rim('music', 22);
-  assert.equal(h.nodes.find(n => n.type === 'GlassShadows').props.shade.offsetY, 4);
+  assert.equal(h.nodes.find(n => n.type === 'GlassShadows').props.shadows[1].offsetY, 4);
 });
 
 test('actual candidate material preview passes its own mode instead of the saved global mode', () => {
   const { p, nodes } = page(3); assert.equal(p.mode, '磨砂');
-  assert.deepEqual(plain(p.surfaceShadow('', 'flat', 1, '液体玻璃')), { radius: 0, color: 'transparent' });
-  assert.equal(p.surfaceShadow('', 'flat', 1, '超透').radius, 42);
-  assert.equal(p.surfaceShadow('', 'flat', 1, '磨砂').radius, 54); assert.equal(p.mode, '磨砂');
+  assert.equal(p.surfaceShadow('', 'flat', 1, '液体玻璃'), undefined);
+  assert.equal(p.surfaceShadow('', 'flat', 1, '超透').radius, 14);
+  assert.equal(p.surfaceShadow('', 'flat', 1, '磨砂').radius, 18); assert.equal(p.mode, '磨砂');
   p.previewMode = () => '超透'; p.DraftRim();
-  assert.equal(nodes.find(n => n.type === 'GlassShadows').props.shade.radius, 42);
+  assert.equal(nodes.find(n => n.type === 'GlassShadows').props.shadows[0].radius, 14);
 });
