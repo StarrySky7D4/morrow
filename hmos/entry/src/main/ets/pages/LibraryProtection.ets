@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { AttachmentFiles } from '../model/AttachmentFiles';
+import { libraryPresentation } from '../model/LibraryPresentation';
 import { workbench } from '../model/Workbench';
 import { uiText } from '../model/UiStrings';
 
@@ -99,8 +100,12 @@ export struct LibraryProtection {
   @Prop ink: string = '#302D43';
   @Prop muted: string = '#6C667A';
   @Prop accent: string = '#7662BA';
+  @Prop line: string = '#20302D43';
+  @Prop edgeWidth: number = 1;
+  @Prop controlRadius: number = 12;
   @Prop fontFamily: string = 'HarmonyOS Sans';
   @Prop startup: boolean = false;
+  @Prop startupMessage: string = '';
   onRetry: () => void = (): void => {};
   @State private status: ProtectionStatus | undefined = undefined;
   @State private busy: boolean = false;
@@ -116,7 +121,10 @@ export struct LibraryProtection {
 
   aboutToAppear(): void { this.alive = true; this.refreshForeground(); }
   aboutToDisappear(): void { this.alive = false; this.reviewing = false; }
-  private t(zh: string, en: string): string { return this.locale.startsWith('zh') ? zh : en; }
+  private t(zh: string, en: string): string {
+    const translated = uiText(zh, this.locale);
+    return this.locale.startsWith('zh') || translated !== zh ? translated : en;
+  }
   private refreshForeground(): void { if (this.foreground && !this.startup) { this.read(false); } }
 
   private async read(enable: boolean): Promise<void> {
@@ -324,7 +332,7 @@ export struct LibraryProtection {
 
   private description(): string {
     if (this.status?.state === 'active') {
-      return this.t('已启用审计封存，系统密钥保护签名身份。', 'Audit sealing is active. The system protects the signing identity.');
+      return libraryPresentation(this.locale).activeStatus;
     }
     if (this.status?.state === 'restart_required') {
       return this.t('保护密钥已保存。请重新打开应用完成启用。', 'The protection key is ready. Reopen the app to enable protection.');
@@ -343,10 +351,34 @@ export struct LibraryProtection {
       (this.status.state === 'active' && this.status.pending_events !== '0'));
   }
 
-  @Builder private BackupButton(label: string, id: string, canRun: () => boolean, action: () => void) {
-    Button(label).fontFamily(this.fontFamily).fontSize(12).fontColor(this.accent)
-      .backgroundColor('#00000000').border({ width: 1, color: this.accent })
+  @Builder private Icon(code: number, size: number, color: string) {
+    Text(String.fromCodePoint(code)).fontFamily('MorrowIcons').fontSize(size).fontColor(color)
+      .width(size).height(size).textAlign(TextAlign.Center).accessibilityLevel('no')
+  }
+
+  @Builder private Action(label: string, id: string, icon: number, canRun: () => boolean, action: () => void) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 8 }) {
+        this.Icon(icon, 16, this.ink)
+        Text(label).fontFamily(this.fontFamily).fontSize(11).lineHeight(17.6).fontColor(this.ink).layoutWeight(1)
+      }.width('100%').alignItems(VerticalAlign.Center)
+    }.width('100%').constraintSize({ minHeight: 38 }).padding({ left: 12, right: 12, top: 9, bottom: 9 })
+      .backgroundColor(Color.Transparent).border({ width: this.edgeWidth, color: this.line, radius: this.controlRadius })
+      .accessibilityText(label).opacity(canRun() ? 1 : 0.46).id(id).enabled(canRun()).onClick(action)
+  }
+
+  @Builder private Primary(label: string, id: string, canRun: () => boolean, action: () => void) {
+    Button(label, { type: ButtonType.Normal }).fontFamily(this.fontFamily).fontSize(12)
+      .constraintSize({ minHeight: 38 }).borderRadius(this.controlRadius).backgroundColor(this.accent)
       .id(id).enabled(canRun()).onClick(action)
+  }
+
+  @Builder private SectionTitle(label: string) {
+    Text(label).fontFamily(this.fontFamily).fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.ink).width('100%')
+  }
+
+  @Builder private Guide(text: string, id: string) {
+    Text(text).fontFamily(this.fontFamily).fontSize(11).lineHeight(17.6).fontColor(this.muted).width('100%').id(id)
   }
 
   @Builder private LibraryList() {
@@ -361,8 +393,10 @@ export struct LibraryProtection {
             }
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
           if (entry.file_present && entry.id !== this.catalog?.current) {
-            this.BackupButton(this.t('选用', 'Select'), 'library-choose:' + entry.id, (): boolean => this.controlsReady(),
-              (): void => { this.confirmRecovery('library_choose', entry.id, this.libraryName(entry)); })
+            Button(this.t('选用', 'Select'), { type: ButtonType.Normal }).fontFamily(this.fontFamily).fontSize(12)
+              .fontColor(this.accent).backgroundColor(Color.Transparent).height(38).borderRadius(this.controlRadius)
+              .id('library-choose:' + entry.id).enabled(this.controlsReady())
+              .onClick(() => this.confirmRecovery('library_choose', entry.id, this.libraryName(entry)))
           }
         }.width('100%').padding({ top: 6, bottom: 6 }).id('library-entry:' + entry.id)
       }, (entry: LibraryEntry): string => entry.id)
@@ -370,25 +404,85 @@ export struct LibraryProtection {
         TextInput({ text: this.newName, placeholder: this.t('资料库名称', 'Library name') })
           .fontFamily(this.fontFamily).fontSize(13).fontColor(this.ink).maxLength(60)
           .id('library-create-name').enabled(this.controlsReady()).onChange((value: string): void => { this.newName = value; })
+          .borderRadius(this.controlRadius)
         Row({ space: 10 }) {
-          this.BackupButton(uiText('取消', this.locale), 'library-create-cancel', (): boolean => this.controlsReady(),
-            (): void => { this.creating = false; })
-          Button(this.t('新建并选用', 'Create and select')).fontSize(12).backgroundColor(this.accent)
-            .id('library-create-confirm').enabled(this.controlsReady() && !!this.newName.trim())
-            .onClick(() => this.confirmRecovery('library_create', '', this.newName.trim()))
+          Button(uiText('取消', this.locale), { type: ButtonType.Normal }).fontFamily(this.fontFamily).fontSize(12)
+            .fontColor(this.accent).backgroundColor(Color.Transparent).height(38).borderRadius(this.controlRadius)
+            .id('library-create-cancel').enabled(this.controlsReady()).onClick(() => { this.creating = false; })
+          this.Primary(this.t('新建并选用', 'Create and select'), 'library-create-confirm',
+            (): boolean => this.controlsReady() && !!this.newName.trim(),
+            (): void => this.confirmRecovery('library_create', '', this.newName.trim()))
         }.width('100%')
       } else if (this.catalog?.supported) {
-        this.BackupButton(this.t('新建资料库', 'New library'), 'library-create', (): boolean => this.controlsReady(),
+        this.Action(this.t('新建资料库', 'New library'), 'library-create', 0xf537, (): boolean => this.controlsReady(),
           (): void => { this.creating = true; this.newName = ''; })
       }
     }.width('100%').alignItems(HorizontalAlign.Start).id('library-catalog')
   }
 
-  build() {
+  @Builder private LibraryActions() {
+    Column({ space: 8 }) {
+      this.Action(this.choosing ? libraryPresentation(this.locale).hideLibraries : libraryPresentation(this.locale).chooseLibrary,
+        'library-catalog-open', 0xf77d, (): boolean => this.controlsReady(), (): void => { this.showLibraries(); })
+      if (this.choosing) { this.LibraryList() }
+      if (!this.startup && this.status?.can_switch_previous) {
+        this.Action(libraryPresentation(this.locale).switchPrevious, 'library-switch-previous', 0xf7ef,
+          (): boolean => this.controlsReady(), (): void => this.confirmRecovery('library_switch_previous'))
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder private BackupActions() {
     Column({ space: 12 }) {
+      this.SectionTitle(libraryPresentation(this.locale).backup)
+      Column({ space: 8 }) {
+        this.Guide(libraryPresentation(this.locale).snapshotContents, 'library-backup-snapshot-guide')
+        this.Action(uiText('备份内容库', this.locale), 'library-backup-snapshot', 0xf134,
+          (): boolean => this.controlsReady() && !this.sealingPending(), (): void => { this.backup(true); })
+      }.width('100%')
+      Column({ space: 8 }) {
+        this.Guide(libraryPresentation(this.locale).keyContents, 'library-backup-key-guide')
+        this.Action(uiText('备份保护文件', this.locale), 'library-backup-key', 0xf0125,
+          (): boolean => this.controlsReady(), (): void => { this.backup(false); })
+      }.width('100%')
+    }.width('100%').alignItems(HorizontalAlign.Start).id('library-backup-actions')
+  }
+
+  @Builder private RecoveryActions() {
+    Column({ space: 12 }) {
+      this.SectionTitle(libraryPresentation(this.locale).recovery)
+      Column({ space: 8 }) {
+        this.Guide(libraryPresentation(this.locale).restoreSnapshot, 'library-restore-snapshot-guide')
+        this.Action(uiText('从内容库备份恢复', this.locale), 'library-restore-snapshot', 0xf134,
+          (): boolean => this.controlsReady(), (): void => this.confirmRecovery('library_restore_snapshot'))
+      }.width('100%')
+      Column({ space: 8 }) {
+        this.Guide(libraryPresentation(this.locale).windowsContents, 'library-import-windows-guide')
+        this.Action(libraryPresentation(this.locale).importWindows, 'library-import-windows', 0xf026a,
+          (): boolean => this.controlsReady(), (): void => this.confirmRecovery('library_import_windows'))
+      }.width('100%')
+      if (this.startup) {
+        Column({ space: 8 }) {
+          this.Guide(libraryPresentation(this.locale).restoreKeyGuide, 'library-restore-key-guide')
+          this.Action(libraryPresentation(this.locale).restoreKey, 'library-restore-key', 0xf0343,
+            (): boolean => this.controlsReady(), (): void => this.confirmRecovery('library_restore_key'))
+        }.width('100%')
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start).id('library-recovery-actions')
+  }
+
+  build() {
+    Column({ space: 16 }) {
+      if (this.startup && this.startupMessage && !this.selectionPending && !this.keyRestored) {
+        Text(this.startupMessage).fontFamily(this.fontFamily).fontSize(13).lineHeight(21).fontColor(this.muted)
+          .width('100%').id('library-startup-message')
+      }
       if (this.description()) {
-        Text(this.description()).fontFamily(this.fontFamily).fontSize(13).lineHeight(22).fontColor(this.ink)
-          .id('library-protection-status').width('100%')
+        Row({ space: 8 }) {
+          this.Icon(0xf0343, 16, this.ink)
+          Text(this.description()).fontFamily(this.fontFamily).fontSize(13).lineHeight(20.8).fontColor(this.ink)
+            .id('library-protection-status').layoutWeight(1)
+        }.width('100%').alignItems(VerticalAlign.Top)
       }
       if (this.sealingPending()) {
         Text(this.t('待封存记录 ', 'Records waiting ') + (this.status?.pending_events ?? '')).fontFamily(this.fontFamily)
@@ -403,42 +497,27 @@ export struct LibraryProtection {
           .fontFamily(this.fontFamily).fontSize(13).fontColor(this.ink).id('library-restart-notice').width('100%')
       }
       if (this.busy) {
-        LoadingProgress().width(22).height(22).color(this.accent).id('library-protection-loading')
+        Row({ space: 8 }) {
+          LoadingProgress().width(18).height(18).color(this.accent).id('library-protection-loading')
+          Text(uiText('正在处理…', this.locale)).fontFamily(this.fontFamily).fontSize(11).fontColor(this.muted)
+            .layoutWeight(1).id('library-protection-loading-text')
+        }.width('100%')
       }
-      if (this.startup || this.status) {
-        Button(this.choosing ? this.t('收起资料库列表', 'Hide libraries') : this.t('选择资料库', 'Choose library'))
-          .fontFamily(this.fontFamily).fontSize(12).fontColor(this.accent)
-          .backgroundColor('#00000000').border({ width: 1, color: this.accent })
-          .id('library-catalog-open').enabled(this.controlsReady()).onClick(() => this.showLibraries())
-        if (this.choosing) { this.LibraryList() }
-      }
-      if (!this.startup && !this.selectionPending && (this.notice || this.sealingPending())) {
-        Button(this.t('重新核对', 'Check again')).fontSize(12).backgroundColor(this.accent).id('library-protection-refresh')
-          .enabled(!this.busy).onClick(() => this.read(false))
-      } else if (this.status?.supported && this.status.state === 'legacy') {
-        Button(this.t('启用内容保护', 'Enable library protection')).fontSize(12).backgroundColor(this.accent)
-          .id('library-protection-enable').enabled(this.controlsReady()).onClick(() => this.confirmEnable())
-      }
-      if (!this.startup && (this.status?.state === 'active' || this.status?.state === 'attention')) {
-        this.BackupButton(this.t('备份内容库', 'Back up library'), 'library-backup-snapshot',
-          (): boolean => this.controlsReady() && !this.sealingPending(), (): void => { this.backup(true); })
-        this.BackupButton(this.t('备份保护文件', 'Back up protection file'), 'library-backup-key',
-          (): boolean => this.controlsReady(), (): void => { this.backup(false); })
-      }
-      if (this.startup || this.status?.supported) {
-        this.BackupButton(this.t('从内容库备份恢复', 'Restore from library backup'), 'library-restore-snapshot',
-          (): boolean => this.controlsReady(), (): void => { this.confirmRecovery('library_restore_snapshot'); })
-        this.BackupButton(this.t('导入 Windows 备份', 'Import Windows backup'), 'library-import-windows',
-          (): boolean => this.controlsReady(), (): void => { this.confirmRecovery('library_import_windows'); })
+      if (!this.selectionPending && !this.keyRestored) {
+        if (!this.startup && (this.notice || this.sealingPending())) {
+          this.Primary(this.t('重新核对', 'Check again'), 'library-protection-refresh', (): boolean => this.controlsReady(),
+            (): void => { this.read(false); })
+        } else if (this.status?.supported && this.status.state === 'legacy') {
+          this.Primary(this.t('启用内容保护', 'Enable library protection'), 'library-protection-enable', (): boolean => this.controlsReady(),
+            (): void => this.confirmEnable())
+        }
+        if (this.startup || this.status) { this.LibraryActions() }
+        if (!this.startup && (this.status?.state === 'active' || this.status?.state === 'attention')) { this.BackupActions() }
+        if (this.startup || this.status?.supported) { this.RecoveryActions() }
       }
       if (this.startup) {
-        this.BackupButton(this.t('恢复保护文件', 'Restore protection file'), 'library-restore-key',
-          (): boolean => this.controlsReady(), (): void => { this.confirmRecovery('library_restore_key'); })
-        Button(uiText('重新打开', this.locale)).backgroundColor(this.accent).enabled(!this.busy && !this.reviewing)
-          .id('library-retry-open').onClick(() => this.onRetry())
-      } else if (this.status?.can_switch_previous) {
-        this.BackupButton(this.t('切换到上一个资料库', 'Switch to previous library'), 'library-switch-previous',
-          (): boolean => this.controlsReady(), (): void => { this.confirmRecovery('library_switch_previous'); })
+        this.Primary(this.t('重新打开', 'Reopen'), 'library-retry-open',
+          (): boolean => this.foreground && !this.busy && !this.reviewing, (): void => this.onRetry())
       }
     }.width('100%').alignItems(HorizontalAlign.Start).id('library-protection')
   }

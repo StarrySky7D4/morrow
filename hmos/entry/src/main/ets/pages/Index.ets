@@ -6980,7 +6980,8 @@ struct Index {
             } else if (this.settingsPage === '内容保护') {
               Column() {
                 LibraryProtection({ foreground: this.foreground, locale: this.locale, ink: this.ink(), muted: this.muted(),
-                  accent: this.accent(), fontFamily: this.fontFamily || 'HarmonyOS Sans' })
+                  accent: this.accent(), line: this.line(), edgeWidth: this.styleEdgeWidth(), controlRadius: this.round(12),
+                  fontFamily: this.fontFamily || 'HarmonyOS Sans' })
               }.width('100%').padding(19).borderRadius(this.round(22, 'appearance'))
                 .backdropBlur(this.glassPaint('panel:appearance').blur).linearGradient(this.glassPaint('panel:appearance').gradient)
                 .border(this.glassBorder('appearance'))
@@ -8483,14 +8484,15 @@ struct Index {
           Scroll() {
             Column({ space: 12 }) {
               this.Glyph(() => 0xf034d, 36, () => this.accent())
-              Text(this.busy ? 'Morrow' : (this.locale.startsWith('zh') ? '打开资料库' : 'Open library'))
-                .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(24).fontWeight(FontWeight.Medium).fontColor(this.ink())
-              Text(this.busy ? (this.locale.startsWith('zh') ? '正在打开工作区…' : 'Opening the workbench…') : this.message)
-                .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).lineHeight(21).fontColor(this.muted())
-                .id('library-startup-message')
-              if (!this.busy) {
-                LibraryProtection({ startup: true, foreground: this.foreground, locale: this.locale,
+              Text(this.busy ? 'Morrow' : this.t('重新打开工作台'))
+                .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(24).fontWeight(600).fontColor(this.ink())
+              if (this.busy) {
+                Text(this.locale.startsWith('zh') ? '正在打开工作区…' : 'Opening the workbench…')
+                  .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).lineHeight(21).fontColor(this.muted())
+              } else {
+                LibraryProtection({ startup: true, startupMessage: this.message, foreground: this.foreground, locale: this.locale,
                   ink: this.ink(), muted: this.muted(), accent: this.accent(),
+                  line: this.line(), edgeWidth: this.styleEdgeWidth(), controlRadius: this.round(12),
                   fontFamily: this.fontFamily || 'HarmonyOS Sans', onRetry: (): void => { this.start(); } })
               }
             }.alignItems(HorizontalAlign.Start).width('100%').padding(28)
