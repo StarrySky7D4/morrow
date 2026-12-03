@@ -495,6 +495,108 @@ test('session loading rejects an archived current session or malformed optional 
 
 const modelScope = { reference: 'a'.repeat(64), origin: 'http://127.0.0.1:18743', target: '/v1/models' };
 
+function composerForTest() {
+  const source = readFileSync(resolve(__dirname, '../entry/src/main/ets/pages/CodexAssistant.ets'), 'utf8');
+  const header = source.slice(source.indexOf('function sameConnection('), source.indexOf('\n@Component'));
+  const methods = ['promptChanged', 'composerKey', 'label', 'prompt', 'canConfirmSend', 'confirmSend', 'updateLinkSearch'];
+  const members = methods.map(name => {
+    const index = source.indexOf('  private ' + name + '(');
+    assert.ok(index >= 0, name);
+    const prefix = 'class Composer {\n';
+    const parsed = ts.createSourceFile('composer-member.ts', prefix + source.slice(index) + '\n}', ts.ScriptTarget.ES2020, true);
+    const member = parsed.statements[0].members[0];
+    assert.equal(member.name.getText(parsed), name);
+    return source.slice(index, index + member.end - prefix.length);
+  });
+  const exported = {};
+  const model = assistant();
+  const KeyCode = { KEYCODE_ENTER: 2054, KEYCODE_NUMPAD_ENTER: 2119 };
+  const KeyType = { Down: 1, Up: 2 };
+  const code = ts.transpileModule(header + '\nexport class Composer {\n' + members.join('\n') + '\n}', {
+    compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS }
+  });
+  vm.runInNewContext(code.outputText, { exports: exported, KeyCode, KeyType, canAskCodex: model.canAskCodex, codexActions: model.codexActions });
+  const connection = { reference: modelScope.reference, revision: '1', model: 'fixture-default', format: 'chat', target: '/v1/chat/completions' };
+  const chat = { ...savedSession };
+  const alerts = [];
+  const sent = [];
+  const view = Object.assign(new exported.Composer(), {
+    active: true, alive: true, busy: false, journal: { current: chat.id }, question: 'Saved draft', action: model.codexActions[0],
+    chat: () => chat, selectedConnection: () => connection, connectionEndpoint: () => ({ policy: { origin: modelScope.origin } }),
+    assistant: () => true, flushDraft: () => true, t: (_, en) => en, getUIContext: () => ({ showAlertDialog: alert => alerts.push(alert) }),
+    editPrompt(id, value, action) { assert.equal(id, chat.id); this.question = value; this.action = action; },
+    send(review) { sent.push(review); }
+  });
+  const key = (keyCode, flags = [], extra = {}) => ({ keyCode, type: KeyType.Down,
+    getModifierKeyState: wanted => wanted.every(flag => flags.includes(flag)), ...extra });
+  return { view, chat, alerts, sent, connection, key, KeyCode, KeyType };
+}
+
+test('the exact composer shortcut opens one review, respects IME composition, and leaves plain Enter to the editor', () => {
+  const { view, chat, alerts, sent, key, KeyCode, KeyType } = composerForTest();
+  assert.equal(view.composerKey(chat.id, key(KeyCode.KEYCODE_ENTER)), false);
+  assert.equal(view.composerKey(chat.id, key(KeyCode.KEYCODE_ENTER, ['Ctrl', 'Shift'])), false);
+  assert.equal(view.composerKey(chat.id, key(KeyCode.KEYCODE_ENTER, ['Ctrl'], { type: KeyType.Up })), false);
+  assert.equal(view.composerKey(chat.id, key(KeyCode.KEYCODE_ENTER, ['Ctrl'], { metaKey: 1 })), false);
+  view.promptChanged(chat.id, 'Partial input', { value: 'partial' });
+  assert.equal(view.question, 'Saved draft');
+  assert.equal(view.canConfirmSend(), false);
+  assert.equal(view.composerKey(chat.id, key(KeyCode.KEYCODE_ENTER, ['Ctrl'])), true);
+  assert.equal(alerts.length, 0);
+  view.promptChanged(chat.id, 'Committed question');
+  assert.equal(view.composerKey('other-chat', key(KeyCode.KEYCODE_ENTER, ['Ctrl'])), false);
+  assert.equal(view.composerKey(chat.id, key(KeyCode.KEYCODE_NUMPAD_ENTER, ['Ctrl'])), true);
+  view.composerKey(chat.id, key(KeyCode.KEYCODE_ENTER, ['Ctrl']));
+  assert.equal(alerts.length, 1);
+  assert.equal(sent.length, 0);
+  alerts[0].secondaryButton.action();
+  alerts[0].secondaryButton.action();
+  assert.deepEqual(sent.map(review => review.turn.question), ['Committed question']);
+});
+
+test('a destination change is named at review, and a dismissed review cannot dispatch the request', () => {
+  const { view, chat, alerts, sent, connection } = composerForTest();
+  chat.lastDestination = { origin: modelScope.origin, connection: { ...connection, model: 'previous model' } };
+  view.confirmSend();
+  assert.equal(alerts[0].title, 'Continue this conversation with a new connection?');
+  assert.match(alerts[0].message, /127\.0\.0\.1:18743\/v1\/chat\/completions\nfixture-default/);
+  let dismissed = false;
+  alerts[0].onWillDismiss({ dismiss() { dismissed = true; } });
+  alerts[0].secondaryButton.action();
+  assert.equal(dismissed, true);
+  assert.equal(sent.length, 0);
+  chat.lastDestination = { origin: modelScope.origin, connection };
+  view.confirmSend();
+  assert.equal(alerts[1].title, 'Confirm send');
+});
+
+test('reference search returns only cards that are not already linked', () => {
+  const { view } = composerForTest();
+  const linked = { id: 'card', title: 'old', source: 'revision' };
+  const result = { id: 'new', title: 'new', source: 'revision' };
+  view.findCards = query => { assert.equal(query, 'query'); return [linked, result]; };
+  view.updateLinkSearch('query');
+  assert.equal(view.search, 'query');
+  assert.deepEqual(view.matches, [result]);
+});
+
+test('the last destination and selected operation survive a draft save and cold history load', () => {
+  const connection = { reference: modelScope.reference, revision: '1', model: 'historical', format: 'chat', target: '/v1/chat/completions' };
+  const lastDestination = { origin: modelScope.origin, connection };
+  const fixture = sessionHistory({ version: 1, current: 'a', chats: [{ ...savedSession, lastDestination }] });
+  const first = fixture.open();
+  first.save(first.load());
+  const cold = fixture.open();
+  const journal = cold.load();
+  assert.equal(journal.chats[0].turns, undefined);
+  journal.chats[0] = fixture.updateCodexChat(journal.chats[0], { draft: 'Draft remains', action: 'codex.assist.rewrite' });
+  cold.save(journal);
+  const saved = fixture.open().load().chats[0];
+  assert.deepEqual(plain(saved.lastDestination), lastDestination);
+  assert.equal(saved.action, 'codex.assist.rewrite');
+  assert.equal(saved.draft, 'Draft remains');
+});
+
 test('model discovery follows the exact API suffix and only shows valid distinct model IDs', () => {
   assert.equal(codexModels.codexModelsTarget('/proxy/v1/responses', 'responses'), '/proxy/v1/models');
   assert.equal(codexModels.codexModelsTarget('/proxy/v1/chat/completions', 'chat'), '/proxy/v1/models');

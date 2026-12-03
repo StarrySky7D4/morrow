@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-03 **v124 / dev114** 对照 Flutter 的 Codex 输入区，加入卡片引用标签、操作标签和键盘发送确认。在会话元数据中保存上次确认的目标，继续沿用获批端点、卡片引用范围和 Rust HTTP 请求。[v124 验证](../reports/ui-source/v124/validation.md)
+
 2026-12-03 **v123 / dev113** 对照 Flutter 的会话按需读取。鸿蒙打开当前会话时异步读取其问答，切换会话后停止旧会话的后续读取。发送继续沿用既有 Codex 权限与 Rust 请求实现。[v123 验证](../reports/ui-source/v123/validation.md)
 
 2026-12-03 **v122 / dev112** 对照 Flutter 的逐轮记录、流式保存和生成时会话切换。鸿蒙迁移旧版会话文件，用索引一次提交变更，沿用 Rust HTTP 插件及现有发送确认。[v122 验证](../reports/ui-source/v122/validation.md)

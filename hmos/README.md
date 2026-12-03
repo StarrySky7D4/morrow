@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-03 **v124 / dev114** Codex 输入区增加可移除的卡片引用和操作标签，输入框随草稿增长。`Ctrl+Enter` 打开发送确认，已有会话切换连接或模型时会明确提示。[v124 验证](reports/ui-source/v124/validation.md)
+
 2026-12-03 **v123 / dev113** Codex 按需加载打开的会话问答。单个会话的问答读失败时可在原处重试，其他会话和已保存的草稿仍可使用。[v123 验证](reports/ui-source/v123/validation.md)
 
 2026-12-03 **v122 / dev112** Codex 按轮保存会话历史。生成回答时可以切换会话继续写草稿，回答仍回到原会话。进程中断后可回看最近保存的文字。[v122 验证](reports/ui-source/v122/validation.md)

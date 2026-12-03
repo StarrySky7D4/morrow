@@ -4,14 +4,18 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { CodexConnection, CodexLink, CodexTurn, codexActions, validCodexConnection } from './CodexAssist';
 import { CodexModelChoice, validCodexModelChoices } from './CodexModels';
 
+export interface CodexSendDestination { origin: string; connection: CodexConnection; }
+
 interface CodexChatMetadata {
   id: string; title: string; links: CodexLink[];
   archived?: boolean; draft?: string; action?: string; models?: CodexModelChoice[];
+  lastDestination?: CodexSendDestination;
 }
 export interface CodexChat extends CodexChatMetadata { turns?: CodexTurn[]; }
 export interface CodexChatUpdate {
   title?: string; links?: CodexLink[]; turns?: CodexTurn[];
   archived?: boolean; draft?: string; action?: string; models?: CodexModelChoice[];
+  lastDestination?: CodexSendDestination;
 }
 export interface CodexJournal { version: number; current: string; chats: CodexChat[]; connection?: CodexConnection; }
 export type CodexSessionChange = 'archive' | 'restore' | 'delete';
@@ -30,7 +34,7 @@ export function newCodexChat(): CodexChat {
 export function updateCodexChat(chat: CodexChat, update: CodexChatUpdate): CodexChat {
   return { id: chat.id, title: update.title ?? chat.title, links: update.links ?? chat.links, turns: update.turns ?? chat.turns,
     archived: update.archived ?? chat.archived, draft: update.draft ?? chat.draft, action: update.action ?? chat.action,
-    models: update.models ?? chat.models };
+    models: update.models ?? chat.models, lastDestination: update.lastDestination ?? chat.lastDestination };
 }
 
 export function changeCodexSession(journal: CodexJournal, id: string, change: CodexSessionChange): CodexJournal | undefined {
@@ -60,6 +64,11 @@ function validateTurn(turn: CodexTurn, index: number): void {
     !['sending', 'complete', 'stopped', 'failed', 'interrupted'].includes(turn.state)) { throw new Error('CodexHistoryUnavailable'); }
 }
 
+function validDestination(value: CodexSendDestination): boolean {
+  return !!value && typeof value.origin === 'string' && value.origin.length <= 512 &&
+    /^https?:\/\/[^/\s?#@]+$/.test(value.origin) && !!value.connection && validCodexConnection(value.connection);
+}
+
 function validateJournal(value: CodexJournal, legacy: boolean = false): void {
   if (!value || value.version !== 1 || !Array.isArray(value.chats) ||
     !value.chats.some((chat: CodexChat): boolean => chat?.id === value.current && !chat?.archived) ||
@@ -71,6 +80,7 @@ function validateJournal(value: CodexJournal, legacy: boolean = false): void {
       (chat.draft !== undefined && typeof chat.draft !== 'string') ||
       (chat.action !== undefined && !codexActions.includes(chat.action)) ||
       !validCodexModelChoices(chat.models) || !validateLinks(chat.links) ||
+      (chat.lastDestination !== undefined && !validDestination(chat.lastDestination)) ||
       ((legacy || chat.turns !== undefined) && !Array.isArray(chat.turns))) {
       throw new Error('CodexHistoryUnavailable');
     }
@@ -80,12 +90,12 @@ function validateJournal(value: CodexJournal, legacy: boolean = false): void {
 
 function chatMetadata(chat: CodexChat): CodexChatMetadata {
   return { id: chat.id, title: chat.title, links: chat.links, archived: chat.archived, draft: chat.draft,
-    action: chat.action, models: chat.models };
+    action: chat.action, models: chat.models, lastDestination: chat.lastDestination };
 }
 
 function withTurns(meta: CodexChatMetadata, turns?: CodexTurn[]): CodexChat {
   return { id: meta.id, title: meta.title, links: meta.links, archived: meta.archived, draft: meta.draft,
-    action: meta.action, models: meta.models, turns };
+    action: meta.action, models: meta.models, lastDestination: meta.lastDestination, turns };
 }
 
 function recoverInterrupted(turns: CodexTurn[]): void {
