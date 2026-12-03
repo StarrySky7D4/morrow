@@ -189,6 +189,32 @@ export function alpha(color: string, value: number): string {
   return '#' + Math.round(Math.max(0, Math.min(1, value)) * 255).toString(16).padStart(2, '0') + color.substring(1);
 }
 
+export interface ReliefFrame {
+  weights: number[];
+  depth: number;
+  darkness: number;
+  surface: string;
+}
+
+export function reliefFrame(style: string, depth: number, dark: boolean, surface: string): ReliefFrame {
+  return { weights: visualStyles.map((choice: string): number => choice === style ? 1 : 0),
+    depth, darkness: dark ? 1 : 0, surface };
+}
+
+export function sameReliefFrame(a: ReliefFrame, b: ReliefFrame): boolean {
+  return a.depth === b.depth && a.darkness === b.darkness && a.surface === b.surface &&
+    a.weights.every((weight: number, index: number): boolean => weight === b.weights[index]);
+}
+
+export function blendReliefFrame(from: ReliefFrame, to: ReliefFrame, t: number): ReliefFrame {
+  if (t <= 0) { return from; }
+  if (t >= 1) { return to; }
+  return { weights: from.weights.map((weight: number, index: number): number => weight + (to.weights[index] - weight) * t),
+    depth: from.depth + (to.depth - from.depth) * t,
+    darkness: from.darkness + (to.darkness - from.darkness) * t,
+    surface: mix(from.surface, to.surface, t) };
+}
+
 export interface InputAppearance {
   style: string;
   depth: number;
@@ -197,6 +223,8 @@ export interface InputAppearance {
   surface: string;
   line: string;
   accent: string;
+  relief?: ReliefFrame;
+  borders?: InputBorderStates;
 }
 
 export const defaultInputAppearance: InputAppearance = {
@@ -205,7 +233,15 @@ export const defaultInputAppearance: InputAppearance = {
 
 export interface InputBorderPaint { width: number; color: string; }
 
+export interface InputBorderStates {
+  normal: InputBorderPaint;
+  focused: InputBorderPaint;
+  disabled: InputBorderPaint;
+}
+
 export function inputBorderPaint(theme: InputAppearance, focused: boolean, enabled: boolean): InputBorderPaint {
+  const borders = theme.borders;
+  if (borders) { return !enabled ? borders.disabled : focused ? borders.focused : borders.normal; }
   const base = theme.style === 'brutalist' ? 2 : theme.style === 'industrial' ? 1.6 : 1;
   if (enabled) {
     return { width: base + (focused && theme.style !== 'flat' ? .5 : 0), color: focused ? theme.accent : theme.line };

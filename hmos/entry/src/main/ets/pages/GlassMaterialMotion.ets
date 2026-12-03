@@ -1,4 +1,5 @@
 import { AnimatorResult, UIContext, curves } from '@kit.ArkUI';
+import { InputAppearance, InputBorderPaint, ReliefFrame, blendReliefFrame, inputBorderPaint, mix, reliefFrame, sameReliefFrame } from '../model/Appearance';
 import { GlassRim } from './StudioArtwork';
 
 const duration: number = 360;
@@ -14,6 +15,7 @@ export interface GlassPaint {
   border: GlassBorderPaint;
   liquid: number;
   radius: number;
+  relief: ReliefFrame;
 }
 
 export interface GlassBorderPaint extends BorderOptions {
@@ -33,6 +35,26 @@ function blendGlassColor(from: string, to: string, t: number): string {
   return color;
 }
 
+function blendBorder(from: InputBorderPaint, to: InputBorderPaint, t: number): InputBorderPaint {
+  return { width: from.width + (to.width - from.width) * t, color: blendGlassColor(from.color, to.color, t) };
+}
+
+export function blendInputAppearance(from: InputAppearance, to: InputAppearance, t: number): InputAppearance {
+  if (t <= 0) { return from; }
+  if (t >= 1) { return to; }
+  const relief = blendReliefFrame(from.relief ?? reliefFrame(from.style, from.depth, from.dark, from.surface),
+    to.relief ?? reliefFrame(to.style, to.depth, to.dark, to.surface), t);
+  return { style: to.style, depth: relief.depth, dark: relief.darkness >= .5, surface: relief.surface,
+    radius: from.radius + (to.radius - from.radius) * t, line: blendGlassColor(from.line, to.line, t),
+    accent: mix(from.accent, to.accent, t), relief,
+    borders: {
+      normal: blendBorder(inputBorderPaint(from, false, true), inputBorderPaint(to, false, true), t),
+      focused: blendBorder(inputBorderPaint(from, true, true), inputBorderPaint(to, true, true), t),
+      disabled: blendBorder(inputBorderPaint(from, false, false), inputBorderPaint(to, false, false), t)
+    }
+  };
+}
+
 export function blendGlassPaint(from: GlassPaint, to: GlassPaint, t: number): GlassPaint {
   if (t <= 0) { return from; }
   if (t >= 1) { return to; }
@@ -47,17 +69,20 @@ export function blendGlassPaint(from: GlassPaint, to: GlassPaint, t: number): Gl
     border: { width: from.border.width + (to.border.width - from.border.width) * t,
       color: blendGlassColor(from.border.color, to.border.color, t) },
     liquid: from.liquid + (to.liquid - from.liquid) * t,
-    radius: from.radius + (to.radius - from.radius) * t
+    radius: from.radius + (to.radius - from.radius) * t,
+    relief: blendReliefFrame(from.relief, to.relief, t)
   };
 }
 
 export class GlassPaintScene {
   readonly standard: GlassPaint;
   readonly specific: Map<string, GlassPaint>;
+  readonly input: InputAppearance;
 
-  constructor(standard: GlassPaint, specific: Map<string, GlassPaint>) {
+  constructor(standard: GlassPaint, specific: Map<string, GlassPaint>, input: InputAppearance) {
     this.standard = standard;
     this.specific = specific;
+    this.input = input;
   }
 
   get(id: string): GlassPaint { return this.specific.get(id) ?? this.standard; }
@@ -65,8 +90,10 @@ export class GlassPaintScene {
   same(other: GlassPaintScene): boolean {
     const samePaint = (a: GlassPaint, b: GlassPaint): boolean => a.blur === b.blur && a.liquid === b.liquid && a.radius === b.radius &&
       a.border.width === b.border.width && a.border.color === b.border.color &&
+      sameReliefFrame(a.relief, b.relief) &&
       a.gradient.colors.every((stop: [ResourceColor, number], index: number): boolean => stop[0] === b.gradient.colors[index][0]);
-    if (!samePaint(this.standard, other.standard) || this.specific.size !== other.specific.size) { return false; }
+    if (!samePaint(this.standard, other.standard) || this.specific.size !== other.specific.size ||
+      this.input.line !== other.input.line || this.input.accent !== other.input.accent) { return false; }
     for (const id of this.specific.keys()) {
       if (!other.specific.has(id) || !samePaint(this.get(id), other.get(id))) { return false; }
     }
@@ -81,7 +108,8 @@ export class GlassPaintScene {
     for (const id of other.specific.keys()) {
       if (!specific.has(id)) { specific.set(id, blendGlassPaint(this.standard, other.get(id), t)); }
     }
-    return new GlassPaintScene(blendGlassPaint(this.standard, other.standard, t), specific);
+    return new GlassPaintScene(blendGlassPaint(this.standard, other.standard, t), specific,
+      blendInputAppearance(this.input, other.input, t));
   }
 }
 

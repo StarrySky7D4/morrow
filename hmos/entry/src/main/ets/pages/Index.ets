@@ -39,7 +39,7 @@ import { uiText } from '../model/UiStrings';
 import { resolveUiLocale, uiLanguageChoices, uiLanguageNames } from '../model/UiLocale';
 import { preferences } from '@kit.ArkData';
 import { AppearanceSnapshot, InputAppearance, MaterialChoice, TipItem, TipTexts, alpha, mix, contrast, themeTint, visualStyles, visualStyleLabels,
-  styleRadiusScale, resolveMaterial, normalizeMaterials, canFollow, summaryMaterialId, summaryMaterialIds,
+  styleRadiusScale, reliefFrame, resolveMaterial, normalizeMaterials, canFollow, summaryMaterialId, summaryMaterialIds,
   defaultDailyTipIds, maxTipItems, maxTipTextLength, tipComponentIds, tipCompletion } from '../model/Appearance';
 import { workspaceTipItems, replaceWorkspaceTips, moveTipItem } from '../model/WorkspaceTips';
 import { RotatingTip } from './RotatingTip';
@@ -63,7 +63,8 @@ import { StudioDialogLayer } from './StudioDialogLayer';
 import { SurfaceRelief } from './SurfaceRelief';
 import { StyledInputFrame } from './StyledInputFrame';
 import { GlassShadows } from './GlassShadows';
-import { GlassBorderPaint, GlassMaterialRim, GlassMaterialAnimator, GlassPaint, GlassPaintScene, blendGlassPaint } from './GlassMaterialMotion';
+import { GlassBorderPaint, GlassMaterialRim, GlassMaterialAnimator, GlassPaint, GlassPaintScene, blendGlassPaint,
+  blendInputAppearance } from './GlassMaterialMotion';
 import { RecessedGlassRelief } from './RecessedGlassRelief';
 import { AmbientBackdrop, IdeaOrb, GlassRim, PaperBackdrop } from './StudioArtwork';
 import { common } from '@kit.AbilityKit';
@@ -4449,6 +4450,7 @@ struct Index {
     }
     return { blur: preview?.blur ?? this.materialBlur(component), gradient,
       radius: id === 'preview' ? this.previewRadius() : this.round(20, component),
+      relief: reliefFrame(this.visualStyle, id === 'preview' ? this.previewDepth() : this.depthFor(component), this.dark, this.surface()),
       border: this.targetGlassBorder(mode), liquid: this.hasLiquidRim(component, mode) ? 1 : 0 };
   }
   private captureGlassPaint(): GlassPaintScene {
@@ -4461,7 +4463,7 @@ struct Index {
     if (specific.has('panel:summary')) {
       for (const id of summaryMaterialIds) { specific.set('panel:' + id, this.glassPaintTarget('panel:' + id)); }
     }
-    return new GlassPaintScene(this.glassPaintTarget('panel:'), specific);
+    return new GlassPaintScene(this.glassPaintTarget('panel:'), specific, this.inputAppearanceTarget());
   }
   private finishGlassPaint(): void {
     this.glassAnimator.cancel();
@@ -5475,8 +5477,8 @@ struct Index {
         panelHeight: this.surfaceAreas[layoutId + ':' + base]?.[1] ?? 0, corner: this.glassCorner(base, 'panel:' + id),
         shade: this.surfaceShadow(id), light: this.surfaceHighlight(id), motion: this.liquidMotionEnabled() })
       // Only the search Glass has an inset. The material highlights use the outer cast above.
-      if (id === 'search') { RecessedGlassRelief({ style: this.visualStyle, depth: this.depthFor(id), depthMultiplier: -1,
-        dark: this.dark, surface: this.surface(), radius: this.glassCorner(base, 'panel:' + id) }) }
+      if (id === 'search') { RecessedGlassRelief({ frame: this.glassPaint('panel:' + id).relief, depthMultiplier: -1,
+        radius: this.glassCorner(base, 'panel:' + id) }) }
       GlassMaterialRim({ dark: this.dark, radius: this.glassCorner(base, 'panel:' + id), intensity: this.glassPaint('panel:' + id).liquid,
         motion: this.liquidMotionEnabled() })
     }.width(this.surfaceAreas[layoutId + ':' + base]?.[0] ?? 0).height(this.surfaceAreas[layoutId + ':' + base]?.[1] ?? 0)
@@ -6822,7 +6824,7 @@ struct Index {
   MusicPanel(settingsHome: boolean = false) {
     MusicPanelContent({ view: this.musicView, callbacks: this.musicCallbacks, fontFamily: this.fontFamily,
       locale: this.locale, ink: this.ink(), muted: this.muted(), accent: this.accent(), line: this.line(), dark: this.dark, surface: this.surface(),
-      style: this.visualStyle, depth: this.styleDepth, radiusScale: this.round(20) / 20,
+      style: this.visualStyle, depth: this.styleDepth, radiusScale: this.glassCorner(20) / 20, relief: this.glassPaint().relief,
       motion: this.liquidMotionEnabled(), extraMenu: (): MenuElement[] => this.surfaceMenu('music', settingsHome) })
       .padding(16).width('100%').borderRadius(this.glassCorner(22, 'panel:music')).backdropBlur(this.glassPaint('panel:music').blur)
       .linearGradient(this.glassPaint('panel:music').gradient).overlay(this.Rim('music', 22))
@@ -7267,9 +7269,16 @@ struct Index {
     this.studioClosing = '';
     finish?.();
   }
-  private inputAppearance(): InputAppearance {
+  private inputAppearanceTarget(): InputAppearance {
     return { style: this.visualStyle, depth: this.styleDepth, dark: this.dark, radius: this.round(13),
       surface: this.surface(), accent: this.accent(), line: this.line() };
+  }
+  private inputAppearance(): InputAppearance {
+    const t = this.glassProgress;
+    if (t < 1 && this.glassFrom && this.glassTarget && this.liquidMotionEnabled()) {
+      return blendInputAppearance(this.glassFrom.input, this.glassTarget.input, t);
+    }
+    return this.inputAppearanceTarget();
   }
 
   private cardSelectorMenuChanged(id: string, visible: boolean): void {

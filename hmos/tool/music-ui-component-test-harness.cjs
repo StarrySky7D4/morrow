@@ -94,12 +94,12 @@ function insetHarness(props = {}) {
   const appearance = {};
   vm.runInNewContext(compile(fs.readFileSync(filename, 'utf8'), filename), { exports: appearance }, { filename });
   const panelSource = source('MusicPanel'), reliefSource = source('RecessedGlassRelief'), timers = new Map(); let timer = 0;
-  const globals = { exports: {}, mix: appearance.mix, Path2D: ControlledPath, CanvasRenderingContext2D: ControlledCanvas,
+  const globals = { exports: {}, ...appearance, Path2D: ControlledPath, CanvasRenderingContext2D: ControlledCanvas,
     RenderingContextSettings: class {}, setTimeout: callback => { const id = ++timer; timers.set(id, callback); return id; },
     clearTimeout: id => timers.delete(id) };
   vm.runInNewContext(compile(actualComponent('RecessedGlassRelief', reliefSource, '\n  build()'), path.join(pageRoot, 'RecessedGlassRelief.ets')), globals);
   const inset = new globals.exports.RecessedGlassRelief(); Object.assign(inset, { depthMultiplier: -.8 }, props);
-  return { inset, canvas: inset.ctx, timers, panelSource, reliefSource,
+  return { inset, canvas: inset.ctx, timers, panelSource, reliefSource, appearance,
     tick: () => { const pending = [...timers.values()]; timers.clear(); for (const callback of pending) callback(); } };
 }
 module.exports = { harness, insetHarness, usedInputs, source };

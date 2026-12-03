@@ -1,4 +1,4 @@
-import { alpha } from '../model/Appearance';
+import { ReliefFrame, alpha } from '../model/Appearance';
 import { RecessedGlassRelief } from './RecessedGlassRelief';
 import { NativeMusicTrack } from '../model/MusicLibrary';
 import { MusicRecoveryChoice, MusicSpoolView, MusicUiCallbacks, MusicUiView } from '../model/MusicUi';
@@ -36,6 +36,7 @@ export struct MusicPanelContent {
   @Prop style: string = 'flat';
   @Prop depth: number = 1;
   @Prop radiusScale: number = 1;
+  @Prop relief: ReliefFrame | undefined = undefined;
   @Prop motion: boolean = true;
   extraMenu: () => MenuElement[] = (): MenuElement[] => [];
   @State private expanded: boolean = false;
@@ -330,7 +331,8 @@ export struct MusicPanelContent {
         this.iconAction(0xf647, '移出播放列表', 'remove', 14, track.track_id)
       }.width('100%').padding({ left: 8, right: 2 }).borderRadius(this.round(10)).backgroundColor(Color.Transparent)
       if (track.track_id === this.view.library.selected_track_id) {
-        RecessedGlassRelief({ style: this.style, depth: this.depth, depthMultiplier: -.8, dark: this.dark, surface: this.surface, radius: this.round(10) })
+        RecessedGlassRelief({ style: this.style, depth: this.depth, depthMultiplier: -.8, dark: this.dark, surface: this.surface,
+          radius: this.round(10), frame: this.relief })
       }
       if (this.dragTarget === track.track_id) {
         Divider().color(this.accent).strokeWidth(2).position({ left: 8, right: 8, top: this.dragAfter ? undefined : 0, bottom: this.dragAfter ? 0 : undefined })
@@ -428,7 +430,8 @@ export struct MusicPanelContent {
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         }.width('100%').padding(8).borderRadius(this.round(14)).backgroundColor(Color.Transparent)
-        RecessedGlassRelief({ style: this.style, depth: this.depth, depthMultiplier: -.8, dark: this.dark, surface: this.surface, radius: this.round(14) })
+        RecessedGlassRelief({ style: this.style, depth: this.depth, depthMultiplier: -.8, dark: this.dark, surface: this.surface,
+          radius: this.round(14), frame: this.relief })
       }.width('100%').height(64).margin({ top: 8 })
       Row() {
         this.iconAction(0xf0193, '上一首', 'previous')

@@ -34,13 +34,13 @@ const motionSource = fs.readFileSync(motionFile, 'utf8');
 const motionMethods = motionSource.slice(motionSource.indexOf('const duration'))
   .replace('@Component\nexport struct', 'export class').replace(/@(?:Prop|State|Watch\('[^']+'\)) /g, '');
 const motion = {}, paintedRims = [];
-vm.runInNewContext(compile(motionMethods, motionFile), { exports: motion, GradientDirection: { RightBottom: 'right-bottom' },
+vm.runInNewContext(compile(motionMethods, motionFile), { exports: motion, ...appearance, GradientDirection: { RightBottom: 'right-bottom' },
   GlassRim: props => paintedRims.push(plain(props)),
   curves: { cubicBezierCurve(...controls) { assert.deepEqual(controls, [.645, .045, .355, 1]); return { interpolate: t => t }; } } });
 const methods = ['themePalette', 'themeOverridesMaterials', 'surfaceShadow', 'surfaceHighlight', 'depthFor', 'material', 'modeFor', 'round', 'surface', 'tone', 'baseColor', 'ink',
   'muted', 'accent', 'line', 'glassEdge', 'glassBorder', 'targetGlassBorder', 'materialBlur', 'gradient', 'materialGradient', 'hasLiquidRim', 'rimHitTest',
   'liquidMotionEnabled', 'dialogGradient', 'canvasBackgroundColorValue', 'studioDialogHeight', 'studioDialogWidth',
-  'studioBarrierColor', 'inputAppearance', 'editorFieldFocused', 'leaseFocusChanged', 'glassPaintTarget',
+  'studioBarrierColor', 'inputAppearanceTarget', 'inputAppearance', 'editorFieldFocused', 'leaseFocusChanged', 'glassPaintTarget',
   'captureGlassPaint', 'finishGlassPaint', 'animateGlass', 'glassPaint', 'glassCorner'];
 const builders = ['Rim', 'DraftRim', 'MusicPanel', 'CanvasGlass', 'Editor'];
 const code = compile('export class ActualGlass {\n' + methods.map(method).join('\n') + '\n' + builders.map(builder).join('\n') + '\n}', file);
@@ -319,6 +319,29 @@ test('radius-only changes share one frame across surfaces, their rims and cast m
   assert.equal(p.glassCorner(28, 'dialog'), 28);
 });
 
+test('interrupted style changes keep the displayed relief and input border state', () => {
+  const { p, nodes, animations, material } = page();
+  p.materials = [material('search', { depth: 1.5 })];
+  p.animateGlass(() => { p.visualStyle = 'brutalist'; });
+  animations[0].onFrame(.5);
+  p.Rim('search', 12);
+  const inset = nodes.find(node => node.type === 'RecessedGlassRelief').props.frame;
+  const input = p.inputAppearance();
+  assert.deepEqual(Array.from(inset.weights), [.5, 0, 0, 0, 0, .5, 0]);
+  assert.deepEqual(Array.from(input.relief.weights), Array.from(inset.weights));
+  assert.equal(inset.depth, 1.5);
+  assert.equal(input.relief.depth, 1);
+  assert.equal(appearance.inputBorderPaint(input, false, true).width, 1.5);
+  assert.equal(appearance.inputBorderPaint(input, true, true).width, 1.75);
+  p.animateGlass(() => { p.visualStyle = 'neumorphism'; p.dark = true; });
+  assert.deepEqual(plain(p.inputAppearance().borders), plain(input.borders));
+  animations[1].onFrame(.5);
+  const next = p.inputAppearance();
+  assert.deepEqual(Array.from(next.relief.weights), [.25, .5, 0, 0, 0, .25, 0]);
+  assert.equal(next.relief.darkness, .5);
+  assert.equal(appearance.inputBorderPaint(next, false, true).width, 1.25);
+});
+
 test('actual Glass keeps style edges, palette lines and the liquid optical rim distinct', () => {
   const { p, material } = page();
   assert.deepEqual(plain(p.glassBorder('music')), { width: 1, color: '#3edad9dd' });
@@ -364,7 +387,8 @@ test('actual normal Glass has no extra relief Canvas; search retains its real sh
     }
     h.nodes.length = 0; h.p.materials = [h.material('search', { radius: 6, depth: .4 })]; h.p.Rim('search', 12);
     assert.deepEqual(h.nodes.map(n => n.type), ['Stack', 'GlassShadows', 'RecessedGlassRelief', 'GlassMaterialRim']);
-    const inset = h.nodes[2].props; assert.equal(inset.depthMultiplier, -1); assert.equal(inset.depth, .4); assert.equal(inset.radius, 3.6); assert.equal(inset.surface, h.p.surface());
+    const inset = h.nodes[2].props; assert.equal(inset.depthMultiplier, -1); assert.equal(inset.frame.depth, .4);
+    assert.equal(inset.radius, 3.6); assert.equal(inset.frame.surface, h.p.surface());
   }
 });
 

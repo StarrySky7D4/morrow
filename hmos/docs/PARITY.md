@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-04 **v148 / dev138** 对照 Flutter 的凹陷表面和输入边框绘制，鸿蒙将风格、凹陷深度和输入边线纳入共享材质动画。标准包沿用 v147 的两种架构 Rust 静态库。[v148 验证](../reports/ui-source/v148/validation.md)
+
 2026-12-04 **v147 / dev137** 参照 Flutter 的玻璃装饰插值，将圆角纳入材质过渡。工作台、设置、详情、草稿及材质预览的外轮廓与边线同步更新。[v147 验证](../reports/ui-source/v147/validation.md)
 
 2026-12-04 **v146 / dev136** 对照 Flutter 工作台的菜单弹层，鸿蒙为分区、排序、阶段和卡片菜单共用主题与快捷键处理。排序和阶段选择沿用现有 Rust 查询与卡片更新。[v146 验证](../reports/ui-source/v146/validation.md)

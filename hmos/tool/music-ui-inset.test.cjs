@@ -147,6 +147,20 @@ test('actual shared search inset uses -1 widget depth rather than the music -.8 
   const search = paint('industrial', false, { depthMultiplier: -1, depth: 2 }); assert.equal(strokes(search)[0].width, 4);
 });
 
+test('the relief painter fades incoming contours at the current style weight', () => {
+  const h = insetHarness({ depthMultiplier: -1 });
+  const { reliefFrame, blendReliefFrame } = h.appearance;
+  const flat = reliefFrame('flat', 1, false, '#FFFFFF');
+  const brutalist = reliefFrame('brutalist', 1, false, '#FFFFFF');
+  h.inset.frame = blendReliefFrame(flat, brutalist, .5);
+  h.inset.draw();
+  const [outer, inner] = strokes(h);
+  assert.equal(outer.width, 1.8);
+  color(outer.style, [33, 30, 38], .5);
+  color(inner.style.stops[0][1], [33, 30, 38], .225);
+  assert.equal(h.canvas.commands.filter(command => command.op === 'clearRect').length, 1);
+});
+
 test('actual shared inset rejects raised, zero and corrupt multipliers without repainting a frame', () => {
   for (const depthMultiplier of [0, 1, NaN, Infinity, -Infinity]) {
     const h = paint('clay', false, { depthMultiplier }); assert.deepEqual(ops(h), ['clearRect']);

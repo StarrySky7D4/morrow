@@ -1,4 +1,4 @@
-import { InputBorderPaint, mix } from '../model/Appearance';
+import { InputBorderPaint, ReliefFrame, mix, reliefFrame, visualStyles } from '../model/Appearance';
 
 // Shared fill=false inset paint from Flutter NeumorphicSurface and
 // ExperimentalSurfacePainter. The caller supplies its palette and signed
@@ -10,6 +10,7 @@ export struct RecessedGlassRelief {
   @Prop @Watch('draw') depthMultiplier: number = -1;
   @Prop @Watch('draw') dark: boolean = false;
   @Prop @Watch('draw') surface: string = '#FFFFFF';
+  @Prop @Watch('draw') frame: ReliefFrame | undefined = undefined;
   @Prop @Watch('draw') radius: number = 14;
   @Prop @Watch('draw') inputBorder: InputBorderPaint | undefined = undefined;
   @Prop @Watch('draw') controlEnabled: boolean = true;
@@ -61,7 +62,7 @@ export struct RecessedGlassRelief {
     const c = this.ctx; c.clearRect(0, 0, c.width, c.height);
     if (!Number.isFinite(c.width) || !Number.isFinite(c.height) || c.width < 8 || c.height < 8) { return; }
     const input = this.inputBorder;
-    const style = this.style;
+    const frame = this.frame ?? reliefFrame(this.style, this.depth, this.dark, this.surface);
     const gap = Math.min(this.labelGapWidth, c.width - this.labelGapStart);
     if (gap > 0) {
       // Match the floating label cutout in Flutter's StyledInputBorder.
@@ -70,10 +71,16 @@ export struct RecessedGlassRelief {
       outline.rect(this.labelGapStart, 0, gap, Math.min(7, c.height));
       c.save(); c.clip(outline, 'evenodd');
     }
-    if ((!input || style === 'neumorphism' || style === 'clay' || style === 'industrial') &&
-      style !== 'flat' && Number.isFinite(this.depth) && this.depth > 0 &&
-      Number.isFinite(this.depthMultiplier) && this.depthMultiplier < 0) {
-      this.drawRelief(Math.min(2, -this.depthMultiplier * this.depth), !!input);
+    if (Number.isFinite(frame.depth) && frame.depth > 0 && Number.isFinite(this.depthMultiplier) && this.depthMultiplier < 0) {
+      const strength = Math.min(2, -this.depthMultiplier * frame.depth);
+      for (let index = 0; index < visualStyles.length; index++) {
+        const style = visualStyles[index];
+        const weight = frame.weights[index];
+        if (style !== 'flat' && weight > (input ? 0 : .001) &&
+          (!input || style === 'neumorphism' || style === 'clay' || style === 'industrial')) {
+          this.drawRelief(style, strength, weight, frame, !!input);
+        }
+      }
     }
     if (input) {
       const opacity = input.color.length === 9 ? parseInt(input.color.slice(1, 3), 16) / 255 : 1;
@@ -81,26 +88,28 @@ export struct RecessedGlassRelief {
     }
     if (gap > 0) { c.restore(); }
   }
-  private drawRelief(strength: number, input: boolean): void {
-    const fade = Math.min(1, strength), opacity = fade * (input && !this.controlEnabled ? .38 : 1);
-    const darkRgb: string = this.dark ? '#000000' : '#37323D';
-    const darkEdge: string = this.color(darkRgb, (this.dark ? .72 : .52) * opacity);
-    const lightEdge: string = this.color('#FFFFFF', (this.dark ? .34 : .82) * opacity);
-    const shadow: string = this.color('#000000', (this.dark ? .48 : .18) * opacity);
-    switch (this.style) {
+  private drawRelief(style: string, strength: number, weight: number, frame: ReliefFrame, input: boolean): void {
+    const darkness = frame.darkness;
+    const tone = (light: number, dark: number): number => light + (dark - light) * darkness;
+    const fade = Math.min(1, strength) * weight, opacity = fade * (input && !this.controlEnabled ? .38 : 1);
+    const darkRgb = mix('#37323D', '#000000', darkness);
+    const darkEdge = this.color(darkRgb, tone(.52, .72) * opacity);
+    const lightEdge = this.color('#FFFFFF', tone(.82, .34) * opacity);
+    const shadow = this.color('#000000', tone(.18, .48) * opacity);
+    switch (style) {
       case 'neumorphism': {
         if (input) {
-          this.inset(this.color('#000000', (this.dark ? .48 : .20) * fade), this.color('#FFFFFF', (this.dark ? .14 : .75) * fade),
+          this.inset(this.color('#000000', tone(.20, .48) * fade), this.color('#FFFFFF', tone(.75, .14) * fade),
             2 * strength, 4);
           break;
         }
-        const surface: string = /^#[0-9a-fA-F]{6}$/.test(this.surface) ? this.surface : (this.dark ? '#292634' : '#FFFFFF');
-        const shade: string = this.color(mix(surface, '#000000', this.dark ? .85 : .75), (this.dark ? .52 : .24) * fade);
-        const light: string = this.color(mix(surface, '#FFFFFF', this.dark ? .28 : .8), (this.dark ? .20 : .82) * fade);
+        const surface = /^#[0-9a-fA-F]{6}$/.test(frame.surface) ? frame.surface : mix('#FFFFFF', '#292634', darkness);
+        const shade = this.color(mix(surface, '#000000', tone(.75, .85)), tone(.24, .52) * fade);
+        const light = this.color(mix(surface, '#FFFFFF', tone(.80, .28)), tone(.82, .20) * fade);
         this.inset(shade, light, 1.25 * strength, 2); break;
       }
       case 'paper':
-        this.stroke(0, this.color(darkRgb, (this.dark ? .4 : .28) * fade), 1);
+        this.stroke(0, this.color(darkRgb, tone(.28, .4) * fade), 1);
         this.edge(1, lightEdge, darkEdge, 1); break;
       case 'clay':
         this.inset(shadow, lightEdge, 1.5 * strength, 4);
@@ -109,7 +118,7 @@ export struct RecessedGlassRelief {
         this.stroke(0, this.color(darkRgb, .35 * fade), 1);
         this.edge(1, shadow, lightEdge, .8); break;
       case 'brutalist': {
-        const ink: string = this.dark ? '#FFFFFF' : '#211E26';
+        const ink = mix('#211E26', '#FFFFFF', darkness);
         this.stroke(0, this.color(ink, fade), 1.8);
         this.edge(1.4, this.color(ink, .45 * fade), 'rgba(0,0,0,0)', 1); break;
       }
