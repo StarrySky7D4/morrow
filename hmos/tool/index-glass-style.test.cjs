@@ -40,7 +40,8 @@ vm.runInNewContext(compile(motionMethods, motionFile), { exports: motion, Gradie
 const methods = ['themePalette', 'themeOverridesMaterials', 'surfaceShadow', 'surfaceHighlight', 'depthFor', 'material', 'modeFor', 'round', 'surface', 'tone', 'baseColor', 'ink',
   'muted', 'accent', 'line', 'glassEdge', 'glassBorder', 'targetGlassBorder', 'materialBlur', 'gradient', 'materialGradient', 'hasLiquidRim', 'rimHitTest',
   'liquidMotionEnabled', 'dialogGradient', 'canvasBackgroundColorValue', 'studioDialogHeight', 'studioDialogWidth',
-  'studioBarrierColor', 'editorTitleBorder', 'leaseFocusChanged', 'glassPaintTarget', 'captureGlassPaint', 'finishGlassPaint', 'animateGlass', 'glassPaint'];
+  'studioBarrierColor', 'inputAppearance', 'editorFieldFocused', 'leaseFocusChanged', 'glassPaintTarget',
+  'captureGlassPaint', 'finishGlassPaint', 'animateGlass', 'glassPaint'];
 const builders = ['Rim', 'DraftRim', 'MusicPanel', 'CanvasGlass', 'Editor'];
 const code = compile('export class ActualGlass {\n' + methods.map(method).join('\n') + '\n' + builders.map(builder).join('\n') + '\n}', file);
 function page(density = 1) {
@@ -412,25 +413,30 @@ test('studio dialogs use the reference viewport insets and dim texture backgroun
   assert.equal(nodes[0].attributes.overlay, undefined);
 });
 
-test('only the focused title of the current editor gets the accented border', () => {
+test('only the focused field of the current editor gets the accented border', () => {
   const { p } = page();
   p.editorFocusIntent = 0;
-  p.editorTitleFocusOwner = '';
+  p.editorFieldFocus = null;
   p.ownsEditorView = owner => owner === 'new';
   const focus = [];
   p.focusDraftField = name => focus.push(['focus', name]);
   p.blurDraftField = name => focus.push(['blur', name]);
-  assert.equal(p.editorTitleBorder('new').color, p.line());
+  const border = (owner, name) => appearance.inputBorderPaint(p.inputAppearance(), p.editorFieldFocused(owner, name), true);
+  assert.equal(border('new', 'title').color, p.line());
   p.leaseFocusChanged('old', 'title', true);
-  assert.equal(p.editorTitleBorder('new').color, p.line());
+  assert.equal(border('new', 'title').color, p.line());
   p.leaseFocusChanged('new', 'title', true);
-  assert.equal(p.editorTitleBorder('new').color, p.accent());
-  assert.equal(p.editorTitleBorder('old').color, p.line());
+  assert.equal(border('new', 'title').color, p.accent());
+  assert.equal(border('old', 'title').color, p.line());
   p.leaseFocusChanged('old', 'title', false);
-  assert.equal(p.editorTitleBorder('new').color, p.accent());
+  assert.equal(border('new', 'title').color, p.accent());
+  p.leaseFocusChanged('new', 'hypothesis', true);
   p.leaseFocusChanged('new', 'title', false);
-  assert.equal(p.editorTitleBorder('new').color, p.line());
-  assert.deepEqual(focus, [['focus', 'title'], ['blur', 'title']]);
+  assert.equal(border('new', 'hypothesis').color, p.accent());
+  assert.equal(border('new', 'title').color, p.line());
+  p.leaseFocusChanged('new', 'hypothesis', false);
+  assert.equal(border('new', 'hypothesis').color, p.line());
+  assert.deepEqual(focus, [['focus', 'title'], ['focus', 'hypothesis'], ['blur', 'title'], ['blur', 'hypothesis']]);
 });
 
 test('shared liquid canvas has a tint and blur behind content only on opaque backgrounds', () => {

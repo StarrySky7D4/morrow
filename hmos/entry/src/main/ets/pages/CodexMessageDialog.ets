@@ -1,3 +1,6 @@
+import { InputAppearance, defaultInputAppearance } from '../model/Appearance';
+import { StyledInputFrame } from './StyledInputFrame';
+
 @CustomDialog
 export struct CodexMessageDialog {
   controller?: CustomDialogController;
@@ -10,12 +13,13 @@ export struct CodexMessageDialog {
   ink: string = '#302D43';
   muted: string = '#6C667A';
   accent: string = '#7662BA';
-  line: string = '#237662BA';
+  inputTheme: InputAppearance = defaultInputAppearance;
   onEdit: (text: string) => void = (): void => {};
   onDone: () => boolean = (): boolean => true;
   @State private draft: string = '';
   @State private composing: boolean = false;
   @State private saveFailed: boolean = false;
+  @State private focused: boolean = false;
 
   aboutToAppear(): void { this.draft = this.text; }
 
@@ -28,6 +32,16 @@ export struct CodexMessageDialog {
       this.saveFailed = false;
       this.onEdit(text);
     }
+  }
+
+  @Builder
+  private messageInput() {
+    TextArea({ text: this.draft, placeholder: this.t('输入问题…', 'Ask a question…') })
+      .id('codex-long-field').defaultFocus(true).enableKeyboardOnFocus(this.openKeyboardOnFocus).width('100%').height('100%')
+      .fontFamily(this.family).fontSize(15).fontColor(this.ink).placeholderColor(this.muted).textAlign(TextAlign.Start)
+      .backgroundColor(Color.Transparent).copyOption(CopyOptions.LocalDevice)
+      .onChange((value: string, preview?: PreviewText): void => this.editDraft(value, preview))
+      .onFocus(() => { this.focused = true; }).onBlur(() => { this.focused = false; })
   }
 
   build() {
@@ -44,11 +58,8 @@ export struct CodexMessageDialog {
           .fontFamily(this.family).fontSize(13).fontColor(this.muted).width('100%')
       }
       if (this.edit) {
-        TextArea({ text: this.draft, placeholder: this.t('输入问题…', 'Ask a question…') })
-          .id('codex-long-field').defaultFocus(true).enableKeyboardOnFocus(this.openKeyboardOnFocus).width('100%').layoutWeight(1)
-          .fontFamily(this.family).fontSize(15).fontColor(this.ink).textAlign(TextAlign.Start)
-          .backgroundColor(Color.Transparent).borderRadius(12).border({ width: 1, color: this.line })
-          .copyOption(CopyOptions.LocalDevice).onChange((value: string, preview?: PreviewText): void => this.editDraft(value, preview))
+        StyledInputFrame({ theme: this.inputTheme, focused: this.focused,
+          content: (): void => { this.messageInput(); } }).width('100%').layoutWeight(1)
       } else {
         Scroll() {
           Text(this.text).id('codex-long-question').fontFamily(this.family).fontSize(15).lineHeight(23)

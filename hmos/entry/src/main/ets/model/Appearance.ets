@@ -188,6 +188,32 @@ export function themeTint(color: string, themeColor: string, grayscale: number |
 export function alpha(color: string, value: number): string {
   return '#' + Math.round(Math.max(0, Math.min(1, value)) * 255).toString(16).padStart(2, '0') + color.substring(1);
 }
+
+export interface InputAppearance {
+  style: string;
+  depth: number;
+  dark: boolean;
+  radius: number;
+  surface: string;
+  line: string;
+  accent: string;
+}
+
+export const defaultInputAppearance: InputAppearance = {
+  style: 'flat', depth: 1, dark: false, radius: 13, surface: '#F8F7FC', line: '#13302D43', accent: '#7662BA'
+};
+
+export interface InputBorderPaint { width: number; color: string; }
+
+export function inputBorderPaint(theme: InputAppearance, focused: boolean, enabled: boolean): InputBorderPaint {
+  const base = theme.style === 'brutalist' ? 2 : theme.style === 'industrial' ? 1.6 : 1;
+  if (enabled) {
+    return { width: base + (focused && theme.style !== 'flat' ? .5 : 0), color: focused ? theme.accent : theme.line };
+  }
+  const opacity = theme.line.length === 9 ? parseInt(theme.line.slice(1, 3), 16) / 255 : 1;
+  return { width: base, color: alpha('#' + theme.line.slice(-6), theme.style === 'neumorphism' ? .45 : opacity * .45) };
+}
+
 export function luminance(color: string): number {
   const n = parseInt(color.substring(1), 16); const channels: number[] = [];
   for (let shift = 16; shift >= 0; shift -= 8) {

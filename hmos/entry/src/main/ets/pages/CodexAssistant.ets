@@ -3,7 +3,7 @@ import { KeyboardAvoidMode } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { KeyCode } from '@kit.InputKit';
-import { alpha } from '../model/Appearance';
+import { InputAppearance, alpha, defaultInputAppearance } from '../model/Appearance';
 import { ReadCodexAttachment } from '../model/CodexAttachment';
 import { CodexChat, CodexChatUpdate, CodexHistory, CodexJournal, CodexSessionChange, changeCodexSession, newCodexChat,
   updateCodexChat } from '../model/CodexHistory';
@@ -12,6 +12,7 @@ import { CodexMessageDialog } from './CodexMessageDialog';
 import { CodexModelPicker } from './CodexModelPicker';
 import { CodexConnectionDialog } from './CodexConnectionDialog';
 import { CodexTranscript } from './CodexTranscript';
+import { StyledInputFrame } from './StyledInputFrame';
 import { CodexModelScope, chooseCodexModel, codexModelsTarget, modelForScope, validCodexModelId } from '../model/CodexModels';
 import { scalarPrefix } from '../model/CodexText';
 import { CodexConnection, CodexLink, CodexLinkRequest, CodexProposal, CodexProvider, CodexReferenceChoice, CodexRun, CodexTurn,
@@ -62,6 +63,7 @@ export struct CodexAssistant {
   @Prop surface: string = '#F8F7FC';
   @Prop line: string = '#237662BA';
   @Prop family: string = 'HarmonyOS Sans';
+  @Prop inputTheme: InputAppearance = defaultInputAppearance;
   findCards: (query: string) => CodexReferenceChoice[] = (): CodexReferenceChoice[] => [];
   readCard: (id: string) => Promise<CardView | undefined> = async (): Promise<CardView | undefined> => undefined;
   readAttachment?: ReadCodexAttachment;
@@ -87,6 +89,7 @@ export struct CodexAssistant {
   @State private question: string = '';
   @State private action: string = 'codex.assist.ask';
   @State private promptComposing: boolean = false;
+  @State private focusedInput: string = '';
   @State private preview: string = '';
   private library?: PluginWorkbench;
   private history?: CodexHistory;
@@ -378,6 +381,7 @@ export struct CodexAssistant {
     this.referenceRead++;
     this.readingReference = false;
     this.choosing = false;
+    if (this.focusedInput === 'reference') { this.focusedInput = ''; }
     this.search = '';
     this.references.replace([]);
     this.referenceCount = 0;
@@ -466,7 +470,7 @@ export struct CodexAssistant {
     const dialog = new CustomDialogController({
       builder: CodexMessageDialog({ edit, text, openKeyboardOnFocus: this.openKeyboardOnFocus,
         locale: this.locale, family: this.family, surface: this.surface,
-        ink: this.ink, muted: this.muted, accent: this.accent, line: this.line,
+        ink: this.ink, muted: this.muted, accent: this.accent, inputTheme: this.inputTheme,
         onEdit: (value: string): void => { if (this.messageDialog === dialog) { this.editPrompt(id, value, this.action); } },
         onDone: (): boolean => {
           if (!save()) { return false; }
@@ -601,6 +605,7 @@ export struct CodexAssistant {
     const dialog = new CustomDialogController({
       builder: CodexConnectionDialog({ endpoints: this.choices(), initial, initialAddress: origin && initial ? origin + initial.target : '',
         locale: this.locale, family: this.family, surface: this.surface, ink: this.ink, muted: this.muted, accent: this.accent,
+        inputTheme: this.inputTheme,
         onApprove: (plan: CodexConnectionPlan, key: string): Promise<CodexConnection> => this.approveConnection(plan, key, digest, owns),
         onSave: (connection: CodexConnection): boolean => owns() && this.saveConnection(connection),
         onManage: (): void => { if (owns()) { this.closeConnection(); this.onSetup(); } },
@@ -825,11 +830,20 @@ export struct CodexAssistant {
   }
 
   @Builder
+  private ReferenceSearchInput() {
+    TextInput({ text: this.search, placeholder: this.t('搜索要引用的卡片', 'Find a card to link') }).id('codex-find-card')
+      .fontFamily(this.family).fontSize(12).fontColor(this.ink).placeholderColor(this.muted).backgroundColor(Color.Transparent)
+      .width('100%').enabled(this.canEditSessions()).onChange((value: string): void => this.updateLinkSearch(value))
+      .onFocus(() => { this.focusedInput = 'reference'; })
+      .onBlur(() => { if (this.focusedInput === 'reference') { this.focusedInput = ''; } })
+  }
+
+  @Builder
   LinkPicker() {
     Column({ space: 8 }) {
       Row({ space: 8 }) {
-        TextInput({ text: this.search, placeholder: this.t('搜索要引用的卡片', 'Find a card to link') }).id('codex-find-card')
-          .fontFamily(this.family).fontSize(12).layoutWeight(1).onChange((value: string): void => this.updateLinkSearch(value))
+        StyledInputFrame({ theme: this.inputTheme, focused: this.focusedInput === 'reference', controlEnabled: this.canEditSessions(),
+          content: (): void => { this.ReferenceSearchInput(); } }).layoutWeight(1)
         if (this.readingReference) {
           LoadingProgress().width(16).height(16).color(this.accent).id('codex-reference-loading')
         }
@@ -889,6 +903,26 @@ export struct CodexAssistant {
   }
 
   @Builder
+  private ComposerField(id: string) {
+    Row({ space: 4 }) {
+      TextArea({ text: this.question, placeholder: this.t('输入问题…', 'Ask a question…') }).id('codex-prompt').fontSize(13)
+        .fontFamily(this.family).fontColor(this.ink).placeholderColor(this.muted).backgroundColor(Color.Transparent)
+        .minLines(1).lineHeight(19).maxLines(4, { overflowMode: MaxLinesMode.SCROLL }).textOverflow(TextOverflow.Clip)
+        .constraintSize({ minHeight: 42, maxHeight: 100 }).layoutWeight(1).enabled(this.canEditSessions())
+        .enableKeyboardOnFocus(this.openKeyboardOnFocus)
+        .onChange((value: string, preview?: PreviewText): void => this.promptChanged(id, value, preview))
+        .onKeyPreIme((event: KeyEvent): boolean => this.composerKey(id, event))
+        .onKeyEvent((event: KeyEvent): boolean => this.composerKey(id, event))
+        .onFocus(() => { this.focusedInput = id; })
+        .onBlur(() => { if (this.focusedInput === id) { this.focusedInput = ''; } })
+      Button('⤢', { type: ButtonType.Normal }).id('codex-long-edit').width(32).height(38).padding(0)
+        .fontSize(17).fontColor(this.muted).backgroundColor(Color.Transparent)
+        .accessibilityText(this.t('展开输入框', 'Expand message editor')).enabled(this.canEditSessions() && !this.promptComposing)
+        .onClick(() => this.openMessageDialog(id, this.question, true))
+    }.width('100%').alignItems(VerticalAlign.Top)
+  }
+
+  @Builder
   Compose(id: string) {
     Column({ space: 7 }) {
       this.References()
@@ -907,19 +941,8 @@ export struct CodexAssistant {
             .id('codex-action-requirement').fontFamily(this.family).fontSize(11).fontColor(this.muted).width('100%')
         }
       }
-      Row({ space: 4 }) {
-        TextArea({ text: this.question, placeholder: this.t('输入问题…', 'Ask a question…') }).id('codex-prompt').fontSize(13)
-          .minLines(1).lineHeight(19).maxLines(4, { overflowMode: MaxLinesMode.SCROLL }).textOverflow(TextOverflow.Clip)
-          .constraintSize({ minHeight: 42, maxHeight: 100 }).layoutWeight(1).enabled(this.canEditSessions())
-          .enableKeyboardOnFocus(this.openKeyboardOnFocus)
-          .onChange((value: string, preview?: PreviewText): void => this.promptChanged(id, value, preview))
-          .onKeyPreIme((event: KeyEvent): boolean => this.composerKey(id, event))
-          .onKeyEvent((event: KeyEvent): boolean => this.composerKey(id, event))
-        Button('⤢', { type: ButtonType.Normal }).id('codex-long-edit').width(32).height(38).padding(0)
-          .fontSize(17).fontColor(this.muted).backgroundColor(Color.Transparent)
-          .accessibilityText(this.t('展开输入框', 'Expand message editor')).enabled(this.canEditSessions() && !this.promptComposing)
-          .onClick(() => this.openMessageDialog(id, this.question, true))
-      }.width('100%').alignItems(VerticalAlign.Top)
+      StyledInputFrame({ theme: this.inputTheme, focused: this.focusedInput === id, controlEnabled: this.canEditSessions(),
+        content: (): void => { this.ComposerField(id); } }).width('100%')
       Row({ space: 5 }) {
         Button({ type: ButtonType.Normal }) { this.ComposerIcon(0xe0bb, 17, this.accent) }
           .id('codex-actions').accessibilityText(this.t('卡片操作', 'Card actions')).width(34).height(36).padding(0)

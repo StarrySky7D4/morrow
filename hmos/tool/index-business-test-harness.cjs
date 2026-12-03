@@ -58,7 +58,7 @@ names.push('sameTaskRows', 'taskCardCurrent', 'taskWriteReady', 'canSubmitTask',
 // suites. Every helper here is extracted verbatim from the same freeze.
 for (const name of ['editorInputChanged', 'draftTextChanged', 'restoreSelection', 'fieldCountIndex', 'setFieldCount', 'fieldCountLabel',
   'refreshFieldCount', 'refreshFieldCounts', 'inputReadyFor', 'taskRenameChanged', 'mutate', 'renameTask', 'canEditTasks',
-  'foregroundChanged', 'refreshFont', 'editorLeaseMounted', 'editorLeaseRevoked', 'leaseTextChanged', 'leaseSelectionChanged', 'leaseFocusChanged',
+  'foregroundChanged', 'refreshFont', 'editorLeaseMounted', 'editorLeaseRevoked', 'leaseTextChanged', 'leaseSelectionChanged', 'leaseFocusChanged', 'editorFieldFocused',
   'leaseUncaptured', 'revokeEditorView', 'remountEditorView', 'studioDialogsAnimate', 'releaseStudioInput', 'bindInputRules', 'retryInputRules', 'captureTodoRows',
   'closeSavedEditor', 'retireDraft', 'focusDraftField', 'blurDraftField', 'directInputChanged']) if (!names.includes(name)) names.push(name);
 names.push('captureChanged', 'canCaptureIdea', 'captureInputMatches', 'captureIdea', 'completeQuickCapture',

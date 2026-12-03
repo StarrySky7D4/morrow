@@ -36,7 +36,7 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { uiText } from '../model/UiStrings';
 import { resolveUiLocale, uiLanguageChoices, uiLanguageNames } from '../model/UiLocale';
 import { preferences } from '@kit.ArkData';
-import { AppearanceSnapshot, MaterialChoice, TipItem, TipTexts, alpha, mix, contrast, themeTint, visualStyles, visualStyleLabels,
+import { AppearanceSnapshot, InputAppearance, MaterialChoice, TipItem, TipTexts, alpha, mix, contrast, themeTint, visualStyles, visualStyleLabels,
   styleRadiusScale, resolveMaterial, normalizeMaterials, canFollow, summaryMaterialId, summaryMaterialIds,
   defaultDailyTipIds, maxTipItems, maxTipTextLength, tipComponentIds, tipCompletion } from '../model/Appearance';
 import { workspaceTipItems, replaceWorkspaceTips, moveTipItem } from '../model/WorkspaceTips';
@@ -59,6 +59,7 @@ import { PlatformTextureVideo } from './PlatformTextureVideo';
 import { TextureLinkDialog } from './TextureLinkDialog';
 import { StudioDialogLayer } from './StudioDialogLayer';
 import { SurfaceRelief } from './SurfaceRelief';
+import { StyledInputFrame } from './StyledInputFrame';
 import { GlassShadows } from './GlassShadows';
 import { GlassBorderPaint, GlassMaterialRim, GlassMaterialAnimator, GlassPaint, GlassPaintScene, blendGlassPaint } from './GlassMaterialMotion';
 import { RecessedGlassRelief } from './RecessedGlassRelief';
@@ -137,6 +138,7 @@ interface SettingsSliderOptions {
 interface RawForkRetirementIdentity { operation_id: string; }
 interface RawForkRetirementCommand { fork_retirement: RawForkRetirementIdentity; }
 interface BodyPreviewPress { owner: string; source: SourceType; value: DraftTextValue; }
+interface EditorFieldFocus { owner: string; name: string; }
 interface DetailTaskInput { incarnation: number; taskId: string; source: string; text: string; composing: boolean; }
 interface SavedTaskDrag {
   card: CardView;
@@ -259,7 +261,7 @@ struct Index {
   @State private codexDropHovered: boolean = false;
   @State @Watch('updateMarkdown') editorOpen: boolean = false;
   private shortcutTitleOwner: string = '';
-  @State editorTitleFocusOwner: string = '';
+  @State editorFieldFocus: EditorFieldFocus | null = null;
   @State keyboardMenuAnchor: string = '';
   @State @Watch('fontSettingsOpenChanged') settingsOpen: boolean = false;
   @State settingsTransitionBusy: boolean = false;
@@ -2031,7 +2033,8 @@ struct Index {
   }
   private leaseFocusChanged(owner: string, name: string, focused: boolean): void {
     if (!this.ownsEditorView(owner)) { return; }
-    if (name === 'title') { this.editorTitleFocusOwner = focused ? owner : ''; }
+    if (focused) { this.editorFieldFocus = { owner: owner, name: name }; }
+    else if (this.editorFieldFocused(owner, name)) { this.editorFieldFocus = null; }
     if (focused) { this.editorFocusIntent++; this.focusDraftField(name); } else { this.blurDraftField(name); }
   }
   private leaseTaskRenameChanged(owner: string, task: string, incarnation: string, value: string, preview?: PreviewText): void {
@@ -7091,8 +7094,15 @@ struct Index {
     this.studioClosing = '';
     finish?.();
   }
-  private editorTitleBorder(owner: string): BorderOptions {
-    return { width: 1, color: owner && this.editorTitleFocusOwner === owner ? this.accent() : this.line() };
+  private inputAppearance(): InputAppearance {
+    return { style: this.visualStyle, depth: this.styleDepth, dark: this.dark, radius: this.round(13),
+      surface: this.surface(), accent: this.accent(), line: this.line() };
+  }
+  private editorFieldFocused(owner: string, name: string): boolean {
+    return !!owner && this.editorFieldFocus?.owner === owner && this.editorFieldFocus?.name === name;
+  }
+  private editorTextEnabled(): boolean {
+    return !this.attachmentWorking && !this.pasteWorking && !this.draftRetiring && !this.draftRetirementUnknown;
   }
 
   @Styles
@@ -8096,20 +8106,35 @@ struct Index {
       .onAreaChange((_, area: Area) => this.rememberSurface('studio-editor', 28, area)).id('studio-editor')
   }
   @Builder
-  ExperimentField(owner: string, name: string, label: string, maxLines: number) {
+  private ExperimentInput(owner: string, name: string, label: string, maxLines: number) {
+    TextArea({ text: name === 'hypothesis' ? this.hypothesis : this.conclusion,
+      controller: name === 'hypothesis' ? this.hypothesisController : this.conclusionController })
+      .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.ink()).backgroundColor(Color.Transparent)
+      .width('100%').lineHeight('22.1fp').minLines(2).maxLines(maxLines, { overflowMode: MaxLinesMode.SCROLL })
+      .textOverflow(TextOverflow.None).barState(BarState.Off).accessibilityText(this.t(label)).id('draft-' + name)
+      .enabled(this.editorTextEnabled())
+      .onChange((s: string, preview?: PreviewText) => this.leaseTextChanged(owner, name, s, preview))
+      .onTextSelectionChange((start: number, end: number) => this.leaseSelectionChanged(owner, name, start, end))
+      .onFocus(() => this.leaseFocusChanged(owner, name, true)).onBlur(() => this.leaseFocusChanged(owner, name, false))
+  }
+  @Builder
+  private ExperimentField(owner: string, name: string, label: string, maxLines: number) {
     Column({ space: 6 }) {
       Text(this.t(label)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.muted()).width('100%')
-      TextArea({ text: name === 'hypothesis' ? this.hypothesis : this.conclusion,
-        controller: name === 'hypothesis' ? this.hypothesisController : this.conclusionController })
-        .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.ink()).backgroundColor(this.glass())
-        .width('100%').lineHeight('22.1fp').minLines(2).maxLines(maxLines, { overflowMode: MaxLinesMode.SCROLL })
-        .textOverflow(TextOverflow.None).barState(BarState.Off).accessibilityText(this.t(label)).id('draft-' + name)
-        .enabled(!this.attachmentWorking && !this.pasteWorking && !this.draftRetiring && !this.draftRetirementUnknown)
-        .onChange((s: string, preview?: PreviewText) => this.leaseTextChanged(owner, name, s, preview))
-        .onTextSelectionChange((start: number, end: number) => this.leaseSelectionChanged(owner, name, start, end))
-        .onFocus(() => this.leaseFocusChanged(owner, name, true)).onBlur(() => this.leaseFocusChanged(owner, name, false))
+      StyledInputFrame({ theme: this.inputAppearance(), focused: this.editorFieldFocused(owner, name), controlEnabled: this.editorTextEnabled(),
+        content: (): void => { this.ExperimentInput(owner, name, label, maxLines); } }).width('100%')
       this.FieldCounter(name)
     }.alignItems(HorizontalAlign.Start).width('100%')
+  }
+  @Builder
+  private EditorTitleInput(owner: string) {
+    TextInput({ text: this.title, placeholder: this.t('给它起个名字'), controller: this.titleController })
+      .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(23).placeholderFont({ size: 23 }).fontWeight(FontWeight.Medium)
+      .fontColor(this.ink()).placeholderColor(this.muted()).backgroundColor(Color.Transparent).padding(16).height(64).width('100%')
+      .enabled(this.editorTextEnabled()).id('draft-title').onAppear(() => this.focusShortcutTitle(owner))
+      .onChange((s: string, preview?: PreviewText) => this.leaseTextChanged(owner, 'title', s, preview))
+      .onTextSelectionChange((start: number, end: number) => this.leaseSelectionChanged(owner, 'title', start, end))
+      .onFocus(() => this.leaseFocusChanged(owner, 'title', true)).onBlur(() => this.leaseFocusChanged(owner, 'title', false))
   }
   @Builder
   EditorContents(owner: string) {
@@ -8121,14 +8146,8 @@ struct Index {
       }.width('100%').padding({ left: 24, right: 24, top: 24 })
       Scroll(this.editorScroller) {
         Column({ space: 16 }) {
-          TextInput({ text: this.title, placeholder: this.t('给它起个名字'), controller: this.titleController }).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(23).placeholderFont({ size: 23 }).fontWeight(FontWeight.Medium)
-            .fontColor(this.ink()).placeholderColor(this.muted()).backgroundColor(alpha(this.surface(), .13)).padding(16).height(64)
-            .border(this.editorTitleBorder(owner)).borderRadius(this.round(13))
-            .enabled(!this.attachmentWorking && !this.pasteWorking && !this.draftRetiring && !this.draftRetirementUnknown).id('draft-title')
-            .onAppear(() => this.focusShortcutTitle(owner))
-            .onChange((s: string, preview?: PreviewText) => this.leaseTextChanged(owner, 'title', s, preview))
-            .onTextSelectionChange((start: number, end: number) => this.leaseSelectionChanged(owner, 'title', start, end))
-            .onFocus(() => this.leaseFocusChanged(owner, 'title', true)).onBlur(() => this.leaseFocusChanged(owner, 'title', false))
+          StyledInputFrame({ theme: this.inputAppearance(), focused: this.editorFieldFocused(owner, 'title'),
+            controlEnabled: this.editorTextEnabled(), content: (): void => { this.EditorTitleInput(owner); } }).width('100%')
           this.FieldCounter('title')
           Row({ space: 8 }) {
             PasteButton({ icon: PasteIconStyle.LINES, text: PasteDescription.PASTE, buttonType: ButtonType.Normal })
@@ -8392,7 +8411,7 @@ struct Index {
   CodexBody() {
     CodexAssistant({ locale: this.locale, libraryScope: this.libraryScope, openKeyboardOnFocus: this.viewportWidth < 1050, initial: this.codexInitial,
       ink: this.ink(), muted: this.muted(), accent: this.accent(),
-      surface: this.surface(), line: this.line(), family: this.fontFamily || 'HarmonyOS Sans',
+      surface: this.surface(), line: this.line(), family: this.fontFamily || 'HarmonyOS Sans', inputTheme: this.inputAppearance(),
       active: this.pageAlive && this.foreground && this.ready && this.codexVisible() && !this.detailId && !this.settingsOpen &&
         !this.draftsOpen && !this.editorOpen && !this.attachmentPreviewOpen,
       findCards: (query: string): CodexReferenceChoice[] => this.codexCards(query),

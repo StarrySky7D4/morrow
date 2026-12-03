@@ -3,6 +3,8 @@ import { CodexFormat } from '../model/CodexResponse';
 import { CodexConnectionPlan, customCodexAddress, parseCodexAddress, planCodexConnection, switchCodexApi } from '../model/CodexSetup';
 import { shortCredential } from '../model/PluginCredentials';
 import { EndpointRecord } from '../model/PluginEndpoints';
+import { InputAppearance, defaultInputAppearance } from '../model/Appearance';
+import { StyledInputFrame } from './StyledInputFrame';
 
 @CustomDialog
 export struct CodexConnectionDialog {
@@ -16,6 +18,7 @@ export struct CodexConnectionDialog {
   ink: string = '#302D43';
   muted: string = '#6C667A';
   accent: string = '#7662BA';
+  inputTheme: InputAppearance = defaultInputAppearance;
   onApprove: (plan: CodexConnectionPlan, key: string) => Promise<CodexConnection> = (): Promise<CodexConnection> =>
     Promise.reject(new Error('CodexServiceChanged'));
   onSave: (connection: CodexConnection) => boolean = (): boolean => false;
@@ -28,6 +31,7 @@ export struct CodexConnectionDialog {
   @State private api: CodexFormat = 'responses';
   @State private exactPath: boolean = false;
   @State private secret: string = '';
+  @State private focusedInput: string = '';
   @State private error: string = '';
   @State private working: boolean = false;
   @State private unconfirmed: boolean = false;
@@ -140,6 +144,22 @@ export struct CodexConnectionDialog {
   }
 
   @Builder
+  private connectionInput(id: string, text: string, placeholder: string, changed: (value: string) => void) {
+    TextInput({ text: text, placeholder: placeholder }).id(id)
+      .fontFamily(this.family).fontColor(this.ink).placeholderColor(this.muted).backgroundColor(Color.Transparent)
+      .fontSize(14).height(44).width('100%').type(id === 'codex-api-key' ? InputType.Password : InputType.Normal)
+      .showPasswordIcon(false).enableAutoFill(id === 'codex-model').enabled(this.canEdit()).onChange(changed)
+      .onFocus(() => { this.focusedInput = id; })
+      .onBlur(() => { if (this.focusedInput === id) { this.focusedInput = ''; } })
+  }
+
+  @Builder
+  private connectionField(id: string, text: string, placeholder: string, changed: (value: string) => void) {
+    StyledInputFrame({ theme: this.inputTheme, focused: this.focusedInput === id, controlEnabled: this.canEdit(),
+      content: (): void => { this.connectionInput(id, text, placeholder, changed); } }).width('100%')
+  }
+
+  @Builder
   private form() {
     if (this.endpoints.length > 0) {
       this.fieldLabel(this.t('已批准的连接', 'Approved connection'))
@@ -147,9 +167,7 @@ export struct CodexConnectionDialog {
         .width('100%').enabled(this.canEdit()).onSelect((index: number): void => this.select(index))
     }
     this.fieldLabel(this.t('服务地址', 'Service URL'))
-    TextInput({ text: this.address, placeholder: 'https://…/v1' }).id('codex-service-url')
-      .fontFamily(this.family).fontColor(this.ink).fontSize(14).height(44).width('100%').enableAutoFill(false)
-      .enabled(this.canEdit()).onChange((value: string): void => this.editAddress(value))
+    this.connectionField('codex-service-url', this.address, 'https://…/v1', (value: string): void => this.editAddress(value))
     if (customCodexAddress(this.address, this.api)) {
       Row({ space: 8 }) {
         this.fieldLabel(this.t('按完整请求路径发送', 'Use this exact request path'))
@@ -163,15 +181,13 @@ export struct CodexConnectionDialog {
         this.api = index === 0 ? 'responses' : 'chat'; this.address = switchCodexApi(this.address, this.api);
       })
     this.fieldLabel(this.t('模型名', 'Model name'))
-    TextInput({ text: this.model, placeholder: this.t('服务提供的模型 ID', 'Model ID from your provider') }).id('codex-model')
-      .fontFamily(this.family).fontColor(this.ink).fontSize(14).height(44).width('100%')
-      .enabled(this.canEdit()).onChange((value: string): void => { this.model = value; this.error = ''; })
+    this.connectionField('codex-model', this.model, this.t('服务提供的模型 ID', 'Model ID from your provider'),
+      (value: string): void => { this.model = value; this.error = ''; })
     this.fieldLabel('API Key')
-    TextInput({ text: this.secret, placeholder: this.endpoints[this.index - 1]?.usesCredential ? this.t('留空沿用已批准的凭据', 'Leave blank to keep the approved credential') :
-      this.t('免密服务可留空', 'Optional for services without authentication') }).id('codex-api-key')
-      .fontFamily(this.family).fontColor(this.ink).fontSize(14).height(44).width('100%')
-      .type(InputType.Password).showPasswordIcon(false).enableAutoFill(false)
-      .enabled(this.canEdit()).onChange((value: string): void => { this.secret = value; this.error = ''; })
+    this.connectionField('codex-api-key', this.secret, this.endpoints[this.index - 1]?.usesCredential
+      ? this.t('留空沿用已批准的凭据', 'Leave blank to keep the approved credential')
+      : this.t('免密服务可留空', 'Optional for services without authentication'),
+      (value: string): void => { this.secret = value; this.error = ''; })
   }
 
   @Builder

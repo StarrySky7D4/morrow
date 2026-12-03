@@ -34,7 +34,8 @@ function compile(input, filename) {
   assert.equal(errors.length, 0, errors.map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n')).join('\n'));
   return output.outputText;
 }
-const names = [...source.matchAll(/^  private (?:async )?(\w+)\(/gm)].map(m => m[1]);
+const builders = new Set([...source.matchAll(/^  @Builder\r?\n  private (\w+)\(/gm)].map(m => m[1]));
+const names = [...source.matchAll(/^  private (?:async )?(\w+)\(/gm)].map(m => m[1]).filter(name => !builders.has(name));
 const first = source.indexOf('class BusinessEditorBinding {'), last = source.indexOf('\n@Component', first);
 assert.ok(first >= 0 && last > first, 'current actual binding declarations');
 const metadataStart = source.indexOf('.enabled(this.editorMetadataReady(owner)');

@@ -8,8 +8,22 @@ const source = fs.readFileSync(path.resolve(__dirname, '../entry/src/main/ets/mo
 const exportsObject = {};
 vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText, { exports: exportsObject });
 const { MaterialChoice, normalizeMaterials, resolveMaterial, canFollow, styleRadiusScale, visualStyles,
-  summaryMaterialId, summaryMaterialIds } = exportsObject;
+  summaryMaterialId, summaryMaterialIds, defaultInputAppearance, inputBorderPaint } = exportsObject;
 const material = (id, values = {}) => Object.assign(new MaterialChoice(), { id }, values);
+test('the seven Flutter input styles share their enabled, focused and disabled outline rules', () => {
+  for (const style of visualStyles) {
+    const theme = { ...defaultInputAppearance, style, line: '#80302D43' };
+    const width = { industrial: 1.6, brutalist: 2 }[style] ?? 1;
+    const idle = inputBorderPaint(theme, false, true), focused = inputBorderPaint(theme, true, true);
+    assert.equal(idle.width, width);
+    assert.equal(idle.color, theme.line);
+    assert.equal(focused.width, width + (style === 'flat' ? 0 : .5));
+    assert.equal(focused.color, theme.accent);
+    const disabled = inputBorderPaint(theme, true, false);
+    assert.equal(disabled.width, width);
+    assert.equal(disabled.color, style === 'neumorphism' ? '#73302D43' : '#3a302D43');
+  }
+});
 test('old material preferences retain values and inherit depth', () => {
   const old = { id:'hero', enabled:true, mode:'超透', blur:7, opacity:39, radius:13, color:'#AABBCC' };
   const [loaded] = normalizeMaterials([old]);

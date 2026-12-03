@@ -1,4 +1,4 @@
-import { mix } from '../model/Appearance';
+import { InputBorderPaint, mix } from '../model/Appearance';
 
 // Shared fill=false inset paint from Flutter NeumorphicSurface and
 // ExperimentalSurfacePainter. The caller supplies its palette and signed
@@ -11,6 +11,8 @@ export struct RecessedGlassRelief {
   @Prop @Watch('draw') dark: boolean = false;
   @Prop @Watch('draw') surface: string = '#FFFFFF';
   @Prop @Watch('draw') radius: number = 14;
+  @Prop @Watch('draw') inputBorder: InputBorderPaint | undefined = undefined;
+  @Prop @Watch('draw') controlEnabled: boolean = true;
   private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
   private resizeTimer: number = -1;
   private shape(inset: number = 0, dx: number = 0, dy: number = 0): Path2D {
@@ -55,16 +57,32 @@ export struct RecessedGlassRelief {
   }
   private draw(): void {
     const c = this.ctx; c.clearRect(0, 0, c.width, c.height);
-    if (this.style === 'flat' || !Number.isFinite(c.width) || !Number.isFinite(c.height) || c.width < 8 || c.height < 8 ||
-      !Number.isFinite(this.depth) || this.depth <= 0 ||
-      !Number.isFinite(this.depthMultiplier) || this.depthMultiplier >= 0) { return; }
-    const strength: number = Math.min(2, -this.depthMultiplier * this.depth), fade: number = Math.min(1, strength);
+    if (!Number.isFinite(c.width) || !Number.isFinite(c.height) || c.width < 8 || c.height < 8) { return; }
+    const input = this.inputBorder;
+    const style = this.style;
+    if ((!input || style === 'neumorphism' || style === 'clay' || style === 'industrial') &&
+      style !== 'flat' && Number.isFinite(this.depth) && this.depth > 0 &&
+      Number.isFinite(this.depthMultiplier) && this.depthMultiplier < 0) {
+      this.drawRelief(Math.min(2, -this.depthMultiplier * this.depth), !!input);
+    }
+    if (input) {
+      const opacity = input.color.length === 9 ? parseInt(input.color.slice(1, 3), 16) / 255 : 1;
+      this.stroke(input.width / 2, this.color(input.color, opacity), input.width);
+    }
+  }
+  private drawRelief(strength: number, input: boolean): void {
+    const fade = Math.min(1, strength), opacity = fade * (input && !this.controlEnabled ? .38 : 1);
     const darkRgb: string = this.dark ? '#000000' : '#37323D';
-    const darkEdge: string = this.color(darkRgb, (this.dark ? .72 : .52) * fade);
-    const lightEdge: string = this.color('#FFFFFF', (this.dark ? .34 : .82) * fade);
-    const shadow: string = this.color('#000000', (this.dark ? .48 : .18) * fade);
+    const darkEdge: string = this.color(darkRgb, (this.dark ? .72 : .52) * opacity);
+    const lightEdge: string = this.color('#FFFFFF', (this.dark ? .34 : .82) * opacity);
+    const shadow: string = this.color('#000000', (this.dark ? .48 : .18) * opacity);
     switch (this.style) {
       case 'neumorphism': {
+        if (input) {
+          this.inset(this.color('#000000', (this.dark ? .48 : .20) * fade), this.color('#FFFFFF', (this.dark ? .14 : .75) * fade),
+            2 * strength, 4);
+          break;
+        }
         const surface: string = /^#[0-9a-fA-F]{6}$/.test(this.surface) ? this.surface : (this.dark ? '#292634' : '#FFFFFF');
         const shade: string = this.color(mix(surface, '#000000', this.dark ? .85 : .75), (this.dark ? .52 : .24) * fade);
         const light: string = this.color(mix(surface, '#FFFFFF', this.dark ? .28 : .8), (this.dark ? .20 : .82) * fade);
@@ -99,6 +117,6 @@ export struct RecessedGlassRelief {
   }
   build() {
     Canvas(this.ctx).width('100%').height('100%').onReady((): void => this.draw())
-      .onAreaChange((): void => this.resized()).hitTestBehavior(HitTestMode.None)
+      .onAreaChange((): void => this.resized()).hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
   }
 }

@@ -37,7 +37,7 @@ const methods = [section('  private draftField(', '  private updateMarkdown('),
   section('  private ownsEditorView(', '  private attachDraft('),
   method('editorInputChanged'), method('flushDraft'), method('keepDraftAndClose'), method('closeSavedEditor'),
   method('retireDraft'), method('discardDraftConfirmed'), method('retryDraftRetirement'),
-  method('focusDraftField'), method('blurDraftField'), method('restoreSelection'), method('current')].join('\n');
+  method('focusDraftField'), method('blurDraftField'), method('editorFieldFocused'), method('restoreSelection'), method('current')].join('\n');
 const fields = source.split(/\r?\n/).filter(line => /^  (?:@State )?(?:private )?(?:editorView\w+|editorFocusIntent|editor(?:Detach|Mount)Resolve|editorBoundary\w*|rawFork\w*):/.test(line))
   .map(line => line.replace('@State ', '')).join('\n');
 assert.ok(fields.includes('editorViewRevoked') && fields.includes('rawForkParent'), 'actual state initializers');
@@ -149,8 +149,9 @@ test('actual Index/lease and installed compiler identities are emitted', () => {
   console.log(JSON.stringify({ index_sha256: sha(source), lease_sha256: sha(leaseSource), compiler: ts.version, scope: 'controlled actual methods; no SDK queue/Store/device' }));
   assert.ok(source.includes('EditorViewLease({ owner: owner'));
   for (const field of ['title', 'description', 'todos']) assert.ok(source.includes("this.leaseTextChanged(owner, '" + field + "'"));
-  const experimentFields = source.slice(source.indexOf('  ExperimentField('), source.indexOf('  EditorContents('));
+  const experimentFields = section('  private ExperimentInput(', '  private EditorTitleInput(');
   assert.ok(experimentFields.includes('this.leaseTextChanged(owner, name, s, preview)'));
+  assert.ok(experimentFields.includes('this.ExperimentInput(owner, name, label, maxLines)'));
   for (const field of ['hypothesis', 'conclusion']) assert.ok(source.includes("this.ExperimentField(owner, '" + field + "'"));
   assert.ok(source.includes('this.leaseTaskRenameChanged(owner, task.id, renameOwner'));
   assert.ok(source.includes('focusIntent: this.editorFocusIntent'));
