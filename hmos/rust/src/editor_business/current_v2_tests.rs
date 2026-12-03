@@ -378,6 +378,7 @@ fn current_v2_event_capacity_unknown_keeps_original_wire_and_exact_retry_after_r
         catalog: None,
         themes: None,
         plugins: None,
+        private_directory: path.parent().unwrap().to_owned(),
     };
     assert!(save(&mut e, &wire).is_err());
     assert_eq!(e.effect, "unknown");

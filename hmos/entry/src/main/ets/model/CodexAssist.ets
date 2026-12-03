@@ -1,5 +1,7 @@
 import { util } from '@kit.ArkTS';
-import { CodexFormat, CodexItem, CodexResponse, CodexRound, CodexCall } from './CodexResponse';
+import { CodexFormat, CodexItem, CodexPart, CodexResponse, CodexRound, CodexCall } from './CodexResponse';
+import { ReadCodexAttachment, CodexAttachmentPage } from './CodexAttachment';
+import { AssetView } from './Attachments';
 import { EndpointRecord } from './PluginEndpoints';
 import { controlHttpTask, HttpTaskError, HttpTaskView, httpTaskPlugin, prepareHttpTask, submitHttpTask } from './PluginHttpTasks';
 import { PluginEntry, PluginWorkbench } from './PluginWorkbench';
@@ -38,6 +40,18 @@ interface SessionPrompt {
 interface SessionPlan { instructions: string; input: SessionPrompt; }
 interface ReadArgs { ref: string; offset: number; }
 interface ReadPage { ref: string; text: string; next_offset: number | null; characters: number; }
+interface AttachmentReference { ref: string; name: string; bytes: string; }
+interface AttachmentResult {
+  ref: string;
+  name: string;
+  text: string;
+  next_offset: number | null;
+  characters?: number;
+  page?: number;
+  pages?: number;
+  text_preview_truncated?: boolean;
+}
+interface CodexReadResult { text: string; image?: string; }
 interface ReadError { error: string; }
 interface HistoryEntry { turn: number; question: string; }
 interface HistoryPage { questions: HistoryEntry[]; next_offset: number | null; }
@@ -57,14 +71,14 @@ interface CodexRequestBody {
   tools?: ToolDefinition[];
 }
 interface TaskText { text: string; completed: boolean | null; }
-interface CardText { title: string; body: string; category: string; stage: string; tasks: TaskText[]; }
+interface CardText { title: string; body: string; category: string; stage: string; tasks: TaskText[]; attachments?: AttachmentReference[]; }
 interface ProposalInput { action: string; text?: string; text_ref?: string; }
 interface ProposalReply extends CodexProposal { body_ref?: string; }
 type ReadCard = (id: string) => Promise<CardView | undefined>;
 
 const encoder = new util.TextEncoder();
 const readFunction: ReadFunction = {
-  name: 'morrow_read', description: 'Read a page of the full question (question), a linked card (card:N), an earlier turn (turn:N), or the history index (history). Start at offset 0 and follow next_offset.',
+  name: 'morrow_read', description: 'Read a page of the full question (question), a linked card (card:N), an attachment listed on that card (card:N/attachment:M), an earlier turn (turn:N), or the history index (history). Start at offset 0 and follow next_offset for further text or PDF pages. Image reads return the actual image.',
   parameters: { type: 'object', properties: { ref: { type: 'string' }, offset: { type: 'integer', minimum: 0 } },
     required: ['ref', 'offset'], additionalProperties: false }
 };
@@ -140,18 +154,22 @@ export async function codexProposal(library: PluginWorkbench, revision: string, 
   throw new Error('CodexIncompleteResponse');
 }
 
-function readError(message: string): string { const value: ReadError = { error: message }; return JSON.stringify(value); }
+function readError(message: string): CodexReadResult {
+  const value: ReadError = { error: message };
+  return { text: JSON.stringify(value) };
+}
 
 export class CodexTurnReader {
   private readonly counts: Map<string, number> = new Map();
   private readonly turn: CodexTurn;
   private readonly history: CodexTurn[];
   private readonly readCard: ReadCard;
-  constructor(turn: CodexTurn, history: CodexTurn[], readCard: ReadCard) {
-    this.turn = turn; this.history = history; this.readCard = readCard;
+  private readonly attachment?: ReadCodexAttachment;
+  constructor(turn: CodexTurn, history: CodexTurn[], readCard: ReadCard, attachment?: ReadCodexAttachment) {
+    this.turn = turn; this.history = history; this.readCard = readCard; this.attachment = attachment;
   }
 
-  async read(call: CodexCall): Promise<string> {
+  async read(call: CodexCall, imageBudget: number = 14000): Promise<CodexReadResult> {
     let args: ReadArgs;
     try { args = JSON.parse(call.arguments) as ReadArgs; } catch (_) { return readError('Invalid read arguments'); }
     if (!args || typeof args.ref !== 'string' || !Number.isSafeInteger(args.offset) || args.offset < 0) {
@@ -167,7 +185,7 @@ export class CodexTurnReader {
         turn: turn.number, question: Array.from(turn.question).slice(0, 120).join('') }));
       const next = args.offset + questions.length;
       const value: HistoryPage = { questions, next_offset: next < history.length ? next : null };
-      return JSON.stringify(value);
+      return { text: JSON.stringify(value) };
     }
     let text = '';
     if (args.ref === 'question') { text = this.turn.question; }
@@ -176,20 +194,52 @@ export class CodexTurnReader {
       if (!turn) { return readError('Turn is not available'); }
       const value: RecentTurn = { turn: turn.number, question: turn.question, answer: turn.answer };
       text = JSON.stringify(value);
-    } else if (/^card:[1-9]\d*$/.test(args.ref)) {
-      const reference = this.turn.references[Number(args.ref.slice(5)) - 1];
+    } else {
+      const target = /^card:([1-9]\d*)(?:\/attachment:([1-9]\d*))?$/.exec(args.ref);
+      if (!target) { return readError('Unknown reference'); }
+      const reference = this.turn.references[Number(target[1]) - 1];
       if (!reference) { return readError('Card is not linked to this turn'); }
       const card = await this.readCard(reference.id);
       if (!card || card.id !== reference.id || card.deleted || card.source !== reference.source) { return readError('Card changed or unavailable'); }
+      const assets = card.assets ?? [];
+      if (target[2]) { return this.readAsset(card, assets[Number(target[2]) - 1], args, imageBudget); }
       const value: CardText = { title: card.title, body: card.description, category: card.category, stage: card.stage,
-        tasks: card.tasks.map((task: TaskView): TaskText => ({ text: task.text, completed: task.completion === 2 ? null : task.completion === 1 })) };
+        tasks: card.tasks.map((task: TaskView): TaskText => ({ text: task.text, completed: task.completion === 2 ? null : task.completion === 1 })),
+        attachments: assets.length ? assets.map((asset: AssetView, index: number): AttachmentReference => ({
+          ref: args.ref + '/attachment:' + (index + 1), name: asset.name, bytes: asset.byte_length
+        })) : undefined };
       text = JSON.stringify(value);
-    } else { return readError('Unknown reference'); }
+    }
     const characters = Array.from(text);
     const next = args.offset + 2400;
     const value: ReadPage = { ref: args.ref, text: characters.slice(args.offset, next).join(''),
       next_offset: next < characters.length ? next : null, characters: characters.length };
-    return JSON.stringify(value);
+    return { text: JSON.stringify(value) };
+  }
+
+  private async readAsset(card: CardView, asset: AssetView | undefined, args: ReadArgs, budget: number): Promise<CodexReadResult> {
+    if (!asset) { return readError('Attachment is not linked to this turn'); }
+    if (!this.attachment) { return readError('Attachment is unavailable'); }
+    try {
+      const value: CodexAttachmentPage = await this.attachment(card, asset, args.offset, budget);
+      const current = await this.readCard(card.id);
+      if (!current || current.id !== card.id || current.source !== card.source || current.deleted ||
+        !current.assets.some((item: AssetView): boolean => item.id === asset.id && item.sha256 === asset.sha256 &&
+          item.byte_length === asset.byte_length && item.name === asset.name)) { return readError('Attachment changed during this turn'); }
+      const result: AttachmentResult = { ref: args.ref, name: asset.name, text: value.text, characters: value.characters,
+        next_offset: value.next_offset, pages: value.pages, page: value.pages === undefined ? undefined : args.offset + 1,
+        text_preview_truncated: value.text_preview_truncated || undefined };
+      return { text: JSON.stringify(result), image: value.image };
+    } catch (error) {
+      switch ((error as Error).message) {
+        case 'CodexAttachmentTextUnsupported': return readError('Use text, an image, PDF or an Open XML/ODF document for this attachment');
+        case 'CodexAttachmentImageOffset': return readError('Image offset must be zero');
+        case 'CodexAttachmentPdfPageInvalid': return readError('PDF page is outside the document');
+        case 'CodexAttachmentPdfUnavailable': return readError('PDF reading is unavailable on this device');
+        case 'CodexAttachmentImageBudget': return readError('Image exceeds the approved connection budget');
+        default: return readError('Attachment is unavailable or could not be decoded');
+      }
+    }
   }
 }
 
@@ -222,14 +272,14 @@ export class CodexRun {
   private check(): void { if (this.stopped || !this.current()) { throw new Error('CodexStopped'); } }
 
   async run(library: PluginWorkbench, assistant: PluginEntry, turn: CodexTurn, history: CodexTurn[],
-    readCard: ReadCard, preview: (value: string) => void): Promise<string> {
+    readCard: ReadCard, preview: (value: string) => void, attachment?: ReadCodexAttachment): Promise<string> {
     const provider = this.provider;
     const limit = provider.endpoint.policy.maxRequestBytes;
     const source = prompt(turn, history, limit);
     const plan = JSON.parse(await transform(library, provider.revision, assistant, 'codex.assist.session',
       JSON.stringify(source))) as SessionPlan;
     if (!plan || typeof plan.instructions !== 'string' || !plan.input) { throw new Error('CodexIncompleteResponse'); }
-    const reader = new CodexTurnReader(turn, history, readCard);
+    const reader = new CodexTurnReader(turn, history, readCard, attachment);
     const allowReads = source.references.length > 0 || history.length > 0 || !!source.question_ref;
     const items: CodexItem[] = [{ role: 'user', content: JSON.stringify(plan.input) }];
     const groups: CodexItem[][] = [];
@@ -247,14 +297,25 @@ export class CodexRun {
       if (!round.calls.length) { return prefix + round.text; }
       if (round.text) { prefix += round.text + '\n\n'; }
       const group = round.replay.slice();
+      const images: CodexItem[] = [];
+      const imageBudget = Math.floor(Math.min(14000, limit / 3) / round.calls.length);
       for (const tool of round.calls) {
         this.check();
-        const output = await reader.read(tool);
+        const output = await reader.read(tool, imageBudget);
         this.check();
-        group.push(provider.connection.format === 'chat' ? { role: 'tool', tool_call_id: tool.id, content: output } :
-          { type: 'function_call_output', call_id: tool.id, output });
+        if (provider.connection.format === 'chat') {
+          group.push({ role: 'tool', tool_call_id: tool.id, content: output.text });
+          if (output.image) {
+            images.push({ role: 'user', content: [{ type: 'text', text: 'Image returned for reference lookup ' + tool.id },
+              { type: 'image_url', image_url: { url: output.image } }] });
+          }
+        } else {
+          const content: string | CodexPart[] = output.image ? [{ type: 'input_text', text: output.text },
+            { type: 'input_image', image_url: output.image }] : output.text;
+          group.push({ type: 'function_call_output', call_id: tool.id, output: content });
+        }
       }
-      groups.push(group);
+      groups.push(group.concat(images));
     }
   }
 

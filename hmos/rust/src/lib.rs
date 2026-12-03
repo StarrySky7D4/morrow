@@ -23,6 +23,7 @@ mod draft_bridge;
 mod draft_export;
 mod editor_draft_history;
 mod attachment_bridge;
+mod codex_attachment;
 pub mod editor_draft;
 pub mod editor_draft_staging;
 pub mod file_stream;
@@ -102,6 +103,7 @@ pub struct Request {
     draft_request_sha256: String,
     draft_history: Option<editor_draft_history::Command>,
     attachment_id: String,
+    codex_attachment_offset: Option<u64>,
     import_request: Option<attachment_bridge::ImportWrite>,
     import_decision: Option<editor_draft_staging::decision::Command>,
     editor_save: Option<editor_business::SaveEnvelope>,
@@ -224,6 +226,8 @@ pub struct Reply {
     font: Option<font::View>,
     #[serde(skip_serializing_if = "Option::is_none")]
     workspace: Option<workspace::Projection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    codex_attachment: Option<codex_attachment::TextPage>,
 }
 impl Reply {
     fn empty(effect: &'static str) -> Self {
@@ -243,7 +247,7 @@ impl Reply {
             effect: "unknown",
             imports: vec![], import_decisions: None, import_decision_next_after: None, draft_history: None,
             handoff_recovery: None, editor_commit: None, editor_recovery: None, editor_intents: None,
-            intent_next_after: None, music: None, theme: None, plugin: None, font: None, workspace: None,
+            intent_next_after: None, music: None, theme: None, plugin: None, font: None, workspace: None, codex_attachment: None,
         }
     }
 }
@@ -256,6 +260,7 @@ pub struct Engine {
     catalog: Option<workspace::Catalog>,
     themes: Option<theme_workspace::Session>,
     plugins: Option<plugin_workspace::Session>,
+    private_directory: std::path::PathBuf,
 }
 impl Engine {
     fn theme_workspace(&mut self) -> Result<&mut theme_workspace::ThemeWorkspace> {
@@ -419,6 +424,8 @@ impl Engine {
             catalog: None,
             themes: Some(theme_workspace::Session::new(path.with_file_name("hmos-themes"))),
             plugins: Some(plugin_workspace::Session::new(path.with_file_name("hmos-plugins"))),
+            private_directory: path.parent().filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new(".")).to_owned(),
         })
     }
     fn ids(&self) -> Result<Vec<String>> {
@@ -482,6 +489,9 @@ impl Engine {
     }
     pub fn execute(&mut self, r: Request) -> Result<Reply> {
         self.effect = "not_committed";
+        if r.codex_attachment_offset.is_some() && r.action != "codex_attachment_text" {
+            return Err("UnexpectedCodexAttachmentOffset".into());
+        }
         font::reject_other_envelope(&r)?;
         music_bridge::reject_other_envelope(&r)?;
         editor_business::reject_other_envelope(&r)?;
@@ -562,6 +572,7 @@ impl Engine {
         if r.action.starts_with("editor_intent_") { return editor_intent::execute(self, r); }
         if r.action == "editor_save" || r.action == "editor_commit_inspect" { return editor_business::execute(self, r); }
         if r.id.starts_with("morrow-host-") { return Err("HostOwnedIdentity".into()); }
+        if r.action == "codex_attachment_text" { return codex_attachment::execute(self, &r); }
         editor_intent::reject_legacy_business(self, &r)?;
         if r.action.starts_with("draft_history_") { return editor_draft_history::execute(self, r); }
         if r.draft_history.is_some() { return Err("UnexpectedDraftHistory".into()); }

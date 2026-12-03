@@ -8,13 +8,13 @@ const vm = require('node:vm');
 const ts = require(process.env.HMOS_TYPESCRIPT ||
   'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
 
-function load(name, imports = {}) {
+function load(name, imports = {}, globals = {}) {
   const path = resolve(__dirname, '../entry/src/main/ets/model', name + '.ets');
   const exports = {};
   const source = ts.transpileModule(readFileSync(path, 'utf8'), { compilerOptions: {
     module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020
   }}).outputText;
-  vm.runInNewContext(source, { exports, require(specifier) {
+  vm.runInNewContext(source, { ...globals, exports, require(specifier) {
     assert.ok(Object.hasOwn(imports, specifier), 'unexpected import ' + specifier);
     return imports[specifier];
   }, setTimeout }, { filename: path });
@@ -82,12 +82,74 @@ test('reference reads expose only the selected card revision and completed conve
     seen.push(id);
     return { id, title: 'Linked', source: revision, description: 'original', category: 'idea', stage: 'inbox', tasks: [] };
   });
-  assert.match((await read.read(call('card:1'))), /original/);
+  assert.match((await read.read(call('card:1'))).text, /original/);
   revision = 'changed';
-  assert.deepEqual(JSON.parse(await read.read(call('card:1'))), { error: 'Card changed or unavailable' });
-  assert.deepEqual(JSON.parse(await read.read(call('card:2'))), { error: 'Card is not linked to this turn' });
-  assert.deepEqual(JSON.parse(await read.read(call('turn:1'))), { error: 'Turn is not available' });
+  assert.deepEqual(JSON.parse((await read.read(call('card:1'))).text), { error: 'Card changed or unavailable' });
+  assert.deepEqual(JSON.parse((await read.read(call('card:2'))).text), { error: 'Card is not linked to this turn' });
+  assert.deepEqual(JSON.parse((await read.read(call('turn:1'))).text), { error: 'Turn is not available' });
   assert.deepEqual(seen, ['one', 'one']);
+});
+
+const asset = { id: 'fixture', name: 'Review.pdf', byte_length: '1024', sha256: 'a'.repeat(64) };
+const card = { id: 'one', title: 'Linked', source: 'frozen', description: 'Approved content',
+  category: 'idea', stage: 'inbox', tasks: [], assets: [asset] };
+
+test('attachment pagination follows Rust Unicode scalar offsets on ArkTS', async () => {
+  const text = '界'.repeat(2398) + '🧪X';
+  const fixture = { ...asset, name: 'Page.txt' };
+  const calls = [];
+  class ArkArray extends Array {
+    static from(value, ...args) {
+      return typeof value === 'string' ? value.split('') : super.from(value, ...args);
+    }
+  }
+  const { readCodexAttachment } = load('CodexAttachment', {
+    '@kit.ArkTS': kit, '@kit.CoreFileKit': {}, '@kit.ImageKit': {}, '@kit.PDFKit': {},
+    './AttachmentFiles': { ATTACHMENT_EXPORT_LIMIT: 200 * 1024 * 1024 },
+    './Workbench': { workbench: { async sendRaw(wire) {
+      const request = JSON.parse(wire);
+      calls.push(request);
+      const offset = request.codex_attachment_offset;
+      return JSON.stringify({ ok: true, codex_attachment: {
+        text: offset === 0 ? text : '尾', characters: 2401, next_offset: offset === 0 ? 2400 : null
+      }});
+    } } }
+  }, { Array: ArkArray, canIUse: () => false });
+  const files = { previewFile() { assert.fail('unsupported PDF should not export its bytes'); } };
+  assert.deepEqual(plain(await readCodexAttachment(files, card, fixture, 0, 14000)),
+    { text, characters: 2401, next_offset: 2400 });
+  assert.deepEqual(plain(await readCodexAttachment(files, card, fixture, 2400, 14000)),
+    { text: '尾', characters: 2401, next_offset: null });
+  assert.deepEqual(calls[1], { action: 'codex_attachment_text', id: 'one', source: 'frozen',
+    attachment_id: 'fixture', codex_attachment_offset: 2400 });
+  await assert.rejects(readCodexAttachment(files, card, asset, 0, 14000), /CodexAttachmentPdfUnavailable/);
+});
+
+test('attachment references keep the card revision, attachment identity and page offset', async () => {
+  const { CodexTurnReader } = assistant();
+  let current = card;
+  const opened = [];
+  const reader = new CodexTurnReader(turn, [], async () => current, async (snapshot, attachment, offset, budget) => {
+    opened.push({ source: snapshot.source, id: attachment.id, offset, budget });
+    if (offset === 2) current = { ...card, source: 'edited' };
+    return { text: 'review text', image: 'data:image/jpeg;base64,AAAA', pages: 4, next_offset: offset + 1 };
+  });
+  const content = JSON.parse(JSON.parse((await reader.read(call('card:1'))).text).text);
+  assert.deepEqual(content.attachments, [{ ref: 'card:1/attachment:1', name: asset.name, bytes: asset.byte_length }]);
+  for (const ref of ['card:2/attachment:1', 'card:1/attachment:2', 'card:1/attachment:01']) {
+    assert.equal(typeof JSON.parse((await reader.read(call(ref))).text).error, 'string');
+  }
+  assert.equal(opened.length, 0);
+  const lookup = offset => ({ ...call('card:1/attachment:1'), arguments: JSON.stringify({ ref: 'card:1/attachment:1', offset }) });
+  const result = await reader.read(lookup(1), 9000);
+  assert.equal(result.image, 'data:image/jpeg;base64,AAAA');
+  assert.deepEqual(JSON.parse(result.text), { ref: 'card:1/attachment:1', name: asset.name, text: 'review text',
+    next_offset: 2, page: 2, pages: 4 });
+  const changed = await reader.read(lookup(2));
+  assert.equal(changed.image, undefined);
+  assert.deepEqual(JSON.parse(changed.text), { error: 'Attachment changed during this turn' });
+  assert.deepEqual(opened, [{ source: 'frozen', id: 'fixture', offset: 1, budget: 9000 },
+    { source: 'frozen', id: 'fixture', offset: 2, budget: 14000 }]);
 });
 
 test('an original HTTP receipt is reconciled without a second POST, then one confirmed read opens the next round', async () => {
@@ -129,4 +191,58 @@ test('an original HTTP receipt is reconciled without a second POST, then one con
   assert.ok(!JSON.stringify(sent[0]).includes('approved body'));
   assert.match(sent[1].input.find(item => item.type === 'function_call_output').output, /approved body/);
   assert.deepEqual(acknowledged, ['1', '2']);
+});
+
+test('image results use the matching multimodal envelope for Responses and Chat Completions', async () => {
+  for (const format of ['responses', 'chat']) {
+    const sent = [];
+    let job = null;
+    const lookup = call('card:1/attachment:1');
+    const chatChunk = (delta, finish_reason) => event({ id: 'fixture-chat', choices: [{ index: 0, delta, finish_reason }] });
+    const tool = format === 'responses' ? end([lookup]) : chatChunk({
+      tool_calls: [{ index: 0, id: lookup.call_id, function: { name: lookup.name, arguments: lookup.arguments } }]
+    }, 'tool_calls');
+    const answer = format === 'responses' ? end([message('complete')]) : chatChunk({ content: 'complete' }, 'stop');
+    const { CodexRun } = assistant({
+      prepareHttpTask(_revision, _entry, _endpoint, _method, _target, _headers, body) {
+        return { plugin: { httpTask: { submission: String(sent.length + 1) } }, body };
+      },
+      async submitHttpTask(command) {
+        job = { submission: command.plugin.httpTask.submission, state: 'ready', status: 'completed', httpStatus: 200 };
+        sent.push(JSON.parse(command.body));
+        return { job };
+      },
+      async controlHttpTask(action) {
+        if (action === 'plugin_http_acknowledge') job = null;
+        if (action !== 'plugin_http_read') return { job };
+        const body = job.submission === '1' ? tool : answer;
+        return { job, result: { encoding: 'text', body, bodyBytes: Buffer.byteLength(body),
+          headers: [{ name: 'content-type', encoding: 'text', value: 'text/event-stream' }] } };
+      }
+    });
+    const library = { async transformBytes(_revision, _entry, _handler, bytes) {
+      return new TextEncoder().encode(JSON.stringify({ instructions: 'Read the card', input: JSON.parse(new TextDecoder().decode(bytes)) }));
+    } };
+    const guest = { enabled: true, runnable: true, handlers: [{ name: 'codex.assist.session' }] };
+    const provider = { endpoint: { policy: { maxRequestBytes: 65536, maxResponseBytes: 65536, timeoutMs: 1000 } },
+      connection: { target: '/v1/responses', format, model: 'fixture' }, revision: '6', transport: {} };
+    const image = 'data:image/png;base64,AAAA';
+    const run = new CodexRun(provider, () => true);
+    assert.equal(await run.run(library, guest, turn, [], async () => card, () => {}, async () => ({
+      text: 'sample', next_offset: null, image
+    })), 'complete');
+    assert.equal(sent.length, 2);
+    assert.ok(!JSON.stringify(sent[0]).includes(image));
+    if (format === 'responses') {
+      const output = sent[1].input.find(item => item.type === 'function_call_output');
+      assert.equal(output.call_id, lookup.call_id);
+      assert.equal(JSON.parse(output.output[0].text).text, 'sample');
+      assert.deepEqual(output.output[1], { type: 'input_image', image_url: image });
+    } else {
+      const output = sent[1].messages.find(item => item.role === 'tool');
+      assert.equal(output.tool_call_id, lookup.call_id);
+      assert.equal(JSON.parse(output.content).text, 'sample');
+      assert.deepEqual(sent[1].messages.at(-1).content[1], { type: 'image_url', image_url: { url: image } });
+    }
+  }
 });

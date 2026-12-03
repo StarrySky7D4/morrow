@@ -1,6 +1,7 @@
 export type CodexFormat = 'responses' | 'chat';
 
-interface CodexPart { type: string; text?: string; }
+interface CodexImageUrl { url: string; }
+export interface CodexPart { type: string; text?: string; image_url?: string | CodexImageUrl; }
 interface CodexFunction { name: string; arguments: string; }
 interface ChatTool { index?: number; id?: string; type?: string; function?: CodexFunction; }
 export interface CodexItem {
@@ -11,7 +12,7 @@ export interface CodexItem {
   call_id?: string;
   name?: string;
   arguments?: string;
-  output?: string;
+  output?: string | CodexPart[];
   tool_call_id?: string;
   tool_calls?: ChatTool[];
 }

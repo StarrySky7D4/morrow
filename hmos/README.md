@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-03 **v114 / dev104** Codex 卡片助手可按需读取已引用卡片的附件。支持分页读取文本、Office 文档及传送图片。PDF 页预览需要设备提供 PDFKit。发送确认会说明附件读取范围。[v114 验证](reports/ui-source/v114/validation.md)
+
 2026-12-03 **v113 / dev103** 工作台新增 Codex 卡片助手。宽屏在右侧显示，窄屏使用弹层。可以从获批模型端点提问、引用卡片并把完整回答带入编辑器审阅。[v113 验证](reports/ui-source/v113/validation.md)
 
 2026-12-03 **v112 / dev102** 卡片移入回收站后，工作台提示已删除的标题，并在 8 秒期限内提供「撤销」。撤销后原卡片回到列表。[v112 验证](reports/ui-source/v112/validation.md)

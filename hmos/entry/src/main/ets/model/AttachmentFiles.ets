@@ -693,7 +693,7 @@ export class AttachmentFiles {
   }
 
   private previewLimit(purpose: string, expectedByteLength: string): number {
-    if (!['dialog', 'inline', 'open', 'cover'].includes(purpose)) { throw new Error('附件预览类型无效。'); }
+    if (!['dialog', 'inline', 'open', 'cover', 'codex'].includes(purpose)) { throw new Error('附件预览类型无效。'); }
     let count: number = 0;
     let used: number = 0;
     AttachmentFiles.activePreviews.forEach((entry: PreviewEntry): void => {
@@ -703,6 +703,7 @@ export class AttachmentFiles {
     });
     if (purpose === 'dialog' && count > 0) { throw new Error('请先关闭当前附件预览。'); }
     if (purpose === 'open' && count > 0) { throw new Error('请先结束查看并清理当前文件预览。'); }
+    if (purpose === 'codex' && count > 0) { throw new Error('请先清理上一个助手附件副本。'); }
     if (purpose === 'inline' && count >= ATTACHMENT_INLINE_PREVIEW_LIMIT) { throw new Error('当前内容最多同时显示 8 张附件图片。'); }
     const limit = purpose === 'inline' ? ATTACHMENT_INLINE_PREVIEW_BUDGET - used :
       purpose === 'cover' ? ATTACHMENT_EXPORT_LIMIT - used : ATTACHMENT_EXPORT_LIMIT;
@@ -725,7 +726,7 @@ export class AttachmentFiles {
     return this.queued(async (): Promise<VerifiedPreview> => {
       const limit = this.previewLimit(purpose, expectedByteLength);
       const directory = await fs.mkdtemp(this.context.cacheDir + '/morrow-preview-XXXXXX');
-      const previewPath = directory + '/' + (purpose === 'open' ? attachmentPreviewName(name) : 'data');
+      const previewPath = directory + '/' + (purpose === 'open' || purpose === 'codex' ? attachmentPreviewName(name) : 'data');
       let temporary: fs.File | undefined = undefined;
       let verified: boolean = false;
       try {

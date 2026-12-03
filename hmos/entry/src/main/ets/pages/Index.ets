@@ -68,6 +68,7 @@ import native from 'libmorrow.so';
 import { CardView, Command, Reply, TaskView, workbench } from '../model/Workbench';
 import { CardDeletion, confirmedCardDeletion, deletionUndoRemaining } from '../model/CardDeletion';
 import { CodexLink, CodexProposal, CodexTurn } from '../model/CodexAssist';
+import { CodexAttachmentPage, readCodexAttachment } from '../model/CodexAttachment';
 import { CodexAssistant } from './CodexAssistant';
 import { mergeWorkspaceCard } from '../model/WorkspaceCatalog';
 import { CardDataSource, WorkspaceCard } from '../model/CardDataSource';
@@ -3083,6 +3084,11 @@ struct Index {
     const result = await workbench.send(JSON.stringify(command));
     const card = result.ok ? result.cards?.find((value: CardView): boolean => value.id === id) : undefined;
     return this.currentEditorCardComplete(card) && !card?.deleted ? card : undefined;
+  }
+  private async readCodexAsset(card: CardView, asset: AssetView, offset: number, imageBudget: number): Promise<CodexAttachmentPage> {
+    const files = this.attachmentFiles;
+    if (!files || !this.pageAlive || !this.foreground || !this.codexOpen) { throw new Error('CodexStopped'); }
+    return readCodexAttachment(files, card, asset, offset, imageBudget);
   }
   private reviewCodexDraft(turn: CodexTurn, proposal: CodexProposal, create: boolean): void {
     if (!this.ready || !this.foreground || !this.codexOpen || !this.editorIdleForRead()) { return; }
@@ -8240,6 +8246,8 @@ struct Index {
         !this.draftsOpen && !this.editorOpen && !this.attachmentPreviewOpen,
       findCards: (query: string): CodexLink[] => this.codexCards(query),
       readCard: (id: string): Promise<CardView | undefined> => this.readCodexCard(id),
+      readAttachment: (card: CardView, asset: AssetView, offset: number, imageBudget: number): Promise<CodexAttachmentPage> =>
+        this.readCodexAsset(card, asset, offset, imageBudget),
       onOpenCard: (id: string): void => {
         const card = this.cards.find((item: CardView): boolean => item.id === id && !item.deleted);
         if (card) { this.closeCodex(); this.openDetail(card); }
@@ -8251,7 +8259,7 @@ struct Index {
   @Builder
   CodexCompact() {
     Column() { this.CodexBody() }.width('94%').constraintSize({ maxWidth: 480 })
-      .height(Math.max(200, this.viewportHeight - 40))
+      .height('94%')
   }
 
   @Builder

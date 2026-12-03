@@ -973,25 +973,9 @@ fn view(
 }
 fn reply(commit: CommitView, effect: &'static str) -> Result<Reply> {
     let result = Reply {
-        ok: true,
-        error: String::new(),
-        cards: vec![],
-        ids: vec![],
-        drafts: vec![],
-        markdown: crate::markdown::MarkdownDoc::default(),
-        paste_text: String::new(),
         receipt_revision: commit.revision.clone(),
-        profile: "development-unsealed",
-        effect,
-        imports: vec![],
-        import_decisions: None,
-        import_decision_next_after: None,
-        draft_history: None,
-        handoff_recovery: None,
         editor_commit: Some(commit),
-        editor_recovery: None,
-        editor_intents: None,
-        intent_next_after: None, music: None, theme: None, plugin: None, font: None, workspace: None,
+        ..Reply::empty(effect)
     };
     if serde_json::to_vec(&result).map_err(err)?.len() > crate::LIMIT {
         return Err("EditorReplyBytesLimit".into());

@@ -474,6 +474,7 @@ fn event_capacity_unknown_reopens_and_retries_same_complete_original_wire() {
         catalog: None,
         themes: None,
         plugins: None,
+        private_directory: path.parent().unwrap().to_owned(),
     };
     assert!(save(&mut engine, &wire).is_err());
     assert_eq!(engine.effect, "unknown");

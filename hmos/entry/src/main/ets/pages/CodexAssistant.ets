@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { CodexFormat } from '../model/CodexResponse';
+import { ReadCodexAttachment } from '../model/CodexAttachment';
 import { CodexChat, CodexHistory, CodexJournal, newCodexChat } from '../model/CodexHistory';
 import { CodexConnection, CodexLink, CodexProposal, CodexProvider, CodexRun, CodexTurn, canAskCodex, codexActions,
   codexPackage, codexPackageId, codexPackageVersion, codexProposal, codexTransport, validCodexConnection } from '../model/CodexAssist';
@@ -23,6 +24,7 @@ export struct CodexAssistant {
   @Prop family: string = 'HarmonyOS Sans';
   findCards: (query: string) => CodexLink[] = (): CodexLink[] => [];
   readCard: (id: string) => Promise<CardView | undefined> = async (): Promise<CardView | undefined> => undefined;
+  readAttachment?: ReadCodexAttachment;
   onOpenCard: (id: string) => void = (): void => {};
   onReviewDraft: (turn: CodexTurn, proposal: CodexProposal, create: boolean) => void = (): void => {};
   onSetup: () => void = (): void => {};
@@ -225,8 +227,8 @@ export struct CodexAssistant {
     const review: SendReview = { connection, origin: endpoint.policy.origin, chat, turn };
     const scope = turn.references.map((link: CodexLink): string => link.title).join('\n');
     this.getUIContext().showAlertDialog({ title: this.t('确认发送', 'Confirm send'),
-      message: this.t('本次发送允许模型读取此会话的历史及列出的卡片引用。',
-        'This send allows the model to read this conversation and the linked cards.') + '\n\n' +
+      message: this.t('本次发送允许模型按需读取此会话的历史、列出的卡片和这些卡片的附件。',
+        'This send allows the model to read this conversation, the linked cards, and their attachments as needed.') + '\n\n' +
         review.origin + connection.target + '\n' + connection.model + (scope ? '\n\n' + scope : ''),
       primaryButton: { value: this.t('取消', 'Cancel'), action: (): void => {} },
       secondaryButton: { value: this.t('确认发送', 'Confirm send'), action: (): void => { this.send(review); } } });
@@ -259,7 +261,7 @@ export struct CodexAssistant {
       this.runner = new CodexRun(provider, (): boolean => this.alive && this.active && this.journal?.current === review.chat.id);
       this.running = true;
       turn.answer = await this.runner.run(library, assistant, turn, review.chat.turns, this.readCard,
-        (value: string): void => { if (this.alive && this.active) { this.preview = value; } });
+        (value: string): void => { if (this.alive && this.active) { this.preview = value; } }, this.readAttachment);
       turn.state = 'complete';
     } catch (error) {
       turn.state = this.runner?.cancelled() || !this.active ? 'stopped' : 'failed';
@@ -359,20 +361,24 @@ export struct CodexAssistant {
   }
 
   @Builder
+  LinkPicker() {
+    Column({ space: 8 }) {
+      TextInput({ text: this.search, placeholder: this.t('搜索要引用的卡片', 'Find a card to link') }).id('codex-find-card')
+        .fontSize(12).width('100%').onChange((value: string): void => { this.search = value; this.matches = this.findCards(value); })
+      Scroll() {
+        Column({ space: 2 }) {
+          ForEach(this.matches, (link: CodexLink) => {
+            Button(link.title, { type: ButtonType.Normal }).id('codex-link:' + link.id).fontSize(12).width('100%')
+              .fontColor(this.accent).backgroundColor(Color.Transparent).onClick(() => this.addLink(link))
+          }, (link: CodexLink): string => link.id)
+        }.width('100%')
+      }.width('100%').constraintSize({ maxHeight: 136 }).align(Alignment.TopStart).scrollBar(BarState.Off)
+    }.width('100%')
+  }
+
+  @Builder
   Compose() {
     Column({ space: 8 }) {
-      if (this.choosing) {
-        TextInput({ text: this.search, placeholder: this.t('搜索要引用的卡片', 'Find a card to link') }).id('codex-find-card')
-          .fontSize(12).onChange((value: string): void => { this.search = value; this.matches = this.findCards(value); })
-        Scroll() {
-          Column({ space: 2 }) {
-            ForEach(this.matches, (link: CodexLink) => {
-              Button(link.title, { type: ButtonType.Normal }).id('codex-link:' + link.id).fontSize(12).width('100%')
-                .fontColor(this.accent).backgroundColor(Color.Transparent).onClick(() => this.addLink(link))
-            }, (link: CodexLink): string => link.id)
-          }.width('100%')
-        }.width('100%').constraintSize({ maxHeight: 136 }).scrollBar(BarState.Off)
-      }
       if (this.chat()?.links.length) {
         Scroll() {
           Row({ space: 4 }) {
@@ -432,6 +438,7 @@ export struct CodexAssistant {
             .backgroundColor(Color.Transparent).accessibilityText(this.t('新建会话', 'New conversation'))
             .enabled(!this.busy).onClick(() => this.createChat())
         }.width('100%')
+        if (this.choosing) { this.LinkPicker() }
         this.Transcript()
         this.Compose()
       } else if (!this.status) { LoadingProgress().width(22).height(22).color(this.accent) }
