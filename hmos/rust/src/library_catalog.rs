@@ -18,17 +18,18 @@ const MAX_SELECTOR_BYTES: u64 = 64 * 1024;
 const INVALID: &str = "LibrarySelectionInvalid";
 const UNKNOWN: &str = "LibrarySelectionWriteUnknown";
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum LibraryKind {
     Created,
     Recovered,
+    WindowsImport,
 }
 
 impl LibraryKind {
     fn parent(self) -> &'static str {
         match self {
-            Self::Created => "libraries",
+            Self::Created | Self::WindowsImport => "libraries",
             Self::Recovered => "recovered",
         }
     }
@@ -105,6 +106,8 @@ struct EntryView {
     id: String,
     name: String,
     file_present: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<LibraryKind>,
 }
 
 pub(crate) fn directory(owner: &LibraryOwner) -> &Path {
@@ -329,6 +332,7 @@ impl Selection {
             id: ORIGINAL.into(),
             name: String::new(),
             file_present: database_present(root.path()),
+            kind: None,
         }];
         let mut active_id = active
             .filter(|path| *path == root.path())
@@ -342,6 +346,7 @@ impl Selection {
                 id: target.folder.clone(),
                 name: target.name.clone(),
                 file_present: database_present(&path),
+                kind: Some(target.kind),
             });
         }
         if active.is_some() && active_id.is_none() {

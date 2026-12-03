@@ -13,14 +13,16 @@ interface ProtectionStatus {
   restore_pending: boolean;
   can_switch_previous: boolean;
 }
-interface LibraryEntry { id: string; name: string; file_present: boolean; }
+interface LibraryEntry { id: string; name: string; file_present: boolean; kind?: string; }
 interface LibraryCatalog { current: string; active?: string; supported: boolean; entries: LibraryEntry[]; }
+interface LibraryTransfer { cards: number; attachments: number; }
 interface ProtectionReply {
   ok: boolean;
   error: string;
   effect: string;
   library_protection?: ProtectionStatus;
   library_catalog?: LibraryCatalog;
+  library_transfer?: LibraryTransfer;
 }
 interface ProtectionCommand { action: string; flag?: boolean; path?: string; id?: string; title?: string; }
 
@@ -41,6 +43,20 @@ export function libraryProtectionNotice(error: string, locale: string): string {
       return zh ? '备份文件格式或完整性校验不通过。' : 'The backup failed its format or integrity check.';
     case 'LibraryBackupDifferentPlatform':
       return zh ? '请选择在本应用中保存的鸿蒙备份。' : 'Choose a HarmonyOS backup saved by this app.';
+    case 'LibraryMigrationWindowsBackupRequired':
+      return zh ? '请选择 Windows 版 Morrow 保存的内容库备份。' : 'Choose a library backup saved by Morrow for Windows.';
+    case 'LibraryMigrationSourceVersion':
+      return zh ? '暂不支持此 Windows 资料库版本。' : 'This Windows library version is not supported.';
+    case 'LibraryMigrationSourceInvalid':
+      return zh ? 'Windows 资料库未通过签名或完整性校验。' : 'The Windows library failed its signature or integrity check.';
+    case 'LibraryMigrationCardIncompatible':
+      return zh ? '备份中有无法迁移的卡片格式。' : 'The backup contains an unsupported card format.';
+    case 'LibraryMigrationCardLimit':
+      return zh ? '备份超出鸿蒙资料库的容量上限。' : 'The backup exceeds the HarmonyOS library capacity.';
+    case 'LibraryMigrationCopyFailed':
+      return zh ? '无法完整导入 Windows 卡片或附件。' : 'Could not import all Windows cards and attachments.';
+    case 'LibraryMigrationNoCards':
+      return zh ? '备份里没有可导入的已保存卡片。' : 'There are no saved cards to import in this backup.';
     case 'LibraryBackupProtectionRequired':
       return zh ? '启用内容保护并重新打开资料库后可以备份。' : 'Enable protection and reopen the library before backing up.';
     case 'LibraryBackupSealingPending':
@@ -147,7 +163,9 @@ export struct LibraryProtection {
   private libraryName(entry: LibraryEntry): string {
     if (entry.name) { return entry.name; }
     if (entry.id === 'original') { return this.t('默认资料库', 'Default library'); }
-    return this.t('恢复副本 ', 'Recovered copy ') + entry.id.slice('library-'.length);
+    const prefix = entry.kind === 'windows_import' ? this.t('Windows 导入 ', 'Windows import ') :
+      this.t('恢复副本 ', 'Recovered copy ');
+    return prefix + entry.id.slice('library-'.length);
   }
 
   private entryState(entry: LibraryEntry): string {
@@ -203,10 +221,12 @@ export struct LibraryProtection {
     const key = action === 'library_restore_key';
     const choose = action === 'library_choose';
     const create = action === 'library_create';
+    const windows = action === 'library_import_windows';
     const title = create ? this.t('新建资料库？', 'Create a library?') :
       choose ? this.t('选用资料库？', 'Select this library?') :
       previous ? this.t('切换到上一个资料库？', 'Switch to the previous library?') :
       key ? this.t('恢复保护文件？', 'Restore the protection file?') :
+      windows ? this.t('导入 Windows 备份？', 'Import a Windows backup?') :
       this.t('从内容库备份恢复？', 'Restore from a library backup?');
     const message = create || choose ?
       (this.startup ? this.t('打开「', 'Open ') + name + this.t('」。', '.') :
@@ -214,7 +234,9 @@ export struct LibraryProtection {
       previous ?
       this.t('重新打开应用后会使用上一个资料库。', 'Reopen the app to use the previous library.') : key ?
       this.t('请选择和原资料库配对的保护文件。需要保存备份时使用的系统密钥。',
-        'Choose the protection file paired with the original library. The original system key is required.') :
+        'Choose the protection file paired with the original library. The original system key is required.') : windows ?
+      this.t('选择一个 .morrowbackup 文件。已保存的卡片、待办和附件会导入新建的鸿蒙资料库。该库从导入时开始使用本机签名保护。',
+        'Choose a .morrowbackup file. Saved cards, checklists and attachments are imported into a new HarmonyOS library with its own system-protected signing identity.') :
       this.t('备份会恢复为独立副本，当前资料库可以切回。恢复需要保存备份时使用的系统密钥。',
         'The backup opens as a separate copy. You can switch back to the current library. The original system key is required.');
     this.reviewing = true;
@@ -223,7 +245,7 @@ export struct LibraryProtection {
       message,
       primaryButton: { value: uiText('取消', this.locale), action: (): void => { this.reviewing = false; } },
       secondaryButton: { value: create ? this.t('新建', 'Create') : choose ? this.t('选用', 'Select') :
-        previous ? this.t('切换', 'Switch') : this.t('恢复', 'Restore'), action: (): void => {
+        previous ? this.t('切换', 'Switch') : windows ? this.t('导入', 'Import') : this.t('恢复', 'Restore'), action: (): void => {
         if (this.reviewing) { this.reviewing = false; this.recover(action, id, name); }
       } },
       onWillDismiss: (dismiss: DismissDialogAction): void => { this.reviewing = false; dismiss.dismiss(); }
@@ -276,6 +298,11 @@ export struct LibraryProtection {
       this.selectionPending = !key;
       this.choosing = false;
       this.creating = false;
+      const transfer = reply.library_transfer;
+      if (transfer) {
+        this.notice = this.t('已导入 ', 'Imported ') + transfer.cards + this.t(' 张卡片，', ' cards and ') +
+          transfer.attachments + this.t(' 个附件。', ' attachments.');
+      }
       if (selection && this.startup) { this.onRetry(); }
     } catch (error) {
       if (this.alive) { this.notice = libraryProtectionNotice((error as Error).message, this.locale); }
@@ -375,7 +402,7 @@ export struct LibraryProtection {
           .id('library-catalog-open').enabled(this.controlsReady()).onClick(() => this.showLibraries())
         if (this.choosing) { this.LibraryList() }
       }
-      if (!this.startup && (this.notice || this.sealingPending())) {
+      if (!this.startup && !this.selectionPending && (this.notice || this.sealingPending())) {
         Button(this.t('重新核对', 'Check again')).fontSize(12).backgroundColor(this.accent).id('library-protection-refresh')
           .enabled(!this.busy).onClick(() => this.read(false))
       } else if (this.status?.supported && this.status.state === 'legacy') {
@@ -391,6 +418,8 @@ export struct LibraryProtection {
       if (this.startup || this.status?.supported) {
         this.BackupButton(this.t('从内容库备份恢复', 'Restore from library backup'), 'library-restore-snapshot',
           (): boolean => this.controlsReady(), (): void => { this.confirmRecovery('library_restore_snapshot'); })
+        this.BackupButton(this.t('导入 Windows 备份', 'Import Windows backup'), 'library-import-windows',
+          (): boolean => this.controlsReady(), (): void => { this.confirmRecovery('library_import_windows'); })
       }
       if (this.startup) {
         this.BackupButton(this.t('恢复保护文件', 'Restore protection file'), 'library-restore-key',

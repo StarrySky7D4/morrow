@@ -70,6 +70,23 @@ fn match_events(connection: &Connection, segment: &VerifiedSegment, sealed: bool
     Ok(())
 }
 pub(super) fn verify(connection: &Connection, trust: Option<&TrustedLog>) -> Result<()> {
+    verify_with(connection, trust, ChainVerifier::accept)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn verify_external_snapshot(connection: &Connection, trust: &TrustedLog) -> Result<()> {
+    verify_with(
+        connection,
+        Some(trust),
+        ChainVerifier::accept_external_snapshot,
+    )
+}
+
+fn verify_with(
+    connection: &Connection,
+    trust: Option<&TrustedLog>,
+    accept: fn(&mut ChainVerifier, &[u8]) -> audit::Result<VerifiedSegment>,
+) -> Result<()> {
     // Every operation retains exactly one durable sequence, irrespective of queue state.
     let missing: i64 = sql(connection.query_row("SELECT count(*) FROM operations o LEFT JOIN operation_events e ON e.id=o.id WHERE e.id IS NULL", [], |r| r.get(0)))?;
     let orphans: i64 = sql(connection.query_row("SELECT count(*) FROM operation_events e LEFT JOIN operations o ON o.id=e.id LEFT JOIN sealed_segments s ON s.segment_index=e.seal_index WHERE o.id IS NULL OR (e.seal_index IS NOT NULL AND s.segment_index IS NULL)", [], |r| r.get(0)))?;
@@ -104,14 +121,18 @@ pub(super) fn verify(connection: &Connection, trust: Option<&TrustedLog>) -> Res
     }
     let trust = trust.ok_or(Error::Invalid("audit trust required"))?;
     let mut chain = checked(ChainVerifier::new(trust.clone(), None))?;
-    let mut statement = sql(
-        connection.prepare("SELECT segment_index FROM sealed_segments ORDER BY segment_index")
-    )?;
+    let mut statement = sql(connection
+        .prepare("SELECT segment_index,payload FROM sealed_segments ORDER BY segment_index"))?;
     let mut rows = sql(statement.query([]))?;
     while let Some(row) = sql(rows.next())? {
         let index: i64 = sql(row.get(0))?;
-        let segment = stored(connection, index, trust)?.ok_or(Error::Integrity)?;
-        checked(chain.accept(segment.container()))?;
+        let raw = sql(row.get_ref(1))?
+            .as_blob()
+            .map_err(|_| Error::Integrity)?;
+        let segment = checked(accept(&mut chain, raw))?;
+        if u64::try_from(index).ok() != Some(segment.segment().index) {
+            return Err(Error::Integrity);
+        }
         match_events(connection, &segment, true)?;
     }
     let (_, events) = checked(chain.finish())?;

@@ -145,13 +145,14 @@ pub fn from_pending(
         previous_sha256: previous.to_vec(),
         events: entries,
     };
-    validate(&segment, trusted)?;
+    validate_structure(&segment, trusted)?;
+    validate_commits(&segment)?;
     if segment.encoded_len() > MAX_SEGMENT_BYTES {
         return Err(AuditError::Limit);
     }
     Ok(segment)
 }
-fn validate(segment: &proto::Segment, trusted: &TrustedLog) -> Result<()> {
+fn validate_structure(segment: &proto::Segment, trusted: &TrustedLog) -> Result<()> {
     if segment.version != 1
         || segment.index == 0
         || segment.log_id != trusted.id
@@ -176,14 +177,20 @@ fn validate(segment: &proto::Segment, trusted: &TrustedLog) -> Result<()> {
         if event.sequence == 0
             || (prior != 0 && prior.checked_add(1) != Some(event.sequence))
             || !ids.insert(&event.operation_id)
+            || crate::identity(&event.operation_id).is_err()
+            || event.original_commit.is_empty()
         {
             return Err(AuditError::Event);
         }
-        let id = operation_id(&event.original_commit)?;
-        if id != event.operation_id {
+        prior = event.sequence;
+    }
+    Ok(())
+}
+fn validate_commits(segment: &proto::Segment) -> Result<()> {
+    for event in &segment.events {
+        if operation_id(&event.original_commit)? != event.operation_id {
             return Err(AuditError::Event);
         }
-        prior = event.sequence;
     }
     Ok(())
 }
@@ -234,7 +241,8 @@ pub fn sign_raw(raw: &[u8], trusted: &TrustedLog, key: &SigningKey) -> Result<Ve
     }
     preflight(raw, 1, &mut 4096)?;
     let segment = proto::Segment::decode(raw).map_err(|_| AuditError::Contract)?;
-    validate(&segment, trusted)?;
+    validate_structure(&segment, trusted)?;
+    validate_commits(&segment)?;
     let signature = key.sign(&signing_bytes(raw));
     pack(
         &proto::SignedFrame {
@@ -252,6 +260,12 @@ pub fn sign(segment: &proto::Segment, trusted: &TrustedLog, key: &SigningKey) ->
     sign_raw(&segment.encode_to_vec(), trusted, key)
 }
 pub fn verify(bytes: &[u8], trusted: &TrustedLog) -> Result<VerifiedSegment> {
+    let verified = verify_signature_and_structure(bytes, trusted)?;
+    validate_commits(&verified.segment)?;
+    Ok(verified)
+}
+
+fn verify_signature_and_structure(bytes: &[u8], trusted: &TrustedLog) -> Result<VerifiedSegment> {
     let raw_frame = unpack(bytes)?;
     preflight(&raw_frame, 0, &mut 4096)?;
     let frame =
@@ -269,7 +283,7 @@ pub fn verify(bytes: &[u8], trusted: &TrustedLog) -> Result<VerifiedSegment> {
     preflight(&frame.raw_segment, 1, &mut 4096)?;
     let segment =
         proto::Segment::decode(frame.raw_segment.as_slice()).map_err(|_| AuditError::Contract)?;
-    validate(&segment, trusted)?;
+    validate_structure(&segment, trusted)?;
     let mut hash = Sha256::new();
     hash.update(&signed);
     hash.update(signature.to_bytes());
@@ -328,6 +342,19 @@ impl ChainVerifier {
     /// Failed acceptance leaves the verification state unchanged.
     pub fn accept(&mut self, bytes: &[u8]) -> Result<VerifiedSegment> {
         let verified = verify(bytes, &self.trusted)?;
+        self.advance(verified)
+    }
+
+    /// A foreign snapshot's database binds each raw operation to this chain.
+    /// The importer decodes the card receipts that it transfers. Unrelated
+    /// platform records remain opaque and are never admitted to the local store.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn accept_external_snapshot(&mut self, bytes: &[u8]) -> Result<VerifiedSegment> {
+        let verified = verify_signature_and_structure(bytes, &self.trusted)?;
+        self.advance(verified)
+    }
+
+    fn advance(&mut self, verified: VerifiedSegment) -> Result<VerifiedSegment> {
         let segment = &verified.segment;
         if segment.index != self.next_index
             || segment.previous_sha256 != self.previous

@@ -181,6 +181,25 @@ fn retained_snapshot(connection: &Connection, owner: &str) -> Result<Option<Blob
     Ok(Some(value))
 }
 
+pub(super) fn export_attachment(
+    connection: &Connection,
+    card_id: &str,
+    item: &crate::content::Attachment,
+    writer: &mut impl Write,
+) -> Result<BlobInfo> {
+    let id: String = sql(connection.query_row(
+        "SELECT blob_id FROM card_blobs WHERE card_id=?1 AND attachment_id=?2",
+        params![card_id, item.id],
+        |row| row.get(0),
+    ))?;
+    let (row, value) = info(connection, &id)?;
+    if value.sha256 != item.sha256 || value.byte_length != item.byte_length {
+        return Err(Error::Integrity);
+    }
+    stream(connection, row, &value, writer)?;
+    Ok(value)
+}
+
 impl Store {
     /// Host-owned reader; the exact staged bytes, length and hash become immutable.
     /// Ready stages stay protected until referenced or explicitly retired, not merely timed out.
@@ -369,17 +388,7 @@ impl Store {
             .into_iter()
             .find(|v| v.id == attachment_id)
             .ok_or(Error::NotFound)?;
-        let id: String = sql(snapshot.query_row(
-            "SELECT blob_id FROM card_blobs WHERE card_id=?1 AND attachment_id=?2",
-            params![card_id, attachment_id],
-            |r| r.get(0),
-        ))?;
-        let (row, value) = info(&snapshot, &id)?;
-        if value.sha256 != item.sha256 || value.byte_length != item.byte_length {
-            return Err(Error::Integrity);
-        }
-        stream(&snapshot, row, &value, writer)?;
-        Ok(value)
+        export_attachment(&snapshot, card_id, &item, writer)
     }
     /// Resolve the live card reference and verify storage blocks in one read snapshot.
     pub fn read_attachment_chunk(

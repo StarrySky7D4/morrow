@@ -27,6 +27,8 @@ mod library_protection;
 mod library_catalog;
 #[cfg(any(unix, test))]
 mod library_backup;
+#[cfg(unix)]
+mod library_migration;
 #[cfg(any(unix, test))]
 mod codex_pdf;
 pub mod editor_draft;
@@ -237,6 +239,9 @@ pub struct Reply {
     library_protection: Option<LibraryProtectionView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     library_catalog: Option<library_catalog::CatalogView>,
+    #[cfg(unix)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    library_transfer: Option<library_migration::TransferSummary>,
     #[serde(skip_serializing_if = "String::is_empty")]
     library_scope: String,
 }
@@ -268,6 +273,8 @@ impl Reply {
             handoff_recovery: None, editor_commit: None, editor_recovery: None, editor_intents: None,
             intent_next_after: None, music: None, theme: None, plugin: None, font: None, workspace: None, codex_attachment: None,
             library_protection: None, library_catalog: None, library_scope: String::new(),
+            #[cfg(unix)]
+            library_transfer: None,
         }
     }
 }
@@ -1314,26 +1321,29 @@ pub unsafe extern "C" fn morrow_hmos_import(input: *const c_char, owned_fd: i32)
             file.rewind().map_err(err)?;
         }
         let mut slot = SESSION.lock().map_err(|_| "SessionUnavailable")?;
-        if matches!(request.action.as_str(), "library_restore_snapshot" | "library_restore_key") {
-            let result = (|| {
+        if matches!(request.action.as_str(), "library_restore_snapshot" | "library_restore_key" | "library_import_windows") {
+            let result = (|| -> Result<Option<library_migration::TransferSummary>> {
                 if !request.flag { return Err("LibraryProtectionRequestInvalid".into()); }
                 let path = Path::new(&request.path);
-                if let Some(engine) = slot.as_ref() {
+                let temporary;
+                let (root, active) = if let Some(engine) = slot.as_ref() {
                     if request.action == "library_restore_key" { return Err("LibraryBackupCloseRequired".into()); }
                     if library_protection::LibraryOwner::database_path(path)? != engine.root_owner().path() {
                         return Err("LibraryOwnerConflict".into());
                     }
-                    return library_backup::restore_snapshot(engine.root_owner(), Some(engine.owner.path()), &mut file);
-                }
-                let root = library_protection::LibraryOwner::acquire(path)?;
-                if request.action == "library_restore_key" {
-                    library_backup::restore_key(&root, &mut file)
+                    (engine.root_owner(), Some(engine.owner.path()))
                 } else {
-                    library_backup::restore_snapshot(&root, None, &mut file)
+                    temporary = library_protection::LibraryOwner::acquire(path)?;
+                    (&temporary, None)
+                };
+                match request.action.as_str() {
+                    "library_restore_key" => library_backup::restore_key(root, &mut file).map(|()| None),
+                    "library_import_windows" => library_migration::import_windows(root, active, &mut file).map(Some),
+                    _ => library_backup::restore_snapshot(root, active, &mut file).map(|()| None),
                 }
             })();
             let mut reply = match result {
-                Ok(()) => Reply::empty("committed"),
+                Ok(summary) => Reply { library_transfer: summary, ..Reply::empty("committed") },
                 Err(error) => {
                     let effect = if matches!(error.as_str(), "LibrarySelectionWriteUnknown" | "LibraryProtectionWriteUnknown") {
                         "unknown"

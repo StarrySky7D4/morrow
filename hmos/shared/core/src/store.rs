@@ -13,6 +13,10 @@ mod binding;
 mod card_snapshot;
 pub use card_snapshot::{CardPage, CardReadSnapshot, Census, FrozenCard, ReadPoint};
 mod blobs;
+#[cfg(not(target_arch = "wasm32"))]
+mod desktop_snapshot;
+#[cfg(not(target_arch = "wasm32"))]
+pub use desktop_snapshot::DesktopSnapshotCards;
 mod evidence;
 mod evidence_chunks;
 mod file_mutation;
@@ -174,6 +178,23 @@ fn read_card(connection: &Connection, id: &str) -> Result<Option<CardRecord>> {
             Ok(card)
         })
         .transpose()
+}
+
+fn verify_materialized_card(connection: &Connection, id: &str, card: &CardRecord) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    blobs::verify_card(connection, card)?;
+    let event = blob(connection,
+        "SELECT o.payload FROM operations o JOIN operation_events e ON o.id=e.id WHERE o.card_id=?1 AND o.object_kind=0 ORDER BY e.sequence DESC LIMIT 1", id,
+        transaction::MAX_EVENT_BYTES + transaction::MAX_EVENT_BYTES / 255 + 128)?.ok_or(Error::Integrity)?;
+    let (_, receipt) = transaction::decode_commit(&event)?;
+    if card.summary().id != id
+        || receipt.card_id != id
+        || receipt.revision != card.summary().revision
+        || receipt.content_sha256 != <[u8; 32]>::from(Sha256::digest(card.encode()))
+    {
+        return Err(Error::Integrity);
+    }
+    Ok(())
 }
 fn read_commit(connection: &Connection, id: &str) -> Result<Option<Vec<u8>>> {
     blob(
@@ -1138,24 +1159,12 @@ impl Store {
         let mut cards = sql(snapshot.prepare("SELECT id,payload FROM cards"))?;
         let mut rows = sql(cards.query([]))?;
         while let Some(row) = sql(rows.next())? {
-            use sha2::{Digest, Sha256};
             let id: String = sql(row.get(0))?;
             let raw = sql(row.get_ref(1))?
                 .as_blob()
                 .map_err(|_| Error::Integrity)?;
             let card = envelope::decode(raw)?;
-            blobs::verify_card(snapshot, &card)?;
-            let event = blob(snapshot,
-                "SELECT o.payload FROM operations o JOIN operation_events e ON o.id=e.id WHERE o.card_id=?1 AND o.object_kind=0 ORDER BY e.sequence DESC LIMIT 1", &id,
-                transaction::MAX_EVENT_BYTES + transaction::MAX_EVENT_BYTES / 255 + 128)?.ok_or(Error::Integrity)?;
-            let (_, receipt) = transaction::decode_commit(&event)?;
-            if card.summary().id != id
-                || receipt.card_id != id
-                || receipt.revision != card.summary().revision
-                || receipt.content_sha256 != <[u8; 32]>::from(Sha256::digest(card.encode()))
-            {
-                return Err(Error::Integrity);
-            }
+            verify_materialized_card(snapshot, &id, &card)?;
         }
         let missing: i64 = sql(snapshot.query_row("SELECT count(*) FROM operations o LEFT JOIN cards c ON o.card_id=c.id WHERE o.object_kind=0 AND c.id IS NULL", [], |r| r.get(0)))?;
         if missing != 0 {

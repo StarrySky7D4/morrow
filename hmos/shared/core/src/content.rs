@@ -201,6 +201,20 @@ impl CardRecord {
     pub fn original_bytes(&self) -> &[u8] {
         &self.original
     }
+    /// Start a new local history for a transferred card, retaining its identity,
+    /// attachments, relations, and unknown fields from the source record.
+    pub fn into_imported_card(mut self, type_id: &str, format_version: u32, body: Vec<u8>) -> Result<Self> {
+        for (name, value) in [
+            ("type_id", Value::String(type_id.into())),
+            ("format_version", Value::U32(format_version)),
+            ("revision", Value::U64(1)),
+            ("body", Value::Bytes(body.into())),
+        ] {
+            self.message.set_field_by_name(name, value);
+        }
+        validate(&self.message)?;
+        Self::decode(&self.message.encode_to_vec())
+    }
     pub fn encode(&self) -> Vec<u8> {
         if self.edited {
             self.message.encode_to_vec()

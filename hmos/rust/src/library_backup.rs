@@ -62,7 +62,7 @@ fn require_file(file: &mut File, limit: u64) -> Result<()> {
     file.rewind().map_err(err)
 }
 
-fn read_manifest(file: &mut File) -> Result<Manifest> {
+pub(crate) fn read_manifest(file: &mut File) -> Result<Manifest> {
     require_file(file, MAX_ARCHIVE)?;
     let mut magic = [0; 8];
     file.read_exact(&mut magic).map_err(|_| INVALID_ARCHIVE)?;
@@ -101,6 +101,17 @@ fn read_chunks(file: &mut File, manifest: &Manifest, mut target: impl Write) -> 
         return Err(INVALID_ARCHIVE.into());
     }
     Ok(())
+}
+
+#[cfg(unix)]
+pub(crate) fn extract_database(input: &mut File, manifest: &Manifest, path: &Path) -> Result<()> {
+    let mut output = private_file_options()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(err)?;
+    read_chunks(input, manifest, &mut output)?;
+    output.sync_all().map_err(err)
 }
 
 #[cfg(unix)]
@@ -203,14 +214,7 @@ pub(crate) fn restore_snapshot(
     )?;
     let staging = selection.stage(root, LibraryKind::Recovered)?;
     let database = staging.path().join(DATABASE);
-    let mut output = private_file_options()
-        .write(true)
-        .create_new(true)
-        .open(&database)
-        .map_err(err)?;
-    read_chunks(input, &manifest, &mut output)?;
-    output.sync_all().map_err(err)?;
-    drop(output);
+    extract_database(input, &manifest, &database)?;
     if Store::audit_workspace_identity_at(&database).map_err(err)? != identity {
         return Err(INVALID_ARCHIVE.into());
     }
