@@ -236,13 +236,13 @@ fn save_recovery_preserves_newer_complete_raw_input_in_the_original_handoff() {
 #[test]
 fn competing_issue_and_cancel_actual_store_transactions_cas_the_same_exact_generation() {
     for issue_wins in [true, false] {
-        let (_dir, path, mut e) = fixture();
+        let (_dir, _path, mut e) = fixture();
         let (wire, _) = publish(&mut e, json!([]));
         let p = prepared(&mut e, &wire)["proof"].clone();
         let first = current(&e.host, p["intent_id"].as_str().unwrap())
             .unwrap()
             .unwrap();
-        let mut other = Engine::open(&path).unwrap();
+        let mut other = e.open_additional_connection_for_test().unwrap();
         let mut issued = first.clone();
         issued.phase = 1;
         issued.generation = 2;
@@ -549,10 +549,10 @@ fn actual_store_prepare_issue_read_plans_reopen_and_strict_business_are_separate
 
 #[test]
 fn cancel_and_issue_have_one_actual_cas_winner_and_cancel_tombstone_blocks_every_old_save_route() {
-    let (_dir, path, mut e) = fixture();
+    let (_dir, _path, mut e) = fixture();
     let (wire, _) = publish(&mut e, json!([]));
     let p = prepared(&mut e, &wire)["proof"].clone();
-    let mut other = Engine::open(&path).unwrap();
+    let mut other = e.open_additional_connection_for_test().unwrap();
     let closed = run(&mut e, close_json(&p, "intent-cancel"))["editor_intents"][0].clone();
     assert_eq!(closed["phase"], "closed");
     assert_eq!(closed["current_active"], false);

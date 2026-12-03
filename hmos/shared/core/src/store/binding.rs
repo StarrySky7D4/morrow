@@ -98,6 +98,26 @@ pub(super) fn bind(connection: &Connection, trust: &TrustedLog) -> Result<()> {
 }
 #[cfg(not(target_arch = "wasm32"))]
 impl Store {
+    /// Stable library scope for an app-owned protected audit key envelope.
+    pub fn audit_workspace_identity(&self) -> Result<[u8; 32]> {
+        super::service_authority::store_identity(&self.connection)?.ok_or(Error::UnsupportedVersion)
+    }
+
+    /// Obtain the envelope scope without opening an audited library for writing.
+    pub fn audit_workspace_identity_at(path: &std::path::Path) -> Result<[u8; 32]> {
+        let connection = sql(Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        ))?;
+        let snapshot = sql(connection.unchecked_transaction())?;
+        let app: i64 = sql(snapshot.query_row("PRAGMA application_id", [], |r| r.get(0)))?;
+        let version: i64 = sql(snapshot.query_row("PRAGMA user_version", [], |r| r.get(0)))?;
+        if app != APPLICATION_ID || !(4..=super::SCHEMA_VERSION).contains(&version) {
+            return Err(Error::UnsupportedVersion);
+        }
+        super::service_authority::store_identity(&snapshot)?.ok_or(Error::UnsupportedVersion)
+    }
+
     /// Read-only classification for initialization. Returned public data never grants
     /// trust: compare it to a separately protected key before opening the database.
     #[cfg(not(target_arch = "wasm32"))]

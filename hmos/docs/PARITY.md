@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-03 **v126 / dev116** 对照 Windows 的内容保护。鸿蒙以 HUKS 保护签名密钥，固定内容库身份与写入租约，复用 Rust 原有封存格式。新库自动启用，已有库通过设置确认后在重启时启用。[v126 验证](../reports/ui-source/v126/validation.md)
+
 2026-12-03 **v125 / dev115** 对照 Windows 的 PDF 单页文字识别。鸿蒙沿用 PDFKit 或 Rust Hayro 渲染，可对缺少文字层的页使用系统 OCR。送给模型的页图继续受连接预算约束。[v125 验证](../reports/ui-source/v125/validation.md)
 
 2026-12-03 **v124 / dev114** 对照 Flutter 的 Codex 输入区，加入卡片引用标签、操作标签和键盘发送确认。在会话元数据中保存上次确认的目标，继续沿用获批端点、卡片引用范围和 Rust HTTP 请求。[v124 验证](../reports/ui-source/v124/validation.md)
@@ -289,7 +291,7 @@ dev.15 历史源码交付 `0.1.0-hmos-dev.15` / `1000015`：文件选择器按�
 | ArkUI 原生节点 | 新 `entry/src/main/cpp/bridge.cpp` | 实际 NativeNode Column/Text 外观预览，NodeContent 挂载和销毁；编辑控件/导航为 ArkTS，非全 NDK UI |
 | ArkTS ↔ Rust | 新 N-API async work + Rust C ABI | 异步执行、串行准入、长度/UTF-8 校验、配对释放；不是 IPC 隔离或插件授权通道 |
 | 正式工作台宿主 | `workbench_host` | 已检查 API 与平台边界；未整体复制/接入，非 Windows 开库仍拒绝；新适配器不能冒充其内容/任务证据链 |
-| 密钥、身份固定、审计封存、库管理、备份/恢复 | `audit` + `workbench_host/storage.rs` | Windows DPAPI/租约后端不可照搬；HMOS HUKS 保护、库所有权、备份资格待实现。核心验签可复用不等于密钥管理已适配 |
+| 密钥、身份固定、审计封存、库管理、备份/恢复 | `audit` + `workbench_host/storage.rs` | v126 在鸿蒙私有内容库接入 HUKS 密钥保护、单库写入租约及原 Rust 审计封存。旧库启用后可读取原卡片并继续写入。库选择、保护文件备份和资料库恢复仍待接入。[v126 验证](../reports/ui-source/v126/validation.md) |
 | 宿主持久草稿、S1/S2、附件导入暂存与恢复 | 原 editor_draft 模型，独立 development fork/intent/business handoff | v25 原请求保存/typed incoming15-outgoing16 source0 handoff 保留；v27 Index 已接原严格 Session 的固定计划、实际 S2 父历史和完整当前 S3 writer 重启恢复，父缺失/退役不构造 active parent，先确认当前子再显式核原退役/关闭。原 wire/Unknown、rawfork13/14、pins及16活动/256累计/64MiB预算不放宽。新 native 设备、protected S1/S2、未交付 SDK 事件保全和跨独立进程全局配额原子性仍 OPEN，见 [v27 验证](../reports/ui-source/v27/validation.md) |
 | 严格业务保存、历史检查与当前 V2 正文/own 接续 | editor_business / editor_intent / editor_handoff，ETS Business/Session/Handoff/Recovery，复用真实 Core Store/transaction | v25 完整 publication/prepare/issue/save/inspect、准确 S1 close 与 S2/S3 child 保留；v27 已接固定原 Session 当前完整子 writer 恢复，以及关闭后或元数据/TaskId 变更后的最新完整 source current_v2 正文重新编辑，保真实任务/状态/顺序/退役身份/元数据 bytes，不把旧 own LF 授为新基线。Unknown 保固定 wire，known commit 不因坏 DTO/刷新失败清除，计划/退役/close 各自独立。全篇 LF 任务编辑语义、protected 资格与新设备闭环仍 OPEN，见 [v27 验证](../reports/ui-source/v27/validation.md) |
 | 附件原件、文件选择器、媒体预览/导出 | `core/attachment`、原 `editor_draft_staging.rs`，Flutter `attachments/*` | 保留 dev.12 exact URI/native FD/SHA256、durable import/pin/一致性保存/按修订导出，dev.13 图片与内嵌图/行导出。dev.15 多选按顺序逐项确认，最多 20 个且不超已有资产和完整暂存记录的剩余位置；空标题仅在成功导入后补确认文件名，取消/失败/Unknown/owner或世代变化停止后续且保留原请求。媒体保留 dev.14 无自动播放/后台暂停/释放顺序/原窗口恢复，dev.15 补控件显隐、全屏水平 seek 与左右双击 ±10 秒；dev.16 修复隐藏子树命中和令牌更替后的手势/控件节点身份。v111 普通附件点按交给系统默认应用，也可从单独入口进入 PreviewKit。显式结束查看后清理副本，未知派发保留原副本。准备/pin 64 MiB 未放宽；一个媒体对话框和一个系统预览各 200 MiB，内嵌图 8 个/64 MiB。dev.16 303 项模型/HAP通过，安装/同草稿两pin恢复、WAV 0:00/0:12无自动播放与单击显示已有实际证据；播放时间推进和暂停后0:06稳定通过；首次全屏阶段FAILED_OR_UNKNOWN，横屏当前状态只读核对、fresh Back恢复竖屏和正常系统栏、关闭回原两附件编辑器通过，初次Back驱动为preaction FAILED。dev.16 交付时多选/空标题、全屏手势、视频播放/PDF/真实音频输出未取得资格；后续 MP4 的准备/播放暂停/横屏/seek/Back 限定 PASS 单列于 follow-up-validation，后台仍 NOT_QUALIFIED。dev.17 未新增设备验收。旧 dev.14 WAV 基线单列。完整格式、普通文本以外的默认应用打开、图片双指/损坏/GIF、拒权/空间耗尽仍待验收或补齐。纵向音量/亮度需当前 Flutter 参照未传的回调，不是已默认启用的目标 |

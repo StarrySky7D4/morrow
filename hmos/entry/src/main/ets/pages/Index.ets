@@ -48,6 +48,7 @@ import { FontFiles, applicationFontFiles } from '../model/FontFiles';
 import { ThemeEntry, ThemePresentation, ThemeTokens, ThemeView, ThemeWorkbench } from '../model/ThemeWorkbench';
 import { ThemeArtwork } from './ThemeArtwork';
 import { PluginLibrary } from './PluginLibrary';
+import { LibraryProtection, libraryProtectionNotice } from './LibraryProtection';
 import { PluginCardTasks } from './PluginCardTasks';
 import { OnlineTextureSource, ResolvedTexture, TextureSelection, TextureSource, onlineTexture,
   textureAssetName } from '../model/TextureSource';
@@ -980,7 +981,7 @@ struct Index {
     try {
       let result: Reply = await workbench.send(JSON.stringify(cmd));
       if (!result.ok && result.error === 'AlreadyOpen') { result = await workbench.send(JSON.stringify(new Command())); }
-      if (!result.ok) { this.message = result.error; return; }
+      if (!result.ok) { this.message = libraryProtectionNotice(result.error, this.locale); return; }
       this.cards = result.cards; this.ready = true; this.message = ''; this.workspaceConditionsChanged();
       this.refreshFont();
       this.themeWorkbench?.refresh();
@@ -6374,6 +6375,7 @@ struct Index {
       this.ThemeSettings()
       this.SettingLink(0xe87b, '插件管理', '插件管理')
       this.SettingLink(0xe32a, '网络与文件访问', '网络与文件访问')
+      this.SettingLink(0xf0343, '内容保护', '内容保护')
       this.StylePicker()
       Column({ space: 4 }) {
         Text(this.t('界面语言')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()).width('100%')
@@ -6964,6 +6966,13 @@ struct Index {
               }.width('100%').padding(19).borderRadius(this.round(22, 'appearance'))
                 .backdropBlur(this.glassPaint('panel:appearance').blur).linearGradient(this.glassPaint('panel:appearance').gradient)
                 .border(this.glassBorder('appearance'))
+            } else if (this.settingsPage === '内容保护') {
+              Column() {
+                LibraryProtection({ foreground: this.foreground, locale: this.locale, ink: this.ink(), muted: this.muted(),
+                  accent: this.accent(), fontFamily: this.fontFamily || 'HarmonyOS Sans' })
+              }.width('100%').padding(19).borderRadius(this.round(22, 'appearance'))
+                .backdropBlur(this.glassPaint('panel:appearance').blur).linearGradient(this.glassPaint('panel:appearance').gradient)
+                .border(this.glassBorder('appearance'))
             } else if (this.settingsPage === '组件与卡片') { this.MaterialList() }
             else if (this.settingsPage.startsWith('材质 /')) {
               if (this.tipSettingsRoute()) { this.TipSettings() }
@@ -6971,8 +6980,10 @@ struct Index {
             }
             else if (this.settingsPage === '字体设置') { this.FontSettings() }
             else if (this.settingsPage === '色彩罗盘') { this.ColorSettings() }
-            if (this.settingsPage !== '设置' && this.settingsPage !== '插件管理' && this.settingsPage !== '网络与文件访问' &&
-              !this.tipSettingsRoute()) { this.AppearanceState() }
+            if (this.settingsPage !== '内容保护') {
+              if (this.settingsPage !== '设置' && this.settingsPage !== '插件管理' && this.settingsPage !== '网络与文件访问' &&
+                !this.tipSettingsRoute()) { this.AppearanceState() }
+            }
           }.padding({ bottom: 24 }).width('100%')
         }.layoutWeight(1).scrollBar(BarState.Off).width('100%').align(Alignment.TopStart).id('settings-scroll')
           .onAppear(() => this.restoreSettingsScroll()).onDidScroll(() => this.rememberSettingsScroll())

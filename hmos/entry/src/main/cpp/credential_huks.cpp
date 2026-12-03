@@ -8,7 +8,9 @@
 namespace {
 constexpr char HTTP_KEY_ALIAS[] = "morrow.http.credential.aesgcm.v1";
 constexpr char TLS_KEY_ALIAS[] = "morrow.tls.identity.aesgcm.v1";
+constexpr char AUDIT_KEY_ALIAS[] = "morrow.library.audit.aesgcm.v1";
 constexpr uint32_t TLS_DATA_KEY_SIZE = 32;
+constexpr uint32_t AUDIT_SEED_SIZE = 32;
 constexpr uint32_t NONCE_SIZE = 12;
 constexpr uint32_t AAD_SIZE = 32;
 constexpr uint32_t TAG_SIZE = 16;
@@ -122,5 +124,13 @@ extern "C" int morrow_huks_tls_key(int encrypt, const uint8_t *nonce, const uint
 {
     if (inputSize != TLS_DATA_KEY_SIZE + (encrypt == 0 ? TAG_SIZE : 0)) return 0;
     const auto alias = blob(reinterpret_cast<const uint8_t *>(TLS_KEY_ALIAS), sizeof(TLS_KEY_ALIAS) - 1);
+    return crypt(alias, encrypt, nonce, aad, input, inputSize, output, outputSize);
+}
+
+extern "C" int morrow_huks_library_audit_key(int encrypt, const uint8_t *nonce, const uint8_t *aad,
+    const uint8_t *input, uint32_t inputSize, uint8_t *output, uint32_t outputSize)
+{
+    if (inputSize != AUDIT_SEED_SIZE + (encrypt == 0 ? TAG_SIZE : 0)) return 0;
+    const auto alias = blob(reinterpret_cast<const uint8_t *>(AUDIT_KEY_ALIAS), sizeof(AUDIT_KEY_ALIAS) - 1);
     return crypt(alias, encrypt, nonce, aad, input, inputSize, output, outputSize);
 }

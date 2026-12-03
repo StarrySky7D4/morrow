@@ -839,13 +839,13 @@ fn conflicting_child_identity_can_be_reviewed_but_never_replaced() {
 #[test]
 fn competing_saved_exact_and_handoff_plans_cas_one_intent_and_freeze_the_same_parent() {
     for close_wins in [false, true] {
-        let (_dir, path, mut e, _wire, p, parent) = fixture();
+        let (_dir, _path, mut e, _wire, p, parent) = fixture();
         let h = handoff_json(&p, &parent, "same owner late raw");
         let hwire = serde_json::to_string(&h).unwrap();
         let cwire = serde_json::to_string(&saved_close(&p, &parent)).unwrap();
         let hp = handoff_plan(&e, &hwire);
         let cp = close_plan(&e, &cwire);
-        let mut other = Engine::open(&path).unwrap();
+        let mut other = e.open_additional_connection_for_test().unwrap();
         let (winner, loser) = if close_wins { (&cp, &hp) } else { (&hp, &cp) };
         let before = usage(&e);
         intent::write(&mut e, winner, 2).unwrap();

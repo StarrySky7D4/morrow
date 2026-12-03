@@ -4,7 +4,6 @@ use morrow_core::{
     content::CardRecord,
     dispatch::HostRuntime,
     lifecycle::GrantKind,
-    store::{EventBudget, Store},
     versioned_content_change::VersionedContentChange,
 };
 use morrow_workbench_plugin::{cards_v2, query_v2, tasks_v2};
@@ -24,6 +23,7 @@ mod draft_export;
 mod editor_draft_history;
 mod attachment_bridge;
 mod codex_attachment;
+mod library_protection;
 #[cfg(any(unix, test))]
 mod codex_pdf;
 pub mod editor_draft;
@@ -230,6 +230,14 @@ pub struct Reply {
     workspace: Option<workspace::Projection>,
     #[serde(skip_serializing_if = "Option::is_none")]
     codex_attachment: Option<codex_attachment::TextPage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    library_protection: Option<LibraryProtectionView>,
+}
+#[derive(Debug, Serialize)]
+struct LibraryProtectionView {
+    supported: bool,
+    state: &'static str,
+    pending_events: String,
 }
 impl Reply {
     fn empty(effect: &'static str) -> Self {
@@ -250,6 +258,7 @@ impl Reply {
             imports: vec![], import_decisions: None, import_decision_next_after: None, draft_history: None,
             handoff_recovery: None, editor_commit: None, editor_recovery: None, editor_intents: None,
             intent_next_after: None, music: None, theme: None, plugin: None, font: None, workspace: None, codex_attachment: None,
+            library_protection: None,
         }
     }
 }
@@ -263,6 +272,9 @@ pub struct Engine {
     themes: Option<theme_workspace::Session>,
     plugins: Option<plugin_workspace::Session>,
     private_directory: std::path::PathBuf,
+    audit: Option<library_protection::LibraryAudit>,
+    audit_attention: bool,
+    owner: library_protection::LibraryOwner,
 }
 impl Engine {
     fn theme_workspace(&mut self) -> Result<&mut theme_workspace::ThemeWorkspace> {
@@ -412,13 +424,13 @@ impl Engine {
         result.and_then(|metadata| disconnected.map(|_| metadata))
     }
     pub fn open(path: &Path) -> Result<Self> {
-        // A separate development database; never open or migrate the production
-        // managed library. No fallback from Workbench::open is permitted.
-        if path.file_name().and_then(|n| n.to_str()) != Some("hmos-development.sqlite") {
-            return Err("DevelopmentDatabaseRequired".into());
-        }
-        let store = Store::open(path, EventBudget::default()).map_err(err)?;
-        Ok(Self {
+        let owner = library_protection::LibraryOwner::acquire(path)?;
+        Self::open_owned(owner)
+    }
+    fn open_owned(owner: library_protection::LibraryOwner) -> Result<Self> {
+        let (store, audit) = owner.open()?;
+        let path = owner.path();
+        let mut engine = Self {
             host: HostRuntime::new(store).map_err(err)?,
             start: std::time::Instant::now(),
             effect: "not_committed",
@@ -428,7 +440,35 @@ impl Engine {
             plugins: Some(plugin_workspace::Session::new(path.with_file_name("hmos-plugins"))),
             private_directory: path.parent().filter(|parent| !parent.as_os_str().is_empty())
                 .unwrap_or_else(|| Path::new(".")).to_owned(),
-        })
+            audit, audit_attention: false, owner,
+        };
+        engine.maintain_audit(4);
+        Ok(engine)
+    }
+    #[cfg(test)]
+    fn open_additional_connection_for_test(&self) -> Result<Self> {
+        Self::open_owned(self.owner.duplicate_for_test())
+    }
+    fn profile(&self) -> &'static str {
+        if self.audit.is_some() { "development-audited" } else { "development-unsealed" }
+    }
+    fn maintain_audit(&mut self, max_batches: u32) {
+        if let Some(audit) = &self.audit {
+            self.audit_attention = audit.flush(self.host.store_local_mut(), max_batches).is_err();
+        }
+    }
+    fn maintain_after_command(&mut self) {
+        if self.effect != "not_committed" { self.maintain_audit(1); }
+    }
+    fn protection_view(&self) -> Result<Reply> {
+        let (pending, _) = self.host.store_local().pending_usage().map_err(err)?;
+        let state = if self.audit_attention { "attention" }
+            else if self.audit.is_some() { "active" }
+            else if self.owner.verify_staged(self.host.store_local())? { "restart_required" }
+            else { "legacy" };
+        Ok(Reply { library_protection: Some(LibraryProtectionView {
+            supported: library_protection::supports_protection(), state, pending_events: pending.to_string(),
+        }), ..Reply::empty(self.effect) })
     }
     fn ids(&self) -> Result<Vec<String>> {
         let mut ids = Vec::new();
@@ -490,6 +530,11 @@ impl Engine {
         Ok(ids)
     }
     pub fn execute(&mut self, r: Request) -> Result<Reply> {
+        let result = self.execute_request(r);
+        self.maintain_after_command();
+        result.map(|mut reply| { reply.profile = self.profile(); reply })
+    }
+    fn execute_request(&mut self, r: Request) -> Result<Reply> {
         self.effect = "not_committed";
         if r.codex_attachment_offset.is_some() && r.action != "codex_attachment_text" {
             return Err("UnexpectedCodexAttachmentOffset".into());
@@ -499,6 +544,18 @@ impl Engine {
         editor_business::reject_other_envelope(&r)?;
         editor_intent::reject_other_envelope(&r)?;
         editor_handoff::reject_other_envelope(&r)?;
+        if matches!(r.action.as_str(), "library_protection_status" | "library_protection_stage") {
+            if r.plugin.is_some() || r.theme.is_some() || r.workspace.is_some() { return Err("LibraryProtectionRequestInvalid".into()); }
+            if r.action == "library_protection_stage" {
+                if !r.flag || self.audit.is_some() { return Err("LibraryProtectionRequestInvalid".into()); }
+                if let Err(error) = self.owner.stage(self.host.store_local()) {
+                    if error == "LibraryProtectionWriteUnknown" { self.effect = "unknown"; }
+                    return Err(error);
+                }
+                self.effect = "committed";
+            } else { self.maintain_audit(4); }
+            return self.protection_view();
+        }
         if plugin_workspace::is_package_action(&r.action) || plugin_workspace::is_selected_source_start(&r.action)
             || plugin_service_run::is_tls_file(&r.action)
         {
@@ -971,15 +1028,19 @@ pub fn dispatch(input: &str) -> String {
             return Err("UnexpectedWorkspacePage".into());
         }
         if matches!(r.action.as_str(), "open" | "workspace_open") {
-            if slot.is_some() {
+            if let Some(engine) = slot.as_ref() {
+                if library_protection::LibraryOwner::database_path(Path::new(&r.path))? != engine.owner.path() {
+                    return Err("LibraryOwnerConflict".into());
+                }
                 return Err("AlreadyOpen".into());
             }
             let mut engine = Engine::open(Path::new(&r.path))?;
             engine.workspace_mode = r.action == "workspace_open";
             let paged = engine.workspace_mode;
+            let profile = engine.profile();
             *slot = Some(engine);
             if paged {
-                return Ok(Reply::empty("not_committed"));
+                return Ok(Reply { profile, ..Reply::empty("not_committed") });
             }
             return slot.as_mut().unwrap().execute(Request {
                 action: "list".into(),
@@ -987,6 +1048,7 @@ pub fn dispatch(input: &str) -> String {
             });
         }
         if r.action == "close" {
+            if let Some(engine) = slot.as_mut() { engine.maintain_audit(4); }
             *slot = None;
             return Ok(Reply::empty("not_committed"));
         }
@@ -996,6 +1058,7 @@ pub fn dispatch(input: &str) -> String {
             Err(message) => {
                 let mut reply = Reply::failure(message);
                 reply.effect = engine.effect;
+                reply.profile = engine.profile();
                 Ok(reply)
             }
         }
@@ -1189,7 +1252,10 @@ pub unsafe extern "C" fn morrow_hmos_import(input: *const c_char, owned_fd: i32)
         } else {
             engine.import_from(request, &mut file)
         };
-        Ok(match reply { Ok(reply) => reply, Err(error) => { let mut reply = Reply::failure(error); reply.effect = engine.effect; reply } })
+        engine.maintain_after_command();
+        let mut reply = reply.unwrap_or_else(|error| Reply { effect: engine.effect, ..Reply::failure(error) });
+        reply.profile = engine.profile();
+        Ok(reply)
     })();
     c_reply(result.unwrap_or_else(Reply::failure))
 }

@@ -456,6 +456,7 @@ fn event_capacity_unknown_reopens_and_retries_same_complete_original_wire() {
     let p = publish(&mut engine, &b, "capacity-draft", "capacity-save");
     let wire = submission("create", b, p, Value::Null);
     drop(engine);
+    let owner = crate::library_protection::LibraryOwner::acquire(&path).unwrap();
     let mut engine = Engine {
         host: HostRuntime::new(
             Store::open(
@@ -475,6 +476,9 @@ fn event_capacity_unknown_reopens_and_retries_same_complete_original_wire() {
         themes: None,
         plugins: None,
         private_directory: path.parent().unwrap().to_owned(),
+        audit: None,
+        audit_attention: false,
+        owner,
     };
     assert!(save(&mut engine, &wire).is_err());
     assert_eq!(engine.effect, "unknown");
