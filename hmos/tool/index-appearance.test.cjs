@@ -55,6 +55,7 @@ test('actual tip save failure leaves text in the editor and the original tips vi
 
 test('real aboutToAppear restores complete preferences through actual namespace/has/get',async()=>{
   const h=harness({raw:raw({theme:'深色',opacity:34,radius:8,locale:'ja',font:'Stored family',visualStyle:'paper'})});await h.boot();
+  assert.deepEqual(h.events.filter(event => event.kind === 'keyboard-avoid-mode'), [{ kind: 'keyboard-avoid-mode', mode: 3 }]);
   assert.equal(h.page.appearanceView.state,'ready');assert.equal(h.page.theme,'深色');assert.equal(h.page.dark,true);assert.equal(h.page.glassOpacity,34);
   assert.equal(h.page.radius,8);assert.equal(h.page.locale,'ja');assert.equal(h.page.fontFamily,'Stored family');assert.equal(h.page.visualStyle,'paper');
   assert.deepEqual(h.counts(),{opens:1,has:1,gets:1,puts:0,flushes:0});assert.equal(h.events.find(x=>x.kind==='open').name,'studio-appearance');h.assertFrozen();

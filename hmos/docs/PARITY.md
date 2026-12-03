@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-04 **v152 / dev142** 对照 Flutter `StudioDialog` 对系统输入区的处理，页面随软键盘缩放，编辑器正文可滚动到当前光标。沿用 Rust 草稿事务和卡片保存接口。[v152 验证](../reports/ui-source/v152/validation.md)
+
 2026-12-04 **v151 / dev141** 对照 Flutter `StudioDialog` 的可滚动正文和底部操作布局，调整详情、草稿审阅与编辑器。沿用现有 Rust 卡片和草稿功能。[v151 验证](../reports/ui-source/v151/validation.md)
 
 2026-12-04 **v150 / dev140** 对照 Flutter 草稿恢复，将标题已使用的原生选区回放扩展到正文、实验假设和观察。继续使用现有 Rust 草稿记录保存文本及选区。[v150 验证](../reports/ui-source/v150/validation.md)

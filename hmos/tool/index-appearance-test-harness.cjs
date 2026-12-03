@@ -87,13 +87,15 @@ function harness(options={}) {
     applicationFontFiles:()=>({settings:{subscribe:()=>()=>{}}}),
     $rawfile:value=>value,native:{releasePreview(){events.push({kind:'sibling-preview-release'});}},clearTimeout(){},
     Color:{Transparent:'transparent'},ButtonType:{Normal:'normal'},HorizontalAlign:{Start:'start'},
+    KeyboardAvoidMode:{RESIZE_WITH_CARET:3},
     Column:(...args)=>component('Column',...args),Text:(...args)=>component('Text',...args),Button:(...args)=>component('Button',...args),
     AppearanceSlider:(...args)=>component('AppearanceSlider',...args)};
   vm.runInNewContext(pageCode,globals,{filename:sourcePath});
   function newPage() { const result=new globals.exports.ActualIndexAppearance();
   Object.assign(result,{foreground:true,followSystemLanguage:true,systemLanguage:options.systemLanguage ?? 'zh-Hans',
     musicEpoch:0,editorInputEpoch:0,editorOpen:false,workspaceRestoreTimer:-1,
-    getUIContext:()=>({getHostContext:()=>host,getFont:()=>({registerFont(){events.push({kind:'font-register'});}})}),
+    getUIContext:()=>({getHostContext:()=>host,getFont:()=>({registerFont(){events.push({kind:'font-register'});}}),
+      setKeyboardAvoidMode(mode){events.push({kind:'keyboard-avoid-mode',mode});}}),
     refreshPreview(){events.push({kind:'preview'});},refreshFont(){},restoreCardOrder(){},start(){},
     finishGlassPaint(){},animateGlass(update){update();},
     directInput:controller,inputPolicy:controller,fieldPolicy:controller,todoDragPosition(){},closeAttachmentPreview(){},

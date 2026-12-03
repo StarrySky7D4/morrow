@@ -68,7 +68,7 @@ import { GlassBorderPaint, GlassMaterialRim, GlassMaterialAnimator, GlassPaint, 
 import { RecessedGlassRelief } from './RecessedGlassRelief';
 import { AmbientBackdrop, IdeaOrb, GlassRim, PaperBackdrop } from './StudioArtwork';
 import { common } from '@kit.AbilityKit';
-import { NodeContent, LazyVWaterFlowLayout, LazyVWaterFlowLayoutAttribute, LengthMetrics, window } from '@kit.ArkUI';
+import { NodeContent, LazyVWaterFlowLayout, LazyVWaterFlowLayoutAttribute, LengthMetrics, KeyboardAvoidMode, window } from '@kit.ArkUI';
 import { KeyCode } from '@kit.InputKit';
 import { util } from '@kit.ArkTS';
 import native from 'libmorrow.so';
@@ -689,7 +689,10 @@ struct Index {
   aboutToAppear(): void {
     this.pageAlive = true;
     this.systemLanguageChanged();
-    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    const uiContext = this.getUIContext();
+    // Measure dialogs in the space above the keyboard and let their scroll containers reveal the caret.
+    uiContext.setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE_WITH_CARET);
+    const context = uiContext.getHostContext() as common.UIAbilityContext;
     this.fontFiles = applicationFontFiles(context);
     this.textureFiles = new TextureFiles(context.filesDir);
     try {
@@ -711,7 +714,7 @@ struct Index {
     }
     this.unsubscribeFont = this.fontFiles.settings.subscribe((): void => this.refreshFont());
     this.themeWorkbench = new ThemeWorkbench(context, (view: ThemeView): void => this.applyThemeView(view));
-    this.getUIContext().getFont().registerFont({ familyName: 'MorrowIcons', familySrc: $rawfile('materialicons.otf') });
+    uiContext.getFont().registerFont({ familyName: 'MorrowIcons', familySrc: $rawfile('materialicons.otf') });
     this.restoreAppearance();
     this.start();
   }
