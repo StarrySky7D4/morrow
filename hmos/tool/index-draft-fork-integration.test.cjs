@@ -131,7 +131,7 @@ function harness(options = {}) {
     directInput: { stop() {}, capture() {}, bind() {}, unbind() {}, view() {}, canConfirm() { return true; } }, inputPolicy: { stop() {} }, fieldPolicy: { stop() {} },
     draftChanged() {}, refreshFieldCount() {}, refreshFieldCounts() {}, setFieldCount() {}, todoDragPosition() {},
     loadDrafts: async () => {}, taskRenameChanged: (text, preview) => { events.push({ action: 'rename-capture', text, preview }); },
-    titleController: { caretPosition: () => events.push({ action: 'restore-caret' }) }, taskController: { caretPosition() {} } });
+    titleController: { setCaretOffset: () => events.push({ action: 'restore-caret' }) }, taskController: { caretPosition() {} } });
   const leaseExports = {}; vm.runInNewContext(leaseCode, { exports: leaseExports }, { filename: leasePath });
   function mount() {
     lease = new leaseExports.EditorViewLease(); lease.owner = page.editorViewOwner;

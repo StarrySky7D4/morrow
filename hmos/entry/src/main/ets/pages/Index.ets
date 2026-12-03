@@ -22,6 +22,7 @@ import { EditorInputPolicy } from '../model/EditorInputPolicy';
 import { editorInputHash } from '../model/EditorInputHash';
 import { EditorDirectInput, EditorDirectInputProposal } from '../model/EditorDirectInput';
 import { EditorTodos } from './EditorTodos';
+import { EditorTitleField } from './EditorTitleField';
 import { componentDragBounds, ReorderLine, ReorderPreview } from './ReorderUi';
 import { EditorViewLease } from './EditorViewLease';
 import { SettingsPageTransition } from './SettingsPageTransition';
@@ -425,7 +426,7 @@ struct Index {
   private draftFocusedFields: Set<string> = new Set();
   private draftCaptureBlocked: Set<string> = new Set();
   @State draftCaptureIncomplete: boolean = false;
-  private titleController: TextInputController = new TextInputController();
+  private titleController: RichEditorStyledStringController = new RichEditorStyledStringController();
   private workspaceSearchController: TextInputController = new TextInputController();
   private descriptionController: TextAreaController = new TextAreaController();
   private hypothesisController: TextAreaController = new TextAreaController();
@@ -2037,14 +2038,16 @@ struct Index {
       if (!samePasteTarget(value, this.draftField(name))) { this.draftSelectionPending.delete(name); return; }
       this.draftSelectionPending.delete(name);
       const low = Math.min(start, end), high = Math.max(start, end);
-      if (name === 'description' || name === 'hypothesis' || name === 'conclusion') {
+      if (name === 'title') {
+        if (low === high) { this.titleController.setCaretOffset(low); }
+        else { this.titleController.setSelection(low, high, { menuPolicy: MenuPolicy.HIDE }); }
+      } else if (name === 'description' || name === 'hypothesis' || name === 'conclusion') {
         const controller = name === 'description' ? this.descriptionController : name === 'hypothesis' ? this.hypothesisController : this.conclusionController;
         if (low === high) { controller.caretPosition(low); }
         else { controller.setTextSelection(low, high, { menuPolicy: MenuPolicy.HIDE }); }
       } else {
-        const controller = name === 'title' ? this.titleController : this.taskController;
-        if (low === high) { controller.caretPosition(low); }
-        else { controller.setTextSelection(low, high, { menuPolicy: MenuPolicy.HIDE }); }
+        if (low === high) { this.taskController.caretPosition(low); }
+        else { this.taskController.setTextSelection(low, high, { menuPolicy: MenuPolicy.HIDE }); }
       }
     }, 16);
   }
@@ -8248,14 +8251,14 @@ struct Index {
   }
   @Builder
   private EditorTitleInput(owner: string) {
-    TextInput({ text: this.title, placeholder: this.t('给它起个名字'), controller: this.titleController })
-      .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(23).placeholderFont({ size: 23 }).fontWeight(FontWeight.Medium)
-      .fontColor(this.ink()).placeholderColor(this.muted()).backgroundColor(Color.Transparent).padding(16).height(64).width('100%')
-      .enableKeyboardOnFocus(false).enabled(this.editorTextEnabled()).id('draft-title')
-      .onAppear(() => this.focusFreshEditorTitle(owner))
-      .onChange((s: string, preview?: PreviewText) => this.leaseTextChanged(owner, 'title', s, preview))
-      .onTextSelectionChange((start: number, end: number) => this.leaseSelectionChanged(owner, 'title', start, end))
-      .onFocus(() => this.leaseFocusChanged(owner, 'title', true)).onBlur(() => this.leaseFocusChanged(owner, 'title', false))
+    EditorTitleField({ value: this.title, placeholder: this.t('给它起个名字'), controller: this.titleController,
+      fontFamily: this.fontFamily || 'HarmonyOS Sans', ink: this.ink(), muted: this.muted(),
+      editingEnabled: this.editorTextEnabled(),
+      onReady: (): void => this.focusFreshEditorTitle(owner),
+      onText: (value: string, preview?: PreviewText): void => this.leaseTextChanged(owner, 'title', value, preview),
+      onRange: (start: number, end: number): void => this.leaseSelectionChanged(owner, 'title', start, end),
+      onFieldFocus: (focused: boolean): void => this.leaseFocusChanged(owner, 'title', focused),
+      onUncaptured: (event: string): void => this.leaseUncaptured(owner, 'title', event) })
   }
   @Builder
   EditorContents(owner: string) {

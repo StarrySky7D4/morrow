@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-04 **v141 / dev131** 恢复草稿后，标题可还原保存的光标位置和选区。按 Tab 进入标题后，可直接在原位置输入或替换原选区。[v141 验证](reports/ui-source/v141/validation.md)
+
 2026-12-04 **v140 / dev130** 弹窗打开时，Tab 和 Shift+Tab 在最上层弹窗内移动。Esc 逐层返回，关闭最后一层后工作台恢复键盘操作。[v140 验证](reports/ui-source/v140/validation.md)
 
 2026-12-03 **v139 / dev129** 新建灵感、`Ctrl+N` 和首次编辑卡片会自动聚焦标题。恢复草稿时，编辑器保留原有输入并等待用户选择字段。[v139 验证](reports/ui-source/v139/validation.md)
