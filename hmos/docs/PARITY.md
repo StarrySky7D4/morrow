@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-04 **v153 / dev143** 对照 Flutter 粘贴逻辑，正文按成功转换的结果选取表格 XML、HTML、纯文本和 RTF。沿用 Rust 剪贴板转换、原件导入、图片校验与草稿确认。[v153 验证](../reports/ui-source/v153/validation.md)
+
 2026-12-04 **v152 / dev142** 对照 Flutter `StudioDialog` 对系统输入区的处理，页面随软键盘缩放，编辑器正文可滚动到当前光标。沿用 Rust 草稿事务和卡片保存接口。[v152 验证](../reports/ui-source/v152/validation.md)
 
 2026-12-04 **v151 / dev141** 对照 Flutter `StudioDialog` 的可滚动正文和底部操作布局，调整详情、草稿审阅与编辑器。沿用现有 Rust 卡片和草稿功能。[v151 验证](../reports/ui-source/v151/validation.md)

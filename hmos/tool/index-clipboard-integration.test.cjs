@@ -420,6 +420,53 @@ test('image extraction failure preserves source and uses plain fallback without 
     assert.match(result.message, /原件.*转换未完成/);
   } finally { h.close(); }
 });
+test('unusable spreadsheet data leaves converted HTML available, while a usable worksheet takes precedence', async () => {
+  const sheetBytes = Uint8Array.from(Buffer.from('<Workbook/>'));
+  for (const sheet of ['rejected', 'empty', 'converted']) {
+    const h = harness([{ ...rich, 'application/xml': sheetBytes.buffer }], {
+      convert: files => async (serialized, fd) => {
+        const { format } = JSON.parse(serialized);
+        if (format !== 'xml') { return imageConversion(files)(serialized, fd); }
+        if (sheet === 'rejected') { throw Error('no worksheet in this XML'); }
+        const bytes = files.read(files.fdPath(fd));
+        return JSON.stringify(conversionReply(bytes, sheet === 'empty' ? '' : '| Sheet | 42 |'));
+      },
+      image: files => async (_request, _fd, destination) => {
+        files.writeFd(destination, Buffer.from(imageBytes));
+        return JSON.stringify(files.stream(Buffer.from(imageBytes)));
+      }
+    });
+    try {
+      const result = await h.paste();
+      const saved = result.values.description.text;
+      if (sheet === 'converted') { assert.equal(saved, 'before | Sheet | 42 |'); }
+      else { assert.match(saved, /^before rich\n\n!\[image\]\(attachment:asset-draft-import-[a-f0-9]{64}\)$/); }
+      const originals = h.events.filter(event => event.kind === 'native-import').map(event => event.request);
+      assert.equal(originals.length, 3);
+      assert.equal(originals.find(request => request.name.endsWith('.xml')).sha256, sha(sheetBytes));
+      assert.equal(originals.find(request => request.name.endsWith('.html')).sha256, sha(Buffer.from(rich['text/html'])));
+      assert.equal(originals.find(request => request.name.endsWith('.png')).sha256, sha(imageBytes));
+    } finally { h.close(); }
+  }
+});
+
+test('RTF supplies the body when neither XML nor plain text can supply it', async () => {
+  const rtf = Buffer.from('{\\rtf1 Example}');
+  const xml = Buffer.from('<Workbook/>');
+  const h = harness([{ 'text/rtf': Uint8Array.from(rtf).buffer, 'application/xml': Uint8Array.from(xml).buffer }], {
+    convert: files => async (serialized, fd) => {
+      const { format } = JSON.parse(serialized);
+      if (format === 'xml') { throw Error('no worksheet in this XML'); }
+      return JSON.stringify(conversionReply(files.read(files.fdPath(fd)), 'RTF example'));
+    }
+  });
+  try {
+    const result = await h.paste();
+    assert.equal(result.values.description.text, 'before RTF example');
+    assert.equal(result.values.assets.length, 2);
+  } finally { h.close(); }
+});
+
 test('expanded 20-slot or import-record capacity stops before any native import or text save', async () => {
   for (const setup of [{ selectedCount: 19 }, { importCount: 19 }]) {
     const h = harness([rich], { ...setup, convert: files => imageConversion(files), image: files => async (_request, _fd, destination) => {

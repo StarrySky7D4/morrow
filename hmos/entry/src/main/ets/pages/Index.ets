@@ -31,7 +31,7 @@ import { AppearanceSlider } from './AppearanceSlider';
 import { CollapsiblePanel } from './CollapsiblePanel';
 import { WorkspaceSideFaces } from './WorkspaceSideFaces';
 import { EditorTodosStatus } from '../model/EditorTodos';
-import { ClipboardInput, ClipboardSnapshot, ClipboardSource } from '../model/ClipboardInput';
+import { ClipboardFormat, ClipboardInput, ClipboardSnapshot, ClipboardSource } from '../model/ClipboardInput';
 import { ClipboardPaste, ClipboardPasteAttachment, ClipboardPastePlan, ClipboardPasteBoundary,
   ClipboardPasteIdentity, ClipboardPasteReceipt } from '../model/ClipboardPaste';
 import { pasteboard } from '@kit.BasicServicesKit';
@@ -1961,8 +1961,7 @@ struct Index {
         else { append(spool); }
         continue;
       }
-      const primary = record.xml ?? record.html ?? (record.plain_text ? undefined : record.rtf);
-      let converted: string | undefined = undefined;
+      const converted = new Map<ClipboardFormat, string>();
       for (const source of [record.html, record.rtf, record.xml]) {
         if (!source) { continue; }
         const spool = await prepare(source); append(spool);
@@ -1976,21 +1975,22 @@ struct Index {
             const embedded = await files.prepareEmbeddedClipboardImage(spool, conversion, image.local_id);
             spools.set(embedded.spool_id, embedded); check(); await appendImage(embedded, image.name);
           }
-          if (source === primary) { converted = conversion.paste_text; }
+          if (conversion.paste_text.trim().length > 0) { converted.set(source.format, conversion.paste_text); }
         } catch (error) {
-          if (source === primary) { converted = undefined; }
           check(); plan.warnings.push('已保留 ' + spool.name + ' 原件，转换未完成：' + String(error));
         }
       }
+      const rich = converted.get('xml') ?? converted.get('html');
       let plain = record.plain_text;
-      if (record.plain && (name === 'description' && converted === undefined || !plain)) {
+      if (record.plain && (name === 'description' ? rich === undefined : !plain)) {
         const spool = await prepare(record.plain);
         const conversion = await files.convertPreparedClipboard(spool, 'plain', name); check();
         plain = conversion.paste_text;
         if (plain !== record.plain_text) { append(spool); plan.warnings.push('表格已转换，原始 TSV 已保留。'); }
         else { await files.release(spool); spools.delete(spool.spool_id); }
       }
-      const text = name === 'description' ? converted || plain || record.uri_text : record.plain_text || plain || converted || record.uri_text;
+      const rtf = converted.get('rtf');
+      const text = name === 'description' ? rich || plain || rtf || record.uri_text : plain || rich || rtf || record.uri_text;
       if (text) { parts.push(text); }
       for (const source of record.binary) { append(await prepare(source)); }
       if (record.image) {
