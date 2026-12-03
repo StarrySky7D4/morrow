@@ -164,7 +164,10 @@ export class MusicFiles implements MusicPlaybackFiles {
   private static active: Map<string, MusicLease> = new Map<string, MusicLease>();
   private static pendingIo: Map<string, fs.File[]> = new Map<string, fs.File[]>();
   private static tail: Promise<void> = Promise.resolve();
-  constructor(context: common.UIAbilityContext) { this.context = context; this.root = context.filesDir + '/hmos-music-spool'; }
+  constructor(context: common.UIAbilityContext, libraryScope: string = '') {
+    this.context = context;
+    this.root = context.filesDir + '/hmos-music-spool' + (libraryScope ? '-' + libraryScope : '');
+  }
   private queued<T>(work: () => Promise<T>): Promise<T> {
     const result = MusicFiles.tail.then(work); MusicFiles.tail = result.then((): void => {}, (): void => {}); return result;
   }

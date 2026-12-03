@@ -1,27 +1,29 @@
 //! HMOS-protected key files and Windows-format content library archives.
+#[cfg(unix)]
 use crate::file_stream::{DigestWriter, FileMetadata};
+#[cfg(unix)]
+use crate::library_catalog::{LibraryKind, Selection, directory};
+#[cfg(unix)]
 use crate::library_protection::{
     DATABASE, KEY_BYTES, KEY_FILE, LibraryAudit, LibraryOwner, private_file_options, publish_key,
-    sync_directory, trusted_archive_key,
+    trusted_archive_key,
 };
 use crate::{Result, err};
 use morrow_core::audit::snapshot_proto::{Chunk, Manifest};
-use morrow_core::store::{AuditBindingState, Store};
+#[cfg(unix)]
+use morrow_core::store::Store;
 use prost::Message;
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::fs::{self, File};
-use std::io::{ErrorKind, Read, Seek, Write};
-use std::path::{Path, PathBuf};
+use std::fs::File;
+use std::io::{Read, Seek, Write};
+#[cfg(unix)]
+use std::path::Path;
 
 const MAGIC: &[u8; 8] = b"MORROWS1";
 const CHUNK_BYTES: usize = 1024 * 1024;
 const MAX_DATABASE: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_ARCHIVE: u64 = MAX_DATABASE + 64 * 1024 * 1024;
 const INVALID_ARCHIVE: &str = "LibraryBackupInvalid";
-const SELECTOR: &str = "hmos-library-selection-v1.json";
-const SELECTOR_LIMIT: u64 = 4096;
-const INVALID_SELECTION: &str = "LibrarySelectionInvalid";
 
 fn frame(output: &mut impl Write, value: &impl Message) -> Result<()> {
     let bytes = lz4_flex::block::compress_prepend_size(&value.encode_to_vec());
@@ -166,6 +168,7 @@ pub(crate) fn export(
     Ok(metadata)
 }
 
+#[cfg(unix)]
 fn require_sealed(store: &Store) -> Result<()> {
     if store.pending_usage().map_err(err)?.0 != 0 {
         return Err("LibraryBackupSealingPending".into());
@@ -173,6 +176,7 @@ fn require_sealed(store: &Store) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn read_key(file: &mut File) -> Result<[u8; KEY_BYTES]> {
     require_file(file, KEY_BYTES as u64)?;
     let mut encoded = [0; KEY_BYTES];
@@ -181,165 +185,6 @@ fn read_key(file: &mut File) -> Result<[u8; KEY_BYTES]> {
         return Err(INVALID_ARCHIVE.into());
     }
     Ok(encoded)
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Selection {
-    version: u32,
-    current: Option<Target>,
-    previous: Option<Target>,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Target {
-    folder: String,
-    log_id: String,
-    public_key: [u8; 32],
-}
-
-fn directory(owner: &LibraryOwner) -> &Path {
-    // LibraryOwner canonicalizes the parent when acquiring the lease.
-    owner.path().parent().unwrap()
-}
-
-impl Target {
-    fn valid_name(&self) -> bool {
-        self.folder.strip_prefix("library-").is_some_and(|suffix| {
-            suffix.len() == 6 && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
-        })
-    }
-
-    fn path(&self, root: &LibraryOwner) -> PathBuf {
-        directory(root)
-            .join("recovered")
-            .join(&self.folder)
-            .join(DATABASE)
-    }
-
-    fn verified_path(&self, root: &LibraryOwner) -> Result<PathBuf> {
-        let path = self.path(root);
-        check_directory(&directory(root).join("recovered"))?;
-        check_directory(path.parent().unwrap())?;
-        require_database(&path)?;
-        match Store::audit_binding_status(&path).map_err(err)? {
-            AuditBindingState::Bound(binding)
-                if binding.log_id == self.log_id && binding.public_key == self.public_key =>
-            {
-                Ok(path)
-            }
-            _ => Err(INVALID_SELECTION.into()),
-        }
-    }
-}
-
-fn check_directory(path: &Path) -> Result<()> {
-    if !fs::symlink_metadata(path).map_err(err)?.is_dir()
-        || path.canonicalize().map_err(err)? != path
-    {
-        return Err(INVALID_SELECTION.into());
-    }
-    Ok(())
-}
-
-fn require_database(path: &Path) -> Result<()> {
-    if !fs::symlink_metadata(path).is_ok_and(|info| info.is_file()) {
-        return Err("LibraryProtectionDatabaseMissing".into());
-    }
-    Ok(())
-}
-
-impl Selection {
-    fn read(root: &LibraryOwner) -> Result<Self> {
-        let path = directory(root).join(SELECTOR);
-        match fs::symlink_metadata(&path) {
-            Ok(info) if info.is_file() && (1..=SELECTOR_LIMIT).contains(&info.len()) => {}
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                return Ok(Self {
-                    version: 1,
-                    current: None,
-                    previous: None,
-                });
-            }
-            _ => return Err(INVALID_SELECTION.into()),
-        }
-        let mut bytes = Vec::new();
-        private_file_options()
-            .read(true)
-            .open(path)
-            .map_err(err)?
-            .take(SELECTOR_LIMIT + 1)
-            .read_to_end(&mut bytes)
-            .map_err(err)?;
-        if bytes.len() as u64 > SELECTOR_LIMIT {
-            return Err(INVALID_SELECTION.into());
-        }
-        let value: Self = serde_json::from_slice(&bytes).map_err(|_| INVALID_SELECTION)?;
-        if value.version != 1
-            || (value.current.is_none() && value.previous.is_none())
-            || value
-                .current
-                .iter()
-                .chain(value.previous.iter())
-                .any(|target| !target.valid_name())
-            || value
-                .current
-                .as_ref()
-                .zip(value.previous.as_ref())
-                .is_some_and(|(a, b)| a.folder == b.folder)
-        {
-            return Err(INVALID_SELECTION.into());
-        }
-        Ok(value)
-    }
-
-    fn write(&self, root: &LibraryOwner) -> Result<()> {
-        let directory = directory(root);
-        let bytes = serde_json::to_vec(self).map_err(err)?;
-        let mut staged = tempfile::NamedTempFile::new_in(directory).map_err(err)?;
-        staged.write_all(&bytes).map_err(err)?;
-        staged.as_file().sync_all().map_err(err)?;
-        let path = directory.join(SELECTOR);
-        const UNKNOWN: &str = "LibrarySelectionWriteUnknown";
-        let published = staged.persist(&path).map_err(|_| UNKNOWN)?;
-        published.sync_all().map_err(|_| UNKNOWN)?;
-        sync_directory(directory).map_err(|_| UNKNOWN)?;
-        if fs::read(path).map_err(|_| UNKNOWN)? != bytes {
-            return Err(UNKNOWN.into());
-        }
-        Ok(())
-    }
-
-    fn current_path(&self, root: &LibraryOwner) -> PathBuf {
-        self.current
-            .as_ref()
-            .map_or_else(|| root.path().to_owned(), |target| target.path(root))
-    }
-
-    fn require_no_pending(&self, root: &LibraryOwner, active: Option<&Path>) -> Result<()> {
-        if active.is_some_and(|path| self.current_path(root) != path) {
-            return Err("LibrarySelectionRestartRequired".into());
-        }
-        Ok(())
-    }
-}
-
-pub(crate) fn selected_path(root: &LibraryOwner) -> Result<PathBuf> {
-    Selection::read(root)?.current.map_or_else(
-        || Ok(root.path().to_owned()),
-        |target| target.verified_path(root),
-    )
-}
-
-pub(crate) fn status(root: &LibraryOwner, active: &Path) -> Result<(bool, bool)> {
-    let value = Selection::read(root)?;
-    let pending = value.current_path(root) != active;
-    let has_previous = match &value.previous {
-        Some(target) => target.path(root).is_file(),
-        None => value.current.is_some() && root.path().is_file(),
-    };
-    Ok((pending, !pending && has_previous))
 }
 
 #[cfg(unix)]
@@ -356,18 +201,7 @@ pub(crate) fn restore_snapshot(
         &manifest.public_key,
         &manifest.protected_key,
     )?;
-    let recovered = directory(root).join("recovered");
-    match fs::create_dir(&recovered) {
-        Ok(()) => sync_directory(directory(root)).map_err(err)?,
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(err(error)),
-    }
-    check_directory(&recovered)?;
-    let staging = tempfile::Builder::new()
-        .prefix("library-")
-        .rand_bytes(6)
-        .tempdir_in(&recovered)
-        .map_err(err)?;
+    let staging = selection.stage(root, LibraryKind::Recovered)?;
     let database = staging.path().join(DATABASE);
     let mut output = private_file_options()
         .write(true)
@@ -382,47 +216,17 @@ pub(crate) fn restore_snapshot(
     }
     require_sealed(&Store::open_read_only_audited(&database, trust.clone()).map_err(err)?)?;
     publish_key(&staging.path().join(KEY_FILE), &manifest.protected_key)?;
-    let target = Target {
-        folder: staging
-            .path()
-            .file_name()
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .to_owned(),
-        log_id: trust.id,
-        public_key: *trust.key.as_bytes(),
-    };
-    sync_directory(&recovered).map_err(err)?;
-    // Once selecting the verified copy, retain it even if publication is uncertain.
-    let _kept = staging.keep();
-    selection.previous = selection.current.replace(target);
-    selection.write(root)
+    selection.register(root, staging, LibraryKind::Recovered, String::new(), trust)
 }
 
 #[cfg(unix)]
 pub(crate) fn restore_key(root: &LibraryOwner, input: &mut File) -> Result<()> {
     let encoded = read_key(input)?;
-    let path = selected_path(root)?;
+    let (path, _) = Selection::read(root)?.selected(root)?;
     if path == root.path() {
         return root.restore_key(&encoded);
     }
     LibraryOwner::acquire(&path)?.restore_key(&encoded)
-}
-
-pub(crate) fn switch_previous(root: &LibraryOwner, active: &Path) -> Result<()> {
-    let mut selection = Selection::read(root)?;
-    selection.require_no_pending(root, Some(active))?;
-    if let Some(target) = &selection.previous {
-        let path = target.verified_path(root)?;
-        LibraryOwner::acquire(&path)?.check_existing()?;
-    } else if selection.current.is_some() {
-        root.check_existing()?;
-    } else {
-        return Err("LibrarySelectionNoPrevious".into());
-    }
-    std::mem::swap(&mut selection.current, &mut selection.previous);
-    selection.write(root)
 }
 
 #[cfg(test)]
@@ -491,30 +295,5 @@ mod tests {
         .unwrap();
         file.seek(SeekFrom::Start(first_chunk)).unwrap();
         assert!(read_chunks(&mut file, &manifest, std::io::sink()).is_err());
-    }
-
-    #[test]
-    fn selection_blocks_switch_until_restart_and_rejects_path_escape() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = LibraryOwner::acquire(&dir.path().join(DATABASE)).unwrap();
-        assert_eq!(selected_path(&root).unwrap(), root.path());
-        let mut selection = Selection::read(&root).unwrap();
-        selection.current = Some(Target {
-            folder: "library-Test01".into(),
-            log_id: "test".into(),
-            public_key: [0; 32],
-        });
-        selection.write(&root).unwrap();
-        let current = Selection::read(&root).unwrap().current_path(&root);
-        assert_ne!(current, root.path());
-        assert_eq!(status(&root, root.path()).unwrap(), (true, false));
-        assert_eq!(
-            switch_previous(&root, root.path()).unwrap_err(),
-            "LibrarySelectionRestartRequired"
-        );
-        assert!(selected_path(&root).is_err());
-        selection.current.as_mut().unwrap().folder = "../outside".into();
-        selection.write(&root).unwrap();
-        assert_eq!(selected_path(&root).unwrap_err(), INVALID_SELECTION);
     }
 }

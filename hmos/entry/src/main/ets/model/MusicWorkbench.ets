@@ -82,8 +82,8 @@ export class MusicWorkbench {
   private pickerTicket: MusicPickerTicket | undefined = undefined;
   private runOwner: string = '';
 
-  constructor(context: common.UIAbilityContext, hooks: MusicWorkbenchHooks, textureFiles?: TextureFiles) {
-    this.hooks = hooks; this.context = context; this.files = new MusicFiles(context);
+  constructor(context: common.UIAbilityContext, hooks: MusicWorkbenchHooks, textureFiles?: TextureFiles, libraryScope: string = '') {
+    this.hooks = hooks; this.context = context; this.files = new MusicFiles(context, libraryScope);
     this.textureFiles = textureFiles ?? new TextureFiles(context.filesDir);
     this.library = new MusicLibrary({
       send: (wire: string): Promise<string> => workbench.sendRaw(wire),

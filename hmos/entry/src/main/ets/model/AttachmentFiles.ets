@@ -219,9 +219,9 @@ export class AttachmentFiles {
   // Instances in the same UI process share filesystem admission too.
   private static tail: Promise<void> = Promise.resolve();
 
-  constructor(context: common.UIAbilityContext) {
+  constructor(context: common.UIAbilityContext, libraryScope: string = '') {
     this.context = context;
-    this.root = context.filesDir + '/hmos-attachment-spool';
+    this.root = context.filesDir + '/hmos-attachment-spool' + (libraryScope ? '-' + libraryScope : '');
   }
 
   private queued<T>(operation: () => Promise<T>): Promise<T> {

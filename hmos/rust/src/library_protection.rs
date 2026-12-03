@@ -227,6 +227,7 @@ impl LibraryOwner {
         Ok(())
     }
 
+    #[cfg(unix)]
     pub(crate) fn backup_key(
         &self,
         store: &Store,
@@ -241,6 +242,7 @@ impl LibraryOwner {
         Ok(encoded)
     }
 
+    #[cfg(unix)]
     pub(crate) fn restore_key(&self, encoded: &[u8]) -> Result<()> {
         let AuditBindingState::Bound(binding) =
             Store::audit_binding_status(&self.database).map_err(err)?
@@ -335,6 +337,7 @@ pub(crate) fn publish_key(path: &Path, encoded: &[u8]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 pub(crate) fn trusted_archive_key(
     log_id: &str,
     public_key: &[u8],

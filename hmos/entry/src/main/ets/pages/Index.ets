@@ -249,6 +249,7 @@ struct Index {
   @State dirty: boolean = false;
   @State busy: boolean = false;
   @State ready: boolean = false;
+  @State private libraryScope: string = '';
   @State message: string = '';
   @State private deleteNotice: CardDeletion | null = null;
   private deleteNoticeTimer: number = -1;
@@ -698,6 +699,11 @@ struct Index {
     }
     this.unsubscribeFont = this.fontFiles.settings.subscribe((): void => this.refreshFont());
     this.themeWorkbench = new ThemeWorkbench(context, (view: ThemeView): void => this.applyThemeView(view));
+    this.getUIContext().getFont().registerFont({ familyName: 'MorrowIcons', familySrc: $rawfile('materialicons.otf') });
+    this.restoreAppearance();
+    this.start();
+  }
+  private initializeLibrary(context: common.UIAbilityContext): void {
     if (!this.music) {
       this.music = new MusicWorkbench(context, {
         owned: (): boolean => this.pageAlive,
@@ -706,9 +712,9 @@ struct Index {
         changed: (): void => { if (this.pageAlive && this.music) { this.musicView = this.music.view(); } },
         beforePlay: (): Promise<void> => this.beforeMusicPlay(),
         canStartAudio: (): boolean => !this.textureVideo?.blocksAudio()
-      }, this.textureFiles);
+      }, this.textureFiles, this.libraryScope);
     }
-    if (!this.attachmentFiles) { this.attachmentFiles = new AttachmentFiles(context); }
+    if (!this.attachmentFiles) { this.attachmentFiles = new AttachmentFiles(context, this.libraryScope); }
     const files = this.attachmentFiles;
     this.fileOpen = new AttachmentOpen(context, (lease: VerifiedPreview): boolean => files.isPreviewActive(lease),
       async (token: string): Promise<void> => {
@@ -717,10 +723,7 @@ struct Index {
       }, (state: AttachmentOpenState): void => { if (this.pageAlive) { this.fileOpenState = state; } });
     this.fileOpenState = this.fileOpen.snapshot();
     this.previewCleanupPending = this.attachmentFiles.previewCleanupPending();
-    this.getUIContext().getFont().registerFont({ familyName: 'MorrowIcons', familySrc: $rawfile('materialicons.otf') });
-    this.restoreAppearance();
     this.restoreCardOrder();
-    this.start();
   }
   onBackPress(): boolean {
     if (this.studioClosing || this.attachmentPreviewClosing) { return true; }
@@ -982,6 +985,13 @@ struct Index {
       let result: Reply = await workbench.send(JSON.stringify(cmd));
       if (!result.ok && result.error === 'AlreadyOpen') { result = await workbench.send(JSON.stringify(new Command())); }
       if (!result.ok) { this.message = libraryProtectionNotice(result.error, this.locale); return; }
+      const scope = result.library_scope ?? '';
+      if (scope && !/^library-[A-Za-z0-9]{6}$/.test(scope)) {
+        this.message = libraryProtectionNotice('LibrarySelectionInvalid', this.locale);
+        return;
+      }
+      this.libraryScope = scope;
+      if (!this.music) { this.initializeLibrary(context); }
       this.cards = result.cards; this.ready = true; this.message = ''; this.workspaceConditionsChanged();
       this.refreshFont();
       this.themeWorkbench?.refresh();
@@ -5069,7 +5079,8 @@ struct Index {
   private restoreCardOrder(): void {
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      this.orderStore = preferences.getPreferencesSync(context, { name: 'studio-card-order-development' });
+      const suffix = this.libraryScope ? '-' + this.libraryScope : '';
+      this.orderStore = preferences.getPreferencesSync(context, { name: 'studio-card-order-development' + suffix });
       this.cardOrder.restore();
     } catch (_) { this.orderError = '卡片顺序设置未能读取'; }
   }
@@ -8339,7 +8350,7 @@ struct Index {
   }
   @Builder
   CodexBody() {
-    CodexAssistant({ locale: this.locale, openKeyboardOnFocus: this.viewportWidth < 1050, initial: this.codexInitial,
+    CodexAssistant({ locale: this.locale, libraryScope: this.libraryScope, openKeyboardOnFocus: this.viewportWidth < 1050, initial: this.codexInitial,
       ink: this.ink(), muted: this.muted(), accent: this.accent(),
       surface: this.surface(), line: this.line(), family: this.fontFamily || 'HarmonyOS Sans',
       active: this.pageAlive && this.foreground && this.ready && this.codexVisible() && !this.detailId && !this.settingsOpen &&
@@ -8461,20 +8472,31 @@ struct Index {
       }
       if (!this.themeOverridesMaterials() && this.canvasBackground === '透明') { Rect().width('100%').height('100%').fill(alpha(this.surface(), this.canvasOpacity / 100)).backdropBlur(this.canvasBlur).hitTestBehavior(HitTestMode.None) }
       if (!this.themeOverridesMaterials() && this.canvasLiquid) { this.CanvasGlass() }
-      SettingsPageTransition({ showSettings: this.settingsOpen, animate: this.foreground && !this.textureMotionReduced,
-        workspace: (): void => { this.WorkspacePane(); },
-        settings: (): void => { this.Settings(); },
-        onSwitching: (busy: boolean): void => { this.settingsTransitionBusy = busy; } })
-      if (!this.ready) {
-        Column({ space: 20 }) {
-          Text(this.t('Morrow')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(28).fontWeight(FontWeight.Medium).fontColor(this.ink())
-          Text(this.busy ? '正在打开工作区…' : this.message).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.muted())
-          if (!this.busy) {
-            LibraryProtection({ startup: true, foreground: this.foreground, locale: this.locale,
-              ink: this.ink(), muted: this.muted(), accent: this.accent(),
-              fontFamily: this.fontFamily || 'HarmonyOS Sans', onRetry: (): void => { this.start(); } })
-          }
-        }.padding(32).width('90%').backgroundColor(this.glass()).borderRadius(this.round(23))
+      if (this.ready) {
+        SettingsPageTransition({ showSettings: this.settingsOpen, animate: this.foreground && !this.textureMotionReduced,
+          workspace: (): void => { this.WorkspacePane(); },
+          settings: (): void => { this.Settings(); },
+          onSwitching: (busy: boolean): void => { this.settingsTransitionBusy = busy; } })
+      } else {
+        Column() {
+          Scroll() {
+            Column({ space: 12 }) {
+              this.Glyph(() => 0xf034d, 36, () => this.accent())
+              Text(this.busy ? 'Morrow' : (this.locale.startsWith('zh') ? '打开资料库' : 'Open library'))
+                .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(24).fontWeight(FontWeight.Medium).fontColor(this.ink())
+              Text(this.busy ? (this.locale.startsWith('zh') ? '正在打开工作区…' : 'Opening the workbench…') : this.message)
+                .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).lineHeight(21).fontColor(this.muted())
+                .id('library-startup-message')
+              if (!this.busy) {
+                LibraryProtection({ startup: true, foreground: this.foreground, locale: this.locale,
+                  ink: this.ink(), muted: this.muted(), accent: this.accent(),
+                  fontFamily: this.fontFamily || 'HarmonyOS Sans', onRetry: (): void => { this.start(); } })
+              }
+            }.alignItems(HorizontalAlign.Start).width('100%').padding(28)
+              .backgroundColor(this.dark ? '#E5383348' : '#E5FFFFFF').borderRadius(28)
+          }.width('90%').constraintSize({ maxWidth: 440, maxHeight: '92%' }).scrollBar(BarState.Off)
+        }.justifyContent(FlexAlign.Center).width('100%').height('100%')
+          .backgroundColor(this.dark ? '#242132' : '#F5F4FA').id('library-startup')
       }
       if (this.draftsOpen) {
         StudioDialogLayer({ animate: this.studioDialogsAnimate(), closing: this.studioClosing === 'drafts',
@@ -8496,7 +8518,7 @@ struct Index {
       } else if (this.compactCodexOpen && !this.settingsOpen && this.viewportWidth < 1050) {
         StudioDialogLayer({ animate: this.studioDialogsAnimate(), dimColor: this.studioBarrierColor(),
           content: (): void => { this.CodexCompact(); }, onDismiss: (): void => this.dismissCompactCodex() }).id('codex-compact-dialog')
-      } else if (this.message.length > 0 || this.deleteNotice) {
+      } else if (this.ready && (this.message.length > 0 || this.deleteNotice)) {
         Row({ space: 8 }) {
           Text(this.t(this.message) || this.t('已删除「{title}」').replace('{title}',
             (): string => this.deleteNotice?.title || this.t('还没起名字的想法')))

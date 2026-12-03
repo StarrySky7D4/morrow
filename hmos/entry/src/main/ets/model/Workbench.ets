@@ -36,6 +36,7 @@ export interface Reply {
   import_decisions?: ImportDecision[];
   import_decision_next_after?: string;
   workspace?: WorkspaceProjection;
+  library_scope?: string;
 }
 interface WorkspaceOpenCommand { action: string; path: string; }
 interface WorkspaceCardCommand { action: string; id: string; }
@@ -44,6 +45,7 @@ interface WorkspaceCardCommand { action: string; id: string; }
 class Workbench {
   private tail: Promise<void> = Promise.resolve();
   private workspaceMode: boolean = false;
+  private libraryScope: string = '';
   private queue<T>(operation: () => Promise<T>): Promise<T> {
     const result: Promise<T> = this.tail.then(operation);
     this.tail = result.then((): void => {}, (): void => {}); return result;
@@ -58,16 +60,19 @@ class Workbench {
         const open: WorkspaceOpenCommand = { action: 'workspace_open', path: command.path };
         const result = await this.readReply(JSON.stringify(open));
         this.workspaceMode = result.ok || result.error === 'AlreadyOpen';
+        this.libraryScope = this.workspaceMode ? result.library_scope ?? '' : '';
         if (!result.ok) { return result; }
       } else if (!this.workspaceMode || command.action !== 'list') {
         const result = await this.readReply(serialized);
-        if (command.action === 'close' && result.ok) { this.workspaceMode = false; }
+        if (command.action === 'close' && result.ok) { this.workspaceMode = false; this.libraryScope = ''; }
         return result;
       } else if (command.id) {
         const read: WorkspaceCardCommand = { action: 'workspace_card', id: command.id };
         return this.readReply(JSON.stringify(read));
       }
-      return readWorkspace(util.generateRandomUUID(true), (wire: string): Promise<Reply> => this.readReply(wire));
+      const result = await readWorkspace(util.generateRandomUUID(true), (wire: string): Promise<Reply> => this.readReply(wire));
+      result.library_scope = this.libraryScope;
+      return result;
     });
   }
   sendRaw(serialized: string): Promise<string> { return this.queue((): Promise<string> => native.request(serialized)); }

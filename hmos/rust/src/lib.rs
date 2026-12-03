@@ -24,6 +24,8 @@ mod editor_draft_history;
 mod attachment_bridge;
 mod codex_attachment;
 mod library_protection;
+mod library_catalog;
+#[cfg(any(unix, test))]
 mod library_backup;
 #[cfg(any(unix, test))]
 mod codex_pdf;
@@ -233,6 +235,10 @@ pub struct Reply {
     codex_attachment: Option<codex_attachment::TextPage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     library_protection: Option<LibraryProtectionView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    library_catalog: Option<library_catalog::CatalogView>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    library_scope: String,
 }
 #[derive(Debug, Serialize)]
 struct LibraryProtectionView {
@@ -261,7 +267,7 @@ impl Reply {
             imports: vec![], import_decisions: None, import_decision_next_after: None, draft_history: None,
             handoff_recovery: None, editor_commit: None, editor_recovery: None, editor_intents: None,
             intent_next_after: None, music: None, theme: None, plugin: None, font: None, workspace: None, codex_attachment: None,
-            library_protection: None,
+            library_protection: None, library_catalog: None, library_scope: String::new(),
         }
     }
 }
@@ -277,6 +283,7 @@ pub struct Engine {
     private_directory: std::path::PathBuf,
     audit: Option<library_protection::LibraryAudit>,
     audit_attention: bool,
+    library_scope: String,
     owner: library_protection::LibraryOwner,
     root_owner: Option<library_protection::LibraryOwner>,
 }
@@ -429,28 +436,29 @@ impl Engine {
     }
     pub fn open(path: &Path) -> Result<Self> {
         let root = library_protection::LibraryOwner::acquire(path)?;
-        let selected = library_backup::selected_path(&root)?;
+        let (selected, scope) = library_catalog::Selection::read(&root)?.selected(&root)?;
         if selected == root.path() {
-            Self::open_owned(root, None)
+            Self::open_owned(root, None, scope)
         } else {
             let owner = library_protection::LibraryOwner::acquire(&selected)?;
-            Self::open_owned(owner, Some(root))
+            Self::open_owned(owner, Some(root), scope)
         }
     }
-    fn open_owned(owner: library_protection::LibraryOwner, root_owner: Option<library_protection::LibraryOwner>) -> Result<Self> {
+    fn open_owned(owner: library_protection::LibraryOwner, root_owner: Option<library_protection::LibraryOwner>, scope: String) -> Result<Self> {
         let (store, audit) = owner.open()?;
-        let path = root_owner.as_ref().unwrap_or(&owner).path();
+        let root_path = root_owner.as_ref().unwrap_or(&owner).path();
+        let data_path = if scope.is_empty() { root_path } else { owner.path() };
         let mut engine = Self {
             host: HostRuntime::new(store).map_err(err)?,
             start: std::time::Instant::now(),
             effect: "not_committed",
             workspace_mode: false,
             catalog: None,
-            themes: Some(theme_workspace::Session::new(path.with_file_name("hmos-themes"))),
-            plugins: Some(plugin_workspace::Session::new(path.with_file_name("hmos-plugins"))),
-            private_directory: path.parent().filter(|parent| !parent.as_os_str().is_empty())
+            themes: Some(theme_workspace::Session::new(root_path.with_file_name("hmos-themes"))),
+            plugins: Some(plugin_workspace::Session::new(data_path.with_file_name("hmos-plugins"))),
+            private_directory: data_path.parent().filter(|parent| !parent.as_os_str().is_empty())
                 .unwrap_or_else(|| Path::new(".")).to_owned(),
-            audit, audit_attention: false, owner, root_owner,
+            audit, audit_attention: false, library_scope: scope, owner, root_owner,
         };
         engine.maintain_audit(4);
         Ok(engine)
@@ -458,7 +466,7 @@ impl Engine {
     #[cfg(test)]
     fn open_additional_connection_for_test(&self) -> Result<Self> {
         Self::open_owned(self.owner.duplicate_for_test(),
-            self.root_owner.as_ref().map(library_protection::LibraryOwner::duplicate_for_test))
+            self.root_owner.as_ref().map(library_protection::LibraryOwner::duplicate_for_test), self.library_scope.clone())
     }
     fn root_owner(&self) -> &library_protection::LibraryOwner {
         self.root_owner.as_ref().unwrap_or(&self.owner)
@@ -480,7 +488,8 @@ impl Engine {
             else if self.audit.is_some() { "active" }
             else if self.owner.verify_staged(self.host.store_local())? { "restart_required" }
             else { "legacy" };
-        let (restore_pending, can_switch_previous) = library_backup::status(self.root_owner(), self.owner.path())?;
+        let (restore_pending, can_switch_previous) =
+            library_catalog::Selection::read(self.root_owner())?.status(self.root_owner(), self.owner.path())?;
         Ok(Reply { library_protection: Some(LibraryProtectionView {
             supported: library_protection::supports_protection(), state, pending_events: pending.to_string(),
             restore_pending, can_switch_previous,
@@ -564,7 +573,8 @@ impl Engine {
             if r.plugin.is_some() || r.theme.is_some() || r.workspace.is_some() { return Err("LibraryProtectionRequestInvalid".into()); }
             if r.action == "library_switch_previous" {
                 if !r.flag { return Err("LibraryProtectionRequestInvalid".into()); }
-                if let Err(error) = library_backup::switch_previous(self.root_owner(), self.owner.path()) {
+                let mut selection = library_catalog::Selection::read(self.root_owner())?;
+                if let Err(error) = selection.choose_previous(self.root_owner(), self.owner.path()) {
                     if error == "LibrarySelectionWriteUnknown" { self.effect = "unknown"; }
                     return Err(error);
                 }
@@ -1047,6 +1057,38 @@ pub fn dispatch(input: &str) -> String {
         editor_intent::reject_other_envelope(&r)?;
         editor_handoff::reject_other_envelope(&r)?;
         let mut slot = SESSION.lock().map_err(|_| "SessionUnavailable")?;
+        if matches!(r.action.as_str(), "library_catalog" | "library_choose" | "library_create") {
+            if r.plugin.is_some() || r.theme.is_some() || r.workspace.is_some() {
+                return Err("LibraryProtectionRequestInvalid".into());
+            }
+            let path = Path::new(&r.path);
+            let temporary;
+            let (root, active) = if let Some(engine) = slot.as_ref() {
+                if library_protection::LibraryOwner::database_path(path)? != engine.root_owner().path() {
+                    return Err("LibraryOwnerConflict".into());
+                }
+                (engine.root_owner(), Some(engine.owner.path()))
+            } else {
+                temporary = library_protection::LibraryOwner::acquire(path)?;
+                (&temporary, None)
+            };
+            let mut selection = library_catalog::Selection::read(root)?;
+            if r.action == "library_catalog" {
+                return Ok(Reply { library_catalog: Some(selection.view(root, active)?), ..Reply::empty("not_committed") });
+            }
+            if !r.flag { return Err("LibraryProtectionRequestInvalid".into()); }
+            return match if r.action == "library_create" {
+                selection.create(root, active, &r.title)
+            } else {
+                selection.choose(root, active, &r.id)
+            } {
+                Ok(()) => Ok(Reply::empty("committed")),
+                Err(error) => {
+                    let effect = if error == "LibrarySelectionWriteUnknown" { "unknown" } else { "not_committed" };
+                    Ok(Reply { effect, ..Reply::failure(error) })
+                }
+            };
+        }
         if matches!(r.action.as_str(), "open" | "workspace_open" | "close") && r.workspace.is_some() {
             return Err("UnexpectedWorkspacePage".into());
         }
@@ -1055,20 +1097,23 @@ pub fn dispatch(input: &str) -> String {
                 if library_protection::LibraryOwner::database_path(Path::new(&r.path))? != engine.root_owner().path() {
                     return Err("LibraryOwnerConflict".into());
                 }
-                return Err("AlreadyOpen".into());
+                return Ok(Reply { library_scope: engine.library_scope.clone(), ..Reply::failure("AlreadyOpen".into()) });
             }
             let mut engine = Engine::open(Path::new(&r.path))?;
             engine.workspace_mode = r.action == "workspace_open";
             let paged = engine.workspace_mode;
             let profile = engine.profile();
+            let scope = engine.library_scope.clone();
             *slot = Some(engine);
             if paged {
-                return Ok(Reply { profile, ..Reply::empty("not_committed") });
+                return Ok(Reply { profile, library_scope: scope, ..Reply::empty("not_committed") });
             }
-            return slot.as_mut().unwrap().execute(Request {
+            let mut reply = slot.as_mut().unwrap().execute(Request {
                 action: "list".into(),
                 ..Default::default()
-            });
+            })?;
+            reply.library_scope = scope;
+            return Ok(reply);
         }
         if r.action == "close" {
             if let Some(engine) = slot.as_mut() { engine.maintain_audit(4); }

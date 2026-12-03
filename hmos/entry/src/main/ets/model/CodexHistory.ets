@@ -129,9 +129,10 @@ export class CodexHistory {
   private liveFiles: Set<string> = new Set<string>();
   private cleanupPending: boolean = false;
 
-  constructor(root: string) {
-    this.legacy = root + '/codex-assist-v1.json';
-    this.directory = root + '/codex-assist-v2';
+  constructor(root: string, libraryScope: string = '') {
+    const suffix = libraryScope ? '-' + libraryScope : '';
+    this.legacy = root + '/codex-assist-v1' + suffix + '.json';
+    this.directory = root + '/codex-assist-v2' + suffix;
     this.indexPath = this.directory + '/index.json';
   }
 

@@ -32,6 +32,7 @@ function sameConnection(left: CodexConnection | undefined, right: CodexConnectio
 @Component
 export struct CodexAssistant {
   @Prop locale: string = 'zh';
+  @Prop libraryScope: string = '';
   @Prop openKeyboardOnFocus: boolean = true;
   @Prop @Watch('activityChanged') active: boolean = false;
   @Prop @Watch('initialChanged') initial: CodexLinkRequest | null = null;
@@ -105,7 +106,7 @@ export struct CodexAssistant {
     this.alive = true;
     this.updateKeyboardLayout(this.active);
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-    this.history = new CodexHistory(context.filesDir);
+    this.history = new CodexHistory(context.filesDir, this.libraryScope);
     this.library = new PluginWorkbench(context, (value: PluginView): void => { if (this.alive) { this.catalog = value; } }, true);
     try {
       this.journal = this.history.load();

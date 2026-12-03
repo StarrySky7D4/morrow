@@ -384,6 +384,7 @@ fn current_v2_event_capacity_unknown_keeps_original_wire_and_exact_retry_after_r
         audit_attention: false,
         owner,
         root_owner: None,
+        library_scope: String::new(),
     };
     assert!(save(&mut e, &wire).is_err());
     assert_eq!(e.effect, "unknown");
