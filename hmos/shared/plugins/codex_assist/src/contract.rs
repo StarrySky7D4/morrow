@@ -1,0 +1,53 @@
+pub const ID: &str = "org.morrow.codex-assist";
+pub const VERSION: &str = "0.4.0";
+pub const HANDLERS: [(&str, &str, &str, u32, u32); 7] = [
+    (
+        "codex.assist.session",
+        "morrow.codex.session.v1",
+        "morrow.codex.request.v1",
+        65536,
+        65536,
+    ),
+    (
+        "codex.assist.card",
+        "text.utf8",
+        "morrow.ui.document.v1",
+        16,
+        8192,
+    ),
+    (
+        "codex.assist.ask",
+        "morrow.codex.context.v1",
+        "morrow.codex.request.v1",
+        65536,
+        65536,
+    ),
+    (
+        "codex.assist.rewrite",
+        "morrow.codex.context.v1",
+        "morrow.codex.request.v1",
+        65536,
+        65536,
+    ),
+    (
+        "codex.assist.breakdown",
+        "morrow.codex.context.v1",
+        "morrow.codex.request.v1",
+        65536,
+        65536,
+    ),
+    (
+        "codex.assist.summarize",
+        "morrow.codex.context.v1",
+        "morrow.codex.request.v1",
+        65536,
+        65536,
+    ),
+    (
+        "codex.assist.proposal",
+        "morrow.codex.result.v1",
+        "morrow.codex.proposal.v1",
+        65536,
+        65536,
+    ),
+];

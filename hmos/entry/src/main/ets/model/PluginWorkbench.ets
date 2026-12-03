@@ -1,6 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
-import { CapturedPluginFile, choosePluginFile, pluginPackageLimit } from './PluginFiles';
+import { CapturedPluginFile, captureBundledPlugin, choosePluginFile, pluginPackageLimit } from './PluginFiles';
 import { workbench } from './Workbench';
 
 export interface PluginHandler {
@@ -280,6 +280,34 @@ export class PluginWorkbench {
     }, true);
   }
 
+  enableBundledTransform(name: string, id: string, version: string): Promise<void> {
+    return this.run(async (): Promise<void> => {
+      if (!this.ready || this.pending) { return; }
+      const file = await captureBundledPlugin(this.context, name);
+      try {
+        const inspected = await file.read((fd: number): Promise<PluginBody> =>
+          this.call('plugin_inspect', { revision: this.revision }, fd));
+        const entry = inspected.preview;
+        if (!entry || entry.id !== id || entry.version !== version || !/^[0-9a-f]{64}$/.test(entry.digest) ||
+          entry.declared.length || entry.declaredIo?.length || entry.commandOnly || entry.ioOnly ||
+          entry.dependencies.length || inspected.revision !== this.revision) { throw new Error('PluginPreviewInvalid'); }
+        let installed = this.entries.find((value: PluginEntry): boolean => value.id === id);
+        if (!installed) {
+          await file.read((fd: number): Promise<PluginBody> => this.call('plugin_import', {
+            revision: this.revision, id, digest: entry.digest
+          }, fd));
+          await this.refreshCatalog();
+          installed = this.entries.find((value: PluginEntry): boolean => value.id === id);
+        }
+        if (installed?.digest !== entry.digest) { throw new Error('PluginSelectionChanged'); }
+        if (!installed.enabled) {
+          await this.call('plugin_enable', { revision: this.revision, id, digest: entry.digest, enabled: true, approved: [] });
+          await this.refreshCatalog();
+        }
+      } finally { await file.release(); }
+    }, true);
+  }
+
   configure(entry: PluginEntry, action: string, enabled: boolean = false, approved?: string[]): Promise<void> {
     return this.run(async (): Promise<void> => {
       this.output = undefined;
@@ -370,20 +398,25 @@ export class PluginWorkbench {
     return this.run(async (): Promise<void> => {
       this.output = undefined;
       const bytes = this.input?.bytes ?? new util.TextEncoder().encodeInto(text);
-      if (bytes.length > Math.min(maxValueBytes, handler.maxInputBytes)) { throw new Error('PluginTransformInputLimit'); }
-      const encoding = new util.Base64Helper();
-      const args: PluginArgs = { revision: this.revision, id: entry.id, digest: entry.digest, handler: handler.name,
-        input: bytes.length ? encoding.encodeToStringSync(bytes) : '' };
-      const body = await this.call('plugin_transform', args);
-      if (body.id !== entry.id || body.digest !== entry.digest || body.handler !== handler.name || body.revision !== this.revision ||
-        typeof body.output !== 'string' || typeof body.bytes !== 'number' || !Number.isSafeInteger(body.bytes) ||
-        body.bytes < 0 || body.bytes > Math.min(maxValueBytes, handler.maxOutputBytes)) {
-        throw new Error('PluginTransformResultInvalid');
-      }
-      const output = body.output.length ? encoding.decodeSync(body.output) : new Uint8Array(0);
-      if (output.length !== body.bytes) { throw new Error('PluginTransformResultInvalid'); }
-      this.output = formatResult(output);
+      this.output = formatResult(await this.transformBytes(this.revision, entry, handler, bytes));
     });
+  }
+
+  async transformBytes(revision: string, entry: PluginEntry, handler: PluginHandler, bytes: Uint8Array): Promise<Uint8Array> {
+    if (revision !== this.revision) { throw new Error('PluginLibraryRevisionChanged'); }
+    if (bytes.length > Math.min(maxValueBytes, handler.maxInputBytes)) { throw new Error('PluginTransformInputLimit'); }
+    const encoding = new util.Base64Helper();
+    const args: PluginArgs = { revision, id: entry.id, digest: entry.digest, handler: handler.name,
+      input: bytes.length ? encoding.encodeToStringSync(bytes) : '' };
+    const body = await this.call('plugin_transform', args);
+    if (body.id !== entry.id || body.digest !== entry.digest || body.handler !== handler.name || body.revision !== revision ||
+      typeof body.output !== 'string' || typeof body.bytes !== 'number' || !Number.isSafeInteger(body.bytes) ||
+      body.bytes < 0 || body.bytes > Math.min(maxValueBytes, handler.maxOutputBytes)) {
+      throw new Error('PluginTransformResultInvalid');
+    }
+    const output = body.output.length ? encoding.decodeSync(body.output) : new Uint8Array(0);
+    if (output.length !== body.bytes) { throw new Error('PluginTransformResultInvalid'); }
+    return output;
   }
 
   dispose(): void {

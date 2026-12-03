@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-03 **v113 / dev103** 接入 Windows test.58 的 Codex 卡片会话。原 Rust 插件负责生成会话请求和草稿建议。鸿蒙复用获批 HTTP 插件、端点和现有编辑器，按单次确认读取引用版本。[v113 验证](../reports/ui-source/v113/validation.md)
+
 2026-12-03 **v112 / dev102** 对照 Windows test.58，删除确认后工作台直接提供撤销。鸿蒙按删除回执定位原卡片的已删除修订，复用 Rust 的恢复操作及 8 秒期限。[v112 验证](../reports/ui-source/v112/validation.md)
 
 2026-12-03 **v111 / dev101** 普通附件按 Windows 的点按行为交给系统默认应用。沿用原 Rust 附件读取和校验，外部应用接收只读副本。系统预览和另存仍可从附件行进入。[v111 验证](../reports/ui-source/v111/validation.md)
@@ -258,6 +260,7 @@ dev.15 历史源码交付 `0.1.0-hmos-dev.15` / `1000015`：文件选择器按�
 | 字段字数、完整选区粘贴与业务准入 | Flutter `main.dart` / `tip_list_editor.dart` / `characters 1.4.1`，`editor_field.rs` / `editor_input.rs` | Unicode16/Windows formatter原真实对照保持，Index新卡多行1000/100行及一次create真实TaskId保持。v24 AFF普通字段焦点门禁与83B一次性初建回声能力修复已冻；B62旧native UI候选恢复`first 汉字 🧪 é.`并显示13/1000、keep关闭各限定PASS，业务提交0。新的文字/IME、多行编辑、业务保存/重启全闭环未由该流程验收；SDK实时输入、全篇连续选择与既有V2全文编辑仍OPEN，见 [实际阶段](../reports/ui-source/v24/device-fixed/progress-clipboard.json) |
 | 搜索和查询 | Flutter `loadVersioned`、`searchField`、`collectionHeader`、`cardSortMenu`，Rust `query_v2` / `query_plan_v2` | v64 工作台分页与原快照游标共用，查询按批读取。普通变更回传一张完整卡片，编辑器回读指定卡片。回收站继续使用独立搜索与恢复。开发库上限为 10,000 张，完整大库性能和正式宿主待验证。[v64 验证](../reports/ui-source/v64/validation.md) · [v63 搜索交互](../reports/ui-source/v63/validation.md) |
 | 阅读详情、卡片菜单、每页手动排序 | Flutter `openIdea` / `component_menus` / `card_order_preferences` / `hold_reorder` | v61 补齐工作台卡片的插入线和边缘滚动，沿用触屏拖动柄。五页的自定义顺序独立保存，筛选时保留隐藏卡片的槽位。v42 接通右键和键盘菜单。Markdown 阅读、待办和草稿编辑沿用原入口。[v61 验证](../reports/ui-source/v61/validation.md) · [v42 验证](../reports/ui-source/v42/validation.md) |
+| Codex 卡片助手 | Flutter `pages/codex_cards.dart`、`plugins/codex_*` 与 Rust `plugins/codex_assist` | v113 接入侧栏与窄屏弹层、获批 API、正文引用、本地会话、流式回答及草稿审阅。Windows 桌面登录、附件引用和原生订阅会话仍待适配。[v113 验证](../reports/ui-source/v113/validation.md) |
 | 卡片附件摘要和收藏缩略图 | Flutter `ideaCard`、`attachmentHint`、`TrackCover` | v62 以首个附件名生成摘要，按原附件顺序找第一张图片或 GIF 作收藏缩略图。只为可见收藏卡片请求原件，通过现有 Rust 附件读取和临时预览释放。纯文本和其他文件使用各自的图标。[v62 验证](../reports/ui-source/v62/validation.md) |
 | ArkUI 原生节点 | 新 `entry/src/main/cpp/bridge.cpp` | 实际 NativeNode Column/Text 外观预览，NodeContent 挂载和销毁；编辑控件/导航为 ArkTS，非全 NDK UI |
 | ArkTS ↔ Rust | 新 N-API async work + Rust C ABI | 异步执行、串行准入、长度/UTF-8 校验、配对释放；不是 IPC 隔离或插件授权通道 |

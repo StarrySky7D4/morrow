@@ -47,6 +47,27 @@ export class CapturedPluginFile {
   }
 }
 
+export async function captureBundledPlugin(context: common.UIAbilityContext, name: string): Promise<CapturedPluginFile> {
+  const bytes = await context.resourceManager.getRawFileContent(name);
+  if (bytes.length === 0 || bytes.length > pluginPackageLimit) { throw new Error('PluginPreviewInvalid'); }
+  const directory = await fs.mkdtemp(context.cacheDir + '/morrow-plugin-XXXXXX');
+  const captured = new CapturedPluginFile(directory, name, bytes.length);
+  try {
+    const file = await fs.open(directory + '/data', fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE);
+    try {
+      for (let offset = 0; offset < bytes.length;) {
+        const written = await fs.write(file.fd, bytes.buffer.slice(bytes.byteOffset + offset, bytes.byteOffset + bytes.length));
+        if (written <= 0 || written > bytes.length - offset) { throw new Error('PluginPreviewInvalid'); }
+        offset += written;
+      }
+    } finally { await fs.close(file); }
+    return captured;
+  } catch (error) {
+    await captured.release();
+    throw error as Error;
+  }
+}
+
 async function selectPluginUri(context: common.UIAbilityContext, packages: boolean): Promise<string | undefined> {
   const options = new picker.DocumentSelectOptions();
   options.maxSelectNumber = 1;

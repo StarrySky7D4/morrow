@@ -67,6 +67,8 @@ import { util } from '@kit.ArkTS';
 import native from 'libmorrow.so';
 import { CardView, Command, Reply, TaskView, workbench } from '../model/Workbench';
 import { CardDeletion, confirmedCardDeletion, deletionUndoRemaining } from '../model/CardDeletion';
+import { CodexLink, CodexProposal, CodexTurn } from '../model/CodexAssist';
+import { CodexAssistant } from './CodexAssistant';
 import { mergeWorkspaceCard } from '../model/WorkspaceCatalog';
 import { CardDataSource, WorkspaceCard } from '../model/CardDataSource';
 import { cardAttachmentLabel, cardCoverKey, cardCoverTargets, firstCardImage } from '../model/CardAttachments';
@@ -246,6 +248,8 @@ struct Index {
   @State message: string = '';
   @State private deleteNotice: CardDeletion | null = null;
   private deleteNoticeTimer: number = -1;
+  @State private codexOpen: boolean = false;
+  @State private codexInitial: CodexLink | null = null;
   @State @Watch('updateMarkdown') editorOpen: boolean = false;
   private shortcutTitleOwner: string = '';
   @State editorTitleFocusOwner: string = '';
@@ -720,6 +724,7 @@ struct Index {
     if (this.draftsOpen) { this.closeDrafts(); return true; }
     if (this.editorOpen) { this.closeEditor(); return true; }
     if (this.detailId) { this.closeDetail(); return true; }
+    if (this.codexOpen && this.viewportWidth < 1050 && !this.settingsOpen) { this.closeCodex(); return true; }
     if (this.themeView?.preview) { this.themeWorkbench?.cancel(); return true; }
     if (this.settingsOpen) { this.backSettings(); return true; }
     return this.settingsTransitionBusy;
@@ -727,7 +732,8 @@ struct Index {
   private foregroundSurfaceAvailable(): boolean {
     return this.pageAlive && this.foreground && this.ready && !this.settingsTransitionBusy &&
       !this.editorOpen && !this.detailId && !this.draftsOpen && !this.attachmentPreviewOpen && !this.importDecisionOpen &&
-      !this.musicView.lyricsOpen && !this.musicView.lyricsSearch && !this.textureLinkOpen;
+      !this.musicView.lyricsOpen && !this.musicView.lyricsSearch && !this.textureLinkOpen &&
+      !(this.codexOpen && this.viewportWidth < 1050 && !this.settingsOpen);
   }
   private workbenchShortcutAvailable(): boolean {
     return !this.settingsOpen && this.foregroundSurfaceAvailable();
@@ -2982,7 +2988,7 @@ struct Index {
   private editorOpenCurrent(identity: string): boolean {
     return this.pageAlive && this.foreground && this.editorOpenIdentity === identity && this.editorIdleForRead() && !this.businessPending();
   }
-  private async openCardEditor(c: CardView): Promise<void> {
+  private async openCardEditor(c: CardView, proposal?: CodexProposal): Promise<void> {
     if (this.businessWorking || this.businessPending()) { this.message = '请先核对原保存请求，当前编辑器仍保留。'; return; }
     if (!this.editorIdleForRead()) { this.message = '当前输入或文件步骤尚未完成，请先保留并核对。'; return; }
     if (this.editorOpen || this.busy || this.draftWorking || this.draftRetiring || this.draftRetirementUnknown || this.pending.length > 0) { return; }
@@ -3004,13 +3010,17 @@ struct Index {
       if (!this.editorOpenCurrent(identity)) { throw new Error('读取期间编辑归属已变化，未替换任何输入'); }
       recovered = drafts.drafts.find((record: DraftRecord): boolean => record.scope.card_id === card.id && record.active &&
         record.current_active && record.generation === record.current_generation);
+      if (proposal && (recovered || card.source !== c.source)) {
+        recovered = undefined;
+        throw new Error(this.locale.startsWith('zh') ? '原卡片已更新或已有草稿' : 'The card changed or has an existing draft');
+      }
       if (recovered) { validateRecord(recovered, true); }
       this.cards = this.workspaceReplyCards(reply, c.id); this.draftRecords = drafts.drafts;
       if (!recovered) {
         this.detailId = ''; this.taskEditId = ''; this.taskText = ''; this.taskRenameText = '';
-        this.previewBody = false; this.selected = card.id; this.title = card.title; this.description = card.description;
+        this.previewBody = false; this.selected = card.id; this.title = card.title; this.description = proposal?.body ?? card.description;
         this.hypothesis = card.hypothesis; this.conclusion = card.conclusion; this.category = card.category;
-        this.dirty = false; this.editorOpen = true; this.message = ''; this.attachDraft(card); this.refreshPreview();
+        this.dirty = !!proposal; this.editorOpen = true; this.message = ''; this.attachDraft(card); this.refreshPreview();
       }
     } catch (error) { this.message = '重新编辑未打开：' + String(error) + '。现有文字与任务未改变。'; }
     finally { if (this.editorOpenIdentity === identity) { this.businessWorking = false; } }
@@ -3041,16 +3051,51 @@ struct Index {
     this.editorValues.stage = this.newDraftStage(category);
     this.editorDraft?.update(copyValues(this.editorValues));
   }
-  private newCard(quick?: QuickCaptureRequest): boolean {
+  private newCard(quick?: QuickCaptureRequest, proposal?: CodexProposal, proposedTitle: string = ''): boolean {
     if (this.businessWorking || this.businessPending()) { this.message = '请先核对原保存请求，当前编辑器仍保留。'; return false; }
     if (this.editorOpen || this.busy || this.draftWorking || this.draftRetiring || this.draftRetirementUnknown || this.pending.length > 0) { return false; }
     if (this.dirty) { this.message = '请先保存当前编辑，输入已保留。'; return false; }
-    this.taskEditId = ''; this.taskText = ''; this.taskRenameText = '';
-    this.selected = ''; this.title = quick?.title ?? ''; this.description = quick ? '从一个小小的念头开始。' : '';
+    this.taskEditId = ''; this.taskText = proposal?.todos?.join('\n') ?? ''; this.taskRenameText = '';
+    this.selected = ''; this.title = quick?.title ?? proposedTitle; this.description = proposal?.body ?? (quick ? '从一个小小的念头开始。' : '');
     this.hypothesis = ''; this.conclusion = '';
     this.category = this.cardCategories().includes(this.section) ? this.section : '灵感'; this.previewBody = false; this.editorOpen = true; this.message = ''; this.refreshPreview();
     this.attachDraft();
     return true;
+  }
+  private codexLink(c: CardView): CodexLink {
+    return { id: c.id, title: c.title || this.t('还没起名字的想法'), source: c.source };
+  }
+  private codexCards(query: string): CodexLink[] {
+    const keyword = query.trim().toLowerCase();
+    return this.cards.filter((card: CardView): boolean => !card.deleted && !!card.source &&
+      this.codexLink(card).title.toLowerCase().includes(keyword)).slice(0, 24).map((card: CardView): CodexLink => this.codexLink(card));
+  }
+  private showCodex(card?: CardView): void {
+    if (!this.workbenchShortcutAvailable() || this.busy || this.pending ||
+      (card && (card.deleted || this.cards.find((item: CardView): boolean => item.id === card.id)?.source !== card.source))) { return; }
+    this.codexInitial = card ? this.codexLink(card) : null;
+    this.codexOpen = true;
+  }
+  private closeCodex(): void { this.codexInitial = null; this.codexOpen = false; }
+  private async readCodexCard(id: string): Promise<CardView | undefined> {
+    if (!this.pageAlive || !this.ready || !this.foreground || !this.codexOpen) { return undefined; }
+    const command = new Command(); command.id = id;
+    const result = await workbench.send(JSON.stringify(command));
+    const card = result.ok ? result.cards?.find((value: CardView): boolean => value.id === id) : undefined;
+    return this.currentEditorCardComplete(card) && !card?.deleted ? card : undefined;
+  }
+  private reviewCodexDraft(turn: CodexTurn, proposal: CodexProposal, create: boolean): void {
+    if (!this.ready || !this.foreground || !this.codexOpen || !this.editorIdleForRead()) { return; }
+    this.closeCodex();
+    if (create) {
+      const title = (turn.references[0]?.title || turn.question).trim().split('\n')[0];
+      this.newCard(undefined, proposal, Array.from(title).slice(0, 60).join(''));
+    } else if (proposal.body && turn.references.length === 1) {
+      const reference = turn.references[0];
+      const card = this.cards.find((item: CardView): boolean => item.id === reference.id && !item.deleted && item.source === reference.source);
+      if (card) { this.openCardEditor(card, proposal); }
+      else { this.message = this.locale.startsWith('zh') ? '原卡片已更新，请重新引用。' : 'The original card changed. Link it again.'; }
+    }
   }
   private command(action: string): Command {
     const c = this.current(); const cmd = new Command();
@@ -5589,6 +5634,10 @@ struct Index {
         .width(40).height(38).backgroundColor(Color.Transparent).id('appearance-toggle')
         .accessibilityText(this.t(this.viewportWidth >= 1050 && this.showAppearance ? '收起外观设置' : '显示外观设置'))
         .onClick(() => this.toggleAppearancePanel())
+      Button('Codex', { type: ButtonType.Normal }).id('workspace-codex')
+        .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
+        .height(38).padding({ left: 5, right: 5 }).enabled(this.ready && !this.busy)
+        .onClick(() => { if (this.codexOpen) { this.closeCodex(); } else { this.showCodex(); } })
       Button('草稿' + (this.draftRecords.length > 0 ? ' ' + this.draftRecords.length : ''), { type: ButtonType.Normal })
         .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
         .height(38).padding({ left: 8, right: 8 }).accessibilityText('打开草稿')
@@ -5762,6 +5811,8 @@ struct Index {
       items.push(this.menuItem('前移卡片', () => current() && this.canNudge(c, -1), () => this.nudgeCard(c, -1)),
         this.menuItem('后移卡片', () => current() && this.canNudge(c, 1), () => this.nudgeCard(c, 1)),
         this.menuItem('编辑', canChange, () => { this.select(c); }));
+      items.push(this.menuItem(this.locale.startsWith('zh') ? '引用到 Codex' : 'Link to Codex',
+        canChange, () => this.showCodex(c)));
     }
     items.push(this.menuItem('复制', current, () => { this.copyCard(c); }));
     if (c.category === '灵感' && !c.deleted) {
@@ -8157,7 +8208,10 @@ struct Index {
         if (!this.editorOpen && !this.detailId) { this.FileOpenNotice() }
         Row() {
           this.Workspace()
-          if (this.viewportWidth >= 1050) {
+          if (this.viewportWidth >= 1050 && this.codexOpen) {
+            Column() { this.CodexBody() }.margin({ left: 24 }).width(Math.min(480, Math.max(330, this.viewportWidth * .31)))
+              .height('100%').id('codex-workspace-rail')
+          } else if (this.viewportWidth >= 1050) {
             CollapsiblePanel({ panelId: 'settings-side-panel', expanded: this.showAppearance,
               animate: this.animateWorkspacePanels(), extent: 276, content: (): void => { this.WorkspaceAppearancePanel(); } })
           }
@@ -8177,6 +8231,27 @@ struct Index {
         this.Quote()
       }
     }.width(252).height('100%').scrollBar(BarState.Off).align(Alignment.TopStart).id('workspace-appearance-scroll')
+  }
+  @Builder
+  CodexBody() {
+    CodexAssistant({ locale: this.locale, initial: this.codexInitial, ink: this.ink(), muted: this.muted(), accent: this.accent(),
+      surface: this.surface(), line: this.line(), family: this.fontFamily || 'HarmonyOS Sans',
+      active: this.pageAlive && this.foreground && this.ready && this.codexOpen && !this.detailId && !this.settingsOpen &&
+        !this.draftsOpen && !this.editorOpen && !this.attachmentPreviewOpen,
+      findCards: (query: string): CodexLink[] => this.codexCards(query),
+      readCard: (id: string): Promise<CardView | undefined> => this.readCodexCard(id),
+      onOpenCard: (id: string): void => {
+        const card = this.cards.find((item: CardView): boolean => item.id === id && !item.deleted);
+        if (card) { this.closeCodex(); this.openDetail(card); }
+      },
+      onReviewDraft: (turn: CodexTurn, proposal: CodexProposal, create: boolean): void => this.reviewCodexDraft(turn, proposal, create),
+      onSetup: (): void => { this.closeCodex(); this.openSettings('网络与文件访问'); },
+      onClose: (): void => this.closeCodex() })
+  }
+  @Builder
+  CodexCompact() {
+    Column() { this.CodexBody() }.width('94%').constraintSize({ maxWidth: 480 })
+      .height(Math.max(200, this.viewportHeight - 40))
   }
 
   @Builder
@@ -8304,6 +8379,9 @@ struct Index {
           dimColor: this.studioBarrierColor(), content: (): void => { this.StudioDetailBody(); },
           onDismiss: (): void => { this.closeDetail(); },
           onExitComplete: (): void => { this.finishStudioExit('detail'); } })
+      } else if (this.codexOpen && !this.settingsOpen && this.viewportWidth < 1050) {
+        StudioDialogLayer({ animate: this.studioDialogsAnimate(), dimColor: this.studioBarrierColor(),
+          content: (): void => { this.CodexCompact(); }, onDismiss: (): void => this.closeCodex() }).id('codex-compact-dialog')
       } else if (this.message.length > 0 || this.deleteNotice) {
         Row({ space: 8 }) {
           Text(this.message || this.t('已删除「{title}」').replace('{title}',

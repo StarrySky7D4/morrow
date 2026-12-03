@@ -1,0 +1,441 @@
+import { common } from '@kit.AbilityKit';
+import { cryptoFramework } from '@kit.CryptoArchitectureKit';
+import { CodexFormat } from '../model/CodexResponse';
+import { CodexChat, CodexHistory, CodexJournal, newCodexChat } from '../model/CodexHistory';
+import { CodexConnection, CodexLink, CodexProposal, CodexProvider, CodexRun, CodexTurn, canAskCodex, codexActions,
+  codexPackage, codexPackageId, codexPackageVersion, codexProposal, codexTransport, validCodexConnection } from '../model/CodexAssist';
+import { EndpointRecord, readEndpointApprovals } from '../model/PluginEndpoints';
+import { PluginEntry, PluginView, PluginWorkbench } from '../model/PluginWorkbench';
+import { CardView } from '../model/Workbench';
+
+interface SendReview { connection: CodexConnection; origin: string; chat: CodexChat; turn: CodexTurn; }
+
+@Component
+export struct CodexAssistant {
+  @Prop locale: string = 'zh';
+  @Prop active: boolean = false;
+  @Prop @Watch('initialChanged') initial: CodexLink | null = null;
+  @Prop ink: string = '#302D43';
+  @Prop muted: string = '#6C667A';
+  @Prop accent: string = '#7662BA';
+  @Prop surface: string = '#F8F7FC';
+  @Prop line: string = '#237662BA';
+  @Prop family: string = 'HarmonyOS Sans';
+  findCards: (query: string) => CodexLink[] = (): CodexLink[] => [];
+  readCard: (id: string) => Promise<CardView | undefined> = async (): Promise<CardView | undefined> => undefined;
+  onOpenCard: (id: string) => void = (): void => {};
+  onReviewDraft: (turn: CodexTurn, proposal: CodexProposal, create: boolean) => void = (): void => {};
+  onSetup: () => void = (): void => {};
+  onClose: () => void = (): void => {};
+
+  @State private journal: CodexJournal | null = null;
+  @State private catalog: PluginView = new PluginView();
+  @State private endpoints: EndpointRecord[] = [];
+  @State private digest: string = '';
+  @State private busy: boolean = false;
+  @State private running: boolean = false;
+  @State private status: string = '';
+  @State private configuring: boolean = false;
+  @State private choosing: boolean = false;
+  @State private search: string = '';
+  @State private matches: CodexLink[] = [];
+  @State private question: string = '';
+  @State private action: string = 'codex.assist.ask';
+  @State private preview: string = '';
+  @State private endpointKey: string = '';
+  @State private model: string = '';
+  @State private target: string = '/v1/responses';
+  @State private format: CodexFormat = 'responses';
+  private library?: PluginWorkbench;
+  private history?: CodexHistory;
+  private runner?: CodexRun;
+  private alive: boolean = false;
+  private appliedInitial: CodexLink | null = null;
+
+  private t(zh: string, en: string): string { return this.locale.startsWith('zh') ? zh : en; }
+  private chat(): CodexChat | undefined {
+    return this.journal?.chats.find((item: CodexChat): boolean => item.id === this.journal?.current);
+  }
+  private assistant(): PluginEntry | undefined {
+    return this.catalog.entries.find((entry: PluginEntry): boolean => !!this.digest && entry.id === codexPackageId &&
+      entry.version === codexPackageVersion && entry.digest === this.digest && entry.enabled && entry.runnable);
+  }
+  private endpointId(endpoint: EndpointRecord): string { return endpoint.reference + ':' + endpoint.revision; }
+  private choices(): EndpointRecord[] {
+    return this.endpoints.filter((endpoint: EndpointRecord): boolean => !!codexTransport(endpoint, this.catalog.entries));
+  }
+  private selected(): EndpointRecord | undefined {
+    return this.choices().find((record: EndpointRecord): boolean => this.endpointId(record) === this.endpointKey);
+  }
+  private connectionEndpoint(connection: CodexConnection): EndpointRecord | undefined {
+    return this.choices().find((record: EndpointRecord): boolean => record.reference === connection.reference &&
+      record.revision === connection.revision);
+  }
+
+  aboutToAppear(): void {
+    this.alive = true;
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    this.history = new CodexHistory(context.filesDir);
+    this.library = new PluginWorkbench(context, (value: PluginView): void => { if (this.alive) { this.catalog = value; } }, true);
+    try {
+      this.journal = this.history.load();
+      const saved = this.journal.connection;
+      if (saved) {
+        this.endpointKey = saved.reference + ':' + saved.revision;
+        this.model = saved.model; this.target = saved.target; this.format = saved.format;
+      }
+      this.initialChanged();
+    } catch (_) { this.status = 'CodexHistoryUnavailable'; }
+    this.start(context);
+  }
+
+  aboutToDisappear(): void {
+    this.alive = false;
+    this.runner?.stop();
+    this.library?.dispose();
+  }
+
+  private async start(context: common.UIAbilityContext): Promise<void> {
+    try {
+      const md = cryptoFramework.createMd('SHA256');
+      await md.update({ data: await context.resourceManager.getRawFileContent(codexPackage) });
+      const hash = await md.digest();
+      if (!this.alive) { return; }
+      let digest = '';
+      for (const byte of hash.data) { digest += byte.toString(16).padStart(2, '0'); }
+      this.digest = digest;
+      await this.refresh();
+    } catch (_) { if (this.alive) { this.status = 'PluginPreviewInvalid'; } }
+  }
+
+  private async refresh(): Promise<void> {
+    await this.library?.refresh();
+    if (!this.alive || !this.catalog.ready || this.catalog.error) { return; }
+    const revision = this.catalog.revision;
+    const endpoints = await readEndpointApprovals(revision);
+    if (this.alive && this.catalog.revision === revision) { this.endpoints = endpoints; }
+  }
+
+  private async enable(): Promise<void> {
+    if (!this.active || this.busy || !this.digest || !this.library) { return; }
+    this.busy = true;
+    this.status = '';
+    try {
+      await this.library.enableBundledTransform(codexPackage, codexPackageId, codexPackageVersion);
+      if (!this.assistant()) { this.status = this.catalog.error || 'PluginSelectionChanged'; }
+    } finally { this.busy = false; }
+  }
+
+  private save(next: CodexJournal): boolean {
+    if (!this.alive || !this.history) { return false; }
+    try { this.history.save(next); this.journal = next; return true; }
+    catch (_) { this.status = 'CodexHistoryUnavailable'; return false; }
+  }
+
+  private changeChat(chat: CodexChat): boolean {
+    const journal = this.journal;
+    return !!journal && this.save({ version: journal.version, current: journal.current, connection: journal.connection,
+      chats: journal.chats.map((entry: CodexChat): CodexChat => entry.id === chat.id ? chat : entry) });
+  }
+
+  private initialChanged(): void {
+    const link = this.initial;
+    if (link && link !== this.appliedInitial && this.chat() && !this.busy) {
+      this.appliedInitial = link;
+      this.addLink(link);
+    }
+  }
+
+  private addLink(link: CodexLink): void {
+    const chat = this.chat();
+    if (!chat || this.busy || (chat.links.length >= 16 && !chat.links.some((item: CodexLink): boolean => item.id === link.id))) { return; }
+    const links = chat.links.slice();
+    const index = links.findIndex((item: CodexLink): boolean => item.id === link.id);
+    if (index >= 0) { links[index] = link; } else { links.push(link); }
+    if (this.changeChat({ id: chat.id, title: chat.title, links, turns: chat.turns })) { this.choosing = false; this.search = ''; }
+  }
+
+  private removeLink(id: string): void {
+    const chat = this.chat();
+    if (chat && !this.busy) {
+      this.changeChat({ id: chat.id, title: chat.title, turns: chat.turns,
+        links: chat.links.filter((link: CodexLink): boolean => link.id !== id) });
+    }
+  }
+
+  private selectChat(id: string): void {
+    const journal = this.journal;
+    if (!journal || this.busy || id === journal.current) { return; }
+    if (this.save({ version: 1, current: id, chats: journal.chats, connection: journal.connection })) {
+      this.question = ''; this.action = codexActions[0]; this.status = '';
+    }
+  }
+
+  private createChat(): void {
+    const journal = this.journal;
+    if (!journal || this.busy) { return; }
+    const chat = newCodexChat();
+    if (this.save({ version: 1, current: chat.id, chats: journal.chats.concat(chat), connection: journal.connection })) {
+      this.question = ''; this.action = codexActions[0]; this.status = '';
+    }
+  }
+
+  private async showConnection(): Promise<void> {
+    if (this.busy) { return; }
+    this.configuring = !this.configuring;
+    if (this.configuring) {
+      this.busy = true;
+      try { await this.refresh(); }
+      catch (_) { this.status = 'CodexConnectionChanged'; }
+      finally { this.busy = false; }
+    }
+  }
+
+  private saveConnection(): void {
+    const journal = this.journal;
+    const endpoint = this.selected();
+    if (!journal || !endpoint || this.busy) { return; }
+    const connection: CodexConnection = { reference: endpoint.reference, revision: endpoint.revision,
+      model: this.model.trim(), target: this.target.trim(), format: this.format };
+    if (!validCodexConnection(connection)) { this.status = 'CodexInvalidConnection'; return; }
+    if (this.save({ version: 1, current: journal.current, chats: journal.chats, connection })) {
+      this.configuring = false; this.status = '';
+    }
+  }
+
+  private label(action: string): string {
+    if (action === codexActions[1]) { return this.t('改写正文', 'Rewrite text'); }
+    if (action === codexActions[2]) { return this.t('拆解待办', 'Break into tasks'); }
+    if (action === codexActions[3]) { return this.t('汇总所选卡片', 'Summarize linked cards'); }
+    return this.t('提问', 'Ask');
+  }
+
+  private prompt(): string {
+    return this.question.trim() || (this.action === codexActions[0] ? '' : this.label(this.action));
+  }
+
+  private confirmSend(): void {
+    const chat = this.chat();
+    const connection = this.journal?.connection;
+    const endpoint = connection ? this.connectionEndpoint(connection) : undefined;
+    if (!this.active || this.busy || !chat || !connection || !endpoint || !this.assistant() ||
+      !canAskCodex(this.action, chat.links.length, this.prompt())) { return; }
+    const turn: CodexTurn = { number: chat.turns.length + 1, question: this.prompt(), action: this.action,
+      references: chat.links.slice(), state: 'sending', answer: '', error: '' };
+    const review: SendReview = { connection, origin: endpoint.policy.origin, chat, turn };
+    const scope = turn.references.map((link: CodexLink): string => link.title).join('\n');
+    this.getUIContext().showAlertDialog({ title: this.t('确认发送', 'Confirm send'),
+      message: this.t('本次发送允许模型读取此会话的历史及列出的卡片引用。',
+        'This send allows the model to read this conversation and the linked cards.') + '\n\n' +
+        review.origin + connection.target + '\n' + connection.model + (scope ? '\n\n' + scope : ''),
+      primaryButton: { value: this.t('取消', 'Cancel'), action: (): void => {} },
+      secondaryButton: { value: this.t('确认发送', 'Confirm send'), action: (): void => { this.send(review); } } });
+  }
+
+  private async send(review: SendReview): Promise<void> {
+    const library = this.library;
+    if (!this.active || !this.alive || this.busy || !library || this.chat() !== review.chat) { return; }
+    this.busy = true;
+    this.status = ''; this.preview = '';
+    const turn = review.turn;
+    let admitted = false;
+    const title = review.chat.title || Array.from(turn.question).slice(0, 40).join('');
+    try {
+      await this.refresh();
+      const endpoint = this.connectionEndpoint(review.connection);
+      const assistant = this.assistant();
+      const transport = endpoint ? codexTransport(endpoint, this.catalog.entries) : undefined;
+      if (!this.active || !this.alive || this.chat() !== review.chat || !assistant || !this.catalog.ready || !endpoint || !transport ||
+        review.origin !== endpoint.policy.origin) { throw new Error('CodexConnectionChanged'); }
+      for (const reference of turn.references) {
+        const card = await this.readCard(reference.id);
+        if (!card || card.deleted || card.source !== reference.source) { throw new Error('CodexReferenceChanged'); }
+      }
+      if (!this.active || !this.alive) { return; }
+      admitted = this.changeChat({ id: review.chat.id, title, links: review.chat.links, turns: review.chat.turns.concat(turn) });
+      if (!admitted) { return; }
+      this.question = '';
+      const provider: CodexProvider = { endpoint, transport, revision: this.catalog.revision, connection: review.connection };
+      this.runner = new CodexRun(provider, (): boolean => this.alive && this.active && this.journal?.current === review.chat.id);
+      this.running = true;
+      turn.answer = await this.runner.run(library, assistant, turn, review.chat.turns, this.readCard,
+        (value: string): void => { if (this.alive && this.active) { this.preview = value; } });
+      turn.state = 'complete';
+    } catch (error) {
+      turn.state = this.runner?.cancelled() || !this.active ? 'stopped' : 'failed';
+      turn.error = (error as Error).message || 'CodexRequestFailed';
+      this.status = turn.error;
+    } finally {
+      if (admitted && this.chat()?.id === review.chat.id) {
+        this.changeChat({ id: review.chat.id, title, links: review.chat.links, turns: review.chat.turns.concat(turn) });
+      }
+      this.runner = undefined; this.preview = ''; this.running = false; this.busy = false;
+      this.initialChanged();
+    }
+  }
+
+  private async review(turn: CodexTurn, create: boolean): Promise<void> {
+    if (!this.active || this.busy || !this.library) { return; }
+    this.busy = true;
+    try {
+      await this.refresh();
+      const assistant = this.assistant();
+      if (!assistant || !this.active || !this.alive) { return; }
+      const proposal = await codexProposal(this.library, this.catalog.revision, assistant, turn);
+      if (this.active && this.alive) { this.onReviewDraft(turn, proposal, create); }
+    } catch (_) { this.status = 'CodexIncompleteResponse'; }
+    finally { this.busy = false; }
+  }
+
+  private message(error: string): string {
+    switch (error) {
+      case 'CodexHistoryUnavailable': return this.t('会话记录未能读取或保存。', 'The conversation could not be read or saved.');
+      case 'CodexInvalidConnection': return this.t('请检查模型名称和请求路径。', 'Check the model name and request path.');
+      case 'CodexReferenceChanged': return this.t('卡片已更新，请重新引用后发送。', 'A card changed. Link it again before sending.');
+      case 'CodexConnectionChanged': return this.t('模型端点已变更，请重新选择。', 'The model endpoint changed. Select it again.');
+      case 'CodexIncompleteResponse': return this.t('未收到完整回答。', 'The answer was incomplete.');
+      case 'CodexStopped': return this.t('已停止本次请求。', 'This request was stopped.');
+      case 'CodexRequestTooLarge': return this.t('请求超过所选端点的大小上限。', 'The request exceeds the endpoint limit.');
+      case 'CodexUnconfirmedRequest': return this.t('上次发送结果未确认。', 'The last send was unconfirmed.');
+      case 'PluginHttpJobActive': return this.t('网络任务正在运行，请稍后再发送。', 'A network task is active. Try again after it ends.');
+      case 'PluginSelectionChanged': return this.t('Codex 插件版本已变更。', 'The Codex plugin version changed.');
+      default: return this.t('本次操作未能完成。', 'This operation could not be completed.');
+    }
+  }
+
+  @Builder
+  Connection() {
+    Column({ space: 9 }) {
+      Select(this.choices().map((endpoint: EndpointRecord): SelectOption => ({ value: endpoint.policy.origin })))
+        .id('codex-endpoint').value(this.selected()?.policy.origin ?? this.t('已批准端点', 'Approved endpoint'))
+        .enabled(!this.busy).onSelect((index: number): void => { this.endpointKey = this.endpointId(this.choices()[index]); })
+      Select([{ value: 'Responses' }, { value: 'Chat Completions' }]).id('codex-format')
+        .value(this.format === 'responses' ? 'Responses' : 'Chat Completions').enabled(!this.busy)
+        .onSelect((index: number): void => {
+          this.format = index === 0 ? 'responses' : 'chat';
+          this.target = index === 0 ? '/v1/responses' : '/v1/chat/completions';
+        })
+      TextInput({ text: this.target, placeholder: this.t('请求路径', 'Request path') }).id('codex-target')
+        .fontSize(13).enabled(!this.busy).onChange((text: string): void => { this.target = text; })
+      TextInput({ text: this.model, placeholder: this.t('模型名称', 'Model name') }).id('codex-model')
+        .fontSize(13).enabled(!this.busy).onChange((text: string): void => { this.model = text; })
+      Row({ space: 8 }) {
+        Button(this.t('管理端点', 'Manage endpoints')).id('codex-setup').fontSize(12).enabled(!this.busy).onClick(() => this.onSetup())
+        Button(this.t('保存连接', 'Save connection')).id('codex-save-connection').fontSize(12)
+          .enabled(!this.busy && !!this.selected() && !!this.model.trim()).onClick(() => this.saveConnection())
+      }.width('100%').justifyContent(FlexAlign.End)
+    }.width('100%')
+  }
+
+  @Builder
+  Transcript() {
+    Scroll() {
+      Column({ space: 12 }) {
+        ForEach(this.chat()?.turns ?? [], (turn: CodexTurn) => {
+          Column({ space: 5 }) {
+            Text(turn.question).fontFamily(this.family).fontWeight(600).fontSize(14).fontColor(this.ink).width('100%')
+            if (turn.state === 'complete' || (turn.state === 'sending' && this.preview)) {
+              Text(turn.state === 'complete' ? turn.answer : this.preview).id('codex-answer:' + turn.number)
+                .fontFamily(this.family).fontSize(14).fontColor(this.ink).width('100%').copyOption(CopyOptions.LocalDevice)
+            } else if (turn.state !== 'sending') {
+              Text(this.message(turn.error)).fontSize(12).fontColor(this.muted).width('100%')
+            }
+            if (turn.state === 'complete') {
+              Row({ space: 5 }) {
+                Button(this.t('作为新草稿', 'New draft'), { type: ButtonType.Normal }).id('codex-draft:' + turn.number)
+                  .fontSize(11).fontColor(this.accent).backgroundColor(Color.Transparent).enabled(!this.busy)
+                  .onClick(() => this.review(turn, true))
+                if (turn.action === 'codex.assist.rewrite' && turn.references.length === 1) {
+                  Button(this.t('审阅正文', 'Review rewrite'), { type: ButtonType.Normal }).id('codex-rewrite:' + turn.number)
+                    .fontSize(11).fontColor(this.accent).backgroundColor(Color.Transparent).enabled(!this.busy)
+                    .onClick(() => this.review(turn, false))
+                }
+              }.width('100%')
+            }
+          }.width('100%').padding(10).borderRadius(10).border({ width: 1, color: this.line })
+        }, (turn: CodexTurn): string => turn.number + ':' + turn.state)
+      }.width('100%')
+    }.width('100%').layoutWeight(1).scrollBar(BarState.Off).id('codex-transcript')
+  }
+
+  @Builder
+  Compose() {
+    Column({ space: 8 }) {
+      if (this.choosing) {
+        TextInput({ text: this.search, placeholder: this.t('搜索要引用的卡片', 'Find a card to link') }).id('codex-find-card')
+          .fontSize(12).onChange((value: string): void => { this.search = value; this.matches = this.findCards(value); })
+        Scroll() {
+          Column({ space: 2 }) {
+            ForEach(this.matches, (link: CodexLink) => {
+              Button(link.title, { type: ButtonType.Normal }).id('codex-link:' + link.id).fontSize(12).width('100%')
+                .fontColor(this.accent).backgroundColor(Color.Transparent).onClick(() => this.addLink(link))
+            }, (link: CodexLink): string => link.id)
+          }.width('100%')
+        }.width('100%').constraintSize({ maxHeight: 136 }).scrollBar(BarState.Off)
+      }
+      if (this.chat()?.links.length) {
+        Scroll() {
+          Row({ space: 4 }) {
+            ForEach(this.chat()?.links ?? [], (link: CodexLink) => {
+              Button(link.title, { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent)
+                .backgroundColor(Color.Transparent).enabled(!this.busy).onClick(() => this.onOpenCard(link.id))
+              Button('×', { type: ButtonType.Normal }).fontSize(11).fontColor(this.muted).backgroundColor(Color.Transparent)
+                .accessibilityText(this.t('移除引用', 'Unlink card')).enabled(!this.busy).onClick(() => this.removeLink(link.id))
+            }, (link: CodexLink): string => link.id + link.source)
+          }
+        }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%')
+      }
+      TextArea({ text: this.question, placeholder: this.t('输入问题…', 'Ask a question…') }).id('codex-prompt').fontSize(13)
+        .height(76).enabled(!this.busy).onChange((value: string): void => { this.question = value; })
+      Row({ space: 5 }) {
+        Button(this.t('引用卡片', 'Link card'), { type: ButtonType.Normal }).id('codex-add-card').fontSize(11)
+          .fontColor(this.accent).backgroundColor(Color.Transparent).enabled(!this.busy)
+          .onClick(() => { this.choosing = !this.choosing; this.matches = this.findCards(this.search); })
+        Select(codexActions.map((action: string): SelectOption => ({ value: this.label(action) })))
+          .id('codex-actions').value(this.label(this.action)).enabled(!this.busy)
+          .onSelect((index: number): void => { this.action = codexActions[index]; })
+        Blank().layoutWeight(1)
+        if (this.running) {
+          Button(this.t('停止', 'Stop')).fontSize(11).id('codex-stop').onClick(() => this.runner?.stop())
+        } else {
+          Button(this.t('发送', 'Send')).id('codex-send').fontSize(11).backgroundColor(this.accent)
+            .enabled(this.active && !this.busy && !!this.journal?.connection &&
+              !!this.connectionEndpoint(this.journal.connection) && canAskCodex(this.action, this.chat()?.links.length ?? 0, this.prompt()))
+            .onClick(() => this.confirmSend())
+        }
+      }.width('100%')
+    }.width('100%')
+  }
+
+  build() {
+    Column({ space: 10 }) {
+      Row({ space: 6 }) {
+        Text('Codex').fontFamily(this.family).fontSize(17).fontWeight(600).fontColor(this.ink).layoutWeight(1)
+        Button(this.t('模型连接', 'Model connection'), { type: ButtonType.Normal }).id('codex-connection').fontSize(11)
+          .backgroundColor(Color.Transparent).fontColor(this.accent).enabled(!!this.digest && !this.busy)
+          .onClick(() => this.showConnection())
+        Button('×', { type: ButtonType.Normal }).id('codex-close').fontSize(15).fontColor(this.muted).backgroundColor(Color.Transparent)
+          .accessibilityText(this.t('返回外观', 'Return to appearance')).onClick(() => this.onClose())
+      }.width('100%')
+      if (this.status) { Text(this.message(this.status)).fontSize(12).fontColor(this.muted).width('100%') }
+      if (this.configuring) {
+        this.Connection()
+      } else if (!this.assistant() && this.digest && this.catalog.ready) {
+        Button(this.t('启用 Codex 卡片', 'Enable Codex card')).id('codex-enable').fontSize(13).backgroundColor(this.accent)
+          .enabled(!this.busy && !!this.journal).onClick(() => this.enable())
+      } else if (this.chat() && this.assistant()) {
+        Row({ space: 5 }) {
+          Select(this.journal!.chats.map((chat: CodexChat): SelectOption => ({ value: chat.title || this.t('新会话', 'New conversation') })))
+            .id('codex-sessions').value(this.chat()!.title || this.t('新会话', 'New conversation')).layoutWeight(1)
+            .enabled(!this.busy).onSelect((index: number): void => this.selectChat(this.journal!.chats[index].id))
+          Button('+', { type: ButtonType.Normal }).id('codex-new-session').fontSize(14).fontColor(this.accent)
+            .backgroundColor(Color.Transparent).accessibilityText(this.t('新建会话', 'New conversation'))
+            .enabled(!this.busy).onClick(() => this.createChat())
+        }.width('100%')
+        this.Transcript()
+        this.Compose()
+      } else if (!this.status) { LoadingProgress().width(22).height(22).color(this.accent) }
+    }.width('100%').height('100%').padding(14).borderRadius(18).backgroundColor(this.surface)
+      .alignItems(HorizontalAlign.Start).id('codex-assistant')
+  }
+}
