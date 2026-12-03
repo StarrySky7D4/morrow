@@ -13,7 +13,7 @@
  * limitations under the License.
  */
 
-import { AbilityConstant, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
+import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { stopServiceOnBackground } from '../model/PluginServiceRun';
@@ -25,12 +25,17 @@ export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     AppStorage.setOrCreate('hmos-foreground', true);
     AppStorage.setOrCreate('hmos-fullscreen-policy-ready', false);
+    AppStorage.setOrCreate('hmos-system-language', this.context.config.language ?? 'en');
     try {
       this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
     } catch (err) {
       hilog.error(DOMAIN, 'testTag', 'Failed to set colorMode. Cause: %{public}s', JSON.stringify(err));
     }
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onCreate');
+  }
+
+  onConfigurationUpdate(config: Configuration): void {
+    if (config.language) { AppStorage.setOrCreate('hmos-system-language', config.language); }
   }
 
   onDestroy(): void {

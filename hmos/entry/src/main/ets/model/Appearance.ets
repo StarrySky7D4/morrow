@@ -77,6 +77,7 @@ export class AppearanceSnapshot {
   mediaPlaying: boolean = true;
   font: string = '';
   locale: string = 'zh';
+  followSystemLanguage: boolean = false;
   daily: string[] = [];
   materials: MaterialChoice[] = [];
   tipTexts: TipTexts = new TipTexts();

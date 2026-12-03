@@ -6,7 +6,7 @@ const cache = new Map();
 function load(name) {
   if (name === '@kit.ArkTS') return { url: { URL: { parseURL: address => new URL(address) } } };
   if (cache.has(name)) return cache.get(name);
-  assert.ok(['Appearance', 'AppearancePreferences', 'TextureSource', 'WorkspaceTips', 'UiStrings'].includes(name));
+  assert.ok(['Appearance', 'AppearancePreferences', 'TextureSource', 'WorkspaceTips', 'UiStrings', 'UiLocale'].includes(name));
   const file = path.resolve(__dirname, '../entry/src/main/ets/model/' + name + '.ets'), exports = {};
   const compiled = ts.transpileModule(fs.readFileSync(file, 'utf8'), { fileName: file, reportDiagnostics: true,
     compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS } });

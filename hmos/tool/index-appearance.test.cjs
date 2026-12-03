@@ -63,6 +63,39 @@ test('actual missing key defaults are positively observed and never call get or 
   const h=harness();await h.boot();assert.equal(h.page.appearanceView.state,'ready');assert.equal(h.page.glassOpacity,76);
   assert.deepEqual(h.counts(),{opens:1,has:1,gets:0,puts:0,flushes:0});assert.deepEqual(buttons(h),[]);
 });
+test('workbench follows the device language until a manual choice and restores the choice on restart', async () => {
+  const h = harness({ systemLanguage: 'ja-JP' });
+  await h.boot();
+  assert.equal(h.page.languageChoice(), 'system');
+  assert.equal(h.page.locale, 'ja');
+  assert.equal(h.page.languageName('system'), 'システムに合わせる');
+  assert.equal(h.page.t('草稿'), '下書き');
+  h.page.systemLanguage = 'de-DE';
+  h.page.systemLanguageChanged();
+  assert.equal(h.page.t('草稿'), 'Entwürfe');
+  assert.equal(h.counts().puts, 0);
+
+  h.page.selectLanguage(h.actual.uiLanguageChoices.indexOf('fr'));
+  await settle();
+  const saved = JSON.parse(h.backend.disk);
+  assert.equal(saved.locale, 'fr');
+  assert.equal(saved.followSystemLanguage, false);
+  h.page.systemLanguage = 'pt-BR';
+  h.page.systemLanguageChanged();
+  assert.equal(h.page.t('草稿'), 'Brouillons');
+
+  const restored = harness({ raw: h.backend.disk, systemLanguage: 'ko-KR' });
+  await restored.boot();
+  assert.equal(restored.page.locale, 'fr');
+  restored.page.selectLanguage(0);
+  await settle();
+  assert.equal(restored.page.t('草稿'), '초안');
+  assert.equal(JSON.parse(restored.backend.disk).followSystemLanguage, true);
+  restored.page.systemLanguage = 'ar-EG';
+  restored.page.systemLanguageChanged();
+  assert.equal(restored.page.t('草稿'), 'Drafts');
+  assert.equal(restored.counts().puts, 1);
+});
 test('actual existing empty or nonstring records block ordinary UI writes',async()=>{
   for(const value of ['',true,7,[],{}]){const h=harness({raw:value});await h.boot();preview(h,{glassOpacity:32});await settle();
     assert.equal(h.page.appearanceView.state,'read-failed');assert.equal(h.backend.cache,value);assert.equal(h.counts().puts,0);
@@ -86,13 +119,13 @@ test('actual full UI snapshot captures every preference field without shared arr
   const h=harness();await h.boot();const m=Object.assign(new h.actual.MaterialChoice(),{id:'music',enabled:true,depth:1.5});
   preview(h,{theme:'自定义',mode:'超透',glassOpacity:27,radius:9,themeColor:'#234567',toneGray:37,lightness:35,
     canvasBackground:'透明',solid:'#456789',canvasLiquid:true,canvasBlur:11,canvasOpacity:53,
-    legacyFontFamily:'Local family',fontFamily:'MorrowFont_'+'a'.repeat(64),locale:'ru',
+    legacyFontFamily:'Local family',fontFamily:'MorrowFont_'+'a'.repeat(64),locale:'ru',followSystemLanguage:false,
     daily:['one'],materials:[m],visualStyle:'clay',styleDepth:1.6});
   h.page.daily.push('not captured');h.page.materials[0].opacity=12;await settle();const saved=JSON.parse(h.backend.disk);
   assert.deepEqual(saved,{theme:'自定义',mode:'超透',opacity:27,radius:9,accent:'#234567',grayscale:37,lightness:35,background:'透明',solid:'#456789',
     canvasLiquid:true,canvasBlur:11,canvasOpacity:53,texture:null,mediaPlaying:true,font:'Local family',locale:'ru',daily:['one'],materials:[{id:'music',enabled:true,mode:'跟随主题',blur:22,
       opacity:76,radius:20,color:'',follow:'',depth:1.5}],tipTexts:{corner:[],footer:[],daily:[],caption:''},visualStyle:'clay',styleDepth:1.6,
-      sidebarExpanded:true,appearanceExpanded:true});assert.equal(h.page.dark,true);
+      sidebarExpanded:true,appearanceExpanded:true,followSystemLanguage:false});assert.equal(h.page.dark,true);
 });
 test('workbench panel controls save both viable states and compact settings uses the existing route', async () => {
   const h = harness();

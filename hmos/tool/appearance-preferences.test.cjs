@@ -9,8 +9,21 @@ test('isolated UI namespace and existing key are explicit', () => {
 });
 test('positive absent key restores actual defaults without writes', async () => {
   const f = fixture({ raw: undefined }); assert.equal(f.model.view().state, 'not-loaded');
-  assert.equal(await f.model.restore(), true); assert.deepEqual(plain(f.model.view().current), plain(snapshot()));
+  assert.equal(await f.model.restore(), true);
+  assert.deepEqual(plain(f.model.view().current), plain(snapshot({ followSystemLanguage: true })));
   assert.equal(f.model.view().originalRaw, undefined); assert.deepEqual(f.counts(), { reads: 1, puts: 0, flushes: 0 });
+});
+
+test('existing explicit languages and the new system choice round-trip through the same preference key', () => {
+  const old = JSON.parse(encode(snapshot({ locale: 'ja' }), undefined));
+  delete old.followSystemLanguage;
+  assert.equal(decode(JSON.stringify(old)).locale, 'ja');
+  assert.equal(decode(JSON.stringify(old)).followSystemLanguage, false);
+
+  const saved = encode(snapshot({ locale: 'de', followSystemLanguage: true }), JSON.stringify(old));
+  assert.equal(decode(saved).followSystemLanguage, true);
+  assert.equal(decode(saved).locale, 'de');
+  assert.throws(() => decode(JSON.stringify({ ...old, followSystemLanguage: 'yes' })), /Invalid appearance preferences/);
 });
 test('complete real snapshot and all supported styles round-trip', () => {
   for (const visualStyle of ['flat', 'neumorphism', 'paper', 'clay', 'fluent', 'brutalist', 'industrial']) {
@@ -42,7 +55,7 @@ test('texture preferences bind exact private identity and media limits without p
 });
 test('missing core fields and missing candidate fields cannot become defaults', () => {
   for (const key of Object.keys(snapshot()).filter(key => !['materials', 'visualStyle', 'styleDepth', 'texture', 'mediaPlaying', 'tipTexts',
-    'sidebarExpanded', 'appearanceExpanded'].includes(key))) {
+    'sidebarExpanded', 'appearanceExpanded', 'followSystemLanguage'].includes(key))) {
     const missing = plain(snapshot()); delete missing[key]; assert.throws(() => decode(JSON.stringify(missing)), /Incomplete/);
   }
   for (const key of Object.keys(snapshot())) {
@@ -53,7 +66,7 @@ test('all root known wrong types reject instead of coercion or clamping', () => 
   const invalid = { theme: true, mode: 0, opacity: '76', radius: null, accent: 3, grayscale: '1', lightness: false,
     background: [], solid: {}, canvasLiquid: 'false', canvasBlur: '0', canvasOpacity: null, font: 7, locale: true,
     daily: {}, materials: {}, visualStyle: null, styleDepth: '1', texture: {}, mediaPlaying: 'true',
-    sidebarExpanded: 'false', appearanceExpanded: 1 };
+    sidebarExpanded: 'false', appearanceExpanded: 1, followSystemLanguage: 'true' };
   for (const [key, value] of Object.entries(invalid)) assert.throws(() => decode(JSON.stringify(snapshot({ [key]: value }))), key);
 });
 test('bounded finite numbers reject negatives, overflow, nonfinite and incompatible styles', () => {

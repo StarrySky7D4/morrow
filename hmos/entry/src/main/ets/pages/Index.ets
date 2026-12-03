@@ -33,6 +33,7 @@ import { ClipboardPaste, ClipboardPasteAttachment, ClipboardPastePlan, Clipboard
   ClipboardPasteIdentity, ClipboardPasteReceipt } from '../model/ClipboardPaste';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { uiText } from '../model/UiStrings';
+import { resolveUiLocale, uiLanguageChoices, uiLanguageNames } from '../model/UiLocale';
 import { preferences } from '@kit.ArkData';
 import { AppearanceSnapshot, MaterialChoice, TipItem, TipTexts, alpha, mix, contrast, themeTint, visualStyles, visualStyleLabels,
   styleRadiusScale, resolveMaterial, normalizeMaterials, canFollow, summaryMaterialId, summaryMaterialIds,
@@ -358,6 +359,7 @@ struct Index {
       }
     });
   @StorageLink('hmos-foreground') @Watch('foregroundChanged') foreground: boolean = true;
+  @StorageProp('hmos-system-language') @Watch('systemLanguageChanged') systemLanguage: string = 'en';
   @State musicView: MusicUiView = new MusicUiView();
   @State lyricsSearchExitView: MusicLyricsSearchView | undefined = undefined;
   private readonly inactiveLyricsSearch = new MusicLyricsSearchView();
@@ -474,6 +476,7 @@ struct Index {
   private fontRouteEpoch: number = 0;
   private fontPickerReturn: ((active: boolean) => void) | undefined;
   @State locale: string = 'zh';
+  @State followSystemLanguage: boolean = true;
   @State daily: string[] = [];
   @State tipTexts: TipTexts = new TipTexts();
   @State tipDraft: TipItem[] = [];
@@ -668,6 +671,7 @@ struct Index {
 
   aboutToAppear(): void {
     this.pageAlive = true;
+    this.systemLanguageChanged();
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     this.fontFiles = applicationFontFiles(context);
     this.textureFiles = new TextureFiles(context.filesDir);
@@ -2900,8 +2904,9 @@ struct Index {
     if (this.businessWorking || this.businessPending()) { this.message = '原保存请求尚未完成，不能放弃所属草稿。'; return; }
     if (this.attachmentWorking || this.pasteWorking) { return; }
     if (this.busy || this.pending.length > 0 || this.draftWorking || this.editorDraft?.unknown || this.rawFork || this.rawForkWorking || this.editorBoundary) { return; }
-    this.getUIContext().showAlertDialog({ title: '放弃这份草稿？', message: '草稿中的文字将被丢弃，已保存卡片保持原样。',
-      primaryButton: { value: '继续编辑', action: () => {} }, secondaryButton: { value: '放弃草稿', action: () => this.discardDraftConfirmed() } });
+    this.getUIContext().showAlertDialog({ title: this.t('放弃这份草稿？'), message: this.t('草稿中的文字将被丢弃，已保存卡片保持原样。'),
+      primaryButton: { value: this.t('继续编辑'), action: () => {} },
+      secondaryButton: { value: this.t('放弃草稿'), action: () => this.discardDraftConfirmed() } });
   }
   private async discardDraftConfirmed(): Promise<void> {
     if (this.businessWorking || this.businessPending()) { return; }
@@ -3851,7 +3856,9 @@ struct Index {
     this.texture = v.texture; this.mediaPlaying = v.mediaPlaying;
     this.legacyFontFamily = v.font;
     if (!this.fontView || this.fontView.revision === '0') { this.fontFamily = v.font; }
-    this.locale = v.locale; this.daily = v.daily; this.materials = v.materials; this.tipTexts = v.tipTexts;
+    this.followSystemLanguage = v.followSystemLanguage;
+    this.locale = resolveUiLocale(v.followSystemLanguage ? 'system' : v.locale, this.systemLanguage);
+    this.daily = v.daily; this.materials = v.materials; this.tipTexts = v.tipTexts;
     this.visualStyle = v.visualStyle; this.styleDepth = v.styleDepth;
     this.sidebarExpanded = v.sidebarExpanded; this.showAppearance = v.appearanceExpanded;
     this.dark = this.theme === '深色' || (this.theme === '自定义' && this.lightness < 46);
@@ -3876,7 +3883,8 @@ struct Index {
     v.background = this.canvasBackground; v.solid = this.solid; v.canvasLiquid = this.canvasLiquid;
     v.canvasBlur = this.canvasBlur; v.canvasOpacity = this.canvasOpacity;
     v.texture = this.texture; v.mediaPlaying = this.mediaPlaying;
-    v.font = this.legacyFontFamily; v.locale = this.locale; v.daily = this.daily; v.materials = this.materials; v.tipTexts = this.tipTexts;
+    v.font = this.legacyFontFamily; v.locale = this.locale; v.followSystemLanguage = this.followSystemLanguage;
+    v.daily = this.daily; v.materials = this.materials; v.tipTexts = this.tipTexts;
     v.visualStyle = this.visualStyle; v.styleDepth = this.styleDepth;
     v.sidebarExpanded = this.sidebarExpanded; v.appearanceExpanded = this.showAppearance;
     return v;
@@ -4169,10 +4177,9 @@ struct Index {
     return this.foreground && this.themeView.ready && !this.themeView.busy;
   }
   private removeTheme(entry: ThemeEntry): void {
-    const zh = this.locale === 'zh';
-    this.getUIContext().showAlertDialog({ title: zh ? '移除主题？' : 'Remove theme?', message: entry.name,
+    this.getUIContext().showAlertDialog({ title: this.t('移除主题？'), message: entry.name,
       primaryButton: { value: this.t('取消'), action: () => {} },
-      secondaryButton: { value: zh ? '移除' : 'Remove', action: () => {
+      secondaryButton: { value: this.t('移除'), action: () => {
         if (this.themeControlsReady() && !this.themeView.preview) { this.themeWorkbench?.change('theme_remove', entry); }
       } } });
   }
@@ -4329,7 +4336,7 @@ struct Index {
   private materialTitle(id: string): string {
     if (id.startsWith('card:')) { return this.cards.find((c: CardView) => 'card:' + c.id === id)?.title ?? '卡片'; }
     if (summaryMaterialIds.includes(id)) { return this.t(id.substring('summary:'.length)) + ' · ' + this.t('概览'); }
-    if (id === 'corner-tips') { return this.locale === 'zh' ? '侧栏提示' : 'Sidebar tips'; }
+    if (id === 'corner-tips') { return this.t('侧栏提示'); }
     const ids = ['navigation', 'search', 'hero', 'appearance', 'daily', 'music', 'footer', 'quick', 'summary', 'empty'];
     const names = ['侧边导航', '搜索框', '首页引导', '空间外观', '此刻的小事', '随身听', '底部提示与歌词', '快捷记录', '分区摘要', '没有找到匹配的想法'];
     return this.t(names[ids.indexOf(id)] ?? id);
@@ -4454,8 +4461,7 @@ struct Index {
       this.finishMaterial();
     } catch (_) {
       if (this.pageAlive) {
-        this.tipSaveError = this.locale === 'zh' ? '保存未确认，编辑内容仍保留。每处最多 100 条、16000 字符。' :
-          'Save was not confirmed. Your edits are kept. Each list allows up to 100 tips and 16,000 characters.';
+        this.tipSaveError = '保存未确认，编辑内容仍保留。每处最多 100 条、16000 字符。';
       }
     } finally {
       if (this.pageAlive) { this.materialSaving = false; this.refreshAppearanceState(); }
@@ -4523,8 +4529,9 @@ struct Index {
   }
   private deleteCard(c: CardView): void {
     if (!this.canChangeCard(c)) { return; }
-    this.getUIContext().showAlertDialog({ title: '移入回收站', message: `删除“${c.title}”？删除后 8 秒内可撤销。`,
-      primaryButton: { value: this.t('取消'), action: () => {} }, secondaryButton: { value: '移入回收站', action: () => {
+    this.getUIContext().showAlertDialog({ title: this.t('移入回收站'),
+      message: this.t('删除“{title}”？删除后 8 秒内可撤销。').replace('{title}', (): string => c.title),
+      primaryButton: { value: this.t('取消'), action: () => {} }, secondaryButton: { value: this.t('移入回收站'), action: () => {
         if (this.canChangeCard(c)) { this.cardAction(c, 'delete'); }
       } } });
   }
@@ -5588,7 +5595,7 @@ struct Index {
     Row({ space: 8 }) {
       if (this.viewportWidth < 760) {
         Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf8b6,  21, () => this.muted()) }
-          .width(40).height(38).backgroundColor(Color.Transparent).accessibilityText('我的空间')
+          .width(40).height(38).backgroundColor(Color.Transparent).accessibilityText(this.t('我的空间'))
           .bindMenu([
             { value: this.t('概览'), action: () => this.navigate('概览') },
             { value: this.t('灵感收件箱'), action: () => this.navigate('灵感') },
@@ -5644,9 +5651,10 @@ struct Index {
         .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
         .height(38).padding({ left: 5, right: 5 }).enabled(this.ready && !this.busy)
         .onClick(() => { if (this.codexOpen) { this.closeCodex(); } else { this.showCodex(); } })
-      Button('草稿' + (this.draftRecords.length > 0 ? ' ' + this.draftRecords.length : ''), { type: ButtonType.Normal })
+      Button(this.t('草稿') + (this.draftRecords.length > 0 ? ' ' + this.draftRecords.length : ''), { type: ButtonType.Normal })
+        .id('workspace-drafts')
         .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
-        .height(38).padding({ left: 8, right: 8 }).accessibilityText('打开草稿')
+        .height(38).padding({ left: 8, right: 8 }).accessibilityText(this.t('保留的草稿'))
         .enabled(this.ready && !this.busy && this.pending.length === 0).onClick(() => this.openDrafts())
     }.width('100%').height(40)
       .keyboardShortcut('k', [ModifierKey.CTRL], () => this.focusWorkbenchSearch())
@@ -5786,7 +5794,7 @@ struct Index {
       }, (f: string) => f)
     }.width('100%').margin({ bottom: 6 })
     Row({ space: 8 }) {
-      if (this.orderWorking) { Text('正在保存顺序…').fontSize(10).fontColor(this.muted()) }
+      if (this.orderWorking) { Text(this.t('正在保存顺序…')).fontSize(10).fontColor(this.muted()) }
       Button({ type: ButtonType.Normal }) {
         Row({ space: 5 }) {
           this.Glyph(() => this.sortLabel() === '自定义顺序' ? 0xf6e3 : 0xf01a8, 13, () => this.muted())
@@ -5797,7 +5805,7 @@ struct Index {
         .accessibilityText(this.t('排序') + ' · ' + this.localizedSort(this.sortLabel()))
         .bindMenu(this.CardSortOptions, { placement: Placement.BottomRight })
     }.width('100%').justifyContent(FlexAlign.End)
-    if (this.orderError) { Text('卡片顺序未能保存 · ' + this.orderError).fontSize(11).fontColor(this.muted()).width('100%') }
+    if (this.orderError) { Text(this.t('卡片顺序未能保存') + ' · ' + this.t(this.orderError)).fontSize(11).fontColor(this.muted()).width('100%') }
     if (this.sortLabel() === '自定义顺序') { Text(this.t('长按卡片可拖拽排序')).fontSize(10).fontColor(this.muted()).width('100%') }
   }
   @Builder
@@ -6247,26 +6255,26 @@ struct Index {
         .id('theme-plugin:' + entry.id).accessibilityText(entry.name)
         .enabled(this.themeControlsReady() && !this.themeView.preview && this.themeView.active !== entry.id)
         .onClick((): void => { this.themeWorkbench?.activate(entry); })
-      Button(this.locale === 'zh' ? '移除' : 'Remove', { type: ButtonType.Normal })
+      Button(this.t('移除'), { type: ButtonType.Normal })
         .id('theme-plugin-remove:' + entry.id).height(36).fontSize(11).fontColor(this.muted()).backgroundColor(Color.Transparent)
         .enabled(this.themeControlsReady() && !this.themeView.preview).onClick((): void => this.removeTheme(entry))
     }.width('100%')
     if (this.themeView.active === entry.id) {
       Row({ space: 10 }) {
         Column({ space: 4 }) {
-          Text(this.locale === 'zh' ? '主题材质与背景' : 'Theme materials & backdrop').fontSize(11).fontColor(this.ink())
-          Text(this.locale === 'zh' ? '关闭时沿用自选材质和背景。' : 'Turn off to use your own materials and backdrop.')
+          Text(this.t('主题材质与背景')).fontSize(11).fontColor(this.ink())
+          Text(this.t('关闭时沿用自选材质和背景。'))
             .fontSize(10).fontColor(this.muted())
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
         Toggle({ type: ToggleType.Switch, isOn: entry.overrideMaterials }).id('theme-plugin-full-override')
-          .accessibilityText(this.locale === 'zh' ? '主题材质与背景' : 'Theme materials & backdrop').selectedColor(this.accent())
+          .accessibilityText(this.t('主题材质与背景')).selectedColor(this.accent())
           .enabled(this.themeControlsReady() && !this.themeView.preview).onChange((value: boolean): void => {
             if (this.themeControlsReady() && value !== entry.overrideMaterials) {
               this.themeWorkbench?.change('theme_override', entry, value);
             }
           })
       }.width('100%')
-      Button(this.locale === 'zh' ? '停用主题' : 'Disable theme', { type: ButtonType.Normal })
+      Button(this.t('停用主题'), { type: ButtonType.Normal })
         .id('theme-plugin-deactivate').width('100%').height(36).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
         .enabled(this.themeControlsReady() && !this.themeView.preview)
         .onClick((): void => { this.themeWorkbench?.change('theme_deactivate', entry); })
@@ -6276,9 +6284,9 @@ struct Index {
   ThemeSettings() {
     Column({ space: 8 }) {
       Row({ space: 8 }) {
-        Text(this.locale === 'zh' ? '主题插件' : 'Theme plugins').fontSize(11).fontWeight(FontWeight.Medium)
+        Text(this.t('主题插件')).fontSize(11).fontWeight(FontWeight.Medium)
           .fontColor(this.ink()).layoutWeight(1)
-        Button(this.locale === 'zh' ? '导入主题' : 'Import theme', { type: ButtonType.Normal }).id('theme-import')
+        Button(this.t('导入主题'), { type: ButtonType.Normal }).id('theme-import')
           .height(36).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
           .border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(10) })
           .enabled(this.themeControlsReady() && !this.themeView.preview).onClick((): void => { this.themeWorkbench?.choose(); })
@@ -6291,7 +6299,7 @@ struct Index {
             Button(this.t('取消'), { type: ButtonType.Normal }).id('theme-import-cancel').layoutWeight(1).height(36)
               .fontSize(11).fontColor(this.muted()).backgroundColor(Color.Transparent)
               .enabled(this.themeControlsReady()).onClick((): void => { this.themeWorkbench?.cancel(); })
-            Button(this.locale === 'zh' ? '确认导入' : 'Confirm import', { type: ButtonType.Normal }).id('theme-import-confirm')
+            Button(this.t('确认导入'), { type: ButtonType.Normal }).id('theme-import-confirm')
               .layoutWeight(1).height(36).fontSize(11).fontColor(this.accent()).backgroundColor(alpha(this.accent(), .12))
               .enabled(this.themeControlsReady()).onClick((): void => { this.themeWorkbench?.install(); })
           }.width('100%')
@@ -6302,9 +6310,9 @@ struct Index {
       if (this.themeView.busy) { LoadingProgress().width(19).height(19).color(this.accent()) }
       if (this.themeView.error) {
         Row({ space: 8 }) {
-          Text(this.locale === 'zh' ? this.themeView.error : 'Theme operation failed. Refresh and check the theme list.')
+          Text(this.t(this.themeView.error))
             .id('theme-plugin-error').fontSize(11).fontColor(this.muted()).layoutWeight(1)
-          Button(this.locale === 'zh' ? '刷新' : 'Refresh', { type: ButtonType.Normal }).id('theme-refresh')
+          Button(this.t('刷新'), { type: ButtonType.Normal }).id('theme-refresh')
             .height(36).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
             .enabled(this.foreground && !this.themeView.busy).onClick((): void => { this.themeWorkbench?.refresh(); })
         }.width('100%')
@@ -6321,14 +6329,15 @@ struct Index {
         if (!this.settingsOpen) { Text(this.t('⤢')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(18).fontColor(this.muted()).padding(8).onClick(() => this.openSettings('设置')) }
       }.width('100%')
       this.ThemeSettings()
-      this.SettingLink(0xe87b, this.locale === 'zh' ? '插件管理' : 'Plugin settings', '插件管理')
+      this.SettingLink(0xe87b, '插件管理', '插件管理')
       this.SettingLink(0xe32a, '网络与文件访问', '网络与文件访问')
       this.StylePicker()
       Column({ space: 4 }) {
         Text(this.t('界面语言')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()).width('100%')
-        Select([{ value: '简体中文' }, { value: 'English' }, { value: '日本語' }, { value: '한국어' }, { value: 'Deutsch' }, { value: 'Français' }, { value: 'Español' }, { value: 'Português' }, { value: 'Русский' }])
-          .value(this.languageName()).font({ size: 14 }).fontColor(this.ink()).backgroundColor(Color.Transparent).width('100%')
-          .onSelect((i: number) => { this.locale = ['zh', 'en', 'ja', 'ko', 'de', 'fr', 'es', 'pt', 'ru'][i]; this.persistAppearance(); })
+        Select(uiLanguageChoices.map((choice: string): SelectOption => ({ value: this.languageName(choice) })))
+          .id('appearance-language').selected(uiLanguageChoices.indexOf(this.languageChoice()))
+          .value(this.languageName(this.languageChoice())).font({ size: 14 }).fontColor(this.ink())
+          .backgroundColor(Color.Transparent).width('100%').onSelect((index: number) => this.selectLanguage(index))
       }.width('100%').margin({ top: 23 }).padding(8).border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(12) })
       this.SettingLink(0xf096, '字体', '字体设置')
       Column({ space: 10 }) { this.SettingLabel('玻璃质感'); this.ModeButtons() }.width('100%').margin({ top: 18 })
@@ -6560,8 +6569,19 @@ struct Index {
   }
 
   private t(value: string): string { return uiText(value, this.locale); }
-  private languageName(): string {
-    return ['简体中文', 'English', '日本語', '한국어', 'Deutsch', 'Français', 'Español', 'Português', 'Русский'][['zh', 'en', 'ja', 'ko', 'de', 'fr', 'es', 'pt', 'ru'].indexOf(this.locale)] || '简体中文';
+  private languageChoice(): string { return this.followSystemLanguage ? 'system' : this.locale; }
+  private languageName(choice: string): string {
+    return choice === 'system' ? this.t('跟随系统') : uiLanguageNames[choice];
+  }
+  private systemLanguageChanged(): void {
+    if (this.followSystemLanguage) { this.locale = resolveUiLocale('system', this.systemLanguage); }
+  }
+  private selectLanguage(index: number): void {
+    const choice = uiLanguageChoices[index];
+    if (!choice || choice === this.languageChoice()) { return; }
+    this.followSystemLanguage = choice === 'system';
+    this.locale = resolveUiLocale(choice, this.systemLanguage);
+    this.persistAppearance();
   }
   private systemFonts(): string[] {
     const controller = this.getUIContext().getFont();
@@ -6628,7 +6648,7 @@ struct Index {
   }
   @Builder
   TipInput(id: string, epoch: number, value: () => string) {
-    TextArea({ text: value(), placeholder: this.locale === 'zh' ? '写下一句话…' : 'Write a little thought…' })
+    TextArea({ text: value(), placeholder: this.t('写下一句话…') })
       .id('tip-text:' + id).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).fontColor(this.ink())
       .width('100%').minLines(1).maxLines(3, { overflowMode: MaxLinesMode.SCROLL }).barState(BarState.Off).maxLength(maxTipTextLength)
       .lineHeight(23.1).placeholderColor(this.muted()).padding({ top: 8, bottom: 8 }).backgroundColor(Color.Transparent)
@@ -6646,18 +6666,17 @@ struct Index {
   TipEditorRow(id: string, epoch: number) {
     Column() {
       Row() {
-        Text((this.materialDraft.id === 'daily' ? (this.locale === 'zh' ? '小事' : 'Task') :
-          (this.locale === 'zh' ? '提示' : 'Tip')) + ' ' + (this.tipRow(id) + 1).toString().padStart(2, '0'))
+        Text(this.t(this.materialDraft.id === 'daily' ? '小事' : '提示') + ' ' + (this.tipRow(id) + 1).toString().padStart(2, '0'))
           .fontSize(11).fontWeight(600).fontColor(this.accent()).layoutWeight(1)
         Button('⠿', { type: ButtonType.Normal }).width(36).height(36).padding(0).fontSize(18).fontColor(this.muted())
           .backgroundColor(Color.Transparent).accessibilityText(this.t('拖拽排序')).enabled(this.canEditTipDraft(epoch))
           .id('tip-drag:' + id).draggable(this.canEditTipDraft(epoch)).onDragStart((): DragItemInfo => this.startTipDrag(id, epoch))
           .onDragEnd((): void => { if (epoch === this.tipEpoch) { this.draggedTip = ''; } })
-        this.TipRowButton('↑', this.locale === 'zh' ? '上移' : 'Move up', this.canEditTipDraft(epoch) && this.tipRow(id) > 0,
+        this.TipRowButton('↑', this.t('上移'), this.canEditTipDraft(epoch) && this.tipRow(id) > 0,
           () => this.moveTip(id, -1, epoch))
-        this.TipRowButton('↓', this.locale === 'zh' ? '下移' : 'Move down', this.canEditTipDraft(epoch) && this.tipRow(id) < this.tipDraft.length - 1,
+        this.TipRowButton('↓', this.t('下移'), this.canEditTipDraft(epoch) && this.tipRow(id) < this.tipDraft.length - 1,
           () => this.moveTip(id, 1, epoch))
-        this.TipRowButton('×', this.locale === 'zh' ? '删除此条' : 'Remove this tip', this.canEditTipDraft(epoch),
+        this.TipRowButton('×', this.t('删除此条'), this.canEditTipDraft(epoch),
           () => this.removeTip(id, epoch))
       }.width('100%')
       this.TipInput(id, epoch, () => this.tipDraft[this.tipRow(id)]?.text ?? '')
@@ -6681,34 +6700,33 @@ struct Index {
         Row() {
           this.Glyph(() => this.materialDraft.id === 'daily' ? 0xf637 : 0xf796, 23, () => this.accent())
         }.padding(10).backgroundColor(alpha(this.accent(), .12)).borderRadius(this.round(14))
-        Text(this.materialDraft.id === 'daily' ? (this.locale === 'zh' ? '小事清单' : 'Little things') :
-          (this.locale === 'zh' ? '提示文案' : 'Your tips')).fontSize(18).fontWeight(600).fontColor(this.ink()).layoutWeight(1)
+        Text(this.t(this.materialDraft.id === 'daily' ? '小事清单' : '提示文案'))
+          .fontSize(18).fontWeight(600).fontColor(this.ink()).layoutWeight(1)
         Text(`${this.tipDraft.length} / ${maxTipItems}`).fontSize(12).fontColor(this.muted())
       }.width('100%')
-      Text(this.materialDraft.id === 'daily' ? (this.locale === 'zh' ? '修改或排序不会打乱已完成状态。' : 'Editing and reordering preserve completion.') :
-        (this.locale === 'zh' ? '一句一张卡片，按顺序轮换。' : 'One thought per card, shown in order.'))
+      Text(this.t(this.materialDraft.id === 'daily' ? '修改或排序不会打乱已完成状态。' : '一句一张卡片，按顺序轮换。'))
         .fontSize(12).lineHeight(19.2).fontColor(this.muted()).width('100%')
       Row({ space: 8 }) {
-        Button(this.locale === 'zh' ? '＋ 添加一条' : '+ Add a tip', { type: ButtonType.Capsule })
+        Button(this.t('＋ 添加一条'), { type: ButtonType.Capsule })
           .id('tip-add').fontSize(12).fontColor(this.accent()).backgroundColor(alpha(this.accent(), .12))
           .enabled(this.canEditTipDraft() && this.tipDraft.length < maxTipItems).onClick(() => this.addTip())
         Button(this.t('恢复默认'), { type: ButtonType.Normal }).id('tip-reset').fontSize(12).fontColor(this.accent())
           .backgroundColor(Color.Transparent).enabled(this.canEditTipDraft()).onClick(() => this.resetTipDraft())
       }.width('100%')
       if (this.tipDraft.length === 0) {
-        Text(this.locale === 'zh' ? '添加一条，或保存空清单以恢复默认。' : 'Add a tip, or save an empty list to restore defaults.')
+        Text(this.t('添加一条，或保存空清单以恢复默认。'))
           .fontSize(12).fontColor(this.muted()).padding(16)
       }
       ForEach(this.tipDraft.map((row: TipItem) => row.id), (id: string) => { this.TipEditorRow(id, this.tipEpoch) },
         (id: string) => this.tipEpoch.toString() + ':' + id)
       if (this.materialDraft.id === 'daily') {
         Column() {
-          Text(this.locale === 'zh' ? '底部短句' : 'Closing note').fontSize(11).fontWeight(600).fontColor(this.accent()).width('100%')
+          Text(this.t('底部短句')).fontSize(11).fontWeight(600).fontColor(this.accent()).width('100%')
           this.TipInput('caption', this.tipEpoch, () => this.tipCaption)
         }.padding(12).width('100%').borderRadius(this.round(14)).backgroundColor(alpha(this.surface(), .44))
           .border({ width: 1, color: this.line() })
       }
-      Text(this.locale === 'zh' ? '空白条目会忽略 · 保存后生效' : 'Blank cards are ignored · Changes apply on save')
+      Text(this.t('空白条目会忽略 · 保存后生效'))
         .fontSize(11).fontColor(this.muted()).width('100%')
     }.width('100%').padding(24).alignItems(HorizontalAlign.Start).borderRadius(this.round(20))
       .linearGradient(this.gradient('', true)).id('tip-editor')
@@ -6716,7 +6734,7 @@ struct Index {
   @Builder
   TipSettingsFooter() {
     Column({ space: 8 }) {
-      if (this.tipSaveError) { Text(this.tipSaveError).id('tip-save-error').fontSize(12).fontColor(this.ink()).width('100%') }
+      if (this.tipSaveError) { Text(this.t(this.tipSaveError)).id('tip-save-error').fontSize(12).fontColor(this.ink()).width('100%') }
       if (this.appearanceView.state !== 'ready' || this.appearanceView.busy) { this.AppearanceState() }
       Row({ space: 8 }) {
         Button(this.t('取消'), { type: ButtonType.Capsule }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
@@ -6777,7 +6795,7 @@ struct Index {
       }.width('100%').enabled(this.editingOwnMaterial()).opacity(this.editingOwnMaterial() ? 1 : .5)
       Text(this.t('预览中的改动仅在应用后保存。关闭自定义即可重新跟随全局主题。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).lineHeight(19).fontColor(this.muted())
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End }) {
-        Button(this.tipSettingsRoute() ? (this.locale === 'zh' ? '恢复默认材质' : 'Restore default material') : this.t('恢复默认'),
+        Button(this.t(this.tipSettingsRoute() ? '恢复默认材质' : '恢复默认'),
           { type: ButtonType.Normal }).fontSize(12).borderRadius(this.round(11)).backgroundColor(Color.Transparent).fontColor(this.accent())
           .onClick(() => this.animateGlass((): void => { const v = new MaterialChoice(); v.id = this.materialDraft.id; this.materialDraft = v; }))
         if (!this.tipSettingsRoute()) {
@@ -6877,10 +6895,9 @@ struct Index {
       Column() {
         Row({ space: 8 }) {
           Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf572, 24, () => this.ink()) }
-            .width(48).height(48).backgroundColor(Color.Transparent).accessibilityText('返回')
+            .width(48).height(48).backgroundColor(Color.Transparent).accessibilityText(this.t('返回'))
             .id('settings-back').onClick(() => this.backSettings())
-          Text(this.settingsPage.startsWith('材质 /') ? this.materialTitle(this.materialDraft.id) :
-            this.settingsPage === '插件管理' && this.locale !== 'zh' ? 'Plugin settings' : this.t(this.settingsPage))
+          Text(this.settingsPage.startsWith('材质 /') ? this.materialTitle(this.materialDraft.id) : this.t(this.settingsPage))
             .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(18).fontColor(this.ink()).fontWeight(600)
             .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
         }.width('100%').padding({ top: 12, bottom: 12 })
@@ -7152,12 +7169,12 @@ struct Index {
             Text(this.t(c.category)).fontSize(12).fontColor(this.accent()).width('100%')
             this.PreviewCleanupNotice()
             this.FileOpenNotice()
-            if (this.markdownLoading) { Text('正在生成预览…').fontSize(12).fontColor(this.muted()) }
+            if (this.markdownLoading) { Text(this.t('正在生成预览…')).fontSize(12).fontColor(this.muted()) }
             if (this.markdownError) {
-              Text('预览暂不可用 · ' + this.markdownError).fontSize(12).fontColor(this.muted())
-              Button('重新生成预览', { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).onClick(() => this.markdown.retry())
+              Text(this.t('预览暂不可用') + ' · ' + this.t(this.markdownError)).fontSize(12).fontColor(this.muted())
+              Button(this.t('重新生成预览'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).onClick(() => this.markdown.retry())
             }
-            if (!c.description.trim()) { Text('给这个念头，留一点生长的空间。').fontSize(13).fontColor(this.muted()) }
+            if (!c.description.trim()) { Text(this.t('给这个念头，留一点生长的空间。')).fontSize(13).fontColor(this.muted()) }
             MarkdownPreview({ document: this.markdownDoc, ink: this.ink(), muted: this.muted(), accent: this.accent(),
               line: this.line(), family: this.fontFamily || 'HarmonyOS Sans', locale: this.locale,
               attachments: this.markdownAssets, images: this.markdownImages,
@@ -7193,7 +7210,7 @@ struct Index {
                 this.DetailTaskPanel(c, epoch)
               }, (epoch: number): string => c.id + ':' + c.revision + ':' + epoch.toString())
             }
-            if (c.deleted) { Text('这张卡片已移入回收站，删除后 8 秒内可以撤销。').fontSize(12).fontColor(this.muted()).width('100%') }
+            if (c.deleted) { Text(this.t('这张卡片已移入回收站，删除后 8 秒内可以撤销。')).fontSize(12).fontColor(this.muted()).width('100%') }
             if (this.message) { Text(this.message).fontSize(12).lineHeight(20).fontColor(this.muted()).width('100%').id('detail-message') }
             if (this.pending && !this.busy) { Button(this.t('核对')).fontSize(12).backgroundColor(this.accent()).onClick(() => this.retry()) }
           }
@@ -7214,14 +7231,14 @@ struct Index {
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End }) {
         Button(this.t('复制'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40).onClick(() => this.copyCard(c)).id('detail-copy')
         if (this.detailPluginCard === c.id) {
-          Button(this.locale === 'zh' ? '返回详情' : 'Back to details', { type: ButtonType.Normal })
+          Button(this.t('返回详情'), { type: ButtonType.Normal })
             .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40)
             .id('detail-plugin-tasks-back').enabled(this.canChangeCard(c)).onClick(() => this.toggleDetailPlugin(c))
         } else if (c.deleted) {
-          Button('撤销删除（8秒内）', { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40)
+          Button(this.t('撤销删除（8秒内）'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40)
             .enabled(!this.busy && !this.pending).onClick(() => this.restoreDeleted(c))
         } else {
-          Button(this.locale === 'zh' ? '插件任务' : 'Plugin tasks', { type: ButtonType.Normal })
+          Button(this.t('插件任务'), { type: ButtonType.Normal })
             .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40)
             .id('detail-plugin-tasks').enabled(this.canChangeCard(c)).onClick(() => this.toggleDetailPlugin(c))
           Button(c.favorite ? '取消收藏' : '收藏', { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40).enabled(this.canChangeCard(c)).onClick(() => this.favoriteCard(c))
@@ -7230,7 +7247,7 @@ struct Index {
             .enabled(this.canChangeCard(c)).onClick(() => this.deleteCard(c))
           Button(this.t('编辑'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40).enabled(this.canChangeCard(c)).id('detail-edit').onClick(() => this.select(c))
         }
-        Button('完成', { type: ButtonType.Normal }).fontSize(12).fontColor(this.ink()).backgroundColor(alpha(this.accent(), .12)).height(40).enabled(!this.busy).onClick(() => this.closeDetail())
+        Button(this.t('完成'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.ink()).backgroundColor(alpha(this.accent(), .12)).height(40).enabled(!this.busy).onClick(() => this.closeDetail())
       }.width('100%')
     }.padding(24).width(this.studioDialogWidth(this.detailPluginCard === c.id ? 668 : 460))
       .constraintSize({ maxHeight: this.studioDialogHeight() })
@@ -7242,10 +7259,10 @@ struct Index {
     Scroll() {
       Column({ space: 7 }) {
         if (!this.description.trim()) { Text(this.t('写一点内容，再看看它的样子。')).fontSize(13).fontColor(this.muted()) }
-        if (this.markdownLoading) { Text('正在生成预览…').fontSize(12).fontColor(this.muted()) }
+        if (this.markdownLoading) { Text(this.t('正在生成预览…')).fontSize(12).fontColor(this.muted()) }
         if (this.markdownError) {
-          Text('预览暂不可用 · ' + this.markdownError).fontSize(12).fontColor(this.muted())
-          Button('重新生成预览', { type: ButtonType.Normal }).fontSize(12).backgroundColor(Color.Transparent).fontColor(this.accent()).onClick(() => this.markdown.retry())
+          Text(this.t('预览暂不可用') + ' · ' + this.t(this.markdownError)).fontSize(12).fontColor(this.muted())
+          Button(this.t('重新生成预览'), { type: ButtonType.Normal }).fontSize(12).backgroundColor(Color.Transparent).fontColor(this.accent()).onClick(() => this.markdown.retry())
         }
         MarkdownPreview({ document: this.markdownDoc, ink: this.ink(), muted: this.muted(), accent: this.accent(),
           line: this.line(), family: this.fontFamily || 'HarmonyOS Sans', locale: this.locale,
@@ -7301,7 +7318,7 @@ struct Index {
   }
   @Builder
   BodyInput(owner: string) {
-    TextArea({ text: this.description, placeholder: this.t('写下思路，或粘贴一段内容…'), controller: this.descriptionController })
+    TextArea({ text: this.description, placeholder: this.t('写下思路，或粘贴一段内容…\n\n支持 # 标题、列表、表格和代码块'), controller: this.descriptionController })
       .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).placeholderFont({ size: 13 }).fontColor(this.ink()).placeholderColor(this.muted())
       .backgroundColor(Color.Transparent).borderWidth(0).barState(BarState.Off).width('100%')
       .padding({ left: 0, right: 0, top: 12, bottom: 12 }).lineHeight('22.1fp')
@@ -8021,7 +8038,8 @@ struct Index {
               .border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(12) })
               .enabled(this.canImportAttachment()).id('editor-import').onClick(() => this.importAttachment())
           }.justifyContent(FlexAlign.Center).width('100%')
-          Text(this.attachmentWorking ? '正在处理附件…' : this.pasteWorking ? '正在读取粘贴内容…' : '粘贴至' + this.pasteTargetName() + ' · 附件从文件选择器导入。')
+          Text(this.attachmentWorking ? this.t('正在处理附件…') : this.pasteWorking ? this.t('正在读取粘贴内容…') :
+            this.t('粘贴至{target} · 附件从文件选择器导入。').replace('{target}', (): string => this.t(this.pasteTargetName())))
             .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).lineHeight(18).fontColor(this.muted()).width('100%')
           this.EditorAttachmentNotices()
           Column({ space: 10 }) {
@@ -8166,7 +8184,7 @@ struct Index {
       if (this.message.length > 0) { Text(this.message).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent()).padding({ left: 24, right: 24, bottom: 12 }).width('100%') }
       if (this.draftStatus.length > 0) {
         Row() {
-          Text(this.draftStatus).fontSize(10).fontColor(this.muted()).layoutWeight(1).id('draft-status')
+          Text(this.t(this.draftStatus)).fontSize(10).fontColor(this.muted()).layoutWeight(1).id('draft-status')
           if (this.editorDraft?.unknown) { Button('核对草稿', { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent).enabled(!this.pasteWorking && !this.attachmentWorking && !this.draftWorking).onClick(() => this.retryDraft()) }
         }.width('100%').padding({ left: 24, right: 24, bottom: 8 })
       }
@@ -8186,12 +8204,12 @@ struct Index {
       this.BusinessNotice()
       Divider().color(this.line())
       Row({ space: 12 }) {
-        Button('放弃草稿', { type: ButtonType.Normal }).fontSize(10).fontColor(this.muted()).backgroundColor(Color.Transparent)
+        Button(this.t('放弃草稿'), { type: ButtonType.Normal }).fontSize(10).fontColor(this.muted()).backgroundColor(Color.Transparent)
           .enabled(!this.businessWorking && !this.businessPending() && !this.pasteWorking && !this.attachmentWorking && !this.busy && !this.draftWorking && !this.draftRetirementUnknown && !this.editorDraft?.unknown && this.pending.length === 0).onClick(() => this.discardDraft())
         Blank()
-        Button('保留草稿', { type: ButtonType.Normal }).fontSize(12).height(38).fontColor(this.accent()).backgroundColor(Color.Transparent)
+        Button(this.t('保留草稿'), { type: ButtonType.Normal }).fontSize(12).height(38).fontColor(this.accent()).backgroundColor(Color.Transparent)
           .enabled(!this.pasteWorking && !this.attachmentWorking).onClick(() => this.closeEditor())
-        Button(this.busy ? '保存中…' : '保存灵感', { type: ButtonType.Normal }).fontSize(12).height(38).padding({ left: 22, right: 22 })
+        Button(this.t(this.busy ? '正在保存…' : '保存灵感'), { type: ButtonType.Normal }).fontSize(12).height(38).padding({ left: 22, right: 22 })
           .fontColor(this.dark ? '#302D43' : '#FFFFFF').backgroundColor(this.accent()).borderRadius(this.round(10))
           .enabled(this.ready && !this.businessWorking && !this.businessPending() && !this.pasteWorking && !this.attachmentWorking && !this.fieldValidationWorking && !this.busy && !this.draftWorking && !this.draftConflict && !this.draftCaptureIncomplete && !this.draftRetirementUnknown && !this.editorDraft?.unknown && this.pending.length === 0 && !this.current()?.deleted && this.inputReadyFor(this.selected ? 'edit' : 'create')).onClick(() => this.save())
       }.padding({ left: 24, right: 24, top: 14, bottom: 14 }).width('100%')
@@ -8392,7 +8410,7 @@ struct Index {
           content: (): void => { this.CodexCompact(); }, onDismiss: (): void => this.closeCodex() }).id('codex-compact-dialog')
       } else if (this.message.length > 0 || this.deleteNotice) {
         Row({ space: 8 }) {
-          Text(this.message || this.t('已删除「{title}」').replace('{title}',
+          Text(this.t(this.message) || this.t('已删除「{title}」').replace('{title}',
             (): string => this.deleteNotice?.title || this.t('还没起名字的想法')))
             .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.ink()).layoutWeight(1)
           if (this.pending.length > 0 && !this.busy) {
