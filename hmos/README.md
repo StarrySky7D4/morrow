@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-03 **v122 / dev112** Codex 按轮保存会话历史。生成回答时可以切换会话继续写草稿，回答仍回到原会话。进程中断后可回看最近保存的文字。[v122 验证](reports/ui-source/v122/validation.md)
+
 2026-12-03 **v121 / dev111** Codex 的「模型连接」可直接填写服务地址、接口格式、模型名和可选 API Key。新连接可在弹窗内复核并批准，也可选择已有端点。[v121 验证](reports/ui-source/v121/validation.md)
 
 2026-12-03 **v120 / dev110** Codex 可以在输入栏为每个会话选择模型。打开选择器时会从允许读取模型列表的 API 端点加载模型，也可使用已保存的模型或手动输入 ID。[v120 验证](reports/ui-source/v120/validation.md)

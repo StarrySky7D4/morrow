@@ -202,11 +202,16 @@ test('a rejected endpoint rolls back the newly issued credential; an unknown vau
 
 function sessionHistory(journal) {
   const path = '/fixture/codex-assist-v1.json';
+  const directory = '/fixture/codex-assist-v2/';
+  const indexPath = directory + 'index.json';
   const files = new Map(journal === undefined ? [] : [[path, JSON.stringify(journal)]]);
   let serial = 0;
   let rejectRename = false;
+  const writes = [];
   const fs = {
     OpenMode: { CREATE: 1, WRITE_ONLY: 2, NOFOLLOW: 4 },
+    mkdirSync() {},
+    listFileSync(name) { return [...files.keys()].filter(file => file.startsWith(name + '/')).map(file => file.slice(name.length + 1)); },
     readTextSync(name) {
       if (!files.has(name)) throw Object.assign(new Error('absent'), { code: 13900002 });
       return files.get(name);
@@ -218,17 +223,19 @@ function sessionHistory(journal) {
     },
     fsyncSync() {}, closeSync() {},
     renameSync(source, dest) {
-      if (rejectRename) throw new Error('cannot replace journal');
+      if (rejectRename && dest === indexPath) throw new Error('cannot replace journal');
       files.set(dest, files.get(source));
       files.delete(source);
+      writes.push(dest);
     },
     unlinkSync(name) { files.delete(name); }
   };
   const api = load('CodexHistory', {
-    '@kit.ArkTS': { util: { ...kit.util, generateRandomUUID: () => 'fixture-' + ++serial } },
+    '@kit.ArkTS': { util: { ...kit.util, generateRandomUUID: () => 'f0000000-0000-4000-8000-' + (++serial).toString(16).padStart(12, '0') } },
     '@kit.CoreFileKit': { fileIo: fs }, './CodexAssist': assistant(), './CodexModels': codexModels
   });
-  return { ...api, open: () => new api.CodexHistory('/fixture'), files, path,
+  return { ...api, open: () => new api.CodexHistory('/fixture'), files, path, directory, indexPath, writes,
+    index: () => JSON.parse(files.get(indexPath)),
     rejectRename(value) { rejectRename = value; } };
 }
 
@@ -293,11 +300,101 @@ test('a stale panel or failed journal replacement cannot lose the last confirmed
   latest.chats[0].draft = 'new unsent text';
   panel.save(latest);
   assert.throws(() => oldPanel.save(old), /CodexHistoryUnavailable/);
-  const confirmed = fixture.files.get(fixture.path);
+  const confirmed = [...fixture.files];
   fixture.rejectRename(true);
   assert.throws(() => panel.save(fixture.changeCodexSession(latest, 'a', 'delete')), /cannot replace journal/);
-  assert.deepEqual([...fixture.files], [[fixture.path, confirmed]]);
+  assert.deepEqual([...fixture.files], confirmed);
   assert.equal(fixture.open().load().chats[0].draft, 'new unsent text');
+});
+
+test('migration publishes the legacy journal only after the new index and keeps all old fields on a failed commit', () => {
+  const journal = { version: 1, current: 'a', chats: [savedSession, { ...savedSession, id: 'archive', archived: true }] };
+  const fixture = sessionHistory(journal);
+  const history = fixture.open();
+  const legacy = history.load();
+  fixture.rejectRename(true);
+  assert.throws(() => history.save(legacy), /cannot replace journal/);
+  assert.deepEqual([...fixture.files], [[fixture.path, JSON.stringify(journal)]]);
+  fixture.rejectRename(false);
+  history.save(legacy);
+  assert.equal(fixture.index().version, 2);
+  assert.equal(fixture.files.has(fixture.path), false);
+  assert.deepEqual(plain(fixture.open().load()), journal);
+});
+
+test('editing a draft and streaming one turn leave the other conversation and earlier replies on their original files', () => {
+  const prior = { ...savedSession.turns[0], answer: 'long previous text 🧪'.repeat(25000) };
+  const pending = { ...savedSession.turns[0], number: 2, question: 'Stream here', answer: '', state: 'sending' };
+  const journal = { version: 1, current: 'a', chats: [{ ...savedSession, turns: [prior] }, { ...savedSession, id: 'b' }] };
+  const fixture = sessionHistory(journal);
+  const history = fixture.open();
+  const value = history.load();
+  history.save(value);
+  const baseline = fixture.index();
+  value.chats[0].turns.push(pending);
+  history.save(value);
+  const submitted = fixture.index();
+  assert.equal(submitted.chats[0].turns[0], baseline.chats[0].turns[0]);
+  fixture.writes.length = 0;
+  value.current = 'b';
+  value.chats[1].draft = 'Draft while reply is still arriving';
+  history.save(value);
+  assert.equal(fixture.writes.length, 2);
+  assert.deepEqual(fixture.index().chats[0], submitted.chats[0]);
+  assert.equal(fixture.index().chats[1].turns[0], submitted.chats[1].turns[0]);
+  fixture.writes.length = 0;
+  pending.answer = 'Received text 🚀';
+  history.save(value);
+  const checkpoint = fixture.index();
+  assert.equal(fixture.writes.length, 2);
+  assert.equal(checkpoint.chats[0].metadata, submitted.chats[0].metadata);
+  assert.equal(checkpoint.chats[0].turns[0], submitted.chats[0].turns[0]);
+  assert.equal(fixture.files.has(fixture.directory + submitted.chats[0].turns[1] + '.json'), false);
+  const restored = fixture.open().load();
+  assert.equal(restored.current, 'b');
+  assert.equal(restored.chats[1].draft, value.chats[1].draft);
+  assert.equal(restored.chats[0].turns[0].answer, prior.answer);
+  assert.deepEqual(plain(restored.chats[0].turns[1]), { ...pending, state: 'interrupted', error: 'CodexUnconfirmedRequest' });
+});
+
+test('confirmed deletion removes its records and startup only collects unreferenced history files', () => {
+  const fixture = sessionHistory({ version: 1, current: 'a', chats: [savedSession, { ...savedSession, id: 'b' }] });
+  const store = fixture.open();
+  const value = store.load();
+  store.save(value);
+  const before = fixture.index();
+  store.save(fixture.changeCodexSession(value, 'a', 'delete'));
+  const survivor = before.chats[1];
+  assert.deepEqual(fixture.index().chats, [survivor]);
+  for (const id of [before.chats[0].metadata, ...before.chats[0].turns]) {
+    assert.equal(fixture.files.has(fixture.directory + id + '.json'), false);
+  }
+  const orphan = fixture.directory + 'f0000000-0000-4000-8000-123456789abc.json';
+  const staging = fixture.directory + 'f0000000-0000-4000-8000-123456789abd.tmp';
+  const unrelated = fixture.directory + 'note.txt';
+  for (const file of [orphan, staging, unrelated]) fixture.files.set(file, 'unreferenced');
+  assert.equal(fixture.open().load().current, 'b');
+  assert.equal(fixture.files.has(orphan), false);
+  assert.equal(fixture.files.has(staging), false);
+  assert.equal(fixture.files.has(unrelated), true);
+  assert.equal(fixture.files.has(fixture.directory + survivor.turns[0] + '.json'), true);
+});
+
+test('a published index with a missing or invalid record stays authoritative and preserves its evidence', () => {
+  const journal = { version: 1, current: 'a', chats: [savedSession] };
+  const fixture = sessionHistory(journal);
+  const history = fixture.open();
+  history.save(history.load());
+  const index = fixture.index();
+  const entry = index.chats[0];
+  fixture.files.set(fixture.path, JSON.stringify(journal));
+  fixture.files.delete(fixture.directory + entry.turns[0] + '.json');
+  assert.throws(() => fixture.open().load(), /CodexHistoryUnavailable/);
+  assert.equal(fixture.files.has(fixture.path), true);
+  assert.equal(fixture.files.has(fixture.directory + entry.metadata + '.json'), true);
+  entry.turns[0] = '../codex-assist-v1';
+  fixture.files.set(fixture.indexPath, JSON.stringify(index));
+  assert.throws(() => fixture.open().load(), /CodexHistoryUnavailable/);
 });
 
 test('session loading rejects an archived current session or malformed optional composer fields', () => {

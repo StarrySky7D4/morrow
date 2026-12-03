@@ -53,7 +53,7 @@ export struct CodexAssistant {
   @State private endpoints: EndpointRecord[] = [];
   @State private digest: string = '';
   @State @Watch('initialChanged') private busy: boolean = false;
-  @State private running: boolean = false;
+  @State private runningChat: string = '';
   @State private status: string = '';
   @State private choosing: boolean = false;
   @State private search: string = '';
@@ -74,6 +74,7 @@ export struct CodexAssistant {
   private modelLookup?: CodexRun;
 
   private t(zh: string, en: string): string { return this.locale.startsWith('zh') ? zh : en; }
+  private canEditSessions(): boolean { return this.active && (!this.busy || !!this.runningChat); }
   private chat(): CodexChat | undefined {
     return this.journal?.chats.find((item: CodexChat): boolean => item.id === this.journal?.current);
   }
@@ -187,7 +188,7 @@ export struct CodexAssistant {
   }
 
   private editPrompt(id: string, question: string, action: string): void {
-    if (!this.active || this.busy || this.journal?.current !== id ||
+    if (!this.canEditSessions() || this.journal?.current !== id ||
       (question === this.question && action === this.action)) { return; }
     this.question = question; this.action = action;
     this.cancelDraftWrite();
@@ -206,7 +207,7 @@ export struct CodexAssistant {
 
   private initialChanged(): void {
     const request = this.initial;
-    if (this.alive && this.active && request && request.nonce !== this.appliedInitial && !this.busy) {
+    if (this.alive && this.canEditSessions() && request && request.nonce !== this.appliedInitial) {
       this.appliedInitial = request.nonce;
       this.addLink(request.link);
       this.onLinkHandled(request.nonce);
@@ -215,7 +216,7 @@ export struct CodexAssistant {
 
   private addLink(link: CodexLink): void {
     const chat = this.chat();
-    if (!chat || this.busy) { return; }
+    if (!chat || !this.canEditSessions()) { return; }
     const links = chat.links.slice();
     const index = links.findIndex((item: CodexLink): boolean => item.id === link.id);
     if (index < 0 && links.length >= 16) { this.status = 'CodexReferenceLimit'; return; }
@@ -228,14 +229,14 @@ export struct CodexAssistant {
 
   private removeLink(id: string): void {
     const chat = this.chat();
-    if (chat && !this.busy) {
+    if (chat && this.canEditSessions()) {
       this.changeChat(chat.id, {
         links: chat.links.filter((link: CodexLink): boolean => link.id !== id) });
     }
   }
 
   private selectChat(id: string): void {
-    if (!this.active || this.busy || !this.journal || id === this.journal.current ||
+    if (!this.canEditSessions() || !this.journal || id === this.journal.current ||
       !this.activeChats().some((chat: CodexChat): boolean => chat.id === id) || !this.flushDraft()) { return; }
     if (this.save({ version: this.journal.version, current: id, chats: this.journal.chats, connection: this.journal.connection })) {
       this.useCurrentChat();
@@ -243,7 +244,7 @@ export struct CodexAssistant {
   }
 
   private createChat(): void {
-    if (!this.active || this.busy || !this.journal || !this.flushDraft()) { return; }
+    if (!this.canEditSessions() || !this.journal || !this.flushDraft()) { return; }
     const chat = newCodexChat();
     if (this.save({ version: this.journal.version, current: chat.id, chats: [chat].concat(this.journal.chats),
       connection: this.journal.connection })) { this.useCurrentChat(); }
@@ -252,12 +253,12 @@ export struct CodexAssistant {
   private renameSession(id: string, name: string): boolean {
     const chat = this.chat();
     const title = name.trim();
-    return this.active && !this.busy && !!chat && chat.id === id && !!title &&
+    return this.canEditSessions() && !!chat && chat.id === id && !!title &&
       (chat.title === title || this.changeChat(chat.id, { title }));
   }
 
   private changeSession(id: string, change: CodexSessionChange): boolean {
-    if (!this.active || this.busy || !this.journal || !this.flushDraft()) { return false; }
+    if (!this.canEditSessions() || !this.journal || id === this.runningChat || !this.flushDraft()) { return false; }
     const current = this.journal.current;
     const next = changeCodexSession(this.journal, id, change);
     if (!next || !this.save(next)) { return false; }
@@ -269,15 +270,18 @@ export struct CodexAssistant {
     const id = this.chat()?.id ?? '';
     return [
       { value: this.t('重命名', 'Rename'), action: () => this.openSessionDialog('rename', id) },
-      { value: this.t('归档', 'Archive'), action: () => { if (this.journal?.current === id) { this.changeSession(id, 'archive'); } } },
+      { value: this.t('归档', 'Archive'), enabled: id !== this.runningChat,
+        action: () => { if (this.journal?.current === id) { this.changeSession(id, 'archive'); } } },
       { value: this.t('已归档会话', 'Archived conversations'), action: () => this.openSessionDialog('archive', id) },
-      { value: this.t('删除会话', 'Delete conversation'), action: () => this.openSessionDialog('delete', id) }
+      { value: this.t('删除会话', 'Delete conversation'), enabled: id !== this.runningChat,
+        action: () => this.openSessionDialog('delete', id) }
     ];
   }
 
   private openSessionDialog(kind: CodexSessionDialogKind, id: string): void {
     const chat = this.chat();
-    if (!this.active || this.busy || !chat || chat.id !== id || this.sessionDialog || this.messageDialog) { return; }
+    if (!this.canEditSessions() || !chat || chat.id !== id || (kind === 'delete' && id === this.runningChat) ||
+      this.sessionDialog || this.messageDialog) { return; }
     const dialog = new CustomDialogController({
       builder: CodexSessionDialog({ kind, selected: chat,
         archived: this.journal?.chats.filter((item: CodexChat): boolean => item.archived === true) ?? [],
@@ -301,7 +305,7 @@ export struct CodexAssistant {
   }
 
   private openMessageDialog(id: string, text: string, edit: boolean): void {
-    if (!this.alive || !this.active || this.journal?.current !== id || (edit && this.busy) ||
+    if (!this.alive || !this.active || this.journal?.current !== id || (edit && !this.canEditSessions()) ||
       this.messageDialog || this.sessionDialog) { return; }
     const save = (): boolean => this.messageDialog === dialog && (!edit || this.journal?.current === id && this.flushDraft());
     const dialog = new CustomDialogController({
@@ -540,6 +544,10 @@ export struct CodexAssistant {
     this.status = ''; this.preview = '';
     const turn = review.turn;
     let admitted = false;
+    let answer = '';
+    let state = 'complete';
+    let notice = '';
+    let lastWrite = 0;
     const title = review.chat.title || turn.question.slice(0, scalarPrefix(turn.question, 42).end);
     try {
       await this.refresh();
@@ -558,23 +566,36 @@ export struct CodexAssistant {
       if (!admitted) { return; }
       this.useCurrentChat();
       const provider: CodexProvider = { endpoint, transport, revision: this.catalog.revision, connection: review.connection };
-      this.runner = new CodexRun(provider, (): boolean => this.alive && this.active && this.journal?.current === review.chat.id);
-      this.running = true;
-      turn.answer = await this.runner.run(library, assistant, turn, review.chat.turns, this.readCard,
-        (value: string): void => { if (this.alive && this.active) { this.preview = value; } }, this.readAttachment);
-      turn.state = 'complete';
+      const id = review.chat.id;
+      this.runningChat = id;
+      this.runner = new CodexRun(provider, (): boolean => this.alive && this.active && this.runningChat === id);
+      answer = await this.runner.run(library, assistant, turn, review.chat.turns, this.readCard, (value: string): void => {
+        if (!this.alive || this.runningChat !== id || this.preview === value) { return; }
+        this.preview = value;
+        const now = Date.now();
+        if (now - lastWrite >= 500) {
+          lastWrite = now;
+          this.recordReply(id, turn.number, 'sending', value, '');
+        }
+      }, this.readAttachment);
     } catch (error) {
-      turn.state = this.runner?.cancelled() || !this.active ? 'stopped' : 'failed';
-      turn.answer = this.preview;
-      turn.error = turn.state === 'stopped' ? 'CodexStopped' : (error as Error).message || 'CodexRequestFailed';
-      if (!admitted) { this.status = turn.error; }
+      state = this.runner?.cancelled() || !this.active ? 'stopped' : 'failed';
+      answer = this.preview;
+      notice = state === 'stopped' ? 'CodexStopped' : (error as Error).message || 'CodexRequestFailed';
+      if (!admitted) { this.status = notice; }
     } finally {
-      const chat = this.chat();
-      if (admitted && chat?.id === review.chat.id) {
-        this.changeChat(chat.id, { turns: review.chat.turns.concat(turn) });
-      }
-      this.runner = undefined; this.preview = ''; this.running = false; this.busy = false;
+      if (admitted) { this.recordReply(review.chat.id, turn.number, state, answer, notice); }
+      this.runner = undefined; this.preview = ''; this.runningChat = ''; this.busy = false;
     }
+  }
+
+  private recordReply(id: string, number: number, state: string, answer: string, error: string): void {
+    const chat = this.journal?.chats.find((item: CodexChat): boolean => item.id === id);
+    const pending = chat?.turns[chat.turns.length - 1];
+    if (!chat || !pending || pending.number !== number || pending.state !== 'sending') { return; }
+    const turn: CodexTurn = { number, question: pending.question, action: pending.action, references: pending.references,
+      state, answer, error };
+    this.changeChat(id, { turns: chat.turns.slice(0, -1).concat(turn) });
   }
 
   private async review(turn: CodexTurn, create: boolean): Promise<void> {
@@ -632,29 +653,29 @@ export struct CodexAssistant {
           Row({ space: 4 }) {
             ForEach(this.chat()?.links ?? [], (link: CodexLink) => {
               Button(link.title, { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent)
-                .backgroundColor(Color.Transparent).enabled(!this.busy).onClick(() => this.onOpenCard(link.id))
+                .backgroundColor(Color.Transparent).enabled(this.canEditSessions()).onClick(() => this.onOpenCard(link.id))
               Button('×', { type: ButtonType.Normal }).fontSize(11).fontColor(this.muted).backgroundColor(Color.Transparent)
-                .accessibilityText(this.t('移除引用', 'Unlink card')).enabled(!this.busy).onClick(() => this.removeLink(link.id))
+                .accessibilityText(this.t('移除引用', 'Unlink card')).enabled(this.canEditSessions()).onClick(() => this.removeLink(link.id))
             }, (link: CodexLink): string => link.id + link.source)
           }
         }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%')
       }
       Row({ space: 4 }) {
         TextArea({ text: this.question, placeholder: this.t('输入问题…', 'Ask a question…') }).id('codex-prompt').fontSize(13)
-          .height(76).layoutWeight(1).enabled(!this.busy).onChange((value: string, preview?: PreviewText): void => {
+          .height(76).layoutWeight(1).enabled(this.canEditSessions()).onChange((value: string, preview?: PreviewText): void => {
             if (!preview?.value.length && !this.messageDialog) { this.editPrompt(id, value, this.action); }
           })
         Button('⤢', { type: ButtonType.Normal }).id('codex-long-edit').width(32).height(38).padding(0)
           .fontSize(17).fontColor(this.muted).backgroundColor(Color.Transparent)
-          .accessibilityText(this.t('展开输入框', 'Expand message editor')).enabled(!this.busy)
+          .accessibilityText(this.t('展开输入框', 'Expand message editor')).enabled(this.canEditSessions())
           .onClick(() => this.openMessageDialog(id, this.question, true))
       }.width('100%').alignItems(VerticalAlign.Top)
       Row({ space: 5 }) {
         Button(this.t('引用卡片', 'Link card'), { type: ButtonType.Normal }).id('codex-add-card').fontSize(11)
-          .fontColor(this.accent).backgroundColor(Color.Transparent).enabled(!this.busy)
+          .fontColor(this.accent).backgroundColor(Color.Transparent).enabled(this.canEditSessions())
           .onClick(() => { this.choosing = !this.choosing; this.matches = this.findCards(this.search); })
         Select(codexActions.map((action: string): SelectOption => ({ value: this.label(action) })))
-          .id('codex-actions').value(this.label(this.action)).enabled(!this.busy)
+          .id('codex-actions').value(this.label(this.action)).enabled(this.canEditSessions())
           .onSelect((index: number): void => this.editPrompt(id, this.question, codexActions[index]))
         Button({ type: ButtonType.Normal }) {
           Row({ space: 2 }) {
@@ -666,7 +687,7 @@ export struct CodexAssistant {
         }.id('codex-model-picker').accessibilityText(this.t('选择模型', 'Choose model')).layoutWeight(1)
           .backgroundColor(Color.Transparent).height(36).padding({ left: 3, right: 3 }).enabled(!this.busy)
           .onClick(() => this.openModelPicker(id))
-        if (this.running) {
+        if (this.runningChat === id) {
           Button(this.t('停止', 'Stop')).fontSize(11).id('codex-stop').onClick(() => this.runner?.stop())
         } else {
           Button(this.t('发送', 'Send')).id('codex-send').fontSize(11).backgroundColor(this.accent)
@@ -678,22 +699,26 @@ export struct CodexAssistant {
     }.width('100%')
   }
 
+  private sessionLabel(chat: CodexChat): string {
+    return (chat.title || this.t('新会话', 'New conversation')) + (chat.id === this.runningChat ? ' …' : '');
+  }
+
   @Builder
   SessionBar() {
     Row({ space: 4 }) {
-      Select(this.activeChats().map((chat: CodexChat): SelectOption => ({ value: chat.title || this.t('新会话', 'New conversation') })))
-        .id('codex-sessions').value(this.chat()!.title || this.t('新会话', 'New conversation')).layoutWeight(1)
+      Select(this.activeChats().map((chat: CodexChat): SelectOption => ({ value: this.sessionLabel(chat) })))
+        .id('codex-sessions').value(this.sessionLabel(this.chat()!)).layoutWeight(1)
         .font({ size: 13, family: this.family }).fontColor(this.ink).backgroundColor(Color.Transparent)
-        .enabled(!this.busy).onSelect((index: number): void => {
+        .enabled(this.canEditSessions()).onSelect((index: number): void => {
           const chat = this.activeChats()[index];
           if (chat) { this.selectChat(chat.id); }
         })
       Button('+', { type: ButtonType.Normal }).id('codex-new-session').width(32).height(36).padding(0)
         .fontSize(17).fontColor(this.accent).backgroundColor(Color.Transparent)
-        .accessibilityText(this.t('新建会话', 'New conversation')).enabled(!this.busy).onClick(() => this.createChat())
+        .accessibilityText(this.t('新建会话', 'New conversation')).enabled(this.canEditSessions()).onClick(() => this.createChat())
       Button('⋯', { type: ButtonType.Normal }).id('codex-session-menu').width(36).height(36).padding(0)
         .fontSize(18).fontColor(this.muted).backgroundColor(Color.Transparent)
-        .accessibilityText(this.t('会话管理', 'Manage conversation')).enabled(!this.busy).bindMenu(this.sessionMenu())
+        .accessibilityText(this.t('会话管理', 'Manage conversation')).enabled(this.canEditSessions()).bindMenu(this.sessionMenu())
     }.width('100%')
   }
 
@@ -715,7 +740,8 @@ export struct CodexAssistant {
         this.SessionBar()
         ForEach([this.chat()!], (chat: CodexChat) => {
           if (this.choosing) { this.LinkPicker() }
-          CodexTranscript({ turns: this.chat()?.turns ?? [], preview: this.preview, busy: this.busy, locale: this.locale,
+          CodexTranscript({ turns: this.chat()?.turns ?? [], preview: this.runningChat === chat.id ? this.preview : '',
+            busy: this.busy, locale: this.locale,
             family: this.family, ink: this.ink, muted: this.muted, accent: this.accent, line: this.line,
             onReadQuestion: (turn: CodexTurn): void => this.openMessageDialog(chat.id, turn.question, false),
             onCopyAnswer: (text: string): void => { this.copyAnswer(text); }, onOpenLink: this.onOpenLink,
