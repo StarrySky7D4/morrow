@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-03 **v121 / dev111** 对照 Flutter 的 API 模型连接表单。鸿蒙沿用 Windows 的 Rust HTTP 转发插件、端点批准及鸿蒙系统密钥库，在 Codex 内完成地址解析、凭据保存和审批。[v121 验证](../reports/ui-source/v121/validation.md)
+
 2026-12-03 **v120 / dev110** 对照 Flutter 的 Codex 模型选择器。鸿蒙沿用会话记录以及 Rust 插件的端点审批、HTTP 任务和取消回执，在会话内按 API 地址保存所选模型。[v120 验证](../reports/ui-source/v120/validation.md)
 
 2026-12-03 **v119 / dev109** 对照 Flutter 的长文编辑、问题摘要、回答展示和聊天滚动。鸿蒙沿用会话草稿与 Rust Markdown 预览，统一长问题和附件文本分页的 Unicode 偏移。[v119 验证](../reports/ui-source/v119/validation.md)

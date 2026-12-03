@@ -1,18 +1,20 @@
 import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
-import { CodexFormat } from '../model/CodexResponse';
 import { ReadCodexAttachment } from '../model/CodexAttachment';
 import { CodexChat, CodexChatUpdate, CodexHistory, CodexJournal, CodexSessionChange, changeCodexSession, newCodexChat,
   updateCodexChat } from '../model/CodexHistory';
 import { CodexSessionDialog, CodexSessionDialogKind } from './CodexSessionDialog';
 import { CodexMessageDialog } from './CodexMessageDialog';
 import { CodexModelPicker } from './CodexModelPicker';
+import { CodexConnectionDialog } from './CodexConnectionDialog';
 import { CodexTranscript } from './CodexTranscript';
 import { CodexModelScope, chooseCodexModel, codexModelsTarget, modelForScope, validCodexModelId } from '../model/CodexModels';
 import { scalarPrefix } from '../model/CodexText';
 import { CodexConnection, CodexLink, CodexLinkRequest, CodexProposal, CodexProvider, CodexRun, CodexTurn, canAskCodex, codexActions,
-  codexPackage, codexPackageId, codexPackageVersion, codexProposal, codexTransport, validCodexConnection } from '../model/CodexAssist';
+  codexPackage, codexPackageId, codexPackageVersion, codexProposal, codexTransport, codexTransportId, validCodexConnection } from '../model/CodexAssist';
+import { CodexConnectionPlan, codexConnectionFromPlan, codexHttpBundle, codexHttpDigest, codexTransportReady,
+  saveCodexApproval } from '../model/CodexSetup';
 import { EndpointRecord, readEndpointApprovals } from '../model/PluginEndpoints';
 import { PluginEntry, PluginView, PluginWorkbench } from '../model/PluginWorkbench';
 import { CardView } from '../model/Workbench';
@@ -53,17 +55,12 @@ export struct CodexAssistant {
   @State @Watch('initialChanged') private busy: boolean = false;
   @State private running: boolean = false;
   @State private status: string = '';
-  @State private configuring: boolean = false;
   @State private choosing: boolean = false;
   @State private search: string = '';
   @State private matches: CodexLink[] = [];
   @State private question: string = '';
   @State private action: string = 'codex.assist.ask';
   @State private preview: string = '';
-  @State private endpointKey: string = '';
-  @State private model: string = '';
-  @State private target: string = '/v1/responses';
-  @State private format: CodexFormat = 'responses';
   private library?: PluginWorkbench;
   private history?: CodexHistory;
   private runner?: CodexRun;
@@ -73,6 +70,7 @@ export struct CodexAssistant {
   private sessionDialog?: CustomDialogController;
   private messageDialog?: CustomDialogController;
   private modelDialog?: CustomDialogController;
+  private connectionDialog?: CustomDialogController;
   private modelLookup?: CodexRun;
 
   private t(zh: string, en: string): string { return this.locale.startsWith('zh') ? zh : en; }
@@ -86,12 +84,8 @@ export struct CodexAssistant {
     return this.catalog.entries.find((entry: PluginEntry): boolean => !!this.digest && entry.id === codexPackageId &&
       entry.version === codexPackageVersion && entry.digest === this.digest && entry.enabled && entry.runnable);
   }
-  private endpointId(endpoint: EndpointRecord): string { return endpoint.reference + ':' + endpoint.revision; }
   private choices(): EndpointRecord[] {
     return this.endpoints.filter((endpoint: EndpointRecord): boolean => !!codexTransport(endpoint, this.catalog.entries));
-  }
-  private selected(): EndpointRecord | undefined {
-    return this.choices().find((record: EndpointRecord): boolean => this.endpointId(record) === this.endpointKey);
   }
   private connectionEndpoint(connection: CodexConnection): EndpointRecord | undefined {
     return this.choices().find((record: EndpointRecord): boolean => record.reference === connection.reference &&
@@ -106,11 +100,6 @@ export struct CodexAssistant {
     try {
       this.journal = this.history.load();
       this.useCurrentChat();
-      const saved = this.journal.connection;
-      if (saved) {
-        this.endpointKey = saved.reference + ':' + saved.revision;
-        this.model = saved.model; this.target = saved.target; this.format = saved.format;
-      }
       this.initialChanged();
     } catch (_) {
       this.status = 'CodexHistoryUnavailable';
@@ -124,6 +113,7 @@ export struct CodexAssistant {
     this.closeSessionDialog();
     this.closeMessageDialog();
     this.closeModelPicker();
+    this.closeConnection();
     this.alive = false;
     this.runner?.stop();
     this.library?.dispose();
@@ -181,7 +171,7 @@ export struct CodexAssistant {
   private activityChanged(): void {
     if (!this.alive) { return; }
     if (this.active) { this.initialChanged(); }
-    else { this.flushDraft(); this.closeSessionDialog(); this.closeMessageDialog(); this.closeModelPicker(); }
+    else { this.flushDraft(); this.closeSessionDialog(); this.closeMessageDialog(); this.closeModelPicker(); this.closeConnection(); }
   }
 
   private cancelDraftWrite(): void {
@@ -437,26 +427,80 @@ export struct CodexAssistant {
   }
 
   private async showConnection(): Promise<void> {
-    if (this.busy) { return; }
-    this.configuring = !this.configuring;
-    if (this.configuring) {
-      this.busy = true;
-      try { await this.refresh(); }
-      catch (_) { this.status = 'CodexConnectionChanged'; }
-      finally { this.busy = false; }
-    }
+    if (!this.alive || !this.active || this.busy || !this.journal || this.connectionDialog || this.modelDialog ||
+      this.messageDialog || this.sessionDialog) { return; }
+    this.busy = true;
+    try { await this.refresh(); }
+    catch (_) { this.status = 'CodexConnectionChanged'; return; }
+    finally { this.busy = false; }
+    if (!this.alive || !this.active || !this.catalog.ready || this.catalog.error) { return; }
+    const initial = this.journal.connection;
+    const origin = this.endpoints.find((item: EndpointRecord): boolean => item.reference === initial?.reference)?.policy.origin;
+    const selectedTransport = this.catalog.entries.find((entry: PluginEntry): boolean => entry.id === codexTransportId);
+    const digest = selectedTransport?.digest ?? codexHttpDigest;
+    const owns = (): boolean => this.alive && this.active && this.connectionDialog === dialog;
+    const dialog = new CustomDialogController({
+      builder: CodexConnectionDialog({ endpoints: this.choices(), initial, initialAddress: origin && initial ? origin + initial.target : '',
+        locale: this.locale, family: this.family, surface: this.surface, ink: this.ink, muted: this.muted, accent: this.accent,
+        onApprove: (plan: CodexConnectionPlan, key: string): Promise<CodexConnection> => this.approveConnection(plan, key, digest, owns),
+        onSave: (connection: CodexConnection): boolean => owns() && this.saveConnection(connection),
+        onManage: (): void => { if (owns()) { this.closeConnection(); this.onSetup(); } },
+        onClose: (): void => { if (owns()) { this.closeConnection(); } }
+      }),
+      alignment: DialogAlignment.Center, customStyle: true,
+      onWillDismiss: (action: DismissDialogAction): void => { if (!this.busy) { action.dismiss(); } },
+      onDidDisappear: (): void => { if (this.connectionDialog === dialog) { this.connectionDialog = undefined; } }
+    });
+    this.connectionDialog = dialog;
+    dialog.open();
   }
 
-  private saveConnection(): void {
+  private closeConnection(): void {
+    const dialog = this.connectionDialog;
+    this.connectionDialog = undefined;
+    dialog?.close();
+  }
+
+  private async approveConnection(plan: CodexConnectionPlan, key: string, digest: string, owns: () => boolean): Promise<CodexConnection> {
+    const library = this.library;
+    if (!library || !owns() || this.busy) { throw new Error('CodexServiceChanged'); }
+    this.busy = true;
+    try {
+      await this.refresh();
+      if (!owns() || !this.catalog.ready || this.catalog.error) { throw new Error('CodexServiceChanged'); }
+      const selected = plan.previous;
+      const previous = selected ? this.choices().find((record: EndpointRecord): boolean =>
+        record.reference === selected.reference && record.revision === selected.revision && record.policy.origin === plan.address.origin) : undefined;
+      if (selected && !previous) { throw new Error('CodexServiceChanged'); }
+      if (previous && !plan.draft) { return codexConnectionFromPlan(plan, previous); }
+
+      let transport = this.catalog.entries.find((entry: PluginEntry): boolean => entry.id === codexTransportId);
+      if (transport && transport.digest !== digest) { throw new Error('CodexTransportUnavailable'); }
+      if (!codexTransportReady(transport, plan.withKey)) {
+        if (digest !== codexHttpDigest) { throw new Error('CodexTransportUnavailable'); }
+        await library.approveBundledHttp(codexHttpBundle, codexTransportId, digest, plan.withKey, owns);
+        await this.refresh();
+        transport = this.catalog.entries.find((entry: PluginEntry): boolean => entry.id === codexTransportId && entry.digest === digest);
+      }
+      const revision = this.catalog.revision;
+      const current = (): boolean => owns() && this.catalog.ready && !this.catalog.error && this.catalog.revision === revision;
+      if (!current() || !transport || !codexTransportReady(transport, plan.withKey)) { throw new Error('CodexTransportUnavailable'); }
+      const approved = await saveCodexApproval(plan, key, revision, transport, this.endpoints, current);
+      if (!current()) { throw new Error('CodexApprovalUnconfirmed'); }
+      this.endpoints = this.endpoints.filter((item: EndpointRecord): boolean => item.reference !== approved.reference).concat(approved);
+      return codexConnectionFromPlan(plan, approved);
+    } finally { this.busy = false; }
+  }
+
+  private saveConnection(connection: CodexConnection): boolean {
+    if (!this.connectionEndpoint(connection) || !validCodexConnection(connection) || !this.flushDraft()) { return false; }
     const journal = this.journal;
-    const endpoint = this.selected();
-    if (!journal || !endpoint || this.busy) { return; }
-    const connection: CodexConnection = { reference: endpoint.reference, revision: endpoint.revision,
-      model: this.model.trim(), target: this.target.trim(), format: this.format };
-    if (!validCodexConnection(connection)) { this.status = 'CodexInvalidConnection'; return; }
-    if (this.save({ version: 1, current: journal.current, chats: journal.chats, connection })) {
-      this.configuring = false; this.status = '';
+    if (journal && this.save({ version: journal.version, current: journal.current, chats: journal.chats, connection })) {
+      this.status = '';
+      this.closeConnection();
+      return true;
     }
+    return false;
   }
 
   private label(action: string): string {
@@ -565,30 +609,6 @@ export struct CodexAssistant {
   }
 
   @Builder
-  Connection() {
-    Column({ space: 9 }) {
-      Select(this.choices().map((endpoint: EndpointRecord): SelectOption => ({ value: endpoint.policy.origin })))
-        .id('codex-endpoint').value(this.selected()?.policy.origin ?? this.t('已批准端点', 'Approved endpoint'))
-        .enabled(!this.busy).onSelect((index: number): void => { this.endpointKey = this.endpointId(this.choices()[index]); })
-      Select([{ value: 'Responses' }, { value: 'Chat Completions' }]).id('codex-format')
-        .value(this.format === 'responses' ? 'Responses' : 'Chat Completions').enabled(!this.busy)
-        .onSelect((index: number): void => {
-          this.format = index === 0 ? 'responses' : 'chat';
-          this.target = index === 0 ? '/v1/responses' : '/v1/chat/completions';
-        })
-      TextInput({ text: this.target, placeholder: this.t('请求路径', 'Request path') }).id('codex-target')
-        .fontSize(13).enabled(!this.busy).onChange((text: string): void => { this.target = text; })
-      TextInput({ text: this.model, placeholder: this.t('模型名称', 'Model name') }).id('codex-model')
-        .fontSize(13).enabled(!this.busy).onChange((text: string): void => { this.model = text; })
-      Row({ space: 8 }) {
-        Button(this.t('管理端点', 'Manage endpoints')).id('codex-setup').fontSize(12).enabled(!this.busy).onClick(() => this.onSetup())
-        Button(this.t('保存连接', 'Save connection')).id('codex-save-connection').fontSize(12)
-          .enabled(!this.busy && !!this.selected() && !!this.model.trim()).onClick(() => this.saveConnection())
-      }.width('100%').justifyContent(FlexAlign.End)
-    }.width('100%')
-  }
-
-  @Builder
   LinkPicker() {
     Column({ space: 8 }) {
       TextInput({ text: this.search, placeholder: this.t('搜索要引用的卡片', 'Find a card to link') }).id('codex-find-card')
@@ -688,9 +708,7 @@ export struct CodexAssistant {
           .accessibilityText(this.t('返回外观', 'Return to appearance')).onClick(() => { if (this.flushDraft()) { this.onClose(); } })
       }.width('100%')
       if (this.status) { Text(this.message(this.status)).fontSize(12).fontColor(this.muted).width('100%') }
-      if (this.configuring) {
-        this.Connection()
-      } else if (!this.assistant() && this.digest && this.catalog.ready) {
+      if (!this.assistant() && this.digest && this.catalog.ready) {
         Button(this.t('启用 Codex 卡片', 'Enable Codex card')).id('codex-enable').fontSize(13).backgroundColor(this.accent)
           .enabled(!this.busy && !!this.journal).onClick(() => this.enable())
       } else if (this.chat() && this.assistant()) {

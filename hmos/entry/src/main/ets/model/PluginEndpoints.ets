@@ -178,6 +178,10 @@ function matchesPolicy(actual: EndpointPolicy, expected: EndpointPolicy, matchOr
     policyLimits(actual).join(',') === policyLimits(expected).join(',');
 }
 
+export function matchesEndpointDraft(record: EndpointRecord, draft: EndpointDraft, selection: PluginEntry): boolean {
+  return matchesPolicy(record.policy, policyFor(draft, selection), true);
+}
+
 export async function saveEndpointApproval(revision: string, selection: PluginEntry, draft: EndpointDraft,
   previous?: EndpointRecord): Promise<EndpointRecord> {
   const policy = policyFor(draft, selection);

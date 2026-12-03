@@ -91,8 +91,10 @@ function decode(bytes: Uint8Array): string {
   return util.TextDecoder.create('utf-8', { fatal: true }).decodeWithStream(bytes, { stream: false });
 }
 
+export const codexTransportId: string = 'org.example.morrow.http-forward';
+
 export function codexTransport(endpoint: EndpointRecord, plugins: PluginEntry[]): PluginEntry | undefined {
-  if (endpoint.policy.packageId !== 'org.example.morrow.http-forward' || !endpoint.policy.methods.includes('POST') ||
+  if (endpoint.policy.packageId !== codexTransportId || !endpoint.policy.methods.includes('POST') ||
     (endpoint.usesCredential && Number(endpoint.credentialExpiresMs) <= Date.now())) { return undefined; }
   return httpTaskPlugin(endpoint, plugins);
 }

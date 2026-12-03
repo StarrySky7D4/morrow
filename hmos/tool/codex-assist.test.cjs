@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const { readFileSync } = require('node:fs');
 const { resolve } = require('node:path');
 const test = require('node:test');
@@ -74,6 +75,130 @@ function assistant(http = {}) {
   return load('CodexAssist', { '@kit.ArkTS': kit, './CodexResponse': response, './PluginHttpTasks': http,
     './CodexText': codexText, './CodexModels': codexModels });
 }
+
+function connectionSetup(handle = () => assert.fail('Address validation must not read or write an approval')) {
+  const workbench = { sendRaw: async wire => JSON.stringify(await handle(JSON.parse(wire))) };
+  const endpoints = load('PluginEndpoints', { './Workbench': { workbench } });
+  const credentials = load('PluginCredentials', { './Workbench': { workbench } });
+  const http = load('PluginHttpTasks', { './Workbench': { workbench }, '@kit.ArkTS': kit });
+  return load('CodexSetup', { '@kit.ArkTS': { url: { URL: { parseURL: value => new URL(value) } } },
+    './CodexAssist': assistant(http), './CodexModels': codexModels, './PluginCredentials': credentials,
+    './PluginEndpoints': endpoints });
+}
+
+const setupFields = { address: 'http://127.0.0.1:18755/tenant/v1', model: 'fixture-model', format: 'chat', exactPath: false };
+const setupSecret = 'fixture-key-v121';
+
+test('Codex connection recognizes Windows base URLs, exact API endpoints and native custom paths', () => {
+  const setup = connectionSetup();
+  assert.deepEqual(plain(setup.parseCodexAddress(' HTTPS://Api.Example.test:443/tenant/v1/ ', 'chat')),
+    { origin: 'https://api.example.test', target: '/tenant/v1/chat/completions', format: 'chat', profile: 1 });
+  assert.deepEqual(plain(setup.parseCodexAddress('https://api.example.test', 'responses')),
+    { origin: 'https://api.example.test', target: '/v1/responses', format: 'responses', profile: 1 });
+  assert.deepEqual(plain(setup.parseCodexAddress('http://[::1]:18755/tenant/responses', 'chat')),
+    { origin: 'http://[::1]:18755', target: '/tenant/responses', format: 'responses', profile: 2 });
+  assert.equal(setup.parseCodexAddress('https://localhost/v1', 'chat').profile, 3);
+  assert.equal(setup.parseCodexAddress('http://127.0.0.9:18755/compat/infer', 'chat', true).target, '/compat/infer');
+  assert.equal(setup.parseCodexAddress('http://127.0.0.9:18755/compat/responses', 'chat', true).format, 'chat');
+  assert.equal(setup.customCodexAddress('https://api.example.test/compat/responses', 'chat'), true);
+  assert.equal(setup.switchCodexApi('https://api.example.test/tenant/responses/', 'chat'), 'https://api.example.test/tenant/chat/completions');
+  assert.equal(setup.switchCodexApi('https://responses', 'chat'), 'https://responses');
+  for (const value of ['ftp://api.example.test', 'https://user@api.example.test', 'https://api.example.test/v1?x=y',
+    'https://api.example.test/v1#mark', 'https://api.example.test/v1/../x', 'https://api.example.test/v1/%2e%2e/x',
+    'https://api.example.test/v1//x', 'https://api.example.test:0', 'https://api.example.test:65536', 'https://api.example.test\\other']) {
+    assert.throws(() => setup.parseCodexAddress(value, 'chat'), /CodexServiceAddress/, value);
+  }
+  assert.throws(() => setup.parseCodexAddress('http://api.example.test/v1', 'chat'), /CodexServiceHttps/);
+});
+
+test('the connection preview retains existing approvals and never embeds API key text', () => {
+  const setup = connectionSetup();
+  const previous = { policy: { origin: 'http://127.0.0.1:18755', profile: 2, methods: ['POST'], rootCertificate: '',
+    maxRequestBytes: 32768, maxResponseBytes: 16384, maxHeaderBytes: 8192, maxConcurrent: 1, timeoutMs: 12000, maxFrameBytes: 131072 } };
+  const reuse = setup.planCodexConnection(setupFields, '', previous);
+  assert.equal(reuse.previous, previous);
+  assert.equal(reuse.draft, undefined);
+  const plan = setup.planCodexConnection(setupFields, setupSecret, previous);
+  assert.deepEqual(plain(plan.draft.methods), ['POST']);
+  assert.equal(plan.draft.limits[4], '12000');
+  assert.equal(plan.draft.lifetimeDays, '29');
+  assert.equal(JSON.stringify(plan).includes(setupSecret), false);
+  assert.throws(() => setup.planCodexConnection({ ...setupFields, address: 'https://api.example.test/v1' }, '', previous), /CodexServiceChanged/);
+  assert.throws(() => setup.planCodexConnection({ ...setupFields, model: '🧪'.repeat(33) }, ''), /CodexServiceModel/);
+  assert.throws(() => setup.planCodexConnection(setupFields, 'Bearer prefixed'), /CodexServiceKey/);
+  const bundle = readFileSync(resolve(__dirname, '../entry/src/main/resources/rawfile', setup.codexHttpBundle));
+  assert.equal(createHash('sha256').update(bundle).digest('hex'), setup.codexHttpDigest);
+});
+
+function nativeConnectionSetup(endpointResult, credentialResult = 'saved') {
+  const wireActions = [];
+  const revision = '32';
+  const createdMs = Date.now();
+  const day = 86400000;
+  const credential = { reference: 'a'.repeat(64), revision: '1', createdMs: String(createdMs), expiresMs: String(createdMs + 30 * day),
+    disabled: false, expired: false };
+  let savedEndpoint;
+  const committed = plugin => ({ ok: true, effect: 'committed', plugin });
+  const setup = connectionSetup(({ action, plugin }) => {
+    wireActions.push(action);
+    switch (action) {
+      case 'plugin_credential_list': return committed({ available: true, snapshot: '0'.repeat(64), entries: [], after: null });
+      case 'plugin_credential_save': {
+        const request = plugin.credential;
+        assert.deepEqual(request, { reference: '', expectedRevision: '0', headerName: 'authorization', headerValue: 'Bearer ' + setupSecret,
+          lifetimeDays: 30 });
+        if (credentialResult === 'unknown') throw new Error('Lost credential reply');
+        return committed({ record: credential });
+      }
+      case 'plugin_endpoint_save': {
+        const { reference, expectedRevision, lifetimeDays, policy } = plugin.endpoint;
+        assert.deepEqual([plugin.revision, reference, expectedRevision, lifetimeDays], [revision, '', '0', 29]);
+        assert.equal(policy.origin, 'http://127.0.0.1:18755');
+        assert.equal(policy.credentialReference, credential.reference);
+        assert.deepEqual(policy.methods, ['GET', 'POST']);
+        assert.equal(policy.packageDigest, setup.codexHttpDigest);
+        assert.equal(policy.timeoutMs, 30000);
+        savedEndpoint = { reference: 'b'.repeat(64), revision: '1', createdMs: String(createdMs), expiresMs: String(createdMs + 29 * day),
+          disabled: false, expired: false, usesCredential: true, credentialExpiresMs: credential.expiresMs, policy };
+        if (endpointResult === 'unknown') throw new Error('Lost endpoint reply');
+        if (endpointResult === 'rejected') return { ok: false, effect: 'not_committed', error: 'PluginEndpointOriginInvalid' };
+        return committed({ revision, record: savedEndpoint });
+      }
+      case 'plugin_endpoint_list': return committed({ revision, snapshot: '3'.repeat(64), entries: [savedEndpoint], after: null });
+      case 'plugin_credential_disable':
+        assert.deepEqual(plugin.credential, { reference: credential.reference, expectedRevision: '1' });
+        return committed({ record: { ...credential, disabled: true, revision: '2' } });
+      default: assert.fail('Unexpected native action ' + action);
+    }
+  });
+  const transport = { id: 'org.example.morrow.http-forward', digest: setup.codexHttpDigest, enabled: true, supportsHttp: true,
+    approvedIo: ['http-request', 'credential-use'] };
+  const plan = setup.planCodexConnection(setupFields, setupSecret);
+  return { wireActions, apply: () => setup.saveCodexApproval(plan, setupSecret, revision, transport, [], () => true),
+    toConnection: endpoint => setup.codexConnectionFromPlan(plan, endpoint) };
+}
+
+test('connection approval saves the key in the vault and persists only the confirmed endpoint identity', async () => {
+  const fixture = nativeConnectionSetup('saved');
+  assert.deepEqual(plain(fixture.toConnection(await fixture.apply())), { reference: 'b'.repeat(64), revision: '1',
+    format: 'chat', target: '/tenant/v1/chat/completions', model: 'fixture-model' });
+  assert.deepEqual(fixture.wireActions, ['plugin_credential_list', 'plugin_credential_save', 'plugin_endpoint_save']);
+});
+
+test('a lost endpoint reply is reconciled without repeating the approval or disabling its key', async () => {
+  const fixture = nativeConnectionSetup('unknown');
+  assert.equal((await fixture.apply()).reference, 'b'.repeat(64));
+  assert.deepEqual(fixture.wireActions, ['plugin_credential_list', 'plugin_credential_save', 'plugin_endpoint_save', 'plugin_endpoint_list']);
+});
+
+test('a rejected endpoint rolls back the newly issued credential; an unknown vault write stops before the endpoint', async () => {
+  const rejected = nativeConnectionSetup('rejected');
+  await assert.rejects(rejected.apply(), /PluginEndpointOriginInvalid/);
+  assert.deepEqual(rejected.wireActions, ['plugin_credential_list', 'plugin_credential_save', 'plugin_endpoint_save', 'plugin_credential_disable']);
+  const unknown = nativeConnectionSetup('saved', 'unknown');
+  await assert.rejects(unknown.apply(), /CodexApprovalUnconfirmed/);
+  assert.deepEqual(unknown.wireActions, ['plugin_credential_list', 'plugin_credential_save']);
+});
 
 function sessionHistory(journal) {
   const path = '/fixture/codex-assist-v1.json';

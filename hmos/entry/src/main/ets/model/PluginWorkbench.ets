@@ -280,31 +280,58 @@ export class PluginWorkbench {
     }, true);
   }
 
+  private async installBundled(name: string, validate: (entry: PluginEntry) => boolean, active: () => boolean): Promise<PluginEntry> {
+    const file = await captureBundledPlugin(this.context, name);
+    try {
+      const inspected = await file.read((fd: number): Promise<PluginBody> =>
+        this.call('plugin_inspect', { revision: this.revision }, fd));
+      const entry = inspected.preview;
+      if (!active() || !entry || !/^[0-9a-f]{64}$/.test(entry.digest) || !validate(entry) || inspected.revision !== this.revision) {
+        throw new Error('PluginPreviewInvalid');
+      }
+      let installed = this.entries.find((value: PluginEntry): boolean => value.id === entry.id);
+      if (!installed) {
+        await file.read((fd: number): Promise<PluginBody> => this.call('plugin_import', {
+          revision: this.revision, id: entry.id, digest: entry.digest
+        }, fd));
+        await this.refreshCatalog();
+        installed = this.entries.find((value: PluginEntry): boolean => value.id === entry.id);
+      }
+      if (!active() || installed?.digest !== entry.digest) { throw new Error('PluginSelectionChanged'); }
+      return installed;
+    } finally { await file.release(); }
+  }
+
   enableBundledTransform(name: string, id: string, version: string): Promise<void> {
     return this.run(async (): Promise<void> => {
       if (!this.ready || this.pending) { return; }
-      const file = await captureBundledPlugin(this.context, name);
-      try {
-        const inspected = await file.read((fd: number): Promise<PluginBody> =>
-          this.call('plugin_inspect', { revision: this.revision }, fd));
-        const entry = inspected.preview;
-        if (!entry || entry.id !== id || entry.version !== version || !/^[0-9a-f]{64}$/.test(entry.digest) ||
-          entry.declared.length || entry.declaredIo?.length || entry.commandOnly || entry.ioOnly ||
-          entry.dependencies.length || inspected.revision !== this.revision) { throw new Error('PluginPreviewInvalid'); }
-        let installed = this.entries.find((value: PluginEntry): boolean => value.id === id);
-        if (!installed) {
-          await file.read((fd: number): Promise<PluginBody> => this.call('plugin_import', {
-            revision: this.revision, id, digest: entry.digest
-          }, fd));
-          await this.refreshCatalog();
-          installed = this.entries.find((value: PluginEntry): boolean => value.id === id);
-        }
-        if (installed?.digest !== entry.digest) { throw new Error('PluginSelectionChanged'); }
-        if (!installed.enabled) {
-          await this.call('plugin_enable', { revision: this.revision, id, digest: entry.digest, enabled: true, approved: [] });
-          await this.refreshCatalog();
-        }
-      } finally { await file.release(); }
+      const entry = await this.installBundled(name, (item: PluginEntry): boolean => item.id === id && item.version === version &&
+        !item.declared.length && !item.declaredIo?.length && !item.commandOnly && !item.ioOnly && !item.dependencies.length,
+        (): boolean => !this.disposed);
+      if (!entry.enabled) {
+        await this.call('plugin_enable', { revision: this.revision, id, digest: entry.digest, enabled: true, approved: [] });
+        await this.refreshCatalog();
+      }
+    }, true);
+  }
+
+  approveBundledHttp(name: string, id: string, digest: string, withCredential: boolean, active: () => boolean): Promise<void> {
+    return this.run(async (): Promise<void> => {
+      if (!this.ready || this.pending || !active()) { return; }
+      const entry = await this.installBundled(name, (item: PluginEntry): boolean => item.id === id && item.digest === digest &&
+        item.supportsHttp === true && item.ioOnly === true && !item.declared.length && !item.dependencies.length &&
+        item.declaredIo?.slice().sort().join(',') === 'credential-use,http-request', active);
+      if (!active()) { return; }
+      const approved = entry.approvedIo ?? [];
+      const io = Array.from(new Set<string>(approved.concat(withCredential ? ['http-request', 'credential-use'] : ['http-request'])));
+      if (io.length !== approved.length) {
+        await this.call('plugin_io_approve', { revision: this.revision, id, digest, approvedIo: io });
+        await this.refreshCatalog();
+      }
+      if (active() && !entry.enabled) {
+        await this.call('plugin_enable', { revision: this.revision, id, digest, enabled: true, approved: entry.approved });
+        await this.refreshCatalog();
+      }
     }, true);
   }
 
