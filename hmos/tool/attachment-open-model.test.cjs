@@ -18,7 +18,13 @@ const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(
 
 function harness() {
   const exports = {}, logs = [], states = [], known = new Map(), faults = {};
-  const ctx = { cacheDir: '/app/cache' };
+  const ctx = {
+    cacheDir: '/app/cache',
+    async startAbility(want) {
+      logs.push(['startAbility', { ...want }]);
+      if (faults.launchError) throw faults.launchError;
+    },
+  };
   const uri = value => 'file://dev.morrow.hmos' + value.split('/').map(encodeURIComponent).join('/');
   let displayed = false, supported = true;
   const preview = {
@@ -51,7 +57,10 @@ function harness() {
     require(name) {
       if (name === '@kit.CoreFileKit') return { fileUri: { getUriFromPath: uri } };
       if (name === '@kit.PreviewKit') return { filePreview: preview };
-      if (name === '@kit.AbilityKit' || name === './AttachmentFiles') return {};
+      if (name === '@kit.AbilityKit') return { wantConstant: {
+        Flags: { FLAG_AUTH_READ_URI_PERMISSION: 1 },
+      } };
+      if (name === '@kit.BasicServicesKit' || name === './AttachmentFiles') return {};
       throw new Error('Unexpected source dependency: ' + name);
     },
   }, { filename: sourcePath });
@@ -80,6 +89,47 @@ test('verified private URI and SDK MIME reach the system viewer, launch never re
   assert.deepEqual(calls(f, 'openPreview')[0][1], { title: value.name, uri: value.uri, mimeType: 'text/plain' });
   assert.equal(f.model.snapshot().phase, 'displayed'); assert.equal(f.model.snapshot().retained, true);
   assert.equal(calls(f, 'release').length, 0); assert.equal(f.model.owns(value), true);
+});
+
+test('default application receives the verified URI with a read grant and no explicit recipient', async () => {
+  const f = harness(), value = f.lease();
+  assert.equal(await f.model.open(value, true), true);
+  assert.deepEqual(f.logs, [['startAbility', { action: 'ohos.want.action.viewData', uri: value.uri, flags: 1 }]]);
+  assert.equal(f.model.snapshot().default_app, true);
+  assert.equal(f.model.snapshot().retained, true);
+  assert.equal(f.model.snapshot().can_finish, true);
+  const replacement = f.create();
+  await replacement.reconcile();
+  await replacement.close();
+  assert.equal(f.logs.length, 1, 'no preview observation, closing or automatic cleanup');
+  await replacement.finishReadersClosed();
+  assert.equal(replacement.snapshot().retained, false);
+  assert.deepEqual(calls(f, 'release'), [['release', value.token]]);
+});
+
+test('a missing default handler releases its unused lease while an unconfirmed launch retains it', async () => {
+  for (const code of [16000019, 16000001, 16000068]) {
+    const f = harness(), value = f.lease(), missing = code !== 16000068;
+    f.faults.launchError = { code };
+    await f.model.open(value, true);
+    assert.equal(f.model.snapshot().phase, missing ? 'unsupported' : 'unknown');
+    assert.equal(f.model.owns(value), !missing);
+    assert.equal(f.model.snapshot().can_finish, !missing);
+    assert.deepEqual(calls(f, 'release'), missing ? [['release', value.token]] : []);
+    assert.equal(calls(f, 'openPreview').length, 0, 'no unrequested fallback');
+  }
+});
+
+test('external opening also refuses executable files and changed URI capabilities', async () => {
+  const f = harness();
+  await f.model.open(f.lease('Blocked.exe'), true);
+  assert.equal(calls(f, 'startAbility').length, 0);
+  const value = f.lease();
+  const opening = f.model.open(value, true);
+  value.uri = 'file://another.bundle/files/private.txt';
+  await opening;
+  assert.equal(calls(f, 'startAbility').length, 0);
+  assert.equal(f.model.snapshot().retained, false);
 });
 
 test('forged, wrong-purpose and arbitrary provider URI candidates are rejected without adopting or opening', async () => {

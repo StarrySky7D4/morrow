@@ -1,4 +1,5 @@
-import { common } from '@kit.AbilityKit';
+import { common, Want, wantConstant } from '@kit.AbilityKit';
+import { BusinessError } from '@kit.BasicServicesKit';
 import { fileUri } from '@kit.CoreFileKit';
 import { filePreview } from '@kit.PreviewKit';
 import { VerifiedPreview } from './AttachmentFiles';
@@ -10,6 +11,7 @@ export class AttachmentOpenState {
   retained: boolean = false;
   busy: boolean = false;
   can_finish: boolean = false;
+  default_app: boolean = false;
 }
 
 // A filename chooses only a viewer hint. It never chooses bytes, a path, an
@@ -74,12 +76,13 @@ class OpenLease {
   byte_length: string;
   sha256: string;
   purpose: string;
+  readonly defaultApp: boolean;
   dispatched: boolean = false;
   active: (lease: VerifiedPreview) => boolean;
   release: (token: string) => Promise<void>;
   constructor(handle: VerifiedPreview, active: (lease: VerifiedPreview) => boolean,
-    release: (token: string) => Promise<void>) {
-    this.handle = handle; this.token = handle.token; this.path = handle.path;
+    release: (token: string) => Promise<void>, defaultApp: boolean) {
+    this.handle = handle; this.token = handle.token; this.path = handle.path; this.defaultApp = defaultApp;
     this.uri = handle.uri; this.name = handle.name; this.byte_length = handle.byte_length;
     this.sha256 = handle.sha256; this.purpose = handle.purpose;
     this.active = active; this.release = release;
@@ -127,6 +130,7 @@ export class AttachmentOpen {
     const copy = new AttachmentOpenState();
     copy.phase = current.phase; copy.name = current.name; copy.message = current.message;
     copy.retained = this.session.lease !== undefined; copy.busy = current.busy; copy.can_finish = current.can_finish;
+    copy.default_app = this.session.lease?.defaultApp ?? false;
     return copy;
   }
 
@@ -160,15 +164,19 @@ export class AttachmentOpen {
 
   // false means the caller still owns the rejected candidate. true means this
   // controller adopted it, even if dispatch/cleanup later needs reconciliation.
-  open(lease: VerifiedPreview): Promise<boolean> {
+  open(lease: VerifiedPreview, defaultApp: boolean = false): Promise<boolean> {
     if (this.session.lease || this.session.state.busy || !this.admissible(lease)) { return Promise.resolve(false); }
-    const entry = new OpenLease(lease, this.active, this.release);
+    const entry = new OpenLease(lease, this.active, this.release, defaultApp);
     this.session.lease = entry; this.session.state.name = entry.name;
-    this.show('checking', '正在核对系统预览…', true);
+    this.show('checking', defaultApp ? '正在核对附件…' : '正在核对系统预览…', true);
     return this.queued(async (): Promise<void> => {
       try {
         if (attachmentOpenBlocked(entry.name)) {
           await this.releaseBeforeDispatch(entry, 'unsupported', '此文件类型不直接打开，可另存后查看。'); return;
+        }
+        if (entry.defaultApp) {
+          await this.openDefaultApp(entry);
+          return;
         }
         if (await filePreview.hasDisplayed(this.context)) {
           await this.releaseBeforeDispatch(entry, 'error', '系统已有预览窗口，请先关闭后再打开附件。'); return;
@@ -192,6 +200,31 @@ export class AttachmentOpen {
         else { this.show('unknown', '系统预览结果尚未确认，临时文件已保留。请关闭查看后核对。'); }
       }
     }).then((): boolean => true);
+  }
+
+  private async openDefaultApp(entry: OpenLease): Promise<void> {
+    if (!entry.valid()) {
+      await this.releaseBeforeDispatch(entry, 'error', '附件校验句柄已变化，未打开文件。');
+      return;
+    }
+    const want: Want = {
+      action: 'ohos.want.action.viewData',
+      uri: entry.uri,
+      flags: wantConstant.Flags.FLAG_AUTH_READ_URI_PERMISSION,
+    };
+    entry.dispatched = true;
+    this.show('opening', '正在打开默认应用…', true);
+    try {
+      await this.context.startAbility(want);
+      this.show('retained', '已请求系统打开附件。结束查看后可清理临时文件。', false, true);
+    } catch (error) {
+      const code = (error as BusinessError)?.code;
+      if (code === 16000001 || code === 16000019) {
+        await this.releaseBeforeDispatch(entry, 'unsupported', '无法打开文件，请先安装对应应用，或将附件另存后打开。');
+      } else {
+        this.show('unknown', '打开结果无法确认，临时文件已保留。请结束查看后再清理。', false, true);
+      }
+    }
   }
 
   private async releaseBeforeDispatch(entry: OpenLease, phase: string, message: string): Promise<void> {
@@ -220,7 +253,7 @@ export class AttachmentOpen {
   reconcile(): Promise<void> {
     return this.queued(async (): Promise<void> => {
       const entry = this.session.lease;
-      if (entry) { this.show('checking', '正在核对系统预览…', true); await this.observe(entry); }
+      if (entry && !entry.defaultApp) { this.show('checking', '正在核对系统预览…', true); await this.observe(entry); }
     });
   }
 
@@ -229,7 +262,7 @@ export class AttachmentOpen {
   close(): Promise<void> {
     return this.queued(async (): Promise<void> => {
       const entry = this.session.lease;
-      if (!entry) { return; }
+      if (!entry || entry.defaultApp) { return; }
       this.show('closing', '正在关闭系统预览…', true);
       try {
         if (entry.dispatched && await filePreview.hasDisplayed(this.context)) { await filePreview.closePreview(this.context); }
@@ -247,14 +280,14 @@ export class AttachmentOpen {
       if (!entry) { return; }
       this.show('checking', '正在核对结束查看…', true);
       try {
-        if (entry.dispatched && await filePreview.hasDisplayed(this.context)) {
+        if (!entry.defaultApp && entry.dispatched && await filePreview.hasDisplayed(this.context)) {
           this.show('displayed', '系统预览仍在显示，请先关闭系统预览。'); return;
         }
       } catch (_) { this.show('unknown', '系统预览状态无法确认，临时文件已保留。'); return; }
       try {
         await entry.release(entry.token);
         if (this.session.lease === entry) { this.session.lease = undefined; }
-        this.show('idle', '本次预览的临时文件已清理。');
+        this.show('idle', '本次查看的临时文件已清理。');
       } catch (_) { this.show('cleanup_failed', '临时文件清理未完成，已保留原句柄，请明确重试。', false, true); }
     });
   }

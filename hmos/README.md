@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-03 **v111 / dev101** 点按普通附件会按系统默认方式打开。附件行保留系统预览和另存入口，结束查看后可清理本次用于打开的副本。[v111 验证](reports/ui-source/v111/validation.md)
+
 2026-12-03 **v110 / dev100** 发布审批被拒后，服务管理保留已输入的监听地址。服务运行页随发布审批、端点和凭据状态刷新，已失效的端点不能继续用于启动。[v110 验证](reports/ui-source/v110/validation.md)
 
 2026-12-03 **v109 / dev99**「服务运行」可保存、替换、选择及停用 HUKS 保护的 TLS 身份。应用重启后可选择所保存的身份启动 HTTPS。[v109 验证](reports/ui-source/v109/validation.md)
