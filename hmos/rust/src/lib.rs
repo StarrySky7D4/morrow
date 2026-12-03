@@ -24,6 +24,7 @@ mod editor_draft_history;
 mod attachment_bridge;
 mod codex_attachment;
 mod library_protection;
+mod library_backup;
 #[cfg(any(unix, test))]
 mod codex_pdf;
 pub mod editor_draft;
@@ -238,6 +239,8 @@ struct LibraryProtectionView {
     supported: bool,
     state: &'static str,
     pending_events: String,
+    restore_pending: bool,
+    can_switch_previous: bool,
 }
 impl Reply {
     fn empty(effect: &'static str) -> Self {
@@ -275,6 +278,7 @@ pub struct Engine {
     audit: Option<library_protection::LibraryAudit>,
     audit_attention: bool,
     owner: library_protection::LibraryOwner,
+    root_owner: Option<library_protection::LibraryOwner>,
 }
 impl Engine {
     fn theme_workspace(&mut self) -> Result<&mut theme_workspace::ThemeWorkspace> {
@@ -424,12 +428,18 @@ impl Engine {
         result.and_then(|metadata| disconnected.map(|_| metadata))
     }
     pub fn open(path: &Path) -> Result<Self> {
-        let owner = library_protection::LibraryOwner::acquire(path)?;
-        Self::open_owned(owner)
+        let root = library_protection::LibraryOwner::acquire(path)?;
+        let selected = library_backup::selected_path(&root)?;
+        if selected == root.path() {
+            Self::open_owned(root, None)
+        } else {
+            let owner = library_protection::LibraryOwner::acquire(&selected)?;
+            Self::open_owned(owner, Some(root))
+        }
     }
-    fn open_owned(owner: library_protection::LibraryOwner) -> Result<Self> {
+    fn open_owned(owner: library_protection::LibraryOwner, root_owner: Option<library_protection::LibraryOwner>) -> Result<Self> {
         let (store, audit) = owner.open()?;
-        let path = owner.path();
+        let path = root_owner.as_ref().unwrap_or(&owner).path();
         let mut engine = Self {
             host: HostRuntime::new(store).map_err(err)?,
             start: std::time::Instant::now(),
@@ -440,14 +450,18 @@ impl Engine {
             plugins: Some(plugin_workspace::Session::new(path.with_file_name("hmos-plugins"))),
             private_directory: path.parent().filter(|parent| !parent.as_os_str().is_empty())
                 .unwrap_or_else(|| Path::new(".")).to_owned(),
-            audit, audit_attention: false, owner,
+            audit, audit_attention: false, owner, root_owner,
         };
         engine.maintain_audit(4);
         Ok(engine)
     }
     #[cfg(test)]
     fn open_additional_connection_for_test(&self) -> Result<Self> {
-        Self::open_owned(self.owner.duplicate_for_test())
+        Self::open_owned(self.owner.duplicate_for_test(),
+            self.root_owner.as_ref().map(library_protection::LibraryOwner::duplicate_for_test))
+    }
+    fn root_owner(&self) -> &library_protection::LibraryOwner {
+        self.root_owner.as_ref().unwrap_or(&self.owner)
     }
     fn profile(&self) -> &'static str {
         if self.audit.is_some() { "development-audited" } else { "development-unsealed" }
@@ -466,8 +480,10 @@ impl Engine {
             else if self.audit.is_some() { "active" }
             else if self.owner.verify_staged(self.host.store_local())? { "restart_required" }
             else { "legacy" };
+        let (restore_pending, can_switch_previous) = library_backup::status(self.root_owner(), self.owner.path())?;
         Ok(Reply { library_protection: Some(LibraryProtectionView {
             supported: library_protection::supports_protection(), state, pending_events: pending.to_string(),
+            restore_pending, can_switch_previous,
         }), ..Reply::empty(self.effect) })
     }
     fn ids(&self) -> Result<Vec<String>> {
@@ -544,9 +560,16 @@ impl Engine {
         editor_business::reject_other_envelope(&r)?;
         editor_intent::reject_other_envelope(&r)?;
         editor_handoff::reject_other_envelope(&r)?;
-        if matches!(r.action.as_str(), "library_protection_status" | "library_protection_stage") {
+        if matches!(r.action.as_str(), "library_protection_status" | "library_protection_stage" | "library_switch_previous") {
             if r.plugin.is_some() || r.theme.is_some() || r.workspace.is_some() { return Err("LibraryProtectionRequestInvalid".into()); }
-            if r.action == "library_protection_stage" {
+            if r.action == "library_switch_previous" {
+                if !r.flag { return Err("LibraryProtectionRequestInvalid".into()); }
+                if let Err(error) = library_backup::switch_previous(self.root_owner(), self.owner.path()) {
+                    if error == "LibrarySelectionWriteUnknown" { self.effect = "unknown"; }
+                    return Err(error);
+                }
+                self.effect = "committed";
+            } else if r.action == "library_protection_stage" {
                 if !r.flag || self.audit.is_some() { return Err("LibraryProtectionRequestInvalid".into()); }
                 if let Err(error) = self.owner.stage(self.host.store_local()) {
                     if error == "LibraryProtectionWriteUnknown" { self.effect = "unknown"; }
@@ -1029,7 +1052,7 @@ pub fn dispatch(input: &str) -> String {
         }
         if matches!(r.action.as_str(), "open" | "workspace_open") {
             if let Some(engine) = slot.as_ref() {
-                if library_protection::LibraryOwner::database_path(Path::new(&r.path))? != engine.owner.path() {
+                if library_protection::LibraryOwner::database_path(Path::new(&r.path))? != engine.root_owner().path() {
                     return Err("LibraryOwnerConflict".into());
                 }
                 return Err("AlreadyOpen".into());
@@ -1246,6 +1269,36 @@ pub unsafe extern "C" fn morrow_hmos_import(input: *const c_char, owned_fd: i32)
             file.rewind().map_err(err)?;
         }
         let mut slot = SESSION.lock().map_err(|_| "SessionUnavailable")?;
+        if matches!(request.action.as_str(), "library_restore_snapshot" | "library_restore_key") {
+            let result = (|| {
+                if !request.flag { return Err("LibraryProtectionRequestInvalid".into()); }
+                let path = Path::new(&request.path);
+                if let Some(engine) = slot.as_ref() {
+                    if request.action == "library_restore_key" { return Err("LibraryBackupCloseRequired".into()); }
+                    if library_protection::LibraryOwner::database_path(path)? != engine.root_owner().path() {
+                        return Err("LibraryOwnerConflict".into());
+                    }
+                    return library_backup::restore_snapshot(engine.root_owner(), Some(engine.owner.path()), &mut file);
+                }
+                let root = library_protection::LibraryOwner::acquire(path)?;
+                if request.action == "library_restore_key" {
+                    library_backup::restore_key(&root, &mut file)
+                } else {
+                    library_backup::restore_snapshot(&root, None, &mut file)
+                }
+            })();
+            let mut reply = match result {
+                Ok(()) => Reply::empty("committed"),
+                Err(error) => {
+                    let effect = if matches!(error.as_str(), "LibrarySelectionWriteUnknown" | "LibraryProtectionWriteUnknown") {
+                        "unknown"
+                    } else { "not_committed" };
+                    Reply { effect, ..Reply::failure(error) }
+                }
+            };
+            if let Some(engine) = slot.as_ref() { reply.profile = engine.profile(); }
+            return Ok(reply);
+        }
         let engine = slot.as_mut().ok_or("NotOpen")?;
         let reply = if plugin_workspace::is_selected_source_start(&request.action) {
             engine.start_plugin_file(request, file)
@@ -1271,9 +1324,15 @@ pub unsafe extern "C" fn morrow_hmos_export(input: *const c_char, owned_fd: i32)
         if input.is_null() { return Err("NullRequest".into()); }
         let input = unsafe { CStr::from_ptr(input) }.to_str().map_err(|_| "InvalidUtf8")?;
         if input.len() > LIMIT { return Err("RequestTooLarge".into()); }
-        let request = serde_json::from_str(input).map_err(|_| "InvalidRequest")?;
+        let request: Request = serde_json::from_str(input).map_err(|_| "InvalidRequest")?;
         let mut slot = SESSION.lock().map_err(|_| "SessionUnavailable")?;
-        let metadata = slot.as_mut().ok_or("NotOpen")?.export_to(request, &mut file)?;
+        let engine = slot.as_mut().ok_or("NotOpen")?;
+        if matches!(request.action.as_str(), "library_backup_snapshot" | "library_backup_key") {
+            let audit = engine.audit.as_ref().ok_or("LibraryBackupProtectionRequired")?;
+            return library_backup::export(engine.host.store_local(), &engine.owner, audit, &mut file,
+                request.action == "library_backup_snapshot");
+        }
+        let metadata = engine.export_to(request, &mut file)?;
         file.sync_all().map_err(err)?; Ok(metadata)
     })();
     c_reply(file_stream::FileReply::from_result(result))

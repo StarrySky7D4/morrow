@@ -1,9 +1,20 @@
+import { common } from '@kit.AbilityKit';
+import { fileIo as fs, picker } from '@kit.CoreFileKit';
+import { AttachmentFiles } from '../model/AttachmentFiles';
 import { workbench } from '../model/Workbench';
 import { uiText } from '../model/UiStrings';
 
-interface ProtectionStatus { supported: boolean; state: string; pending_events: string; }
+const SNAPSHOT_LIMIT: number = (8 * 1024 + 64) * 1024 * 1024;
+const KEY_LIMIT: number = 68;
+interface ProtectionStatus {
+  supported: boolean;
+  state: string;
+  pending_events: string;
+  restore_pending: boolean;
+  can_switch_previous: boolean;
+}
 interface ProtectionReply { ok: boolean; error: string; effect: string; library_protection?: ProtectionStatus; }
-interface ProtectionCommand { action: string; flag?: boolean; }
+interface ProtectionCommand { action: string; flag?: boolean; path?: string; }
 
 export function libraryProtectionNotice(error: string, locale: string): string {
   const zh = locale.startsWith('zh');
@@ -17,7 +28,28 @@ export function libraryProtectionNotice(error: string, locale: string): string {
     case 'LibraryProtectionDatabaseMissing':
       return zh ? '无法核实资料库及其原保护密钥。' : 'Could not verify this library and its original protection key.';
     case 'LibraryProtectionWriteUnknown':
-      return zh ? '启用结果待核对。请刷新内容保护状态。' : 'Refresh the protection status to confirm the result.';
+      return zh ? '保护文件状态待核对。请重新打开资料库核对结果。' : 'Reopen the library to confirm the protection file status.';
+    case 'LibraryBackupInvalid':
+      return zh ? '备份文件格式或完整性校验不通过。' : 'The backup failed its format or integrity check.';
+    case 'LibraryBackupDifferentPlatform':
+      return zh ? '请选择在本应用中保存的鸿蒙备份。' : 'Choose a HarmonyOS backup saved by this app.';
+    case 'LibraryBackupProtectionRequired':
+      return zh ? '启用内容保护并重新打开资料库后可以备份。' : 'Enable protection and reopen the library before backing up.';
+    case 'LibraryBackupSealingPending':
+      return zh ? '仍有变更待封存。重新核对内容保护状态后再备份。' : 'Some changes are awaiting sealing. Check the protection status before backing up.';
+    case 'LibraryBackupOriginalBindingRequired':
+      return zh ? '需要保护文件对应的原资料库。' : 'The original library for this protection file is required.';
+    case 'LibraryBackupKeyExists':
+      return zh ? '资料库已有关联的保护文件。' : 'This library already has an associated protection file.';
+    case 'LibraryBackupCloseRequired':
+    case 'LibrarySelectionRestartRequired':
+      return zh ? '请先关闭应用并重新打开。' : 'Close and reopen the app to continue.';
+    case 'LibrarySelectionInvalid':
+      return zh ? '无法核实已选资料库。' : 'Could not verify the selected library.';
+    case 'LibrarySelectionNoPrevious':
+      return zh ? '没有可切换的上一个资料库。' : 'There is no previous library to switch to.';
+    case 'LibrarySelectionWriteUnknown':
+      return zh ? '资料库选择待核对。请重新打开应用。' : 'Reopen the app to confirm the selected library.';
     default: return error;
   }
 }
@@ -30,16 +62,20 @@ export struct LibraryProtection {
   @Prop muted: string = '#6C667A';
   @Prop accent: string = '#7662BA';
   @Prop fontFamily: string = 'HarmonyOS Sans';
+  @Prop startup: boolean = false;
+  onRetry: () => void = (): void => {};
   @State private status: ProtectionStatus | undefined = undefined;
   @State private busy: boolean = false;
   @State private reviewing: boolean = false;
   @State private notice: string = '';
+  @State private selectionPending: boolean = false;
+  @State private keyRestored: boolean = false;
   private alive: boolean = false;
 
   aboutToAppear(): void { this.alive = true; this.refreshForeground(); }
   aboutToDisappear(): void { this.alive = false; this.reviewing = false; }
   private t(zh: string, en: string): string { return this.locale.startsWith('zh') ? zh : en; }
-  private refreshForeground(): void { if (this.foreground) { this.read(false); } }
+  private refreshForeground(): void { if (this.foreground && !this.startup) { this.read(false); } }
 
   private async read(enable: boolean): Promise<void> {
     if (!this.alive || !this.foreground || this.busy) { return; }
@@ -51,11 +87,13 @@ export struct LibraryProtection {
       if (!this.alive) { return; }
       const status = reply.library_protection;
       if (!reply.ok || !status || (enable && reply.effect !== 'committed') ||
-        !['legacy', 'restart_required', 'active', 'attention'].includes(status.state) || !/^\d+$/.test(status.pending_events)) {
+        !['legacy', 'restart_required', 'active', 'attention'].includes(status.state) || !/^\d+$/.test(status.pending_events) ||
+        typeof status.restore_pending !== 'boolean' || typeof status.can_switch_previous !== 'boolean') {
         this.notice = libraryProtectionNotice(reply.error || 'LibraryProtectionWriteUnknown', this.locale);
         return;
       }
       this.status = status;
+      this.selectionPending = status.restore_pending;
     } catch (_) {
       if (this.alive) { this.notice = this.t('内容保护状态读取失败。', 'Could not read library protection status.'); }
     } finally { if (this.alive) { this.busy = false; } }
@@ -74,6 +112,101 @@ export struct LibraryProtection {
       } },
       onWillDismiss: (action: DismissDialogAction): void => { this.reviewing = false; action.dismiss(); }
     });
+  }
+
+  private context(): common.UIAbilityContext {
+    return this.getUIContext().getHostContext() as common.UIAbilityContext;
+  }
+
+  private controlsReady(): boolean {
+    return this.foreground && !this.busy && !this.reviewing && !this.selectionPending && !this.keyRestored;
+  }
+
+  private async backup(snapshot: boolean): Promise<void> {
+    if (!this.alive || !this.controlsReady()) { return; }
+    this.busy = true;
+    this.notice = '';
+    try {
+      const stamp = Date.now();
+      const name = snapshot ? `morrow-library-${stamp}.morrowbackup` : `morrow-protection-${stamp}.backup`;
+      const command: ProtectionCommand = { action: snapshot ? 'library_backup_snapshot' : 'library_backup_key' };
+      const saved = await new AttachmentFiles(this.context()).exportToPicker(JSON.stringify(command), name,
+        (request: string, fd: number): Promise<string> => workbench.exportFd(request, fd), true,
+        snapshot ? SNAPSHOT_LIMIT : KEY_LIMIT);
+      if (this.alive && saved) {
+        this.notice = snapshot ? this.t('内容库备份已保存。', 'Library backup saved.') :
+          this.t('保护文件已保存。', 'Protection file saved.');
+      }
+    } catch (error) {
+      if (this.alive) { this.notice = libraryProtectionNotice((error as Error).message, this.locale); }
+    } finally { if (this.alive) { this.busy = false; } }
+  }
+
+  private confirmRecovery(action: string): void {
+    if (!this.alive || !this.controlsReady()) { return; }
+    const previous = action === 'library_switch_previous';
+    const key = action === 'library_restore_key';
+    const title = previous ? this.t('切换到上一个资料库？', 'Switch to the previous library?') :
+      key ? this.t('恢复保护文件？', 'Restore the protection file?') :
+      this.t('从内容库备份恢复？', 'Restore from a library backup?');
+    const message = previous ?
+      this.t('重新打开应用后会使用上一个资料库。', 'Reopen the app to use the previous library.') : key ?
+      this.t('请选择和原资料库配对的保护文件。需要保存备份时使用的系统密钥。',
+        'Choose the protection file paired with the original library. The original system key is required.') :
+      this.t('备份会恢复为独立副本，当前资料库可以切回。恢复需要保存备份时使用的系统密钥。',
+        'The backup opens as a separate copy. You can switch back to the current library. The original system key is required.');
+    this.reviewing = true;
+    this.getUIContext().showAlertDialog({
+      title,
+      message,
+      primaryButton: { value: uiText('取消', this.locale), action: (): void => { this.reviewing = false; } },
+      secondaryButton: { value: previous ? this.t('切换', 'Switch') : this.t('恢复', 'Restore'), action: (): void => {
+        if (this.reviewing) { this.reviewing = false; this.recover(action); }
+      } },
+      onWillDismiss: (dismiss: DismissDialogAction): void => { this.reviewing = false; dismiss.dismiss(); }
+    });
+  }
+
+  private async recover(action: string): Promise<void> {
+    if (!this.alive || !this.controlsReady()) { return; }
+    this.busy = true;
+    this.notice = '';
+    let source: fs.File | undefined = undefined;
+    try {
+      const key = action === 'library_restore_key';
+      const context = this.context();
+      const command: ProtectionCommand = { action, flag: true };
+      let serialized: string;
+      if (action === 'library_switch_previous') {
+        serialized = await workbench.sendRaw(JSON.stringify(command));
+      } else {
+        const options = new picker.DocumentSelectOptions();
+        options.maxSelectNumber = 1;
+        options.selectMode = picker.DocumentSelectMode.FILE;
+        options.fileSuffixFilters = key ? ['Morrow|.backup,.BACKUP'] : ['Morrow|.morrowbackup,.MORROWBACKUP'];
+        const uris = await new picker.DocumentViewPicker(context).select(options);
+        if (!this.alive || uris.length === 0) { return; }
+        if (uris.length !== 1 || !uris[0]) { throw new Error('LibraryBackupInvalid'); }
+        source = await fs.open(uris[0], fs.OpenMode.READ_ONLY);
+        if (!this.alive) { return; }
+        command.path = context.filesDir + '/hmos-development.sqlite';
+        serialized = await workbench.importFd(JSON.stringify(command), source.fd);
+      }
+      if (!this.alive) { return; }
+      const reply = JSON.parse(serialized) as ProtectionReply;
+      if (!reply.ok || reply.effect !== 'committed') {
+        this.notice = libraryProtectionNotice(reply.error || 'LibrarySelectionWriteUnknown', this.locale);
+        if (reply.effect === 'unknown' && !this.startup) { this.status = undefined; }
+        return;
+      }
+      this.keyRestored = key;
+      this.selectionPending = !key;
+    } catch (error) {
+      if (this.alive) { this.notice = libraryProtectionNotice((error as Error).message, this.locale); }
+    } finally {
+      if (source) { try { await fs.close(source); } catch (_) {} }
+      if (this.alive) { this.busy = false; }
+    }
   }
 
   private description(): string {
@@ -97,6 +230,12 @@ export struct LibraryProtection {
       (this.status.state === 'active' && this.status.pending_events !== '0'));
   }
 
+  @Builder private BackupButton(label: string, id: string, enabled: boolean, action: () => void) {
+    Button(label).fontFamily(this.fontFamily).fontSize(12).fontColor(this.accent)
+      .backgroundColor('#00000000').border({ width: 1, color: this.accent })
+      .id(id).enabled(enabled).onClick(action)
+  }
+
   build() {
     Column({ space: 12 }) {
       if (this.description()) {
@@ -110,15 +249,39 @@ export struct LibraryProtection {
       if (this.notice) {
         Text(this.notice).fontFamily(this.fontFamily).fontSize(12).fontColor(this.muted).id('library-protection-notice').width('100%')
       }
+      if (this.selectionPending || this.keyRestored) {
+        Text(this.startup ? this.t('恢复已就绪。请选择「重新打开」。', 'Recovery is ready. Select Reopen.') :
+          this.t('关闭并重新打开应用后使用所选资料库。', 'Close and reopen the app to use the selected library.'))
+          .fontFamily(this.fontFamily).fontSize(13).fontColor(this.ink).id('library-restart-notice').width('100%')
+      }
       if (this.busy) {
         LoadingProgress().width(22).height(22).color(this.accent).id('library-protection-loading')
       }
-      if (this.notice || this.sealingPending()) {
+      if (!this.startup && (this.notice || this.sealingPending())) {
         Button(this.t('重新核对', 'Check again')).fontSize(12).backgroundColor(this.accent).id('library-protection-refresh')
           .enabled(!this.busy).onClick(() => this.read(false))
       } else if (this.status?.supported && this.status.state === 'legacy') {
         Button(this.t('启用内容保护', 'Enable library protection')).fontSize(12).backgroundColor(this.accent)
-          .id('library-protection-enable').enabled(!this.busy && !this.reviewing).onClick(() => this.confirmEnable())
+          .id('library-protection-enable').enabled(this.controlsReady()).onClick(() => this.confirmEnable())
+      }
+      if (!this.startup && (this.status?.state === 'active' || this.status?.state === 'attention')) {
+        this.BackupButton(this.t('备份内容库', 'Back up library'), 'library-backup-snapshot',
+          this.controlsReady() && !this.sealingPending(), (): void => { this.backup(true); })
+        this.BackupButton(this.t('备份保护文件', 'Back up protection file'), 'library-backup-key',
+          this.controlsReady(), (): void => { this.backup(false); })
+      }
+      if (this.startup || this.status?.supported) {
+        this.BackupButton(this.t('从内容库备份恢复', 'Restore from library backup'), 'library-restore-snapshot',
+          this.controlsReady(), (): void => { this.confirmRecovery('library_restore_snapshot'); })
+      }
+      if (this.startup) {
+        this.BackupButton(this.t('恢复保护文件', 'Restore protection file'), 'library-restore-key',
+          this.controlsReady(), (): void => { this.confirmRecovery('library_restore_key'); })
+        Button(uiText('重新打开', this.locale)).backgroundColor(this.accent).enabled(!this.busy && !this.reviewing)
+          .id('library-retry-open').onClick(() => this.onRetry())
+      } else if (this.status?.can_switch_previous) {
+        this.BackupButton(this.t('切换到上一个资料库', 'Switch to previous library'), 'library-switch-previous',
+          this.controlsReady(), (): void => { this.confirmRecovery('library_switch_previous'); })
       }
     }.width('100%').alignItems(HorizontalAlign.Start).id('library-protection')
   }

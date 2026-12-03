@@ -824,7 +824,8 @@ export class AttachmentFiles {
   }
 
   exportToPicker(serialized: string, name: string,
-    send: (request: string, fd: number) => Promise<string>, verifyContents: boolean = false): Promise<boolean> {
+    send: (request: string, fd: number) => Promise<string>, verifyContents: boolean = false,
+    byteLimit: number = ATTACHMENT_EXPORT_LIMIT): Promise<boolean> {
     return this.queued(async (): Promise<boolean> => {
       const directory = await fs.mkdtemp(this.context.cacheDir + '/morrow-export-XXXXXX');
       let temporary: fs.File | undefined = undefined;
@@ -832,7 +833,7 @@ export class AttachmentFiles {
       let destination: fs.File | undefined = undefined;
       try {
         temporary = await fs.open(directory + '/data', fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE);
-        const reply = streamReply(await send(serialized, temporary.fd), ATTACHMENT_EXPORT_LIMIT);
+        const reply = streamReply(await send(serialized, temporary.fd), byteLimit);
         const stat = await fs.stat(temporary.fd);
         if (!stat.isFile() || stat.size !== Number(reply.byte_length)) { throw new Error('附件长度验证失败，未打开保存入口。'); }
         close(temporary); temporary = undefined;

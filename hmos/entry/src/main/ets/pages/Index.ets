@@ -8469,7 +8469,11 @@ struct Index {
         Column({ space: 20 }) {
           Text(this.t('Morrow')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(28).fontWeight(FontWeight.Medium).fontColor(this.ink())
           Text(this.busy ? '正在打开工作区…' : this.message).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.muted())
-          if (!this.busy) { Button(this.t('重新打开')).backgroundColor(this.accent()).onClick(() => this.start()) }
+          if (!this.busy) {
+            LibraryProtection({ startup: true, foreground: this.foreground, locale: this.locale,
+              ink: this.ink(), muted: this.muted(), accent: this.accent(),
+              fontFamily: this.fontFamily || 'HarmonyOS Sans', onRetry: (): void => { this.start(); } })
+          }
         }.padding(32).width('90%').backgroundColor(this.glass()).borderRadius(this.round(23))
       }
       if (this.draftsOpen) {

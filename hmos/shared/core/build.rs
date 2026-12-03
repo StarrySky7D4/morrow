@@ -63,9 +63,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .protoc_executable(protoc_bin_vendored::protoc_bin_path()?)
         .compile_protos(&["schemas/task_evidence.proto"], &["schemas"])?;
     println!("cargo:rerun-if-changed=schemas/audit.proto");
+    println!("cargo:rerun-if-changed=schemas/snapshot.proto");
     prost_build::Config::new()
         .protoc_executable(protoc_bin_vendored::protoc_bin_path()?)
-        .compile_protos(&["schemas/audit.proto"], &["schemas"])?;
+        .compile_protos(&["schemas/audit.proto", "schemas/snapshot.proto"], &["schemas"])?;
     println!("cargo:rerun-if-changed=schemas/content.proto");
     println!("cargo:rerun-if-changed=schemas/runtime.capnp");
     println!("cargo:rerun-if-changed=tests/schemas/future.proto");

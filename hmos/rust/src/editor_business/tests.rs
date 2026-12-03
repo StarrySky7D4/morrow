@@ -479,6 +479,7 @@ fn event_capacity_unknown_reopens_and_retries_same_complete_original_wire() {
         audit: None,
         audit_attention: false,
         owner,
+        root_owner: None,
     };
     assert!(save(&mut engine, &wire).is_err());
     assert_eq!(engine.effect, "unknown");

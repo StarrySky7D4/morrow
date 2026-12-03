@@ -10,15 +10,15 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-const DATABASE: &str = "hmos-development.sqlite";
-const KEY_FILE: &str = "hmos-development.sqlite.audit-key";
+pub(crate) const DATABASE: &str = "hmos-development.sqlite";
+pub(crate) const KEY_FILE: &str = "hmos-development.sqlite.audit-key";
 const GUARD_FILE: &str = "hmos-development.sqlite.audit-lock";
 const BOOTSTRAP_FILE: &str = "hmos-development.sqlite.audit-bootstrap";
 const KEY_MAGIC: &[u8; 8] = b"HMOSAK01";
 const SEED_BYTES: usize = 32;
 const NONCE_BYTES: usize = 12;
 const CIPHER_BYTES: usize = SEED_BYTES + 16;
-const KEY_BYTES: usize = KEY_MAGIC.len() + NONCE_BYTES + CIPHER_BYTES;
+pub(crate) const KEY_BYTES: usize = KEY_MAGIC.len() + NONCE_BYTES + CIPHER_BYTES;
 
 fn metadata(path: &Path) -> Result<Option<Metadata>> {
     match std::fs::symlink_metadata(path) {
@@ -29,7 +29,7 @@ fn metadata(path: &Path) -> Result<Option<Metadata>> {
     }
 }
 
-fn private_file_options() -> OpenOptions {
+pub(crate) fn private_file_options() -> OpenOptions {
     let mut options = OpenOptions::new();
     #[cfg(unix)]
     {
@@ -42,6 +42,12 @@ fn private_file_options() -> OpenOptions {
         options.share_mode(3);
     }
     options
+}
+
+pub(crate) fn sync_directory(_path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    File::open(_path)?.sync_all()?;
+    Ok(())
 }
 
 pub(crate) struct LibraryOwner {
@@ -203,7 +209,61 @@ impl LibraryOwner {
         Ok(true)
     }
 
-    fn read_key(&self, identity: &[u8; 32], protector: &impl KeyProtector) -> Result<LibraryAudit> {
+    pub(crate) fn check_existing(&self) -> Result<()> {
+        if metadata(&self.database)?.is_none() {
+            return Err("LibraryProtectionDatabaseMissing".into());
+        }
+        let binding = Store::audit_binding_status(&self.database).map_err(err)?;
+        if self.key_staged()? {
+            let identity = Store::audit_workspace_identity_at(&self.database).map_err(err)?;
+            let audit = self.read_key(&identity, &DeviceProtector)?;
+            drop(Store::open_read_only_audited(&self.database, audit.trust).map_err(err)?);
+        } else if matches!(
+            binding,
+            AuditBindingState::Bound(_) | AuditBindingState::LegacySealed
+        ) {
+            return Err("LibraryProtectionKeyMissing".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn backup_key(
+        &self,
+        store: &Store,
+        audit: &LibraryAudit,
+    ) -> Result<[u8; KEY_BYTES]> {
+        let identity = store.audit_workspace_identity().map_err(err)?;
+        let encoded = self.read_key_bytes()?;
+        let current = decode_key(&identity, &encoded, &DeviceProtector)?;
+        if current.trust.id != audit.trust.id || current.trust.key != audit.trust.key {
+            return Err("LibraryProtectionInvalidKey".into());
+        }
+        Ok(encoded)
+    }
+
+    pub(crate) fn restore_key(&self, encoded: &[u8]) -> Result<()> {
+        let AuditBindingState::Bound(binding) =
+            Store::audit_binding_status(&self.database).map_err(err)?
+        else {
+            return Err("LibraryBackupOriginalBindingRequired".into());
+        };
+        let identity = Store::audit_workspace_identity_at(&self.database).map_err(err)?;
+        let audit = decode_key(&identity, encoded, &DeviceProtector)?;
+        if binding.log_id != audit.trust.id || binding.public_key != *audit.trust.key.as_bytes() {
+            return Err("LibraryProtectionInvalidKey".into());
+        }
+        drop(Store::open_read_only_audited(&self.database, audit.trust).map_err(err)?);
+        if self.key_staged()? {
+            return if self.read_key_bytes()?.as_slice() == encoded {
+                Ok(())
+            } else {
+                Err("LibraryBackupKeyExists".into())
+            };
+        }
+        publish_key(&self.key_file, encoded)
+    }
+
+    fn read_key_bytes(&self) -> Result<[u8; KEY_BYTES]> {
         let mut file = private_file_options()
             .read(true)
             .open(&self.key_file)
@@ -214,16 +274,11 @@ impl LibraryOwner {
         }
         let mut encoded = [0; KEY_BYTES];
         file.read_exact(&mut encoded).map_err(err)?;
-        if &encoded[..KEY_MAGIC.len()] != KEY_MAGIC {
-            return Err("LibraryProtectionInvalidKey".into());
-        }
-        let nonce = encoded[KEY_MAGIC.len()..KEY_MAGIC.len() + NONCE_BYTES]
-            .try_into()
-            .unwrap();
-        let ciphertext = &encoded[KEY_MAGIC.len() + NONCE_BYTES..];
-        let mut seed = Zeroizing::new([0; SEED_BYTES]);
-        protector.crypt(false, &nonce, &scope(identity), ciphertext, &mut seed[..])?;
-        Ok(LibraryAudit::new(&seed, identity))
+        Ok(encoded)
+    }
+
+    fn read_key(&self, identity: &[u8; 32], protector: &impl KeyProtector) -> Result<LibraryAudit> {
+        decode_key(identity, &self.read_key_bytes()?, protector)
     }
 
     fn write_key(
@@ -241,22 +296,8 @@ impl LibraryOwner {
         let mut ciphertext = [0; CIPHER_BYTES];
         protector.crypt(true, &nonce, &scope(identity), &seed[..], &mut ciphertext)?;
         let expected = LibraryAudit::new(&seed, identity);
-        let parent = self
-            .key_file
-            .parent()
-            .ok_or("LibraryProtectionInvalidPath")?;
-        let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(err)?;
-        staged.write_all(KEY_MAGIC).map_err(err)?;
-        staged.write_all(&nonce).map_err(err)?;
-        staged.write_all(&ciphertext).map_err(err)?;
-        staged.as_file().sync_all().map_err(err)?;
-        staged
-            .persist_noclobber(&self.key_file)
-            .map_err(|_| "LibraryProtectionWriteUnknown")?;
-        #[cfg(unix)]
-        File::open(parent)
-            .and_then(|directory| directory.sync_all())
-            .map_err(|_| "LibraryProtectionWriteUnknown")?;
+        let encoded = [KEY_MAGIC.as_slice(), &nonce, &ciphertext].concat();
+        publish_key(&self.key_file, &encoded)?;
         let actual = self
             .read_key(identity, protector)
             .map_err(|_| "LibraryProtectionWriteUnknown")?;
@@ -265,6 +306,69 @@ impl LibraryOwner {
         }
         Ok(actual)
     }
+}
+
+pub(crate) fn publish_key(path: &Path, encoded: &[u8]) -> Result<()> {
+    let parent = path.parent().ok_or("LibraryProtectionInvalidPath")?;
+    let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(err)?;
+    staged.write_all(encoded).map_err(err)?;
+    staged.as_file().sync_all().map_err(err)?;
+    staged.persist_noclobber(path).map_err(|error| {
+        if error.error.kind() == ErrorKind::AlreadyExists {
+            "LibraryBackupKeyExists"
+        } else {
+            "LibraryProtectionWriteUnknown"
+        }
+    })?;
+    sync_directory(parent).map_err(|_| "LibraryProtectionWriteUnknown")?;
+    let mut actual = Vec::with_capacity(KEY_BYTES + 1);
+    private_file_options()
+        .read(true)
+        .open(path)
+        .map_err(|_| "LibraryProtectionWriteUnknown")?
+        .take((KEY_BYTES + 1) as u64)
+        .read_to_end(&mut actual)
+        .map_err(|_| "LibraryProtectionWriteUnknown")?;
+    if actual != encoded {
+        return Err("LibraryProtectionWriteUnknown".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn trusted_archive_key(
+    log_id: &str,
+    public_key: &[u8],
+    encoded: &[u8],
+) -> Result<([u8; 32], TrustedLog)> {
+    let suffix = log_id
+        .strip_prefix("hmos-audit-")
+        .filter(|value| value.len() == 64)
+        .ok_or("LibraryBackupDifferentPlatform")?;
+    let identity: [u8; 32] = crate::unhex(suffix)?
+        .try_into()
+        .map_err(|_| "LibraryProtectionInvalidKey")?;
+    let audit = decode_key(&identity, encoded, &DeviceProtector)?;
+    if audit.trust.id != log_id || audit.trust.key.as_bytes() != public_key {
+        return Err("LibraryProtectionInvalidKey".into());
+    }
+    Ok((identity, audit.trust))
+}
+
+fn decode_key(
+    identity: &[u8; 32],
+    encoded: &[u8],
+    protector: &impl KeyProtector,
+) -> Result<LibraryAudit> {
+    if encoded.len() != KEY_BYTES || !encoded.starts_with(KEY_MAGIC) {
+        return Err("LibraryProtectionInvalidKey".into());
+    }
+    let nonce = encoded[KEY_MAGIC.len()..KEY_MAGIC.len() + NONCE_BYTES]
+        .try_into()
+        .unwrap();
+    let ciphertext = &encoded[KEY_MAGIC.len() + NONCE_BYTES..];
+    let mut seed = Zeroizing::new([0; SEED_BYTES]);
+    protector.crypt(false, &nonce, &scope(identity), ciphertext, &mut seed[..])?;
+    Ok(LibraryAudit::new(&seed, identity))
 }
 
 fn scope(identity: &[u8; 32]) -> [u8; 32] {
@@ -287,6 +391,10 @@ impl LibraryAudit {
             key: key.verifying_key(),
         };
         Self { key, trust }
+    }
+
+    pub(crate) fn trust(&self) -> &TrustedLog {
+        &self.trust
     }
 
     pub(crate) fn flush(&self, store: &mut Store, max_batches: u32) -> Result<()> {

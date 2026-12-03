@@ -1493,6 +1493,7 @@ dependencies = [
  "html5ever",
  "image",
  "libc",
+ "lz4_flex",
  "morrow-core",
  "morrow-editor-draft-model",
  "morrow-editor-draft-staging-model",

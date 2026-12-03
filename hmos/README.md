@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-03 **v127 / dev117**「内容保护」支持备份内容库与保护文件。恢复会创建独立副本，重启后打开所选资料库，可从设置切回上一个资料库。[v127 验证](reports/ui-source/v127/validation.md)
+
 2026-12-03 **v126 / dev116** 新内容库启用审计封存，由系统密钥保护本库的签名身份。已有内容库可在「内容保护」中确认启用，重新打开应用后开始封存。[v126 验证](reports/ui-source/v126/validation.md)
 
 2026-12-03 **v125 / dev115** Codex 读取扫描版 PDF 时，可在支持的鸿蒙设备上取得本机识别的文字，同时保留原有的页图和页码。[v125 验证](reports/ui-source/v125/validation.md)
@@ -354,7 +356,7 @@ HAP 输出：`entry/build/default/outputs/default/entry-default-unsigned.hap`。
 
 ## 尚未完成的关键边界
 
-鸿蒙使用独立的应用私有内容库。从 v126 起，新库持有独占写入租约，使用 HUKS 保护签名密钥，并沿用原核心的审计封存与验签。旧库可在设置中确认启用。`Workbench` 正式宿主的其他平台适配、保护文件备份与资料库恢复仍待实现。[v126 验证](reports/ui-source/v126/validation.md)
+鸿蒙使用独立的应用私有内容库。从 v126 起，新库持有独占写入租约，使用 HUKS 保护签名密钥，并沿用原核心的审计封存与验签。旧库可在设置中确认启用。v127 可保存和恢复受保护库的快照，恢复依赖原 HUKS 密钥。快照包含数据库内的内容，请保存在信任的位置。[v126 验证](reports/ui-source/v126/validation.md) · [v127 验证](reports/ui-source/v127/validation.md)
 
 新版工作台按最多 10,000 张卡片读取和排序。开发库写入受核心默认事件预算约束（1,024 条 / 64 MiB），预算用尽时停止写入。系统自动备份关闭，避免普通文件备份冒充 SQLite 一致性快照。
 

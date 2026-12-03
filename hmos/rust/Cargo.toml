@@ -21,6 +21,7 @@ morrow-fs-directory-request-v1 = { path = "../shared/extensions/fs-directory-req
 morrow-fs-watch-v1 = { path = "../shared/extensions/fs-watch-v1" }
 morrow-network-listener = { path = "../shared/network-listener" }
 prost = "=0.14.4"
+lz4_flex = { version = "=0.14.0", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
 pulldown-cmark = { version = "=0.13.4", default-features = false }
 sha2 = "=0.10.9"
 serde = { version = "1", features = ["derive"] }

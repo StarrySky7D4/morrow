@@ -10,6 +10,9 @@ pub mod sealing;
 pub mod proto {
     include!(concat!(env!("OUT_DIR"), "/morrow.audit.v1.rs"));
 }
+pub mod snapshot_proto {
+    include!(concat!(env!("OUT_DIR"), "/morrow.snapshot.v1.rs"));
+}
 pub const MAX_SEGMENT_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_FRAME_BYTES: usize = MAX_SEGMENT_BYTES + 1024;
 pub const MAX_CONTAINER_BYTES: usize = MAX_FRAME_BYTES + MAX_FRAME_BYTES / 255 + 128;
