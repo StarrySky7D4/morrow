@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-04 **v142 / dev132** 卡片详情和新建编辑器的分类采用浮动标签与整行下拉区。卡片的项目阶段与两项保存操作集中在待办区域。[v142 验证](reports/ui-source/v142/validation.md)
+
 2026-12-04 **v141 / dev131** 恢复草稿后，标题可还原保存的光标位置和选区。按 Tab 进入标题后，可直接在原位置输入或替换原选区。[v141 验证](reports/ui-source/v141/validation.md)
 
 2026-12-04 **v140 / dev130** 弹窗打开时，Tab 和 Shift+Tab 在最上层弹窗内移动。Esc 逐层返回，关闭最后一层后工作台恢复键盘操作。[v140 验证](reports/ui-source/v140/validation.md)

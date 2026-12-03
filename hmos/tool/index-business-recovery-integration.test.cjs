@@ -185,10 +185,14 @@ test('actual metadata eligibility is restricted to mounted new-card scope, both 
   h.page.draftRestoreInput = true;
   assert.equal(h.page.editorMetadataReady(h.page.editorViewOwner), false);
   h.page.chooseDraftCategory(h.page.editorViewOwner, 0); assert.equal(h.page.editorDraft.current.category, '实验');
-  assert.ok(/\.enabled\(this\.editorMetadataReady\(owner\)/.test(source), 'actual UI enabled uses metadata guard');
+  assert.match(source, /this\.CardCategoryField\(this\.category, 'draft-category', this\.editorMetadataReady\(owner\) && !this\.busy &&\s*this\.pending\.length === 0, \(index: number\): void => this\.chooseDraftCategory\(owner, index\)\)/,
+    'the editor passes the metadata guard and guarded handler to the category field');
+  const field = source.slice(source.indexOf('  private CardCategoryField('), source.indexOf('  private CardStageField('));
+  assert.match(field, /StyledSelectField\(\{[^}]*controlEnabled: enabled, onChoose: select/);
+  const styledSelect = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/pages/StyledSelectField.ets'), 'utf8');
+  assert.match(styledSelect, /\.enabled\(this\.controlEnabled\)[\s\S]*?\.onSelect\(\(index: number\): void => this\.onChoose\(index\)\)/);
   const selection = source.slice(source.indexOf('  private chooseDraftCategory('), source.indexOf('  private newCard('));
   assert.ok(selection.includes('!this.editorMetadataReady(owner)'), 'category handler uses the same metadata guard');
-  assert.ok(source.includes('.onSelect((index: number) => this.chooseDraftCategory(owner, index))'), 'the selector uses that handler');
 });
 
 test('actual Index restart reads fixed S2 history and advanced current child, installs the same real paused writer without any active parent', async t => {

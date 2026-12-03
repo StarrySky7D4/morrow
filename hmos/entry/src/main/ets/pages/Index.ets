@@ -23,6 +23,7 @@ import { editorInputHash } from '../model/EditorInputHash';
 import { EditorDirectInput, EditorDirectInputProposal } from '../model/EditorDirectInput';
 import { EditorTodos } from './EditorTodos';
 import { EditorTitleField } from './EditorTitleField';
+import { StyledSelectField } from './StyledSelectField';
 import { componentDragBounds, ReorderLine, ReorderPreview } from './ReorderUi';
 import { EditorViewLease } from './EditorViewLease';
 import { SettingsPageTransition } from './SettingsPageTransition';
@@ -5129,19 +5130,17 @@ struct Index {
           ForEach([this.detailTaskAdd], (input: DetailTaskInput) => { this.DetailTaskText(c, input, epoch) },
             (input: DetailTaskInput): string => input.incarnation.toString())
         }
-        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-          Select(this.stageOptions(c.category))
-            .value(this.t(this.detailTaskStageValue(c))).font({ size: 12 }).fontColor(this.ink()).backgroundColor(Color.Transparent)
-            .id('detail-stage').accessibilityText(this.t('项目阶段')).enabled(this.detailTaskReady(c, epoch))
-            .onSelect((index: number): void => this.chooseDetailTaskStage(c, epoch, this.taskStages(c.category)[index]))
-          Button(this.t('仅修改阶段'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
-            .id('detail-task-stage-save').enabled(this.detailTaskReady(c, epoch) && this.detailTaskStageValue(c) !== c.stage)
-            .onClick((): void => { this.saveDetailTaskStage(c, epoch); })
-          if (c.tasks.length) {
-            Button(this.t('全部勾选并设置阶段'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
-              .id('detail-task-complete-all').enabled(this.detailTaskReady(c, epoch)).onClick((): void => this.confirmDetailTask(c, epoch))
-          }
-        }.width('100%')
+        this.CardStageField(c, this.detailTaskStageValue(c), this.detailTaskReady(c, epoch),
+          (index: number): void => this.chooseDetailTaskStage(c, epoch, this.taskStages(c.category)[index]))
+        Button(this.t('仅修改阶段'), { type: ButtonType.Normal }).width('100%')
+          .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
+          .id('detail-task-stage-save').enabled(this.detailTaskReady(c, epoch) && this.detailTaskStageValue(c) !== c.stage)
+          .onClick((): void => { this.saveDetailTaskStage(c, epoch); })
+        if (c.tasks.length) {
+          Button(this.t('全部勾选并设置阶段'), { type: ButtonType.Normal }).width('100%')
+            .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
+            .id('detail-task-complete-all').enabled(this.detailTaskReady(c, epoch)).onClick((): void => this.confirmDetailTask(c, epoch))
+        }
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
@@ -7191,6 +7190,22 @@ struct Index {
     return { style: this.visualStyle, depth: this.styleDepth, dark: this.dark, radius: this.round(13),
       surface: this.surface(), accent: this.accent(), line: this.line() };
   }
+
+  @Builder
+  private CardCategoryField(category: string, id: string, enabled: boolean, select: (index: number) => void) {
+    StyledSelectField({ theme: this.inputAppearance(), label: this.t('放在哪里'), value: this.categoryOptionLabel(category),
+      options: this.categoryOptions(), selectedIndex: this.cardCategories().indexOf(category), fieldId: id,
+      fontFamily: this.fontFamily || 'HarmonyOS Sans', ink: this.ink(), muted: this.muted(),
+      controlEnabled: enabled, onChoose: select })
+  }
+
+  @Builder
+  private CardStageField(card: CardView, stage: string, enabled: boolean, select: (index: number) => void) {
+    StyledSelectField({ theme: this.inputAppearance(), label: this.t('项目阶段'), value: this.t(stage),
+      options: this.stageOptions(card.category), selectedIndex: this.taskStages(card.category).indexOf(stage), fieldId: 'detail-stage',
+      fontFamily: this.fontFamily || 'HarmonyOS Sans', ink: this.ink(), muted: this.muted(),
+      controlEnabled: enabled, onChoose: select })
+  }
   private editorFieldFocused(owner: string, name: string): boolean {
     return !!owner && this.editorFieldFocus?.owner === owner && this.editorFieldFocus?.name === name;
   }
@@ -7402,20 +7417,12 @@ struct Index {
               Text(c.conclusion || '还没有留下观察记录。').fontSize(13).lineHeight(22).fontColor(this.ink()).copyOption(CopyOptions.LocalDevice).width('100%')
             }
             if (!c.deleted) {
-              Row({ space: 12 }) {
-                Select(this.categoryOptions()).selected(this.cardCategories().indexOf(c.category))
-                  .value(this.categoryOptionLabel(c.category)).font({ size: 12 }).fontColor(this.accent()).backgroundColor(Color.Transparent).id('detail-category')
-                  .enabled(this.canChangeCard(c)).onSelect((index: number) => {
-                    const value = this.cardCategories()[index]; if (value && value !== c.category) { this.cardAction(c, 'category', value); }
-                  })
-                Blank()
-                if (c.content_kind === 'v2') { Text(this.t(c.stage)).fontSize(12).fontColor(this.muted()) }
-                else {
-                  Select(this.stageOptions(c.category)).selected(this.taskStages(c.category).indexOf(c.stage))
-                    .value(this.t(c.stage)).font({ size: 12 }).fontColor(this.muted()).backgroundColor(Color.Transparent).id('detail-stage')
-                    .enabled(this.canChangeCard(c)).onSelect((index: number) => this.chooseCardStage(c, index))
-                }
-              }.width('100%')
+              this.CardCategoryField(c.category, 'detail-category', this.canChangeCard(c), (index: number): void => {
+                const value = this.cardCategories()[index]; if (value && value !== c.category) { this.cardAction(c, 'category', value); }
+              })
+              if (c.content_kind !== 'v2') {
+                this.CardStageField(c, c.stage, this.canChangeCard(c), (index: number): void => this.chooseCardStage(c, index))
+              }
             }
             if (c.tasks.length > 0 || (c.content_kind === 'v2' && !c.deleted)) {
               ForEach([this.editorInputEpoch], (epoch: number) => {
@@ -8316,14 +8323,8 @@ struct Index {
             }.width('100%').alignItems(VerticalAlign.Top).id(this.previewBody && this.bodyPreviewCanSplit() ? 'draft-body-split' : 'draft-body-content')
           }.padding(16).width('100%').backgroundColor(alpha(this.ink(), .025)).borderRadius(this.round(16)).border({ width: 1, color: this.line() })
           if (this.editorDraft?.scope.source_kind === 1) {
-            Column({ space: 5 }) {
-              Text(this.t('放在哪里')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.muted()).width('100%')
-              Select(this.categoryOptions()).selected(this.cardCategories().indexOf(this.category))
-                .value(this.categoryOptionLabel(this.category)).font({ size: 13 }).fontColor(this.ink())
-                .backgroundColor(this.glass()).borderRadius(this.round(12)).width('100%').id('draft-category')
-                .enabled(this.editorMetadataReady(owner) && !this.busy && this.pending.length === 0)
-                .onSelect((index: number) => this.chooseDraftCategory(owner, index))
-            }.width('100%')
+            this.CardCategoryField(this.category, 'draft-category', this.editorMetadataReady(owner) && !this.busy &&
+              this.pending.length === 0, (index: number): void => this.chooseDraftCategory(owner, index))
           }
           if (this.editorAssets.length > 0) {
             Column({ space: 9 }) {

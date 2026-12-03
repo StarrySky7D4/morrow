@@ -13,6 +13,8 @@ export struct RecessedGlassRelief {
   @Prop @Watch('draw') radius: number = 14;
   @Prop @Watch('draw') inputBorder: InputBorderPaint | undefined = undefined;
   @Prop @Watch('draw') controlEnabled: boolean = true;
+  @Prop @Watch('draw') labelGapStart: number = 0;
+  @Prop @Watch('draw') labelGapWidth: number = 0;
   private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
   private resizeTimer: number = -1;
   private shape(inset: number = 0, dx: number = 0, dy: number = 0): Path2D {
@@ -60,6 +62,14 @@ export struct RecessedGlassRelief {
     if (!Number.isFinite(c.width) || !Number.isFinite(c.height) || c.width < 8 || c.height < 8) { return; }
     const input = this.inputBorder;
     const style = this.style;
+    const gap = Math.min(this.labelGapWidth, c.width - this.labelGapStart);
+    if (gap > 0) {
+      // Match the floating label cutout in Flutter's StyledInputBorder.
+      const outline = new Path2D();
+      outline.rect(0, 0, c.width, c.height);
+      outline.rect(this.labelGapStart, 0, gap, Math.min(7, c.height));
+      c.save(); c.clip(outline, 'evenodd');
+    }
     if ((!input || style === 'neumorphism' || style === 'clay' || style === 'industrial') &&
       style !== 'flat' && Number.isFinite(this.depth) && this.depth > 0 &&
       Number.isFinite(this.depthMultiplier) && this.depthMultiplier < 0) {
@@ -69,6 +79,7 @@ export struct RecessedGlassRelief {
       const opacity = input.color.length === 9 ? parseInt(input.color.slice(1, 3), 16) / 255 : 1;
       this.stroke(input.width / 2, this.color(input.color, opacity), input.width);
     }
+    if (gap > 0) { c.restore(); }
   }
   private drawRelief(strength: number, input: boolean): void {
     const fade = Math.min(1, strength), opacity = fade * (input && !this.controlEnabled ? .38 : 1);
