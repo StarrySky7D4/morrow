@@ -1,6 +1,9 @@
 // Generated from the active Flutter ARB catalogs; protocol values remain Chinese.
 const messages: Record<string, Record<string, string>> = {
   "en": {
+    "色彩罗盘": "Color wheel",
+    "明度": "Brightness",
+    "外观已更新，请重新打开色彩罗盘。": "Appearance has changed. Reopen the color wheel.",
     "松开以引用卡片": "Drop to link card",
     "正文": "Body",
     "标题": "Title",
@@ -1108,6 +1111,9 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "View lyrics"
   },
   "ja": {
+    "色彩罗盘": "カラーホイール",
+    "明度": "明るさ",
+    "外观已更新，请重新打开色彩罗盘。": "外観が変わりました。カラーホイールを開き直してください。",
     "松开以引用卡片": "ここにドロップしてカードを参照",
     "正文": "本文",
     "标题": "タイトル",
@@ -2215,6 +2221,9 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "歌詞を表示"
   },
   "ko": {
+    "色彩罗盘": "색상환",
+    "明度": "밝기",
+    "外观已更新，请重新打开色彩罗盘。": "모양이 변경되었습니다. 색상환을 다시 여세요.",
     "松开以引用卡片": "놓아서 카드 참조 추가",
     "正文": "본문",
     "标题": "제목",
@@ -3322,6 +3331,9 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "가사 보기"
   },
   "de": {
+    "色彩罗盘": "Farbkreis",
+    "明度": "Helligkeit",
+    "外观已更新，请重新打开色彩罗盘。": "Das Erscheinungsbild wurde geändert. Öffne den Farbkreis erneut.",
     "松开以引用卡片": "Karte hier ablegen, um sie zu verknüpfen",
     "正文": "Text",
     "标题": "Titel",
@@ -4429,6 +4441,9 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "Liedtext ansehen"
   },
   "fr": {
+    "色彩罗盘": "Cercle chromatique",
+    "明度": "Luminosité",
+    "外观已更新，请重新打开色彩罗盘。": "L’apparence a changé. Rouvrez le cercle chromatique.",
     "松开以引用卡片": "Déposer pour référencer la carte",
     "正文": "Corps du texte",
     "标题": "Titre",
@@ -5536,6 +5551,9 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "Voir les paroles"
   },
   "es": {
+    "色彩罗盘": "Rueda de color",
+    "明度": "Brillo",
+    "外观已更新，请重新打开色彩罗盘。": "La apariencia ha cambiado. Vuelve a abrir la rueda de color.",
     "松开以引用卡片": "Suelta para vincular la tarjeta",
     "正文": "Cuerpo del texto",
     "标题": "Título",
@@ -6643,6 +6661,9 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "Ver letras"
   },
   "pt": {
+    "色彩罗盘": "Círculo cromático",
+    "明度": "Brilho",
+    "外观已更新，请重新打开色彩罗盘。": "A aparência mudou. Abra novamente o círculo cromático.",
     "松开以引用卡片": "Solte para vincular o cartão",
     "正文": "Corpo do texto",
     "标题": "Título",
@@ -7750,6 +7771,9 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "Ver letras"
   },
   "ru": {
+    "色彩罗盘": "Цветовой круг",
+    "明度": "Яркость",
+    "外观已更新，请重新打开色彩罗盘。": "Оформление изменено. Откройте цветовой круг заново.",
     "松开以引用卡片": "Отпустите, чтобы связать карточку",
     "正文": "Основной текст",
     "标题": "Заголовок",

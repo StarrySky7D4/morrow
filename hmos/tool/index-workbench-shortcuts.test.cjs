@@ -6,7 +6,7 @@ const { member } = require('./index-appearance-test-harness.cjs');
 const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
 
 const methods = ['topStudioDialog', 'foregroundSurfaceAvailable', 'workbenchShortcutAvailable', 'focusWorkbenchSearch', 'newCardFromShortcut',
-  'trackWorkbenchFocus', 'rememberWorkbenchFocus', 'restoreWorkbenchFocus',
+  'trackWorkbenchFocus', 'rememberWorkbenchFocus', 'rememberPaneFocus', 'restorePaneFocus', 'paneRoute',
   'focusFreshEditorTitle', 'escapeForegroundFromShortcut', 'onBackPress', 'closeTextureLink', 'studioDialogsAnimate',
   'beginStudioExit', 'finishStudioExit', 'requestMusicLyricsClose', 'requestMusicLyricsSearchClose', 'closeDrafts', 'closeImportDecisions',
   'draftHistorySplit', 'studioDialogWidth', 'clearDraftHistorySelection', 'cardSelectorMenuChanged',
@@ -30,6 +30,7 @@ function page(patch = {}) {
     textureMotionReduced: true, studioClosing: '', textureRouteEpoch: 0,
     getUIContext: () => ({ getFocusController: () => ({
       requestFocus: id => actions.push(['focus', id]),
+      activate: current => actions.push(['activate-focus', current]),
       clearFocus: () => actions.push(['clear-focus'])
     }) }),
     newCard() {
@@ -42,6 +43,7 @@ function page(patch = {}) {
     ownsEditorView(owner) { return this.editorOpen && owner === this.editorViewOwner; },
     editorTextEnabled() { return true; },
     closeDetail() { actions.push(['close-detail']); this.detailId = ''; },
+    closeColorCompass() { actions.push(['close-compass']); this.colorCompass = undefined; },
     closeEditor() { actions.push(['close-editor']); this.editorOpen = false; },
     dismissCompactCodex() { actions.push(['close-codex']); this.compactCodexOpen = false; },
     releaseStudioInput() {},
@@ -80,8 +82,8 @@ test('focus returns once to the workbench control recorded before the editor too
   view.editorOpen = true;
   view.rememberWorkbenchFocus();
   view.editorOpen = false;
-  view.restoreWorkbenchFocus();
-  view.restoreWorkbenchFocus();
+  view.restorePaneFocus();
+  view.restorePaneFocus();
   await new Promise(resolve => setTimeout(resolve, 30));
   assert.deepEqual(actions, [['focus', 'workbench-search']]);
 });
@@ -91,11 +93,21 @@ test('a closing dialog cannot restore focus into a newly opened dialog or a chan
     const { view, actions } = page({ libraryScope: 'one', section: '概览' });
     view.trackWorkbenchFocus('card-open:original', true);
     view.rememberWorkbenchFocus();
-    view.restoreWorkbenchFocus();
+    view.restorePaneFocus();
     Object.assign(view, change);
     await new Promise(resolve => setTimeout(resolve, 30));
     assert.deepEqual(actions, []);
   }
+});
+
+test('closing the color compass returns focus to its launcher on the same settings route', async () => {
+  const { view, actions } = page({ libraryScope: 'one', settingsOpen: true, settingsPage: '材质 / 首页引导' });
+  view.rememberPaneFocus('material-color-compass');
+  view.colorCompass = { target: 'material' };
+  view.escapeForegroundFromShortcut();
+  view.restorePaneFocus();
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.deepEqual(actions, [['close-compass'], ['focus', 'material-color-compass'], ['activate-focus', true]]);
 });
 
 test('fresh title focus yields to the field already focused in that editor', () => {

@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-04 **v156 / dev146** 对照 Flutter 的 `ColorCompassDialog`，三个配色入口共用玻璃弹窗和 HSV 色盘。主题可实时预览，HEX 预览与应用分开，组件色仍随材质草稿提交。复用现有的外观偏好保存和材质过渡。[v156 验证](../reports/ui-source/v156/validation.md)
+
 2026-12-04 **v155 / dev145** 对照 Flutter 卡片入口和弹窗焦点，鸿蒙为卡片标题提供原生键盘操作，并在详情或新建编辑器退出后恢复原先聚焦的卡片标题或搜索框。详情读取、草稿确认和卡片提交沿用现有 Rust 接口。[v155 验证](../reports/ui-source/v155/validation.md)
 
 2026-12-04 **v154 / dev144** 对照 Flutter `StudioDialog` 和附件预览，按标题与操作区实际高度分配画面空间，矮窗口将播放与进度条分开。沿用 Rust 附件读回与原件校验。[v154 验证](../reports/ui-source/v154/validation.md)

@@ -1,4 +1,5 @@
 import { ColorWheel } from './ColorWheel';
+import { CompassColor, hexFromHsv, hsvFromHex, parseCompassHex } from '../model/ColorCompass';
 import { accessibility } from '@kit.AccessibilityKit';
 import { inputMethod } from '@kit.IMEKit';
 import { MarkdownDoc, MarkdownPreviewCoordinator, MarkdownAttachment, collectMarkdownImages, resolveMarkdownImage } from '../model/Markdown';
@@ -143,9 +144,11 @@ interface RawForkRetirementCommand { fork_retirement: RawForkRetirementIdentity;
 interface BodyPreviewPress { owner: string; source: SourceType; value: DraftTextValue; }
 interface BodyPasteCaretEcho { owner: string; target: DraftTextValue; caret: number; }
 interface EditorFieldFocus { owner: string; name: string; }
-interface WorkbenchFocusOrigin { id: string; library: string; section: string; }
+interface PaneFocusOrigin { id: string; library: string; route: string; keyboard?: boolean; }
+type ColorCompassTarget = 'theme' | 'solid' | 'material';
+interface ColorCompassSession { target: ColorCompassTarget; route: string; material: string; }
 type StudioDialogKind = '' | 'drafts' | 'editor' | 'detail' | 'codex' | 'attachment' | 'import-decisions' |
-  'lyrics' | 'lyrics-search' | 'texture';
+  'lyrics' | 'lyrics-search' | 'texture' | 'color-compass';
 interface DetailTaskInput { incarnation: number; taskId: string; source: string; text: string; composing: boolean; }
 interface SavedTaskDrag {
   card: CardView;
@@ -270,7 +273,7 @@ struct Index {
   private editorTitleFocusOwner: string = '';
   @State editorFieldFocus: EditorFieldFocus | null = null;
   private workbenchFocusedId: string = '';
-  private workbenchFocusOrigin: WorkbenchFocusOrigin | undefined = undefined;
+  private paneFocusOrigin: PaneFocusOrigin | undefined = undefined;
   @State keyboardMenuAnchor: string = '';
   @State cardSelectorMenu: string = '';
   @State @Watch('fontSettingsOpenChanged') settingsOpen: boolean = false;
@@ -514,8 +517,14 @@ struct Index {
   @State materialDraft: MaterialChoice = new MaterialChoice();
   private materialReturnPage: string = '组件与卡片';
   @State @Watch('settingsRouteChanged') settingsPage: string = '设置';
-  @State colorDraft: string = '#7662BA';
-  @State colorTarget: string = 'theme';
+  @State private colorCompass: ColorCompassSession | undefined = undefined;
+  @State private compassColor: CompassColor = hsvFromHex('#7662BA');
+  @State private compassHex: string = '#7662BA';
+  @State private compassHexInvalid: boolean = false;
+  @State private compassHexComposing: boolean = false;
+  @State private compassHexFocused: boolean = false;
+  @State private compassRevoked: boolean = false;
+  @State private compassThemePreview: string = '';
   @State showTone: boolean = false;
   @State playlistOpen: boolean = false;
   @State @Watch('updateMarkdown') previewBody: boolean = false;
@@ -746,6 +755,7 @@ struct Index {
   }
   private topStudioDialog(): StudioDialogKind {
     // Independent layers stack in build order above the mutually exclusive primary dialogs.
+    if (this.colorCompass) { return 'color-compass'; }
     if (this.textureLinkOpen) { return 'texture'; }
     if (this.musicView.lyricsSearch || this.lyricsSearchExitView) { return 'lyrics-search'; }
     if (this.musicView.lyricsOpen) { return 'lyrics'; }
@@ -762,6 +772,7 @@ struct Index {
     if (this.workbenchMenuOpen()) { this.keyboardMenuDismissed(this.keyboardMenuAnchor); return true; }
     if (this.studioClosing || this.attachmentPreviewClosing) { return true; }
     switch (this.topStudioDialog()) {
+      case 'color-compass': this.closeColorCompass(); return true;
       case 'texture': this.closeTextureLink(); return true;
       case 'lyrics-search': this.requestMusicLyricsSearchClose(); return true;
       case 'lyrics': this.requestMusicLyricsClose(); return true;
@@ -819,19 +830,28 @@ struct Index {
   }
   private rememberWorkbenchFocus(): void {
     if (!this.workbenchShortcutAvailable()) { return; }
-    const id = this.workbenchFocusedId;
-    this.workbenchFocusOrigin = id ? { id: id, library: this.libraryScope, section: this.section } : undefined;
+    this.rememberPaneFocus(this.workbenchFocusedId);
   }
-  private restoreWorkbenchFocus(): void {
-    const origin = this.workbenchFocusOrigin;
+  private paneRoute(): string {
+    return this.settingsOpen ? 'settings:' + this.settingsPage : 'workspace:' + this.section;
+  }
+  private rememberPaneFocus(id: string): void {
+    this.paneFocusOrigin = id ? { id: id, library: this.libraryScope, route: this.paneRoute() } : undefined;
+  }
+  private restorePaneFocus(): void {
+    const origin = this.paneFocusOrigin;
     if (!origin) { return; }
-    // Request focus after the workspace and its descendants regain focusability.
+    // Request focus after the active pane and its descendants regain focusability.
     setTimeout(() => {
-      if (this.workbenchFocusOrigin !== origin) { return; }
-      this.workbenchFocusOrigin = undefined;
-      if (!this.workbenchShortcutAvailable() || this.keyboardMenuAnchor ||
-        this.libraryScope !== origin.library || this.section !== origin.section) { return; }
-      try { this.getUIContext().getFocusController().requestFocus(origin.id); }
+      if (this.paneFocusOrigin !== origin) { return; }
+      this.paneFocusOrigin = undefined;
+      if (!this.foregroundSurfaceAvailable() || this.keyboardMenuAnchor ||
+        this.libraryScope !== origin.library || this.paneRoute() !== origin.route) { return; }
+      try {
+        const focus = this.getUIContext().getFocusController();
+        focus.requestFocus(origin.id);
+        if (origin.keyboard) { focus.activate(true); }
+      }
       catch (_) { /* The original control may have been removed or filtered out. */ }
     }, 16);
   }
@@ -849,12 +869,13 @@ struct Index {
   private escapeForegroundFromShortcut(): void {
     if (!this.pageAlive || !this.foreground || (this.keyboardMenuAnchor && !this.workbenchMenuOpen())) { return; }
     if (this.keyboardMenuAnchor || this.cardSelectorMenu || this.topStudioDialog() || this.studioClosing || this.attachmentPreviewClosing) {
+      if (this.paneFocusOrigin && this.topStudioDialog()) { this.paneFocusOrigin.keyboard = true; }
       this.onBackPress();
       return;
     }
     if (!this.settingsOpen) { return; }
     this.getUIContext().getFocusController().clearFocus();
-    if (this.settingsPage.startsWith('材质 /') || (this.settingsPage === '色彩罗盘' && this.colorTarget === 'material')) {
+    if (this.settingsPage.startsWith('材质 /')) {
       this.backSettings();
       return;
     }
@@ -4045,6 +4066,14 @@ struct Index {
   }
   private applyAppearance(v: AppearanceSnapshot): void {
     this.finishGlassPaint();
+    const compass = this.colorCompass;
+    if ((compass?.target === 'theme' && v.accent !== this.themeColor) ||
+      (compass?.target === 'solid' && (v.solid !== this.solid || v.background !== this.canvasBackground)) ||
+      (compass?.target === 'material' &&
+        v.materials.find((material: MaterialChoice) => material.id === compass.material)?.color !==
+          this.materials.find((material: MaterialChoice) => material.id === compass.material)?.color)) {
+      this.revokeColorCompass();
+    }
     this.theme = v.theme; this.mode = v.mode; this.glassOpacity = v.opacity; this.radius = v.radius;
     this.themeColor = v.accent; this.toneGray = v.grayscale; this.lightness = v.lightness;
     this.canvasBackground = v.background; this.solid = v.solid; this.canvasLiquid = v.canvasLiquid;
@@ -4130,7 +4159,6 @@ struct Index {
   private backSettings(): void {
     if (this.materialSaving) { return; }
     if (this.settingsPage.startsWith('材质 /')) { this.finishMaterial(); }
-    else if (this.settingsPage === '色彩罗盘' && this.colorTarget === 'material') { this.settingsPage = '材质 / ' + this.materialTitle(this.materialDraft.id); }
     else if (this.settingsPage !== '设置') { this.settingsPage = '设置'; }
     else { this.settingsOpen = false; }
   }
@@ -4360,10 +4388,13 @@ struct Index {
     const after = view.presentation?.entry;
     if (before?.digest === after?.digest && before?.overrideMaterials === after?.overrideMaterials) {
       this.themeView = view;
-    } else {
-      this.animateGlass((): void => { this.themeView = view; });
-      this.syncTextureCanvas();
+      return;
     }
+    this.animateGlass((): void => {
+      this.themeView = view;
+      if (this.colorCompass && !this.colorTargetAvailable(this.colorCompass.target)) { this.revokeColorCompass(); }
+    });
+    this.syncTextureCanvas();
   }
   private themePalette(): ThemeTokens | undefined {
     const theme = this.themeView?.presentation?.description;
@@ -4385,7 +4416,7 @@ struct Index {
   private tone(color: string, amount: number = .08): string {
     const theme = this.themePalette();
     if (theme) { return mix(color, theme.accent, amount); }
-    return themeTint(color, this.themeColor, this.theme === '自定义' ? this.toneGray : undefined, amount);
+    return themeTint(color, this.compassThemePreview || this.themeColor, this.theme === '自定义' ? this.toneGray : undefined, amount);
   }
   private baseColor(): string {
     const theme = this.themePalette();
@@ -5551,8 +5582,9 @@ struct Index {
   private accent(): string {
     const theme = this.themePalette();
     if (theme) { return theme.accent; }
-    if (!this.themeColor) { return this.tone(this.dark ? '#C0AFFA' : '#7662BA', 0); }
-    const selected = this.tone(this.themeColor, 0); const base = this.baseColor();
+    const custom = this.compassThemePreview || this.themeColor;
+    if (!custom) { return this.tone(this.dark ? '#C0AFFA' : '#7662BA', 0); }
+    const selected = this.tone(custom, 0); const base = this.baseColor();
     if (contrast(selected, base) >= 4.5) { return selected; }
     const target = contrast('#FFFFFF', base) > contrast('#000000', base) ? '#FFFFFF' : '#000000';
     let low = 0; let high = 1;
@@ -5990,7 +6022,7 @@ struct Index {
             }
           }, (theme: ThemePresentation): string => theme.entry.digest)
         } else {
-          IdeaOrb({ themeColor: this.themeColor, toneGray: this.theme === '自定义' ? this.toneGray : undefined,
+          IdeaOrb({ themeColor: this.compassThemePreview || this.themeColor, toneGray: this.theme === '自定义' ? this.toneGray : undefined,
             accent: this.accent() }).position({ right: this.contentWidth < 520 ? -145 : -20, top: -70 }).opacity(this.contentWidth < 520 ? .24 : 1)
         }
       }.width('100%').height('100%').borderRadius(this.glassCorner(23, 'panel:hero')).clip(true).hitTestBehavior(HitTestMode.None)
@@ -6695,9 +6727,12 @@ struct Index {
           })
         }.width('100%')
         Button(this.t('主题色彩色罗盘'), { type: ButtonType.Normal }).width('100%').height(38).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
-          .border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(11) }).onClick(() => { this.colorTarget = 'theme'; this.colorDraft = this.themeColor || '#7662BA'; this.openSettings('色彩罗盘'); })
+          .id('theme-color-compass').enabled(this.colorTargetAvailable('theme'))
+          .border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(11) })
+          .onClick(() => this.openColorCompass('theme', 'theme-color-compass'))
         Row() {
-          Text(this.themeColor ? '全局颜色 · ' + this.themeColor : '默认主题色 · 全局控件').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()).layoutWeight(1)
+          Text(this.compassThemePreview || this.themeColor ? '全局颜色 · ' + (this.compassThemePreview || this.themeColor) : '默认主题色 · 全局控件')
+            .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()).layoutWeight(1).id('theme-color-value')
           Text(this.t('恢复默认')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent())
             .onClick(() => this.animateGlass((): void => { this.themeColor = ''; this.persistAppearance(); }))
         }.width('100%')
@@ -6740,7 +6775,10 @@ struct Index {
             Circle().width(28).height(28).fill(color).stroke(this.solid === color ? this.accent() : this.line()).strokeWidth(1.5).onClick(() => { this.solid = color; this.persistAppearance(); })
           })
         }.justifyContent(FlexAlign.SpaceAround).width('100%')
-        Text(this.t('自定义颜色')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.accent()).padding(12).onClick(() => { this.colorTarget = 'solid'; this.colorDraft = this.solid || '#E5DEF0'; this.openSettings('色彩罗盘'); })
+        Button(this.t('自定义颜色'), { type: ButtonType.Normal }).id('solid-color-compass')
+          .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
+          .height(38).padding({ left: 12, right: 12 }).enabled(this.colorTargetAvailable('solid'))
+          .onClick(() => this.openColorCompass('solid', 'solid-color-compass'))
       }
       if (this.canvasBackground === '透明') {
         this.SettingLabel('画布模糊', () => `${Math.round(this.canvasBlur * 2.5)}%`)
@@ -6940,15 +6978,78 @@ struct Index {
     if (follow) { return '跟随 · ' + this.materialTitle(follow); }
     return this.material(id) ? this.modeFor(id) + ' · ' + Math.round(this.material(id)?.opacity ?? 76) + '%' : '跟随主题';
   }
-  private colorBrightness(): number {
-    if (!/^#[0-9a-fA-F]{6}$/.test(this.colorDraft)) { return 100; }
-    const n = parseInt(this.colorDraft.substring(1), 16); return Math.max(n >> 16 & 255, n >> 8 & 255, n & 255) / 2.55;
+  private colorTargetAvailable(target: ColorCompassTarget): boolean {
+    if (target === 'solid') { return !this.themeOverridesMaterials() && this.canvasBackground === '纯色'; }
+    if (this.themePalette()) { return false; }
+    return target === 'theme' || (this.settingsOpen && this.settingsPage.startsWith('材质 /') &&
+      this.editingOwnMaterial() && !this.materialSaving);
   }
-  private adjustBrightness(value: number): void {
-    if (!/^#[0-9a-fA-F]{6}$/.test(this.colorDraft)) { return; }
-    const n = parseInt(this.colorDraft.substring(1), 16); const channels = [n >> 16 & 255, n >> 8 & 255, n & 255];
-    const max = Math.max(...channels);
-    this.colorDraft = '#' + channels.map((c: number) => Math.round((max === 0 ? 1 : c / max) * value * 2.55).toString(16).padStart(2, '0')).join('');
+  private openColorCompass(target: ColorCompassTarget, opener: string): void {
+    if (!this.foregroundSurfaceAvailable() || !this.colorTargetAvailable(target)) { return; }
+    const color = target === 'theme' ? this.themeColor || this.accent() :
+      target === 'solid' ? this.solid || '#E5DEF0' : this.materialDraft.color || this.surface();
+    this.compassColor = hsvFromHex(color);
+    this.compassHex = hexFromHsv(this.compassColor);
+    this.compassHexInvalid = false;
+    this.compassHexComposing = false;
+    this.compassHexFocused = false;
+    this.compassRevoked = false;
+    this.rememberPaneFocus(opener);
+    this.colorCompass = { target: target, route: this.paneRoute(), material: target === 'material' ? this.materialDraft.id : '' };
+  }
+  private colorCompassEditable(): boolean {
+    const session = this.colorCompass;
+    return !!session && this.pageAlive && this.foreground && !this.studioClosing && !this.compassRevoked &&
+      this.paneRoute() === session.route && this.colorTargetAvailable(session.target) &&
+      (session.target !== 'material' || this.materialDraft.id === session.material);
+  }
+  private revokeColorCompass(): void {
+    this.compassRevoked = true;
+    this.compassThemePreview = '';
+  }
+  private selectCompassColor(color: CompassColor): void {
+    if (!this.colorCompassEditable()) { return; }
+    this.compassColor = color;
+    this.compassHex = hexFromHsv(color);
+    this.compassHexInvalid = false;
+    this.compassHexComposing = false;
+    if (this.colorCompass?.target === 'theme' && this.compassThemePreview !== this.compassHex) {
+      this.finishGlassPaint();
+      this.compassThemePreview = this.compassHex;
+    }
+  }
+  private editCompassHex(value: string, preview?: PreviewText): void {
+    if (!this.colorCompassEditable()) { return; }
+    this.compassHex = value;
+    this.compassHexComposing = !!preview?.value;
+    this.compassHexInvalid = false;
+  }
+  private submitCompassHex(apply: boolean): void {
+    if (!this.colorCompassEditable() || this.compassHexComposing) { return; }
+    const value = parseCompassHex(this.compassHex);
+    if (!value) { this.compassHexInvalid = true; return; }
+    if (apply) { this.closeColorCompass(value); }
+    else { this.selectCompassColor(hsvFromHex(value)); }
+  }
+  private closeColorCompass(value?: string): void {
+    const session = this.colorCompass;
+    if (!session || this.studioClosing) { return; }
+    this.beginStudioExit('color-compass', () => {
+      if (this.colorCompass !== session) { return; }
+      const selected = this.colorCompassEditable() ? value : undefined;
+      this.colorCompass = undefined;
+      if (!this.pageAlive || !this.foreground) { this.compassThemePreview = ''; return; }
+      if (selected && session.target === 'material') { this.changeMaterial('color', selected); return; }
+      if (selected || this.compassThemePreview) {
+        this.animateGlass((): void => {
+          this.compassThemePreview = '';
+          if (selected && session.target === 'theme') { this.themeColor = selected; }
+          if (selected && session.target === 'solid') { this.solid = selected; }
+        });
+      }
+      if (selected) { this.persistAppearance(); }
+    });
+    this.releaseStudioInput();
   }
   @Builder
   MaterialList() {
@@ -7109,9 +7210,9 @@ struct Index {
         Button(this.t('跟随主题'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
           .onClick(() => this.setMaterialValue('depth', -1))
       }
-      Button(this.t('自定义颜色'), { type: ButtonType.Normal }).fontSize(12).borderRadius(this.round(11)).fontColor(this.accent()).backgroundColor(Color.Transparent).onClick(() => {
-        this.colorTarget = 'material'; this.colorDraft = this.materialDraft.color || this.surface(); this.settingsPage = '色彩罗盘';
-      })
+      Button(this.t('自定义颜色'), { type: ButtonType.Normal }).id('material-color-compass').fontSize(12)
+        .borderRadius(this.round(11)).fontColor(this.accent()).backgroundColor(Color.Transparent)
+        .enabled(this.colorTargetAvailable('material')).onClick(() => this.openColorCompass('material', 'material-color-compass'))
       }.width('100%').enabled(this.editingOwnMaterial()).opacity(this.editingOwnMaterial() ? 1 : .5)
       Text(this.t('预览中的改动仅在应用后保存。关闭自定义即可重新跟随全局主题。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).lineHeight(19).fontColor(this.muted())
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End }) {
@@ -7180,33 +7281,88 @@ struct Index {
     }.alignItems(HorizontalAlign.Start).padding(24).width('100%').borderRadius(this.round(20)).linearGradient(this.gradient('', true))
   }
   @Builder
-  ColorSettings() {
-    Column({ space: 18 }) {
-      Text(this.t('转动色彩，找到属于你的那一种。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).borderRadius(this.round(11)).fontColor(this.muted())
-      ColorWheel({ color: this.colorDraft, onPick: (color: string) => { this.colorDraft = color; } })
-      this.SettingLabel('明度', () => Math.round(this.colorBrightness()) + '%')
-      this.SettingsSlider('color-brightness', '明度', () => this.colorBrightness(), 100,
-        (v: number) => this.adjustBrightness(v), { step: 100 / 255 })
-      Row({ space: 12 }) {
-        Rect().width(54).height(54).radius(12).fill(/^#[0-9a-fA-F]{6}$/.test(this.colorDraft) ? this.colorDraft : Color.Transparent).stroke(this.line()).strokeWidth(1)
-        TextInput({ text: this.colorDraft, placeholder: this.t('#7662BA') }).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(16).fontColor(this.ink()).backgroundColor(Color.Transparent).maxLength(7).layoutWeight(1).onChange((s: string) => { this.colorDraft = s; })
-      }.width('100%')
-      if (!/^#[0-9a-fA-F]{6}$/.test(this.colorDraft)) { Text(this.t('请输入 # 和六位十六进制颜色')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent()) }
-      Row({ space: 12 }) {
-        Blank()
-        Button(this.t('取消'), { type: ButtonType.Normal }).fontSize(12).borderRadius(this.round(11)).fontColor(this.accent()).backgroundColor(Color.Transparent).onClick(() => this.backSettings())
-        Button(this.t('应用颜色'), { type: ButtonType.Normal }).fontSize(12).borderRadius(this.round(11)).fontColor(this.dark ? '#302D43' : '#FFFFFF').backgroundColor(this.accent()).enabled(/^#[0-9a-fA-F]{6}$/.test(this.colorDraft)).onClick(() => {
-          if (this.colorTarget === 'material') { this.changeMaterial('color', this.colorDraft); }
-          else {
-            this.animateGlass((): void => {
-              if (this.colorTarget === 'solid') { this.solid = this.colorDraft; } else { this.themeColor = this.colorDraft; }
-              this.persistAppearance();
-            });
-          }
-          this.backSettings();
-        })
-      }.width('100%')
-    }.padding(24).width('100%').constraintSize({ maxWidth: 480 }).borderRadius(this.round(28)).linearGradient(this.gradient('', true))
+  private CompassHexField() {
+    Row() {
+      TextInput({ text: this.compassHex, placeholder: '#8E7CC3' }).id('color-compass-hex')
+        .accessibilityText(this.t('HEX 色值')).enableKeyboardOnFocus(false).enterKeyType(EnterKeyType.Done)
+        .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(16).fontColor(this.ink())
+        .backgroundColor(Color.Transparent).height(46).padding(0).layoutWeight(1)
+        .enabled(this.colorCompassEditable())
+        .onFocus((): void => { this.compassHexFocused = true; })
+        .onBlur((): void => { this.compassHexFocused = false; })
+        .onChange((value: string, preview?: PreviewText): void => this.editCompassHex(value, preview))
+        .onSubmit(() => this.submitCompassHex(false))
+      Button('✓', { type: ButtonType.Normal }).width(40).height(40).padding(0).fontSize(18)
+        .fontColor(this.accent()).backgroundColor(Color.Transparent)
+        .accessibilityText(this.t('预览色值')).id('color-compass-preview')
+        .enabled(this.colorCompassEditable() && !this.compassHexComposing)
+        .onClick(() => this.submitCompassHex(false))
+    }.width('100%').padding({ left: 12, right: 4 })
+  }
+  @Builder
+  private ColorCompassPanel() {
+    Flex({ direction: FlexDirection.Column, alignItems: ItemAlign.Stretch }) {
+      Column() {
+        this.StudioHeader(0xf24f, this.colorCompass?.target === 'theme' ? this.t('主题色彩色罗盘') :
+          this.colorCompass?.target === 'material' ? this.materialTitle(this.colorCompass.material) + ' · ' + this.t('自定义颜色') :
+            this.t('给空间一点颜色'),
+          'color-compass-title', 'color-compass-close', () => '关闭', () => !this.studioClosing,
+          () => this.closeColorCompass())
+      }.width('100%').flexShrink(0)
+      Scroll() {
+        Column({ space: 10 }) {
+          Text(this.t(this.compassRevoked ? '外观已更新，请重新打开色彩罗盘。' : '拖动罗盘选取色相与饱和度，再调整明暗。也可以直接输入色值。'))
+            .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.muted()).lineHeight(19)
+            .width('100%').margin({ top: 12, bottom: 4 })
+          ColorWheel({ color: this.compassColor, diameter: Math.min(232, Math.max(22, this.studioDialogWidth(460) - 52)),
+            acceptInput: this.colorCompassEditable(), label: this.t('色彩罗盘'),
+            onPick: (color: CompassColor): void => this.selectCompassColor(color) })
+          Row({ space: 10 }) {
+            this.Glyph(() => 0xeef9, 17, () => this.muted())
+            Row() {
+              this.SettingsSlider('color-brightness', '明度', () => this.compassColor.value * 100, 100,
+                (value: number) => this.selectCompassColor({
+                  hue: this.compassColor.hue, saturation: this.compassColor.saturation, value: value / 100
+                }), { step: 100 / 255 })
+            }.layoutWeight(1).enabled(this.colorCompassEditable())
+            Text(Math.round(this.compassColor.value * 100) + '%').id('color-compass-brightness-value')
+              .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.muted()).width(40).textAlign(TextAlign.End)
+          }.width('100%')
+          Row({ space: 14 }) {
+            Rect().width(54).height(54).radius(16).fill(hexFromHsv(this.compassColor)).stroke(this.line()).strokeWidth(1)
+              .id('color-compass-swatch').accessibilityText(hexFromHsv(this.compassColor))
+            Column({ space: 4 }) {
+              Text(this.t('HEX 色值')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()).width('100%')
+              StyledInputFrame({ theme: this.inputAppearance(), focused: this.compassHexFocused,
+                controlEnabled: this.colorCompassEditable(), content: (): void => { this.CompassHexField(); } }).width('100%')
+              if (this.compassHexInvalid) {
+                Text(this.t('请输入 6 位十六进制色值')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11)
+                  .fontColor(this.accent()).id('color-compass-invalid').width('100%')
+              }
+            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+          }.width('100%').margin({ bottom: 2 })
+        }.width('100%')
+      }.height(LayoutPolicy.wrapContent).flexShrink(1).width('100%').scrollBar(BarState.Off).id('color-compass-scroll')
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End }) {
+        Button(this.t('取消'), { type: ButtonType.Normal }).id('color-compass-cancel').fontSize(12).height(38)
+          .fontColor(this.accent()).backgroundColor(Color.Transparent).onClick(() => this.closeColorCompass())
+        Button(this.t('应用颜色'), { type: ButtonType.Normal }).id('color-compass-apply').fontSize(12).height(38)
+          .borderRadius(this.round(11)).fontColor(this.dark ? '#302D43' : '#FFFFFF').backgroundColor(this.accent())
+          .enabled(this.colorCompassEditable() && !this.compassHexComposing)
+          .onClick(() => this.submitCompassHex(true))
+      }.width('100%').flexShrink(0).margin({ top: 14 })
+    }.height(LayoutPolicy.wrapContent).padding(24).width(this.studioDialogWidth(460))
+      .constraintSize({ maxHeight: this.studioDialogHeight() }).backdropBlur(this.glassPaint('dialog').blur)
+      .linearGradient(this.glassPaint('dialog').gradient).borderRadius(this.glassCorner(28, 'dialog')).border(this.glassBorder())
+      .onAreaChange((_, area: Area) => this.rememberSurface('color-compass-panel', 28, area))
+      .onClick((): void => {}).id('color-compass-panel')
+  }
+  @Builder
+  private ColorCompassSurface() {
+    Column() {
+      this.PositionedDialogRim('color-compass-panel')
+      this.ColorCompassPanel()
+    }
   }
   @Builder
   Settings() {
@@ -7254,7 +7410,6 @@ struct Index {
               this.MaterialEditor()
             }
             else if (this.settingsPage === '字体设置') { this.FontSettings() }
-            else if (this.settingsPage === '色彩罗盘') { this.ColorSettings() }
             if (this.settingsPage !== '内容保护') {
               if (this.settingsPage !== '设置' && this.settingsPage !== '插件管理' && this.settingsPage !== '网络与文件访问' &&
                 !this.tipSettingsRoute()) { this.AppearanceState() }
@@ -8826,7 +8981,8 @@ struct Index {
           colors: [[this.baseColor(), 0], [mix(this.baseColor(), this.themePalette()?.secondary ?? this.accent(), .05), 1]] })
           .hitTestBehavior(HitTestMode.None).id('theme-plugin-canvas')
       } else if (this.canvasBackground === '默认') {
-        AmbientBackdrop({ dark: this.dark, clear: this.modeFor() === '超透', themeColor: this.themePalette()?.accent ?? this.themeColor,
+        AmbientBackdrop({ dark: this.dark, clear: this.modeFor() === '超透',
+          themeColor: this.themePalette()?.accent ?? (this.compassThemePreview || this.themeColor),
           toneGray: this.theme === '自定义' ? this.toneGray : undefined, accent: this.accent() })
       }
       if (!this.themeOverridesMaterials() && this.canvasBackground === '纹理') {
@@ -8850,7 +9006,7 @@ struct Index {
           focusEnabled: this.topStudioDialog() === '',
           workspace: (): void => { this.WorkspacePane(); },
           settings: (): void => { this.Settings(); },
-          onFocusAvailable: (): void => { this.restoreWorkbenchFocus(); },
+          onFocusAvailable: (): void => { this.restorePaneFocus(); },
           onSwitching: (busy: boolean): void => { this.settingsTransitionBusy = busy; } })
       } else {
         Column() {
@@ -8950,6 +9106,12 @@ struct Index {
           dimColor: this.studioBarrierColor(), content: (): void => { this.TextureLinkContents(); },
           onDismiss: (): void => { this.closeTextureLink(); },
           onExitComplete: (): void => { this.finishStudioExit('texture'); } }).id('texture-link-dialog')
+      }
+      if (this.colorCompass) {
+        StudioDialogLayer({ animate: this.studioDialogsAnimate(), closing: this.studioClosing === 'color-compass',
+          focusEnabled: this.topStudioDialog() === 'color-compass', dimColor: this.studioBarrierColor(),
+          content: (): void => { this.ColorCompassSurface(); }, onDismiss: (): void => { this.closeColorCompass(); },
+          onExitComplete: (): void => { this.finishStudioExit('color-compass'); } }).id('color-compass-dialog')
       }
     }.width('100%').height('100%').backgroundColor(this.canvasBackgroundColorValue())
       .keyboardShortcut(FunctionKey.ESC, [], () => this.escapeForegroundFromShortcut())
