@@ -1,0 +1,368 @@
+//! Render one approved attachment page without an OS PDF service.
+use crate::{Result, codex_attachment::ATTACHMENT_LIMIT, err};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use hayro::hayro_interpret::font::{Glyph, GlyphRun};
+use hayro::hayro_interpret::hayro_cmap::{BfString, WritingMode};
+use hayro::hayro_interpret::util::TransformExt;
+use hayro::hayro_interpret::{
+    BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
+    InterpreterCache, InterpreterSettings, SoftMask, interpret_page,
+};
+use hayro::hayro_syntax::{Pdf, page::Page};
+use hayro::kurbo::{BezPath, Point, Rect, Vec2};
+use hayro::vello_cpu::color::palette::css::WHITE;
+use hayro::{PixmapSettings, RenderCache, RenderSettings};
+use image::{RgbaImage, codecs::jpeg::JpegEncoder, imageops};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs::File;
+use std::io::{Read, Seek};
+
+const MAX_SIDE: f32 = 1600.0;
+const MAX_PREVIEW_TEXT: usize = 2800;
+const MIN_IMAGE_BYTES: usize = 800;
+const MAX_IMAGE_BYTES: usize = 14000;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    byte_length: u64,
+    sha256: String,
+    offset: usize,
+    image_budget: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct PdfPage {
+    text: String,
+    image: String,
+    pages: usize,
+    next_offset: Option<usize>,
+    text_preview_truncated: bool,
+}
+
+pub(crate) fn read_page(mut file: File, input: &str) -> Result<PdfPage> {
+    let request: Request = serde_json::from_str(input).map_err(|_| "InvalidRequest")?;
+    if !(MIN_IMAGE_BYTES..=MAX_IMAGE_BYTES).contains(&request.image_budget) {
+        return Err("CodexAttachmentImageBudget".into());
+    }
+    if request.byte_length == 0 || request.byte_length > ATTACHMENT_LIMIT {
+        return Err("CodexAttachmentTooLarge".into());
+    }
+    let metadata = file.metadata().map_err(err)?;
+    if !metadata.is_file() || metadata.len() != request.byte_length {
+        return Err("CodexAttachmentChanged".into());
+    }
+    file.rewind().map_err(err)?;
+    let limit = request.byte_length + 1;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(limit as usize).map_err(err)?;
+    file.take(limit).read_to_end(&mut bytes).map_err(err)?;
+    if bytes.len() as u64 != request.byte_length
+        || format!("{:x}", Sha256::digest(&bytes)) != request.sha256
+    {
+        return Err("CodexAttachmentChanged".into());
+    }
+    render_page(bytes, request.offset, request.image_budget)
+}
+
+fn render_page(bytes: Vec<u8>, offset: usize, budget: usize) -> Result<PdfPage> {
+    let pdf = Pdf::new(bytes).map_err(|_| "CodexAttachmentPdfUnreadable")?;
+    let pages = pdf.pages().len();
+    let page = pdf
+        .pages()
+        .get(offset)
+        .ok_or("CodexAttachmentPdfPageInvalid")?;
+    let (width, height) = page.render_dimensions();
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return Err("CodexAttachmentPdfUnreadable".into());
+    }
+
+    let settings = InterpreterSettings::default();
+    let image = render_image(page, &settings, width, height, budget)?;
+    let bounds = Rect::from_origin_size(Point::ZERO, (f64::from(width), f64::from(height)));
+    let cache = InterpreterCache::new();
+    let mut context = Context::new(
+        page.initial_transform(true).to_kurbo(),
+        bounds,
+        &cache,
+        pdf.xref(),
+        settings,
+    );
+    let mut text = TextPreview {
+        text: String::new(),
+        characters: 0,
+        truncated: false,
+        cursor: None,
+        bounds,
+    };
+    interpret_page(page, &mut context, &mut text);
+    Ok(PdfPage {
+        image,
+        text: text.text.trim().to_owned(),
+        pages,
+        next_offset: (offset + 1 < pages).then_some(offset + 1),
+        text_preview_truncated: text.truncated,
+    })
+}
+
+fn render_image<'a>(
+    page: &'a Page<'a>,
+    settings: &InterpreterSettings,
+    width: f32,
+    height: f32,
+    budget: usize,
+) -> Result<String> {
+    let cache = RenderCache::new();
+    let render_settings = RenderSettings::default();
+    let scale = f64::from(MAX_SIDE) / f64::from(width.max(height));
+    let columns = (f64::from(width) * scale)
+        .round()
+        .clamp(1.0, f64::from(MAX_SIDE)) as u16;
+    let rows = (f64::from(height) * scale)
+        .round()
+        .clamp(1.0, f64::from(MAX_SIDE)) as u16;
+    // Half a pixel keeps floating point rounding from dropping a row or column.
+    let x_scale = (f32::from(columns) + 0.5) / width;
+    let y_scale = (f32::from(rows) + 0.5) / height;
+    if !x_scale.is_finite() || !y_scale.is_finite() {
+        return Err("CodexAttachmentPdfUnreadable".into());
+    }
+    let pixmap = hayro::render(
+        page,
+        &cache,
+        settings,
+        &render_settings,
+        &PixmapSettings {
+            x_scale,
+            y_scale,
+            bg_color: WHITE,
+        },
+    );
+    let original = RgbaImage::from_raw(
+        pixmap.width().into(),
+        pixmap.height().into(),
+        pixmap.data_as_u8_slice().to_vec(),
+    )
+    .ok_or("CodexAttachmentPdfUnreadable")?;
+    drop(pixmap);
+    let mut reduced = None;
+    loop {
+        let frame = reduced.as_ref().unwrap_or(&original);
+        let mut bytes = Vec::new();
+        JpegEncoder::new_with_quality(&mut bytes, 82)
+            .encode_image(frame)
+            .map_err(|_| "CodexAttachmentPdfUnreadable")?;
+        if bytes.len() <= budget {
+            return Ok(format!("data:image/jpeg;base64,{}", STANDARD.encode(bytes)));
+        }
+        if frame.width() == 1 && frame.height() == 1 {
+            return Err("CodexAttachmentImageBudget".into());
+        }
+        let width = (frame.width() * 72 / 100).max(1);
+        let height = (frame.height() * 72 / 100).max(1);
+        reduced = Some(imageops::resize(
+            &original,
+            width,
+            height,
+            imageops::FilterType::Triangle,
+        ));
+    }
+}
+
+struct Cursor {
+    origin: Point,
+    end: Point,
+    along: Vec2,
+    em: f64,
+}
+
+struct TextPreview {
+    text: String,
+    characters: usize,
+    truncated: bool,
+    cursor: Option<Cursor>,
+    bounds: Rect,
+}
+
+impl TextPreview {
+    fn push(&mut self, ch: char) {
+        if ch == '\0' {
+            return;
+        }
+        if self.characters == MAX_PREVIEW_TEXT {
+            self.truncated = true;
+            return;
+        }
+        self.text.push(ch);
+        self.characters += 1;
+    }
+}
+
+impl Device<'_> for TextPreview {
+    fn draw_glyph_run(&mut self, run: &GlyphRun<'_, '_>, props: DrawProps<'_>, _: &DrawMode) {
+        for glyph in run.glyphs() {
+            if self.truncated {
+                break;
+            }
+            let Some(value) = glyph.as_unicode() else {
+                continue;
+            };
+            let transform = props.transform * glyph.transform();
+            let origin = transform * Point::ZERO;
+            if !self.bounds.contains(origin) {
+                continue;
+            }
+
+            // Glyph transforms use 1,000 units per em. Measure gaps along the
+            // transformed baseline so rotated and vertical text keeps its lines.
+            let vertical = run.writing_mode() == WritingMode::Vertical;
+            let axis = if vertical {
+                Point::new(0.0, -1000.0)
+            } else {
+                Point::new(1000.0, 0.0)
+            };
+            let em_vector = transform * axis - origin;
+            let em = em_vector.hypot();
+            if !em.is_finite() || em <= 0.0 {
+                continue;
+            }
+            let along = em_vector / em;
+            if let Some(last) = &self.cursor {
+                let step = origin - last.origin;
+                if step.cross(last.along).abs() > last.em * 0.3
+                    || step.dot(last.along) < -last.em * 0.4
+                {
+                    self.push('\n');
+                } else if (origin - last.end).dot(last.along) > last.em * 0.19
+                    && !self.text.ends_with(char::is_whitespace)
+                {
+                    self.push(' ');
+                }
+            }
+            match value {
+                BfString::Char(ch) => self.push(ch),
+                BfString::String(text) => {
+                    for ch in text.chars().take(MAX_PREVIEW_TEXT + 1 - self.characters) {
+                        self.push(ch);
+                    }
+                }
+            }
+            let advance = if vertical {
+                1000.0
+            } else {
+                match &**glyph {
+                    Glyph::Outline(value) => value.advance_width(),
+                    Glyph::Type3(value) => value.advance_width(),
+                }
+                .unwrap_or(500.0)
+            };
+            self.cursor = Some(Cursor {
+                origin,
+                end: origin + em_vector * (f64::from(advance) / 1000.0),
+                along,
+                em,
+            });
+        }
+    }
+
+    fn draw_path(&mut self, _: &BezPath, _: DrawProps<'_>, _: &DrawMode) {}
+    fn push_clip_path(&mut self, _: &ClipPath) {}
+    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
+    fn draw_image(&mut self, _: Image<'_, '_>, _: ImageDrawProps<'_>) {}
+    fn pop_clip(&mut self) {}
+    fn pop_transparency_group(&mut self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fmt::Write as _, io::Write as _};
+
+    fn fixture_pdf() -> Vec<u8> {
+        let stream = |data: &str| format!("<< /Length {} >>\nstream\n{data}endstream", data.len());
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Resources << /Font << /F1 6 0 R >> >> /Contents 7 0 R >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Rotate 90 /Resources << /Font << /F1 6 0 R >> >> /Contents 8 0 R >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Contents 9 0 R >>".to_owned(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+            stream("0.2 0.4 0.7 rg 20 20 100 100 re f\nBT /F1 16 Tf 0 0 0 rg 30 230 Td (Page one) Tj 0 -20 Td (Next line) Tj ET\n"),
+            stream("BT /F1 16 Tf 30 230 Td (Second page) Tj ET\n"),
+            stream("1 0 0 rg 20 40 100 80 re f\n"),
+        ];
+        let mut pdf = String::from("%PDF-1.4\n");
+        let mut offsets = Vec::new();
+        for (index, object) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            writeln!(pdf, "{} 0 obj\n{object}\nendobj", index + 1).unwrap();
+        }
+        let xref = pdf.len();
+        writeln!(pdf, "xref\n0 {}\n0000000000 65535 f ", offsets.len() + 1).unwrap();
+        for offset in &offsets {
+            writeln!(pdf, "{offset:010} 00000 n ").unwrap();
+        }
+        writeln!(
+            pdf,
+            "trailer\n<< /Root 1 0 R /Size {} >>\nstartxref\n{xref}\n%%EOF",
+            offsets.len() + 1
+        )
+        .unwrap();
+        pdf.into_bytes()
+    }
+
+    #[test]
+    fn pdf_returns_the_requested_page_text_and_a_budgeted_image() {
+        let bytes = fixture_pdf();
+        let first = render_page(bytes.clone(), 0, 2800).unwrap();
+        assert_eq!(first.pages, 3);
+        assert_eq!(first.next_offset, Some(1));
+        assert_eq!(first.text, "Page one\nNext line");
+        let second = render_page(bytes.clone(), 1, 2800).unwrap();
+        assert_eq!(second.text, "Second page");
+        assert_eq!(second.next_offset, Some(2));
+        let image_only = render_page(bytes.clone(), 2, 800).unwrap();
+        assert_eq!(image_only.next_offset, None);
+        assert_eq!(image_only.text, "");
+        for (page, budget) in [(&first, 2800), (&second, 2800), (&image_only, 800)] {
+            assert!(!page.text_preview_truncated);
+            let jpeg = STANDARD
+                .decode(page.image.strip_prefix("data:image/jpeg;base64,").unwrap())
+                .unwrap();
+            assert!(
+                jpeg.len() <= budget
+                    && jpeg.starts_with(&[0xff, 0xd8, 0xff])
+                    && jpeg.ends_with(&[0xff, 0xd9])
+            );
+        }
+        assert_ne!(first.image, second.image);
+        assert_eq!(
+            render_page(bytes, 3, 14000).unwrap_err(),
+            "CodexAttachmentPdfPageInvalid"
+        );
+    }
+
+    #[test]
+    fn pdf_fd_requires_the_verified_length_and_digest() {
+        let bytes = fixture_pdf();
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&bytes).unwrap();
+        let mut request = serde_json::json!({"byte_length": bytes.len(), "sha256": "invalid", "offset": 0, "image_budget": 2800});
+        assert_eq!(
+            read_page(file.try_clone().unwrap(), &request.to_string()).unwrap_err(),
+            "CodexAttachmentChanged"
+        );
+        request["sha256"] = serde_json::json!(format!("{:x}", Sha256::digest(&bytes)));
+        assert!(read_page(file.try_clone().unwrap(), &request.to_string()).is_ok());
+        file.set_len(bytes.len() as u64 - 1).unwrap();
+        assert_eq!(
+            read_page(file, &request.to_string()).unwrap_err(),
+            "CodexAttachmentChanged"
+        );
+        assert_eq!(
+            render_page(b"Invalid PDF".to_vec(), 0, 2800).unwrap_err(),
+            "CodexAttachmentPdfUnreadable"
+        );
+    }
+}

@@ -15,6 +15,7 @@ export const inspectFont: (fd: number) => Promise<string>;
 export const importFile: (input: string, sourceFd: number) => Promise<string>;
 /** Write into an app-private verification file before exposing a picker URI. */
 export const exportFile: (input: string, destinationFd: number) => Promise<string>;
+export const codexPdf: (input: string, verifiedPdfFd: number) => Promise<string>;
 /** Hash-bound inert conversion from an immutable private source spool. */
 export const clipboardConvert: (input: string, sourceFd: number) => Promise<string>;
 /** Rechecks the complete source and writes one declared image through owned FD duplicates. */

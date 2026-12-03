@@ -235,7 +235,6 @@ export class CodexTurnReader {
         case 'CodexAttachmentTextUnsupported': return readError('Use text, an image, PDF or an Open XML/ODF document for this attachment');
         case 'CodexAttachmentImageOffset': return readError('Image offset must be zero');
         case 'CodexAttachmentPdfPageInvalid': return readError('PDF page is outside the document');
-        case 'CodexAttachmentPdfUnavailable': return readError('PDF reading is unavailable on this device');
         case 'CodexAttachmentImageBudget': return readError('Image exceeds the approved connection budget');
         default: return readError('Attachment is unavailable or could not be decoded');
       }

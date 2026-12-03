@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-03 **v115 / dev105** Codex 引用的 PDF 可在缺少 PDFKit 的设备上通过 Rust 读取所选页的文字层和页图像。扫描页可作为图片交给支持视觉输入的模型。[v115 验证](reports/ui-source/v115/validation.md)
+
 2026-12-03 **v114 / dev104** Codex 卡片助手可按需读取已引用卡片的附件。支持分页读取文本、Office 文档及传送图片。PDF 页预览需要设备提供 PDFKit。发送确认会说明附件读取范围。[v114 验证](reports/ui-source/v114/validation.md)
 
 2026-12-03 **v113 / dev103** 工作台新增 Codex 卡片助手。宽屏在右侧显示，窄屏使用弹层。可以从获批模型端点提问、引用卡片并把完整回答带入编辑器审阅。[v113 验证](reports/ui-source/v113/validation.md)

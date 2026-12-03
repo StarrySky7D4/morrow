@@ -104,6 +104,7 @@ test('attachment pagination follows Rust Unicode scalar offsets on ArkTS', async
     }
   }
   const { readCodexAttachment } = load('CodexAttachment', {
+    'libmorrow.so': {},
     '@kit.ArkTS': kit, '@kit.CoreFileKit': {}, '@kit.ImageKit': {}, '@kit.PDFKit': {},
     './AttachmentFiles': { ATTACHMENT_EXPORT_LIMIT: 200 * 1024 * 1024 },
     './Workbench': { workbench: { async sendRaw(wire) {
@@ -114,15 +115,56 @@ test('attachment pagination follows Rust Unicode scalar offsets on ArkTS', async
         text: offset === 0 ? text : '尾', characters: 2401, next_offset: offset === 0 ? 2400 : null
       }});
     } } }
-  }, { Array: ArkArray, canIUse: () => false });
-  const files = { previewFile() { assert.fail('unsupported PDF should not export its bytes'); } };
+  }, { Array: ArkArray });
+  const files = { previewFile() { assert.fail('text lookup should use the workbench'); } };
   assert.deepEqual(plain(await readCodexAttachment(files, card, fixture, 0, 14000)),
     { text, characters: 2401, next_offset: 2400 });
   assert.deepEqual(plain(await readCodexAttachment(files, card, fixture, 2400, 14000)),
     { text: '尾', characters: 2401, next_offset: null });
   assert.deepEqual(calls[1], { action: 'codex_attachment_text', id: 'one', source: 'frozen',
     attachment_id: 'fixture', codex_attachment_offset: 2400 });
-  await assert.rejects(readCodexAttachment(files, card, asset, 0, 14000), /CodexAttachmentPdfUnavailable/);
+});
+
+test('PDF without PDFKit uses the verified private descriptor and releases it on success or rejection', async () => {
+  const page = { text: 'Page two', image: 'data:image/jpeg;base64,/9j/AAAA', pages: 2, next_offset: null,
+    text_preview_truncated: false };
+  const calls = [];
+  let result = { ok: true, page };
+  const { readCodexAttachment } = load('CodexAttachment', {
+    'libmorrow.so': { default: { async codexPdf(request, fd) {
+      assert.equal(fd, 81);
+      assert.deepEqual(JSON.parse(request), { byte_length: 1024, sha256: asset.sha256, offset: 1, image_budget: 2800 });
+      calls.push('read');
+      return JSON.stringify(result);
+    } } },
+    '@kit.ArkTS': kit, '@kit.ImageKit': {}, '@kit.PDFKit': {},
+    '@kit.CoreFileKit': { fileIo: { OpenMode: { READ_ONLY: 0, NOFOLLOW: 65536 },
+      async open(path, flags) {
+        assert.equal(path, '/private/Review.pdf');
+        assert.equal(flags, 65536);
+        calls.push('open');
+        return { fd: 81 };
+      },
+      async close(file) { assert.equal(file.fd, 81); calls.push('close'); }
+    } },
+    './AttachmentFiles': { ATTACHMENT_EXPORT_LIMIT: 200 * 1024 * 1024 }, './Workbench': {}
+  }, { canIUse: () => false });
+  const files = {
+    async previewFile(request, name, _send, purpose, bytes, digest) {
+      assert.deepEqual(JSON.parse(request), { action: 'attachment_export', id: 'one', source: 'frozen', generation: 'revision1',
+        attachment_id: 'fixture' });
+      assert.deepEqual([name, purpose, bytes, digest], ['Review.pdf', 'codex', '1024', asset.sha256]);
+      calls.push('verified-preview');
+      return { path: '/private/Review.pdf', token: 'pdf-lease' };
+    },
+    async releasePreview(token) { assert.equal(token, 'pdf-lease'); calls.push('release'); }
+  };
+  const snapshot = { ...card, revision: 'revision1' };
+  assert.deepEqual(plain(await readCodexAttachment(files, snapshot, asset, 1, 2800)), page);
+  result = { ok: true, page: { ...page, next_offset: 2 } };
+  await assert.rejects(readCodexAttachment(files, snapshot, asset, 1, 2800), /CodexAttachmentPdfUnreadable/);
+  const lifecycle = ['verified-preview', 'open', 'read', 'close', 'release'];
+  assert.deepEqual(calls, [...lifecycle, ...lifecycle]);
 });
 
 test('attachment references keep the card revision, attachment identity and page offset', async () => {

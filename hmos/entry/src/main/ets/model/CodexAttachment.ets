@@ -1,3 +1,4 @@
+import native from 'libmorrow.so';
 import { util } from '@kit.ArkTS';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
@@ -26,6 +27,9 @@ interface AttachmentRequest {
 }
 interface TextReply { ok: boolean; error: string; codex_attachment?: CodexAttachmentPage; }
 interface ScalarPrefix { end: number; characters: number; }
+interface PdfRequest { byte_length: number; sha256: string; offset: number; image_budget: number; }
+interface PdfPreview { text: string; pages: number; next_offset: number | null; image: string; text_preview_truncated: boolean; }
+interface PdfReply { ok: boolean; error?: string; page?: PdfPreview; }
 
 const imageExtensions: string[] = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'tif', 'tiff'];
 const maxImagePixels: number = 48000000;
@@ -133,6 +137,24 @@ async function readPdf(path: string, offset: number, imageBudget: number): Promi
   } finally { document.releaseDocument(); }
 }
 
+async function readPortablePdf(path: string, expected: PdfRequest): Promise<CodexAttachmentPage> {
+  const file = await fs.open(path, fs.OpenMode.READ_ONLY | fs.OpenMode.NOFOLLOW);
+  try {
+    const reply = JSON.parse(await native.codexPdf(JSON.stringify(expected), file.fd)) as PdfReply;
+    const page = reply.page;
+    if (!reply.ok || !page) { throw new Error(reply.error || 'CodexAttachmentPdfUnreadable'); }
+    const jpeg = 'data:image/jpeg;base64,';
+    if (!Number.isSafeInteger(page.pages) || page.pages <= expected.offset ||
+      page.next_offset !== (expected.offset + 1 < page.pages ? expected.offset + 1 : null) ||
+      typeof page.text !== 'string' || typeof page.text_preview_truncated !== 'boolean' ||
+      typeof page.image !== 'string' || !page.image.startsWith(jpeg) ||
+      page.image.length > jpeg.length + 4 * Math.ceil(expected.image_budget / 3)) {
+      throw new Error('CodexAttachmentPdfUnreadable');
+    }
+    return page;
+  } finally { await fs.close(file); }
+}
+
 async function readText(request: AttachmentRequest, offset: number): Promise<CodexAttachmentPage> {
   request.action = 'codex_attachment_text'; request.codex_attachment_offset = offset;
   const reply = JSON.parse(await workbench.sendRaw(JSON.stringify(request))) as TextReply;
@@ -159,14 +181,15 @@ export async function readCodexAttachment(files: AttachmentFiles, card: CardView
     generation: card.revision, attachment_id: asset.id };
   const extension = asset.name.includes('.') ? asset.name.split('.').pop()!.toLowerCase() : '';
   if (extension !== 'pdf' && !imageExtensions.includes(extension)) { return readText(request, offset); }
-  if (extension === 'pdf' && !canIUse('SystemCapability.OfficeService.PDFService.Core')) {
-    throw new Error('CodexAttachmentPdfUnavailable');
-  }
   if (extension !== 'pdf' && offset !== 0) { throw new Error('CodexAttachmentImageOffset'); }
   if (!Number.isSafeInteger(imageBudget) || imageBudget < 800) { throw new Error('CodexAttachmentImageBudget'); }
   const verified = await files.previewFile(JSON.stringify(request), asset.name,
     (wire: string, fd: number): Promise<string> => workbench.exportFd(wire, fd), 'codex', asset.byte_length, asset.sha256);
   try {
-    return extension === 'pdf' ? await readPdf(verified.path, offset, imageBudget) : await readImage(verified.path, length, imageBudget);
+    if (extension !== 'pdf') { return await readImage(verified.path, length, imageBudget); }
+    if (canIUse('SystemCapability.OfficeService.PDFService.Core')) {
+      return await readPdf(verified.path, offset, imageBudget);
+    }
+    return await readPortablePdf(verified.path, { byte_length: length, sha256: asset.sha256, offset, image_budget: imageBudget });
   } finally { await files.releasePreview(verified.token); }
 }

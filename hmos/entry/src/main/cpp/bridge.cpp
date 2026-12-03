@@ -25,6 +25,7 @@ extern "C" char *morrow_hmos_export(const char *, int owned_fd);
 extern "C" char *morrow_hmos_prepare(int source_owned_fd, int destination_owned_fd, uint64_t max_bytes);
 extern "C" char *morrow_hmos_music_prepare(int source_owned_fd, int destination_owned_fd, uint64_t max_bytes, int container_format);
 extern "C" char *morrow_hmos_font_inspect(int owned_fd);
+extern "C" char *morrow_hmos_codex_pdf(const char *, int owned_fd);
 extern "C" char *morrow_hmos_clipboard_convert(const char *, int source_owned_fd);
 extern "C" char *morrow_hmos_clipboard_image(const char *, int source_owned_fd, int destination_owned_fd, uint64_t max_bytes);
 extern "C" void morrow_hmos_free(char *);
@@ -58,7 +59,7 @@ bool ReadField(napi_env env, napi_value value, std::string &result) {
     return Read(env, value, result);
 }
 napi_value Undefined(napi_env env) { napi_value v; napi_get_undefined(env, &v); return v; }
-enum class Operation { Request, EditorField, EditorInput, Import, Export, Prepare, MusicPrepare, FontInspect, ClipboardConvert, ClipboardImage };
+enum class Operation { Request, EditorField, EditorInput, Import, Export, Prepare, MusicPrepare, FontInspect, CodexPdf, ClipboardConvert, ClipboardImage };
 struct Work {
     napi_async_work work{};
     napi_deferred deferred{};
@@ -113,6 +114,7 @@ void Execute(napi_env, void *data) {
         case Operation::Import: reply = morrow_hmos_import(w->request.c_str(), std::exchange(w->source_fd, -1)); break;
         case Operation::Export: reply = morrow_hmos_export(w->request.c_str(), std::exchange(w->source_fd, -1)); break;
         case Operation::FontInspect: reply = morrow_hmos_font_inspect(std::exchange(w->source_fd, -1)); break;
+        case Operation::CodexPdf: reply = morrow_hmos_codex_pdf(w->request.c_str(), std::exchange(w->source_fd, -1)); break;
         case Operation::ClipboardConvert: reply = morrow_hmos_clipboard_convert(w->request.c_str(), std::exchange(w->source_fd, -1)); break;
         case Operation::ClipboardImage: {
             const int source = std::exchange(w->source_fd, -1);
@@ -209,6 +211,7 @@ napi_value Transfer(napi_env env, napi_callback_info info, Operation operation) 
 }
 napi_value ImportFile(napi_env env, napi_callback_info info) { return Transfer(env, info, Operation::Import); }
 napi_value ExportFile(napi_env env, napi_callback_info info) { return Transfer(env, info, Operation::Export); }
+napi_value CodexPdf(napi_env env, napi_callback_info info) { return Transfer(env, info, Operation::CodexPdf); }
 napi_value ClipboardConvert(napi_env env, napi_callback_info info) { return Transfer(env, info, Operation::ClipboardConvert); }
 napi_value ClipboardImage(napi_env env, napi_callback_info info) {
     size_t argc = 5; napi_value argv[5]; int source, destination;
@@ -341,6 +344,7 @@ napi_value Init(napi_env env, napi_value exports) {
         {"editorInput",nullptr,EditorInput,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"importFile",nullptr,ImportFile,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"exportFile",nullptr,ExportFile,nullptr,nullptr,nullptr,napi_default,nullptr},
+        {"codexPdf",nullptr,CodexPdf,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"prepareFile",nullptr,PrepareFile,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"prepareMusicFile",nullptr,PrepareMusicFile,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"inspectFont",nullptr,InspectFont,nullptr,nullptr,nullptr,napi_default,nullptr},

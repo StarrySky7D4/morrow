@@ -24,6 +24,8 @@ mod draft_export;
 mod editor_draft_history;
 mod attachment_bridge;
 mod codex_attachment;
+#[cfg(any(unix, test))]
+mod codex_pdf;
 pub mod editor_draft;
 pub mod editor_draft_staging;
 pub mod file_stream;
@@ -1066,6 +1068,24 @@ fn c_reply(reply: impl Serialize) -> *mut c_char {
 pub unsafe extern "C" fn morrow_hmos_font_inspect(owned_fd: i32) -> *mut c_char {
     let result = unsafe { take_file(owned_fd) }.and_then(font::inspect_file);
     c_reply(file_stream::FileReply::from_result(result))
+}
+
+/// Render the verified application-owned PDF, consuming the duplicated FD.
+#[cfg(unix)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn morrow_hmos_codex_pdf(input: *const c_char, owned_fd: i32) -> *mut c_char {
+    let file = unsafe { take_file(owned_fd) };
+    let result = (|| -> Result<codex_pdf::PdfPage> {
+        let file = file?;
+        if input.is_null() { return Err("NullRequest".into()); }
+        let input = unsafe { CStr::from_ptr(input) }.to_str().map_err(|_| "InvalidUtf8")?;
+        if input.len() > LIMIT { return Err("RequestTooLarge".into()); }
+        codex_pdf::read_page(file, input)
+    })();
+    c_reply(match result {
+        Ok(page) => serde_json::json!({"ok": true, "page": page}),
+        Err(error) => serde_json::json!({"ok": false, "error": error}),
+    })
 }
 #[cfg(unix)]
 unsafe fn take_file(fd: i32) -> Result<std::fs::File> {

@@ -6,7 +6,7 @@ use serde::Serialize;
 use std::io::{Read, Seek};
 use zip::ZipArchive;
 
-const ATTACHMENT_LIMIT: u64 = 200 * 1024 * 1024;
+pub(crate) const ATTACHMENT_LIMIT: u64 = 200 * 1024 * 1024;
 const XML_BUDGET: usize = 64 * 1024 * 1024;
 const PAGE_CHARS: usize = 2400;
 const FILE_CHUNK: usize = 16 * 1024;
