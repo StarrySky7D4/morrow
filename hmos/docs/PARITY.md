@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-04 **v146 / dev136** 对照 Flutter 工作台的菜单弹层，鸿蒙为分区、排序、阶段和卡片菜单共用主题与快捷键处理。排序和阶段选择沿用现有 Rust 查询与卡片更新。[v146 验证](../reports/ui-source/v146/validation.md)
+
 2026-12-04 **v145 / dev135** 对照 Flutter 的草稿交接字段，鸿蒙将分类和项目阶段分别展示为可复制的原始字段。待核对编辑的结果可直达同一 Rust 提案的交接详情，返回时保留原核对结果。[v145 验证](../reports/ui-source/v145/validation.md)
 
 2026-12-04 **v144 / dev134** 对照 Flutter 工作台的恢复菜单，鸿蒙用同一入口打开四项恢复页面。由工作台直达的恢复页面关闭后返回工作台，沿用原有草稿、请求和导入决定的读取与核对。[v144 验证](../reports/ui-source/v144/validation.md)
@@ -345,7 +347,7 @@ dev.15 历史源码交付 `0.1.0-hmos-dev.15` / `1000015`：文件选择器按�
 | 材质过渡 | Flutter `GlassMaterialTween` | v54 插值颜色、模糊和光边，快速切回沿用当前画面。两台 API26 x86_64 模拟器的系统沉浸材质探测均返回不支持。[v54 验证](../reports/ui-source/v54/validation.md) |
 | 工作区布局与位置 | Flutter `workspace_viewport.dart` / `stable_masonry_grid.dart` / `render_stable_masonry_grid.dart` | dev.7 改为原生 LazyVWaterFlowLayout + LazyForEach；页面/卡片身份稳定，修订内容和移动位置分别失效，保留 16 张交错记录验证。dev.8 最终包新增 440/744 vp 单/双列、四卡间距/排序/遍历与查询修订刷新；dev.6 保留 880/1488 vp 面板与五页位置恢复证据。完整主题、键盘/动画及内存/帧时资格仍未完成 |
 | 工作台双侧面板 | Flutter `CollapsiblePanel` 和 `navigationBody` | v47 复用 760/1050 vp 分界、192/234 vp 侧栏占位、276 vp 外观栏占位。收放后恢复外观栏滚动，重启保留两个开关。1107 vp 验证实际布局。[v47 验证](../reports/ui-source/v47/validation.md) |
-| 工作台快捷键 | Flutter `main.dart` 的 `CallbackShortcuts` 与新建编辑器标题焦点 | v41 在 API26 x86_64 模拟器验证 Ctrl+K 聚焦工作台搜索、Ctrl+N 打开新建编辑器并聚焦标题、Esc 从设置子页返回工作台。物理键盘、宽屏与其他键鼠操作待验。[v41 验证](../reports/ui-source/v41/validation.md) |
+| 工作台快捷键 | Flutter `main.dart` 的 `CallbackShortcuts`、菜单弹层与新建编辑器标题焦点 | v146 在 API 26 宽窄模拟器验证分区、排序和卡片工作流的菜单优先级。Enter、Shift+F10、右键和 Esc 均有实际菜单回执。v41 验证搜索聚焦、新建标题焦点及设置返回。物理键鼠和 ARM64 真机待验证。[v146 验证](../reports/ui-source/v146/validation.md) · [v41 验证](../reports/ui-source/v41/validation.md) |
 | 组件和卡片菜单 | Flutter `lib/component_context_menu.dart`、`lib/pages/component_menus.dart` 和 `ComponentMaterialPage` | v42 接通组件和卡片的右键及键盘入口。材质编辑返回调用页面。v46 增加侧栏提示的独立设置入口。[v42 验证](../reports/ui-source/v42/validation.md) · [v46 验证](../reports/ui-source/v46/validation.md) |
 | 提示与小事清单 | Flutter `RotatingTip`、`TipListEditor`、`TipPreferences` | v46 对齐默认提示、14 秒换句、歌词优先级、编辑和恢复默认。小事改名与移动沿用同一条目 ID，确认后写入外观偏好。[v46 验证](../reports/ui-source/v46/validation.md) |
 | 分区摘要 | Flutter `WorkbenchV1.summaryComponentId` 和 `pageIntroBody` | v45 使用 Flutter 的四个持久化标识，并为 HMOS 回收站分配独立标识。材质、边缘尺寸及菜单按分区使用同一标识。收藏显示记录和附件两项计数。[v45 验证](../reports/ui-source/v45/validation.md) |

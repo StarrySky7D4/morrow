@@ -9,14 +9,15 @@ const methods = ['topStudioDialog', 'foregroundSurfaceAvailable', 'workbenchShor
   'focusFreshEditorTitle', 'escapeForegroundFromShortcut', 'onBackPress', 'closeTextureLink', 'studioDialogsAnimate',
   'beginStudioExit', 'finishStudioExit', 'requestMusicLyricsClose', 'requestMusicLyricsSearchClose', 'closeDrafts', 'closeImportDecisions',
   'draftHistorySplit', 'studioDialogWidth', 'clearDraftHistorySelection', 'cardSelectorMenuChanged',
-  'keyboardMenuDismissed', 'editorRecoveryAvailable', 'editorRecoveryMenu', 'menuItem', 'openDrafts', 'draftActionsAvailable',
+  'keyboardMenuDismissed', 'workbenchMenuOpen', 'openWorkbenchMenu', 'workbenchMenuOptions', 'cardContextMenuOptions',
+  'editorRecoveryAvailable', 'editorRecoveryMenu', 'menuItem', 'openDrafts', 'draftActionsAvailable',
   'openSaveRecovery', 'openHandoffRecovery', 'canOpenImportDecisions', 'openImportDecisions', 'draftRecoveryBackLabel'];
 const code = ts.transpileModule('export class ActualShortcuts {\n' + methods.map(name => member(name)).join('\n') + '\n}', {
   reportDiagnostics: true,
   compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS }
 });
 assert.deepEqual((code.diagnostics || []).filter(diagnostic => diagnostic.category === ts.DiagnosticCategory.Error), []);
-const context = { exports: {} };
+const context = { exports: {}, BlurStyle: { NONE: 0 } };
 vm.runInNewContext(code.outputText, context);
 
 function page(patch = {}) {
@@ -44,6 +45,7 @@ function page(patch = {}) {
     dismissCompactCodex() { actions.push(['close-codex']); this.compactCodexOpen = false; },
     releaseStudioInput() {},
     t(label) { return label; },
+    surface() { return '#ffffff'; },
     loadBusinessIntents() { actions.push(['read-editor-intents']); },
     refreshDraftList() { actions.push(['read-drafts']); },
     refreshSaveRecovery() { actions.push(['read-pending-edits']); },
@@ -311,4 +313,35 @@ test('the recovery menu owns Escape and keeps workspace shortcuts behind it', ()
   drafts.action();
   assert.equal(view.draftsOpen, false);
   assert.deepEqual(actions, [['focus', 'workbench-search']]);
+});
+
+test('workbench navigation, sort and card menus intercept shortcuts until dismissed', () => {
+  for (const anchor of ['workbench-menu:navigation', 'workbench-menu:sort', 'workbench-menu:stage:c',
+    'workbench-menu:card:c', 'card:c']) {
+    const { view, actions } = page();
+    view.openWorkbenchMenu(anchor);
+    view.openWorkbenchMenu('workbench-menu:other');
+    view.keyboardMenuDismissed('workbench-menu:other');
+    assert.equal(view.keyboardMenuAnchor, anchor);
+    view.focusWorkbenchSearch();
+    view.newCardFromShortcut();
+    assert.deepEqual(actions, []);
+    view.escapeForegroundFromShortcut();
+    assert.equal(view.keyboardMenuAnchor, '');
+    view.focusWorkbenchSearch();
+    assert.deepEqual(actions, [['focus', 'workbench-search']]);
+  }
+});
+
+test('the native pointer menu blocks shortcuts until its own dismissal callback', () => {
+  const { view, actions } = page();
+  const menu = view.cardContextMenuOptions({ id: 'c' });
+  menu.onWillAppear();
+  view.newCardFromShortcut();
+  view.escapeForegroundFromShortcut();
+  assert.equal(view.keyboardMenuAnchor, 'card-context:c');
+  assert.deepEqual(actions, []);
+  menu.onWillDisappear();
+  view.newCardFromShortcut();
+  assert.deepEqual(actions, [['new-card']]);
 });

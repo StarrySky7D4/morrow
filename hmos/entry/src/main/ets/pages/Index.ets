@@ -751,7 +751,7 @@ struct Index {
   }
   onBackPress(): boolean {
     if (this.cardSelectorMenu) { this.cardSelectorMenu = ''; return true; }
-    if (this.keyboardMenuAnchor === 'editor-recovery') { this.keyboardMenuDismissed('editor-recovery'); return true; }
+    if (this.workbenchMenuOpen()) { this.keyboardMenuDismissed(this.keyboardMenuAnchor); return true; }
     if (this.studioClosing || this.attachmentPreviewClosing) { return true; }
     switch (this.topStudioDialog()) {
       case 'texture': this.closeTextureLink(); return true;
@@ -783,7 +783,7 @@ struct Index {
       this.foregroundSurfaceAvailable();
   }
   private showKeyboardMenu(event: KeyEvent, anchor: string, settingsHome: boolean = false): boolean {
-    if (event.type !== KeyType.Down || !this.contextMenuAvailable(settingsHome)) { return false; }
+    if (this.keyboardMenuAnchor || event.type !== KeyType.Down || !this.contextMenuAvailable(settingsHome)) { return false; }
     const shiftedF10 = event.keyCode === KeyCode.KEYCODE_F10 && event.getModifierKeyState?.(['Shift']) &&
       !event.getModifierKeyState?.(['Ctrl']) && !event.getModifierKeyState?.(['Alt']);
     if (event.keyCode !== KeyCode.KEYCODE_MENU && !shiftedF10) { return false; }
@@ -792,6 +792,13 @@ struct Index {
   }
   private keyboardMenuDismissed(anchor: string): void {
     if (this.keyboardMenuAnchor === anchor) { this.keyboardMenuAnchor = ''; }
+  }
+  private workbenchMenuOpen(): boolean {
+    return this.keyboardMenuAnchor === 'editor-recovery' || this.keyboardMenuAnchor.startsWith('workbench-menu:') ||
+      this.keyboardMenuAnchor.startsWith('card:');
+  }
+  private openWorkbenchMenu(anchor: string): void {
+    if (!this.keyboardMenuAnchor && this.workbenchShortcutAvailable()) { this.keyboardMenuAnchor = anchor; }
   }
   private focusWorkbenchSearch(): void {
     if (this.keyboardMenuAnchor || !this.workbenchShortcutAvailable()) { return; }
@@ -810,7 +817,7 @@ struct Index {
     catch (_) { /* The editor can close before the field receives focus. */ }
   }
   private escapeForegroundFromShortcut(): void {
-    if (!this.pageAlive || !this.foreground || (this.keyboardMenuAnchor && this.keyboardMenuAnchor !== 'editor-recovery')) { return; }
+    if (!this.pageAlive || !this.foreground || (this.keyboardMenuAnchor && !this.workbenchMenuOpen())) { return; }
     if (this.keyboardMenuAnchor || this.cardSelectorMenu || this.topStudioDialog() || this.studioClosing || this.attachmentPreviewClosing) {
       this.onBackPress();
       return;
@@ -5658,11 +5665,30 @@ struct Index {
       this.menuItem('草稿交接恢复', allowed, () => this.openDrafts('handoffs'))
     ];
   }
+  private workbenchNavigationItems(): MenuElement[] {
+    return ['概览', '灵感', '进行中', '实验', '收藏', '回收站'].map((section: string): MenuElement => ({
+      value: this.label(section),
+      action: (): void => {
+        if (this.workbenchShortcutAvailable()) { this.keyboardMenuAnchor = ''; this.navigate(section); }
+      }
+    }));
+  }
+  private workbenchMenuOptions(anchor: string, placement?: Placement): MenuOptions {
+    return { placement, showInSubWindow: false, backgroundColor: this.surface(), backgroundBlurStyle: BlurStyle.NONE,
+      onWillDisappear: (): void => this.keyboardMenuDismissed(anchor) };
+  }
+  private cardContextMenuOptions(c: CardView): ContextMenuOptions {
+    const anchor = 'card-context:' + c.id;
+    const options = this.workbenchMenuOptions(anchor);
+    options.onWillAppear = (): void => this.openWorkbenchMenu(anchor);
+    return options;
+  }
   @Builder
-  private EditorRecoveryOptions() {
+  private WorkbenchMenu(items: MenuElement[], selected: string = '') {
     Menu() {
-      ForEach(this.editorRecoveryMenu(), (item: MenuElement) => {
+      ForEach(items, (item: MenuElement) => {
         MenuItem({ content: item.value }).height(48).enabled(item.enabled !== false)
+          .selectIcon(selected.length > 0).selected(item.value === selected)
           .contentFont({ size: 14, family: this.fontFamily || 'HarmonyOS Sans' })
           .contentFontColor(this.ink()).onClick((): void => { item.action(); })
       }, (item: MenuElement): string => String(item.value))
@@ -5825,15 +5851,12 @@ struct Index {
     Row({ space: 8 }) {
       if (this.viewportWidth < 760) {
         Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf8b6,  21, () => this.muted()) }
-          .width(40).height(38).backgroundColor(Color.Transparent).accessibilityText(this.t('我的空间'))
-          .bindMenu([
-            { value: this.t('概览'), action: () => this.navigate('概览') },
-            { value: this.t('灵感收件箱'), action: () => this.navigate('灵感') },
-            { value: this.t('小项目'), action: () => this.navigate('进行中') },
-            { value: this.t('实验室'), action: () => this.navigate('实验') },
-            { value: this.t('已收藏'), action: () => this.navigate('收藏') },
-            { value: this.t('回收站'), action: () => this.navigate('回收站') }
-          ])
+          .width(40).height(38).backgroundColor(Color.Transparent).accessibilityText(this.t('我的空间')).id('workspace-navigation')
+          .focusOnTouch(true).enabled(this.workbenchShortcutAvailable())
+          .onClick((): void => this.openWorkbenchMenu('workbench-menu:navigation'))
+          .bindMenu(this.keyboardMenuAnchor === 'workbench-menu:navigation',
+            this.WorkbenchMenu(this.workbenchNavigationItems()),
+            this.workbenchMenuOptions('workbench-menu:navigation', Placement.BottomLeft))
       } else {
         Button({ type: ButtonType.Normal }) {
           Row() { this.Glyph(() => 0xf63a, 19, () => this.muted()) }
@@ -5876,11 +5899,10 @@ struct Index {
       Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf7ef, 19, () => this.muted()) }
         .width(40).height(38).backgroundColor(Color.Transparent).id('workspace-drafts').focusOnTouch(true)
         .accessibilityText(this.t('待核对编辑')).enabled(this.editorRecoveryAvailable())
-        .onClick((): void => { if (this.editorRecoveryAvailable()) { this.keyboardMenuAnchor = 'editor-recovery'; } })
-        .bindMenu(this.keyboardMenuAnchor === 'editor-recovery', this.EditorRecoveryOptions, {
-          placement: Placement.BottomRight, showInSubWindow: false, backgroundColor: this.surface(), backgroundBlurStyle: BlurStyle.NONE,
-          onWillDisappear: () => this.keyboardMenuDismissed('editor-recovery')
-        })
+        .onClick((): void => { if (this.editorRecoveryAvailable()) { this.openWorkbenchMenu('editor-recovery'); } })
+        .bindMenu(this.keyboardMenuAnchor === 'editor-recovery',
+          this.WorkbenchMenu(this.editorRecoveryMenu()),
+          this.workbenchMenuOptions('editor-recovery', Placement.BottomRight))
       Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf0258,  19, () => this.muted()) }
         .width(40).height(38).backgroundColor(Color.Transparent).id('appearance-toggle')
         .accessibilityText(this.t(this.viewportWidth >= 1050 && this.showAppearance ? '收起外观设置' : '显示外观设置'))
@@ -5996,15 +6018,10 @@ struct Index {
       .bindMenu(this.keyboardMenuAnchor === id, this.surfaceMenu(id),
         { onDisappear: () => this.keyboardMenuDismissed(id) })
   }
-  @Builder
-  CardSortOptions() {
-    Menu() {
-      ForEach(['自定义顺序', '默认顺序', '收藏优先', '标题'], (value: string) => {
-        MenuItem({ content: this.localizedSort(value) }).selectIcon(true).selected(this.sortLabel() === value)
-          .enabled(value !== '自定义顺序' || this.canOrderCards())
-          .onClick(() => { this.selectCardSort(value); })
-      }, (value: string) => value)
-    }
+  private cardSortItems(): MenuElement[] {
+    return ['自定义顺序', '默认顺序', '收藏优先', '标题'].map((value: string): MenuElement =>
+      this.menuItem(this.localizedSort(value), () => this.canSelectSort() && (value !== '自定义顺序' || this.canOrderCards()),
+        () => { this.selectCardSort(value); }));
   }
   @Builder
   CollectionHeader() {
@@ -6034,9 +6051,12 @@ struct Index {
           Text(this.localizedSort(this.sortLabel())).fontFamily(this.fontFamily || 'HarmonyOS Sans')
             .fontSize(10).fontColor(this.muted())
         }
-      }.padding(6).height(28).backgroundColor(Color.Transparent).id('card-sort').enabled(this.canSelectSort())
+      }.padding(6).height(28).backgroundColor(Color.Transparent).id('card-sort').enabled(this.canSelectSort()).focusOnTouch(true)
         .accessibilityText(this.t('排序') + ' · ' + this.localizedSort(this.sortLabel()))
-        .bindMenu(this.CardSortOptions, { placement: Placement.BottomRight })
+        .onClick((): void => { if (this.canSelectSort()) { this.openWorkbenchMenu('workbench-menu:sort'); } })
+        .bindMenu(this.keyboardMenuAnchor === 'workbench-menu:sort',
+          this.WorkbenchMenu(this.cardSortItems(), this.localizedSort(this.sortLabel())),
+          this.workbenchMenuOptions('workbench-menu:sort', Placement.BottomRight))
     }.width('100%').justifyContent(FlexAlign.End)
     if (this.orderError) { Text(this.t('卡片顺序未能保存') + ' · ' + this.t(this.orderError)).fontSize(11).fontColor(this.muted()).width('100%') }
     if (this.sortLabel() === '自定义顺序') { Text(this.t('长按卡片可拖拽排序')).fontSize(10).fontColor(this.muted()).width('100%') }
@@ -6112,9 +6132,10 @@ struct Index {
       .borderRadius(this.round(19, 'card:' + c.id)).border(this.glassBorder('card:' + c.id))
       .id('card-context:' + c.id).focusable(true).onClick(() => this.openDetail(c))
       .onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'card:' + c.id))
-      .bindContextMenuByResponseType(this.cardMenu(c), ResponseType.RightClick)
-      .bindMenu(this.keyboardMenuAnchor === 'card:' + c.id, this.cardMenu(c),
-        { onDisappear: () => this.keyboardMenuDismissed('card:' + c.id) })
+      .bindContextMenuByResponseType(this.WorkbenchMenu(this.cardMenu(c)),
+        ResponseType.RightClick, this.cardContextMenuOptions(c))
+      .bindMenu(this.keyboardMenuAnchor === 'card:' + c.id, this.WorkbenchMenu(this.cardMenu(c)),
+        this.workbenchMenuOptions('card:' + c.id, Placement.BottomLeft))
   }
   @Builder
   WorkspaceHeader() {
@@ -6244,13 +6265,21 @@ struct Index {
       }
     }.height(34).padding(0).backgroundColor(Color.Transparent).id('card-stage:' + c.id)
       .accessibilityText(this.t('修改状态 {title}').replace('{title}', (): string => c.title))
-      .enabled(this.canChangeCard(c)).bindMenu(this.cardStageItems(c))
+      .enabled(this.canChangeCard(c)).focusOnTouch(true)
+      .onClick((): void => { if (this.canChangeCard(c)) { this.openWorkbenchMenu('workbench-menu:stage:' + c.id); } })
+      .bindMenu(this.keyboardMenuAnchor === 'workbench-menu:stage:' + c.id,
+        this.WorkbenchMenu(this.cardStageItems(c), this.t(c.stage)),
+        this.workbenchMenuOptions('workbench-menu:stage:' + c.id, Placement.BottomLeft))
   }
   @Builder
   CardMore(c: CardView) {
     Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf8d9, 18, () => this.muted()) }
       .width(34).height(34).padding(0).backgroundColor(Color.Transparent)
-      .id('card-menu:' + c.id).accessibilityText(this.t('卡片操作') + ' · ' + c.title).bindMenu(this.cardMenu(c))
+      .id('card-menu:' + c.id).accessibilityText(this.t('卡片操作') + ' · ' + c.title).focusOnTouch(true)
+      .onClick((): void => this.openWorkbenchMenu('workbench-menu:card:' + c.id))
+      .bindMenu(this.keyboardMenuAnchor === 'workbench-menu:card:' + c.id,
+        this.WorkbenchMenu(this.cardMenu(c)),
+        this.workbenchMenuOptions('workbench-menu:card:' + c.id, Placement.BottomRight))
   }
   @Builder
   Bookmark(c: CardView) {
@@ -6389,9 +6418,10 @@ struct Index {
       .onAreaChange((_, area: Area) => this.rememberSurface('card:' + c.id, 20, area))
       .id('card-context:' + c.id).focusable(true).onClick(() => this.openDetail(c))
       .onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'card:' + c.id))
-      .bindContextMenuByResponseType(this.cardMenu(c), ResponseType.RightClick)
-      .bindMenu(this.keyboardMenuAnchor === 'card:' + c.id, this.cardMenu(c),
-        { onDisappear: () => this.keyboardMenuDismissed('card:' + c.id) })
+      .bindContextMenuByResponseType(this.WorkbenchMenu(this.cardMenu(c)),
+        ResponseType.RightClick, this.cardContextMenuOptions(c))
+      .bindMenu(this.keyboardMenuAnchor === 'card:' + c.id, this.WorkbenchMenu(this.cardMenu(c)),
+        this.workbenchMenuOptions('card:' + c.id, Placement.BottomLeft))
   }
   @Builder
   SettingLabel(text: string, value: () => string = () => '') {
