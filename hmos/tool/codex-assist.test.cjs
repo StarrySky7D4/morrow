@@ -71,6 +71,116 @@ test('Chat Completions collects one tool call and rejects a truncated stop', () 
 function assistant(http = {}) {
   return load('CodexAssist', { '@kit.ArkTS': kit, './CodexResponse': response, './PluginHttpTasks': http });
 }
+
+function sessionHistory(journal) {
+  const path = '/fixture/codex-assist-v1.json';
+  const files = new Map(journal === undefined ? [] : [[path, JSON.stringify(journal)]]);
+  let serial = 0;
+  let rejectRename = false;
+  const fs = {
+    OpenMode: { CREATE: 1, WRITE_ONLY: 2, NOFOLLOW: 4 },
+    readTextSync(name) {
+      if (!files.has(name)) throw Object.assign(new Error('absent'), { code: 13900002 });
+      return files.get(name);
+    },
+    openSync(name) { files.set(name, ''); return { fd: name }; },
+    writeSync(fd, bytes) {
+      files.set(fd, files.get(fd) + Buffer.from(bytes).toString());
+      return bytes.byteLength;
+    },
+    fsyncSync() {}, closeSync() {},
+    renameSync(source, dest) {
+      if (rejectRename) throw new Error('cannot replace journal');
+      files.set(dest, files.get(source));
+      files.delete(source);
+    },
+    unlinkSync(name) { files.delete(name); }
+  };
+  const api = load('CodexHistory', {
+    '@kit.ArkTS': { util: { ...kit.util, generateRandomUUID: () => 'fixture-' + ++serial } },
+    '@kit.CoreFileKit': { fileIo: fs }, './CodexAssist': assistant()
+  });
+  return { ...api, open: () => new api.CodexHistory('/fixture'), files, path,
+    rejectRename(value) { rejectRename = value; } };
+}
+
+const savedSession = { id: 'a', title: 'Previous', links: [{ id: 'card', title: 'Local card', source: 'revision' }],
+  turns: [{ number: 1, question: 'Previous question', action: 'codex.assist.ask', state: 'complete',
+    answer: 'Previous answer', error: '', references: [] }] };
+
+test('legacy conversation survives archive, restart and restore with replies, links and unsent draft', () => {
+  const fixture = sessionHistory({ version: 1, current: 'a', chats: [savedSession, { id: 'b', title: '', links: [], turns: [] }] });
+  const store = fixture.open();
+  const legacy = store.load();
+  assert.deepEqual(plain(legacy.chats[0]), savedSession);
+  legacy.chats[0] = { ...legacy.chats[0], title: 'Renamed', draft: 'Unsent\nquestion', action: 'codex.assist.breakdown' };
+  const archived = fixture.changeCodexSession(legacy, 'a', 'archive');
+  assert.equal(archived.current, 'b');
+  assert.equal(legacy.chats[0].archived, undefined);
+  store.save(archived);
+  const reopened = fixture.open();
+  const loaded = reopened.load();
+  assert.equal(loaded.chats[0].archived, true);
+  const restored = fixture.changeCodexSession(loaded, 'a', 'restore');
+  reopened.save(restored);
+  assert.equal(fixture.open().load().current, 'a');
+  assert.deepEqual(plain(restored.chats[0]), { ...savedSession, title: 'Renamed', draft: 'Unsent\nquestion',
+    action: 'codex.assist.breakdown', archived: false });
+});
+
+test('archiving or deleting the sole active conversation picks a fresh one and archived deletion leaves it selected', () => {
+  const fixture = sessionHistory({ version: 1, current: 'a', chats: [savedSession] });
+  const history = fixture.open();
+  const archived = fixture.changeCodexSession(history.load(), 'a', 'archive');
+  assert.deepEqual(plain(archived.chats.map(chat => chat.archived ?? false)), [false, true]);
+  assert.equal(archived.current, archived.chats[0].id);
+  history.save(archived);
+  const removed = fixture.changeCodexSession(archived, 'a', 'delete');
+  assert.equal(removed.current, archived.current);
+  assert.equal(removed.chats.length, 1);
+  const replacement = fixture.changeCodexSession(removed, removed.current, 'delete');
+  assert.notEqual(replacement.current, removed.current);
+  assert.deepEqual(plain(replacement.chats[0]), { id: replacement.current, title: '', links: [], turns: [] });
+  history.save(replacement);
+});
+
+test('archival rejects missing, already archived and in-flight sessions without rewriting the journal', () => {
+  const journal = { version: 1, current: 'a', chats: [savedSession,
+    { ...savedSession, id: 'b', archived: true },
+    { ...savedSession, id: 'c', turns: [{ ...savedSession.turns[0], state: 'sending' }] }] };
+  const fixture = sessionHistory(journal);
+  for (const [id, change] of [['missing', 'delete'], ['b', 'archive'], ['a', 'restore'], ['c', 'archive'], ['c', 'delete']]) {
+    assert.equal(fixture.changeCodexSession(journal, id, change), undefined);
+  }
+  assert.equal(fixture.files.get(fixture.path), JSON.stringify(journal));
+  assert.equal(fixture.open().load().chats[2].turns[0].state, 'interrupted');
+});
+
+test('a stale panel or failed journal replacement cannot lose the last confirmed conversation', () => {
+  const fixture = sessionHistory({ version: 1, current: 'a', chats: [savedSession] });
+  const oldPanel = fixture.open();
+  const old = oldPanel.load();
+  const panel = fixture.open();
+  const latest = panel.load();
+  latest.chats[0].draft = 'new unsent text';
+  panel.save(latest);
+  assert.throws(() => oldPanel.save(old), /CodexHistoryUnavailable/);
+  const confirmed = fixture.files.get(fixture.path);
+  fixture.rejectRename(true);
+  assert.throws(() => panel.save(fixture.changeCodexSession(latest, 'a', 'delete')), /cannot replace journal/);
+  assert.deepEqual([...fixture.files], [[fixture.path, confirmed]]);
+  assert.equal(fixture.open().load().chats[0].draft, 'new unsent text');
+});
+
+test('session loading rejects an archived current session or malformed optional composer fields', () => {
+  for (const patch of [{ archived: true }, { archived: 1 }, { draft: [] }, { action: 'unknown' }]) {
+    const fixture = sessionHistory({ version: 1, current: 'a', chats: [{ ...savedSession, ...patch }] });
+    const history = fixture.open();
+    assert.throws(() => history.load(), /CodexHistoryUnavailable/);
+    assert.equal(fixture.files.get(fixture.path), JSON.stringify({ version: 1, current: 'a', chats: [{ ...savedSession, ...patch }] }));
+  }
+});
+
 const turn = { number: 2, question: 'Read the linked card', action: 'codex.assist.ask', state: 'sending',
   answer: '', error: '', references: [{ id: 'one', title: 'Linked', source: 'frozen' }] };
 
