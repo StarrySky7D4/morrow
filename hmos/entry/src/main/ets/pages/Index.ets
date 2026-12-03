@@ -60,7 +60,7 @@ import { TextureLinkDialog } from './TextureLinkDialog';
 import { StudioDialogLayer } from './StudioDialogLayer';
 import { SurfaceRelief } from './SurfaceRelief';
 import { GlassShadows } from './GlassShadows';
-import { GlassMaterialRim, GlassMaterialAnimator, GlassPaint, GlassPaintScene, blendGlassPaint } from './GlassMaterialMotion';
+import { GlassBorderPaint, GlassMaterialRim, GlassMaterialAnimator, GlassPaint, GlassPaintScene, blendGlassPaint } from './GlassMaterialMotion';
 import { RecessedGlassRelief } from './RecessedGlassRelief';
 import { AmbientBackdrop, IdeaOrb, GlassRim, PaperBackdrop } from './StudioArtwork';
 import { common } from '@kit.AbilityKit';
@@ -4300,20 +4300,24 @@ struct Index {
     return { direction: GradientDirection.RightBottom, colors: [[alpha(tint, readable ? .88 : this.dark ? .4 : .25), 0], [alpha(tint, readable ? .82 : this.dark ? .24 : .09), .5], [alpha(tint, readable ? .88 : this.dark ? .34 : .18), 1]] };
   }
   private glassPaintTarget(id: string): GlassPaint {
+    const component = id.startsWith('panel:') ? id.substring('panel:'.length) : '';
+    const preview = id === 'preview' ? this.previewMaterial() : undefined;
+    const mode = id === 'preview' ? this.previewMode() : this.modeFor(component);
+    let gradient: LinearGradientOptions;
     switch (id) {
-      case 'dialog': return { blur: this.materialBlur(), gradient: this.dialogGradient() };
-      case 'readable': return { blur: this.materialBlur(), gradient: this.gradient('', true) };
-      case 'preview': return { blur: this.previewMaterial()?.blur ?? this.materialBlur(),
-        gradient: this.materialGradient(this.previewMaterial(), this.previewMode()) };
-      default: {
-        const component = id.substring('panel:'.length);
-        return { blur: this.materialBlur(component), gradient: this.gradient(component) };
-      }
+      case 'dialog': gradient = this.dialogGradient(); break;
+      case 'readable': gradient = this.gradient('', true); break;
+      case 'preview': gradient = this.materialGradient(preview, mode); break;
+      default: gradient = this.gradient(component);
     }
+    return { blur: preview?.blur ?? this.materialBlur(component), gradient,
+      border: this.targetGlassBorder(mode), liquid: this.hasLiquidRim(component, mode) ? 1 : 0 };
   }
   private captureGlassPaint(): GlassPaintScene {
     const specific = new Map<string, GlassPaint>();
-    for (const id of ['dialog', 'readable']) { specific.set(id, this.glassPaintTarget(id)); }
+    for (const id of ['dialog', 'readable', 'panel:footer', 'panel:corner-tips']) {
+      specific.set(id, this.glassPaintTarget(id));
+    }
     if (this.settingsPage.startsWith('材质 /')) { specific.set('preview', this.glassPaintTarget('preview')); }
     for (const item of this.materials) { specific.set('panel:' + item.id, this.glassPaintTarget('panel:' + item.id)); }
     if (specific.has('panel:summary')) {
@@ -5321,12 +5325,16 @@ struct Index {
       // Only the search Glass has an inset. The material highlights use the outer cast above.
       if (id === 'search') { RecessedGlassRelief({ style: this.visualStyle, depth: this.depthFor(id), depthMultiplier: -1,
         dark: this.dark, surface: this.surface(), radius: this.round(base, id) }) }
-      GlassMaterialRim({ dark: this.dark, radius: this.round(base, id), liquid: this.hasLiquidRim(id), motion: this.liquidMotionEnabled() })
+      GlassMaterialRim({ dark: this.dark, radius: this.round(base, id), intensity: this.glassPaint('panel:' + id).liquid,
+        motion: this.liquidMotionEnabled() })
     }.width(this.surfaceAreas[layoutId + ':' + base]?.[0] ?? 0).height(this.surfaceAreas[layoutId + ':' + base]?.[1] ?? 0)
-      .clip(false).hitTestBehavior(this.hasLiquidRim(id) && this.liquidMotionEnabled() ? HitTestMode.Transparent : HitTestMode.None)
+      .clip(false).hitTestBehavior(this.rimHitTest('panel:' + id))
   }
-  private hasLiquidRim(id: string): boolean {
-    return ((id !== 'footer' && id !== 'corner-tips') || !!this.material(id)) && this.modeFor(id) === '液体玻璃';
+  private hasLiquidRim(id: string, mode: string = this.modeFor(id)): boolean {
+    return mode === '液体玻璃' && ((id !== 'footer' && id !== 'corner-tips') || !!this.material(id));
+  }
+  private rimHitTest(paintId: string): HitTestMode {
+    return this.liquidMotionEnabled() && this.glassPaint(paintId).liquid > .001 ? HitTestMode.Transparent : HitTestMode.None;
   }
   private liquidMotionEnabled(): boolean {
     return this.pageAlive && this.foreground && !this.textureMotionReduced && !this.settingsTransitionBusy;
@@ -5368,14 +5376,17 @@ struct Index {
     const tint: string = this.canvasBackground === '纯色' ? this.canvasBackgroundColorValue() : this.surface();
     return alpha(mix(tint, this.ink(), .18), .32 * Math.max(.2, Math.min(1, this.glassOpacity / 100)));
   }
-  private glassBorder(id: string = '', mode: string = this.modeFor(id)): BorderOptions {
+  private glassBorder(id: string = ''): GlassBorderPaint {
+    return this.glassPaint('panel:' + id).border;
+  }
+  private targetGlassBorder(mode: string): GlassBorderPaint {
     switch (this.visualStyle) {
       case 'neumorphism': return { width: 1, color: alpha('#FFFFFF', this.dark ? .13 : .58) };
       case 'clay': return { width: 1, color: alpha('#FFFFFF', this.dark ? .1 : .58) };
       case 'paper':
       case 'industrial': return { width: 1, color: alpha(this.ink(), this.dark ? .28 : .18) };
       case 'brutalist': return { width: 1.8, color: alpha(this.ink(), .65) };
-      case 'flat': return { width: mode === '液体玻璃' ? 1.6 : 1, color: mode === '液体玻璃' ? Color.Transparent : this.glassEdge() };
+      case 'flat': return mode === '液体玻璃' ? { width: 1.6, color: '#00000000' } : { width: 1, color: this.glassEdge() };
       default: return { width: 1, color: this.glassEdge() };
     }
   }
@@ -6282,7 +6293,9 @@ struct Index {
             if (this.visualStyle === style) { Text('✓').fontSize(17).fontColor(this.accent()) }
           }.padding(12).width('100%').backgroundColor(alpha(this.accent(), this.visualStyle === style ? .055 : .015))
             .borderRadius(this.round(13)).border({ width: 1, color: this.visualStyle === style ? alpha(this.accent(), .4) : this.line() })
-            .onClick(() => { this.visualStyle = style; this.stylePickerOpen = false; this.persistAppearance(); })
+            .onClick(() => this.animateGlass((): void => {
+              this.visualStyle = style; this.stylePickerOpen = false; this.persistAppearance();
+            }))
         })
       }
       if (this.visualStyle !== 'flat') {
@@ -6822,7 +6835,7 @@ struct Index {
         Column({ space: 12 }) { Text(this.t('一个想法，正悄悄发芽。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(16).fontColor(this.ink()); Text(this.t('给尚未成形的念头一点空间。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.muted()) }
           .justifyContent(FlexAlign.Center).width('88%').height(110).borderRadius(this.previewRadius())
           .backdropBlur(this.glassPaint('preview').blur).linearGradient(this.glassPaint('preview').gradient)
-          .border(this.glassBorder('', this.previewMode()))
+          .border(this.glassPaint('preview').border)
           .overlay(this.DraftRim()).onAreaChange((_, area: Area) => this.rememberSurface('material-preview', 0, area))
       }.height(150).width('100%').clip(true)
       Column({ space: 18 }) {
@@ -6868,10 +6881,10 @@ struct Index {
         panelHeight: this.surfaceAreas['material-preview:0']?.[1] ?? 0, corner: this.previewRadius(),
         shade: this.surfaceShadow('', this.visualStyle, this.previewDepth(), this.previewMode()),
         light: this.surfaceHighlight('', this.previewDepth()), motion: this.liquidMotionEnabled() })
-      GlassMaterialRim({ dark: this.dark, radius: this.previewRadius(), liquid: this.previewMode() === '液体玻璃',
+      GlassMaterialRim({ dark: this.dark, radius: this.previewRadius(), intensity: this.glassPaint('preview').liquid,
         motion: this.liquidMotionEnabled() })
     }.width(this.surfaceAreas['material-preview:0']?.[0] ?? 0).height(this.surfaceAreas['material-preview:0']?.[1] ?? 0)
-      .clip(false).hitTestBehavior(this.previewMode() === '液体玻璃' && this.liquidMotionEnabled() ? HitTestMode.Transparent : HitTestMode.None)
+      .clip(false).hitTestBehavior(this.rimHitTest('preview'))
   }
   @Builder
   FontSettings() {

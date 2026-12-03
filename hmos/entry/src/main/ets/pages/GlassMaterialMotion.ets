@@ -11,6 +11,25 @@ export function glassMaterialAnimation(motion: boolean): AnimateParam {
 export interface GlassPaint {
   blur: number;
   gradient: LinearGradientOptions;
+  border: GlassBorderPaint;
+  liquid: number;
+}
+
+export interface GlassBorderPaint extends BorderOptions {
+  width: number;
+  color: string;
+}
+
+function blendGlassColor(from: string, to: string, t: number): string {
+  if (from === to) { return to; }
+  const a = parseInt(from.substring(1), 16) + (from.length === 7 ? 0xFF000000 : 0);
+  const b = parseInt(to.substring(1), 16) + (to.length === 7 ? 0xFF000000 : 0);
+  let color = '#';
+  for (let shift = 24; shift >= 0; shift -= 8) {
+    const start = (a >>> shift) & 255, end = (b >>> shift) & 255;
+    color += Math.round(start + (end - start) * t).toString(16).padStart(2, '0');
+  }
+  return color;
 }
 
 export function blendGlassPaint(from: GlassPaint, to: GlassPaint, t: number): GlassPaint {
@@ -18,16 +37,16 @@ export function blendGlassPaint(from: GlassPaint, to: GlassPaint, t: number): Gl
   if (t >= 1) { return to; }
   const colors = to.gradient.colors.map((stop: [ResourceColor, number], index: number): [ResourceColor, number] => {
     const prior = from.gradient.colors[index][0], next = stop[0];
-    if (prior === next || typeof prior !== 'string' || typeof next !== 'string') { return stop; }
-    const a = parseInt(prior.substring(1), 16), b = parseInt(next.substring(1), 16);
-    let color = '#';
-    for (let shift = 24; shift >= 0; shift -= 8) {
-      const start = (a >>> shift) & 255, end = (b >>> shift) & 255;
-      color += Math.round(start + (end - start) * t).toString(16).padStart(2, '0');
-    }
-    return [color, stop[1]];
+    if (typeof prior !== 'string' || typeof next !== 'string') { return stop; }
+    return [blendGlassColor(prior, next, t), stop[1]];
   });
-  return { blur: from.blur + (to.blur - from.blur) * t, gradient: { direction: GradientDirection.RightBottom, colors } };
+  return {
+    blur: from.blur + (to.blur - from.blur) * t,
+    gradient: { direction: GradientDirection.RightBottom, colors },
+    border: { width: from.border.width + (to.border.width - from.border.width) * t,
+      color: blendGlassColor(from.border.color, to.border.color, t) },
+    liquid: from.liquid + (to.liquid - from.liquid) * t
+  };
 }
 
 export class GlassPaintScene {
@@ -42,7 +61,8 @@ export class GlassPaintScene {
   get(id: string): GlassPaint { return this.specific.get(id) ?? this.standard; }
 
   same(other: GlassPaintScene): boolean {
-    const samePaint = (a: GlassPaint, b: GlassPaint): boolean => a.blur === b.blur &&
+    const samePaint = (a: GlassPaint, b: GlassPaint): boolean => a.blur === b.blur && a.liquid === b.liquid &&
+      a.border.width === b.border.width && a.border.color === b.border.color &&
       a.gradient.colors.every((stop: [ResourceColor, number], index: number): boolean => stop[0] === b.gradient.colors[index][0]);
     if (!samePaint(this.standard, other.standard) || this.specific.size !== other.specific.size) { return false; }
     for (const id of this.specific.keys()) {
@@ -102,44 +122,14 @@ export class GlassMaterialAnimator {
 
 @Component
 export struct GlassMaterialRim {
-  @Prop @Watch('retarget') liquid: boolean = false;
-  @Prop @Watch('retarget') motion: boolean = true;
+  @Prop intensity: number = 0;
+  @Prop motion: boolean = true;
   @Prop dark: boolean = false;
   @Prop radius: number = 20;
 
-  @State private mounted: boolean = false;
-  @State private intensity: number = 0;
-  private alive: boolean = false;
-  private readonly animator: GlassMaterialAnimator = new GlassMaterialAnimator();
-
-  aboutToAppear(): void {
-    this.alive = true;
-    this.settle(this.liquid ? 1 : 0);
-  }
-
-  aboutToDisappear(): void {
-    this.alive = false;
-    this.animator.cancel();
-  }
-
-  private settle(target: number): void {
-    this.intensity = target;
-    this.mounted = target > 0;
-  }
-
-  private retarget(): void {
-    if (!this.alive) { return; }
-    const from = this.intensity, target = this.liquid ? 1 : 0;
-    this.animator.cancel();
-    if (!this.motion || from === target) { this.settle(target); return; }
-    this.mounted = true;
-    this.animator.play(this.getUIContext(), (t: number): void => { this.intensity = from + (target - from) * t; },
-      (): void => this.settle(target));
-  }
-
   build() {
-    if (this.mounted) {
-      GlassRim({ dark: this.dark, radius: this.radius, intensity: this.intensity, interactive: this.liquid && this.motion })
+    if (this.intensity > .001) {
+      GlassRim({ dark: this.dark, radius: this.radius, intensity: this.intensity, interactive: this.motion })
     }
   }
 }

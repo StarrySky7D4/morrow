@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-03 **v132 / dev122** 对照 Flutter 的 `GlassMaterialTween`，共享玻璃面板使用同一次 360 毫秒过渡绘制底色、模糊、普通边线和液体边光。材质预览采用同一规则，快速反向切换以显示中的状态为起点。[v132 验证](../reports/ui-source/v132/validation.md)
+
 2026-12-03 **v131 / dev121** 参照 Flutter 内容保护与启动恢复页，使用统一圆角的整行操作、图标和分组说明。明确区分鸿蒙内容库备份、保护文件和 Windows 导入，沿用 Rust 的选库、签名身份校验及新库发布流程。[v131 验证](../reports/ui-source/v131/validation.md)
 
 2026-12-03 **v130 / dev120** Windows 资料库导入覆盖活动草稿及其所选附件。鸿蒙按原 Windows 草稿模型读取正文及编辑状态，并通过现有 Rust 草稿日志恢复编辑。基准冲突时保留为独立副本。[v130 验证](../reports/ui-source/v130/validation.md)
@@ -313,6 +315,7 @@ dev.15 历史源码交付 `0.1.0-hmos-dev.15` / `1000015`：文件选择器按�
 | 外观偏好读取、完整保存与未知结果 | actual Index、AppearancePreferences、ArkData Preferences；Flutter storageReadFailed与原Rust未知字段合同 | v33实际Index接studio-appearance/appearance-v1。正向has确认缺失；坏/空/非string或读取失败禁写；完整候选与confirmed current分开，未知JSON值literal保留。原raw preflight→put→flush→exact readback，同namespace跨页live屏障；终止Unknown必须显式recover，不put/default/replay，再单独save。61模型/32真实Index及独立6交接向量限定PASS，最终全量含本项。不是跨进程CAS或崩溃journal，真实ArkData/设备重启/断电NOT_RUN |
 | 七种风格、立体深度、组件材质跟随 | Flutter `appearance.dart`、`liquid_glass.dart`、`component_material_page.dart` | v49 验证默认、纯色和透明画布的液体玻璃表现及宽屏概览环形插图。v48 验证指针边光和草稿弹层底色。v36 补齐三个样式的亮侧阴影。其他样式、深色、背景折射和全部页面框线仍待逐页验收。[v49 验证](../reports/ui-source/v49/validation.md) · [v48 验证](../reports/ui-source/v48/validation.md) · [v36 验证](../reports/ui-source/v36/validation.md) |
 | 玻璃阴影裁剪 | Flutter `SurfacePaintBoundary` 和 `_OuterGlassShadowPainter` | v53 将阴影限制在面板外 6 vp，保留原轮廓。宽屏六个分区与窄屏概览、设置和详情完成模拟器对照。[v53 验证](../reports/ui-source/v53/validation.md) |
+| 材质切换与边线 | Flutter `GlassMaterialTween`、`Glass`、`LiquidRimPainter` | v132 共同过渡底色、模糊、普通边线和液体边光，跨模式反向切换从当前帧接续。双模拟器复测稳定状态的概览、详情、草稿和各分区上沿。[v132 验证](../reports/ui-source/v132/validation.md) |
 | 材质过渡 | Flutter `GlassMaterialTween` | v54 插值颜色、模糊和光边，快速切回沿用当前画面。两台 API26 x86_64 模拟器的系统沉浸材质探测均返回不支持。[v54 验证](../reports/ui-source/v54/validation.md) |
 | 工作区布局与位置 | Flutter `workspace_viewport.dart` / `stable_masonry_grid.dart` / `render_stable_masonry_grid.dart` | dev.7 改为原生 LazyVWaterFlowLayout + LazyForEach；页面/卡片身份稳定，修订内容和移动位置分别失效，保留 16 张交错记录验证。dev.8 最终包新增 440/744 vp 单/双列、四卡间距/排序/遍历与查询修订刷新；dev.6 保留 880/1488 vp 面板与五页位置恢复证据。完整主题、键盘/动画及内存/帧时资格仍未完成 |
 | 工作台双侧面板 | Flutter `CollapsiblePanel` 和 `navigationBody` | v47 复用 760/1050 vp 分界、192/234 vp 侧栏占位、276 vp 外观栏占位。收放后恢复外观栏滚动，重启保留两个开关。1107 vp 验证实际布局。[v47 验证](../reports/ui-source/v47/validation.md) |

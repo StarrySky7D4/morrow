@@ -31,13 +31,14 @@ function builder(name) {
 const appearance = {}; vm.runInNewContext(compile(fs.readFileSync(modelFile, 'utf8'), modelFile), { exports: appearance });
 const motionFile = path.join(path.dirname(file), 'GlassMaterialMotion.ets');
 const motionSource = fs.readFileSync(motionFile, 'utf8');
-const motionMethods = (motionSource.slice(motionSource.indexOf('const duration'), motionSource.indexOf('  build() {')) + '}')
+const motionMethods = motionSource.slice(motionSource.indexOf('const duration'))
   .replace('@Component\nexport struct', 'export class').replace(/@(?:Prop|State|Watch\('[^']+'\)) /g, '');
-const motion = {};
+const motion = {}, paintedRims = [];
 vm.runInNewContext(compile(motionMethods, motionFile), { exports: motion, GradientDirection: { RightBottom: 'right-bottom' },
+  GlassRim: props => paintedRims.push(plain(props)),
   curves: { cubicBezierCurve(...controls) { assert.deepEqual(controls, [.645, .045, .355, 1]); return { interpolate: t => t }; } } });
 const methods = ['themePalette', 'themeOverridesMaterials', 'surfaceShadow', 'surfaceHighlight', 'depthFor', 'material', 'modeFor', 'round', 'surface', 'tone', 'baseColor', 'ink',
-  'muted', 'accent', 'line', 'glassEdge', 'glassBorder', 'materialBlur', 'gradient', 'materialGradient', 'hasLiquidRim',
+  'muted', 'accent', 'line', 'glassEdge', 'glassBorder', 'targetGlassBorder', 'materialBlur', 'gradient', 'materialGradient', 'hasLiquidRim', 'rimHitTest',
   'liquidMotionEnabled', 'dialogGradient', 'canvasBackgroundColorValue', 'studioDialogHeight', 'studioDialogWidth',
   'studioBarrierColor', 'editorTitleBorder', 'leaseFocusChanged', 'glassPaintTarget', 'captureGlassPaint', 'finishGlassPaint', 'animateGlass', 'glassPaint'];
 const builders = ['Rim', 'DraftRim', 'MusicPanel', 'CanvasGlass', 'Editor'];
@@ -206,36 +207,47 @@ test('glass casts fade inside the shared six-point paint boundary and exclude th
   ]);
 });
 
-test('material rim reverses from the displayed intensity, retires its Canvas, and respects reduced motion', () => {
-  const animations = [];
+test('material rim draws the current scene intensity and retires the Canvas as the transition completes', () => {
   const rim = new motion.GlassMaterialRim();
-  rim.getUIContext = () => ({ createAnimator(config) {
-    const a = { config, play() {}, cancel() { this.onCancel?.(); } };
-    animations.push(a);
-    return a;
-  } });
-  rim.aboutToAppear();
-  assert.equal(rim.mounted, false);
-  rim.liquid = true; rim.retarget();
-  assert.equal(rim.mounted, true);
-  assert.equal(motion.glassMaterialAnimation(true).duration, 360);
-  assert.equal(animations[0].config.duration, 360);
-  animations[0].onFrame(.4);
-  rim.liquid = false; rim.retarget();
-  assert.equal(rim.mounted, true);
+  paintedRims.length = 0;
+  rim.build();
+  assert.equal(paintedRims.length, 0);
+  rim.intensity = .4;
+  rim.build();
+  assert.deepEqual(paintedRims.at(-1), { dark: false, radius: 20, intensity: .4, interactive: true });
+  rim.intensity = .001;
+  rim.build();
+  assert.equal(paintedRims.length, 1);
+  rim.intensity = 1; rim.motion = false;
+  rim.build();
+  assert.deepEqual(paintedRims.at(-1), { dark: false, radius: 20, intensity: 1, interactive: false });
+});
+
+test('the ordinary border and the optical rim follow one material frame through a rapid reversal', () => {
+  const { p, nodes, animations } = page();
+  p.mode = '超透';
+  p.animateGlass(() => { p.mode = '液体玻璃'; });
+  const first = animations[0];
+  assert.equal(first.config.duration, 360);
+  assert.deepEqual(plain(p.glassBorder('hero')), { width: 1, color: '#80ffffff' });
+  assert.equal(p.glassPaint('panel:hero').liquid, 0);
+  first.onFrame(.4);
+  assert.deepEqual(plain(p.glassBorder('hero')), { width: 1.24, color: '#4d999999' });
+  p.Rim('hero');
+  assert.equal(nodes.find(n => n.type === 'GlassMaterialRim').props.intensity, .4);
+  assert.equal(p.glassPaint('panel:footer').liquid, 0);
+  assert.equal(p.glassPaint('panel:corner-tips').liquid, 0);
+  const displayed = plain(p.glassPaint('panel:hero'));
+  p.animateGlass(() => { p.mode = '超透'; });
+  first.onFrame(.9);
+  first.onFinish();
+  assert.deepEqual(plain(p.glassPaint('panel:hero')), displayed);
   animations[1].onFrame(.5);
-  assert.equal(rim.intensity, .2);
-  animations[0].onFinish();
-  assert.equal(rim.intensity, .2);
+  assert.equal(p.glassPaint('panel:hero').liquid, .2);
+  assert.equal(p.glassBorder('hero').width, 1.12);
   animations[1].onFinish();
-  assert.equal(rim.mounted, false);
-  rim.liquid = true; rim.motion = false; rim.retarget();
-  assert.equal(rim.intensity, 1);
-  assert.equal(motion.glassMaterialAnimation(false).duration, 0);
-  assert.equal(animations.length, 2);
-  rim.aboutToDisappear();
-  animations[1].onFrame(.8);
-  assert.equal(rim.intensity, 1);
+  assert.deepEqual(plain(p.glassBorder('hero')), { width: 1, color: '#80ffffff' });
+  assert.equal(p.rimHitTest('panel:hero'), 'none');
 });
 
 test('actual glass material animates tint and blur through the displayed frame for shared and overridden panels', () => {
@@ -249,7 +261,10 @@ test('actual glass material animates tint and blur through the displayed frame f
   const middle = plain(p.glassPaint('panel:hero'));
   assert.equal(middle.blur, 11.5);
   assert.equal(middle.gradient.colors[0][0], '#6effffff');
-  assert.deepEqual(plain(p.glassPaint('panel:music')), retained);
+  const overridden = plain(p.glassPaint('panel:music'));
+  assert.equal(overridden.blur, retained.blur);
+  assert.deepEqual(overridden.gradient, retained.gradient);
+  assert.deepEqual(overridden.border, middle.border, 'the local material shares the palette edge from Flutter');
   p.animateGlass(() => { p.mode = '液体玻璃'; });
   assert.deepEqual(plain(p.glassPaint('panel:hero')), middle);
   animations[0].onFinish();
@@ -263,6 +278,21 @@ test('actual glass material animates tint and blur through the displayed frame f
   assert.equal(animations.length, 2);
 });
 
+test('an edge-only style change starts a material frame and preserves the existing fill and blur', () => {
+  const { p, animations } = page();
+  const previous = plain(p.glassPaint('panel:hero'));
+  p.animateGlass(() => { p.visualStyle = 'brutalist'; });
+  assert.equal(animations.length, 1);
+  assert.deepEqual(plain(p.glassPaint('panel:hero')), previous);
+  animations[0].onFrame(.5);
+  const middle = plain(p.glassPaint('panel:hero'));
+  assert.equal(middle.border.width, 1.4);
+  assert.equal(middle.blur, previous.blur);
+  assert.deepEqual(middle.gradient, previous.gradient);
+  animations[0].onFinish();
+  assert.equal(p.glassBorder('hero').width, 1.8);
+});
+
 test('actual Glass keeps style edges, palette lines and the liquid optical rim distinct', () => {
   const { p, material } = page();
   assert.deepEqual(plain(p.glassBorder('music')), { width: 1, color: '#3edad9dd' });
@@ -270,7 +300,7 @@ test('actual Glass keeps style edges, palette lines and the liquid optical rim d
   p.mode = '超透';
   assert.deepEqual(plain(p.glassBorder('music')), { width: 1, color: '#80ffffff' });
   p.materials = [material('music', { mode: '液体玻璃' })];
-  assert.deepEqual(plain(p.glassBorder('music')), { width: 1.6, color: 'transparent' });
+  assert.deepEqual(plain(p.glassBorder('music')), { width: 1.6, color: '#00000000' });
   assert.equal(p.glassBorder('daily').color, '#80ffffff');
   p.dark = true; p.visualStyle = 'clay';
   assert.equal(p.glassBorder('music').color, '#1aFFFFFF');
@@ -304,7 +334,7 @@ test('actual normal Glass has no extra relief Canvas; search retains its real sh
     for (const id of ['navigation', 'hero', 'appearance', 'daily', 'music', 'quick', 'summary', 'card:one', '']) {
       h.nodes.length = 0; h.p.Rim(id);
       assert.deepEqual(h.nodes.map(n => n.type), ['Stack', 'GlassShadows', 'GlassMaterialRim'], `${id} ${style}: ordinary Glass uses only its prescribed material layers`);
-      assert.equal(h.nodes[2].props.liquid, false);
+      assert.equal(h.nodes[2].props.intensity, 0);
     }
     h.nodes.length = 0; h.p.materials = [h.material('search', { radius: 6, depth: .4 })]; h.p.Rim('search', 12);
     assert.deepEqual(h.nodes.map(n => n.type), ['Stack', 'GlassShadows', 'RecessedGlassRelief', 'GlassMaterialRim']);
@@ -313,11 +343,11 @@ test('actual normal Glass has no extra relief Canvas; search retains its real sh
 });
 
 test('actual Liquid rim remains optical and Footer/preview keep their separate material guards', () => {
-  const h = page(); h.p.mode = '液体玻璃'; h.p.Rim('music', 22); assert.equal(h.nodes[2].props.liquid, true);
-  h.nodes.length = 0; h.p.Rim('footer', 14); assert.equal(h.nodes[2].props.liquid, false);
-  h.p.materials = [h.material('footer', {})]; h.nodes.length = 0; h.p.Rim('footer', 14); assert.equal(h.nodes[2].props.liquid, true);
-  h.nodes.length = 0; h.p.DraftRim(); assert.equal(h.nodes[2].props.liquid, true);
-  h.p.mode = '磨砂'; h.nodes.length = 0; h.p.DraftRim(); assert.equal(h.nodes[2].props.liquid, false);
+  const h = page(); h.p.mode = '液体玻璃'; h.p.Rim('music', 22); assert.equal(h.nodes[2].props.intensity, 1);
+  h.nodes.length = 0; h.p.Rim('footer', 14); assert.equal(h.nodes[2].props.intensity, 0);
+  h.p.materials = [h.material('footer', {})]; h.nodes.length = 0; h.p.Rim('footer', 14); assert.equal(h.nodes[2].props.intensity, 1);
+  h.nodes.length = 0; h.p.DraftRim(); assert.equal(h.nodes[2].props.intensity, 1);
+  h.p.mode = '磨砂'; h.nodes.length = 0; h.p.DraftRim(); assert.equal(h.nodes[2].props.intensity, 0);
 });
 
 test('liquid optics admit input without blocking siblings only while effects are enabled', () => {
@@ -334,7 +364,7 @@ test('liquid optics admit input without blocking siblings only while effects are
     assert.deepEqual(plain(next.nodes[0].attributes.hitTestBehavior), ['none']);
   }
   h.nodes.length = 0; h.p.Rim('corner-tips', 16);
-  assert.equal(h.nodes[2].props.liquid, false);
+  assert.equal(h.nodes[2].props.intensity, 0);
   assert.deepEqual(plain(h.nodes[0].attributes.hitTestBehavior), ['none']);
 });
 
