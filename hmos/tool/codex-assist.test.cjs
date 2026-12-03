@@ -530,27 +530,97 @@ test('session loading rejects an archived current session or malformed optional 
 
 const modelScope = { reference: 'a'.repeat(64), origin: 'http://127.0.0.1:18743', target: '/v1/models' };
 
+function privateMethods(source, methods) {
+  return methods.map(name => {
+    const match = new RegExp('^  private (?:async )?' + name + '\\(', 'm').exec(source);
+    assert.ok(match, name);
+    const index = match.index;
+    const prefix = 'class Fixture {\n';
+    const parsed = ts.createSourceFile('fixture-member.ts', prefix + source.slice(index) + '\n}', ts.ScriptTarget.ES2020, true);
+    const member = parsed.statements[0].members[0];
+    assert.equal(member.name.getText(parsed), name);
+    return source.slice(index, index + member.end - prefix.length);
+  }).join('\n');
+}
+
+function detailCodexForTest(viewportWidth = 440, textureMotionReduced = false) {
+  const source = readFileSync(resolve(__dirname, '../entry/src/main/ets/pages/Index.ets'), 'utf8');
+  const members = privateMethods(source, ['foregroundSurfaceAvailable', 'workbenchShortcutAvailable',
+    'codexLink', 'showCodex', 'canChangeCard', 'closeDetail', 'canAskCodexFromDetail', 'askCodexFromDetail',
+    'studioDialogsAnimate', 'beginStudioExit', 'finishStudioExit']);
+  const code = ts.transpileModule(`export class Detail {\n${members}\n}`, { compilerOptions: {
+    target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS
+  }});
+  const exported = {};
+  const requests = [];
+  vm.runInNewContext(code.outputText, { exports: exported, util: { generateRandomUUID: () => {
+    requests.push('link-request');
+    return 'fixture-request';
+  } } });
+  const card = { id: 'shown', title: 'Identical visible title', source: 'revision-one', deleted: false };
+  const other = { ...card, id: 'not-shown', source: 'other-revision' };
+  const view = Object.assign(new exported.Detail(), {
+    detailId: card.id, selected: card.id, detailPluginCard: '', cards: [other, card], codexInitial: null, studioClosing: '',
+    editorInputEpoch: 1, pageAlive: true, foreground: true, ready: true, busy: false, pending: '',
+    musicView: { lyricsOpen: false, lyricsSearch: false }, viewportWidth, textureMotionReduced,
+    compactCodexOpen: false, showAppearance: false, codexFace: false,
+    finishSavedTaskDrag() {}, updateMarkdown() {}, persistAppearance() { assert.equal(this.detailId, ''); }
+  });
+  return { card, other, view, requests };
+}
+
+test('Ask Codex opens after the detail exits and links the displayed card instead of a same-title card', () => {
+  for (const [width, reduced] of [[440, false], [1107, true]]) {
+    const { card, view, requests } = detailCodexForTest(width, reduced);
+    assert.equal(view.canAskCodexFromDetail(card), true);
+    view.askCodexFromDetail(card);
+    if (!reduced) {
+      assert.equal(view.detailId, card.id);
+      assert.equal(view.studioClosing, 'detail');
+      assert.equal(view.codexInitial, null);
+      view.askCodexFromDetail(card);
+      view.finishStudioExit('detail');
+    }
+    assert.equal(view.detailId, '');
+    assert.equal(view.selected, '');
+    assert.equal(view.editorInputEpoch, 2);
+    assert.equal(view.codexFace, true);
+    assert.equal(view.showAppearance, true);
+    assert.equal(view.compactCodexOpen, width < 1050);
+    assert.deepEqual(plain(view.codexInitial), { nonce: 'fixture-request', link: { id: card.id, title: card.title, source: card.source } });
+    assert.deepEqual(requests, ['link-request']);
+  }
+});
+
+test('a detail exit cannot queue a stale reference, and ordinary close only dismisses the detail', () => {
+  const { card, other, view, requests } = detailCodexForTest();
+  assert.equal(view.canAskCodexFromDetail(other), false);
+  view.askCodexFromDetail(card);
+  view.cards = [other, { ...card, source: 'new-revision' }];
+  view.finishStudioExit('detail');
+  assert.equal(view.detailId, '');
+  assert.equal(view.codexInitial, null);
+  assert.deepEqual(requests, []);
+  view.detailId = other.id;
+  view.detailPluginCard = other.id;
+  assert.equal(view.canAskCodexFromDetail(other), false);
+  view.closeDetail();
+  view.finishStudioExit('detail');
+  assert.equal(view.detailId, '');
+  assert.equal(view.codexInitial, null);
+});
+
 function composerForTest() {
   const source = readFileSync(resolve(__dirname, '../entry/src/main/ets/pages/CodexAssistant.ets'), 'utf8');
   const header = source.slice(source.indexOf('class CodexReferenceSource '), source.indexOf('\n@Component'))
     .replace('class CodexReferenceSource', 'export class CodexReferenceSource');
-  const methods = ['promptChanged', 'composerKey', 'label', 'prompt', 'canConfirmSend', 'confirmSend', 'canEditSessions',
-    'updateLinkSearch', 'closeLinkPicker', 'chooseReference'];
-  const members = methods.map(name => {
-    const match = new RegExp('^  private (?:async )?' + name + '\\(', 'm').exec(source);
-    assert.ok(match, name);
-    const index = match.index;
-    const prefix = 'class Composer {\n';
-    const parsed = ts.createSourceFile('composer-member.ts', prefix + source.slice(index) + '\n}', ts.ScriptTarget.ES2020, true);
-    const member = parsed.statements[0].members[0];
-    assert.equal(member.name.getText(parsed), name);
-    return source.slice(index, index + member.end - prefix.length);
-  });
+  const members = privateMethods(source, ['promptChanged', 'composerKey', 'label', 'prompt', 'canConfirmSend', 'confirmSend', 'canEditSessions',
+    'updateLinkSearch', 'closeLinkPicker', 'chooseReference']);
   const exported = {};
   const model = assistant();
   const KeyCode = { KEYCODE_ENTER: 2054, KEYCODE_NUMPAD_ENTER: 2119 };
   const KeyType = { Down: 1, Up: 2 };
-  const code = ts.transpileModule(header + '\nexport class Composer {\n' + members.join('\n') + '\n}', {
+  const code = ts.transpileModule(header + '\nexport class Composer {\n' + members + '\n}', {
     compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS }
   });
   vm.runInNewContext(code.outputText, { exports: exported, KeyCode, KeyType, ScrollAlign: { START: 0 },

@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-03 **v138 / dev128** 对照 Flutter 卡片详情的「问 Codex」及底部操作顺序。关闭详情后按当前卡片和修订进入助手，沿用既有引用、会话及发送确认。[v138 验证](../reports/ui-source/v138/validation.md)
+
 2026-12-03 **v137 / dev127** 对照 Flutter 未建立选区时的文末插入规则。鸿蒙在草稿尚未记录选区且系统确认光标在文末时允许粘贴，继续沿用 Rust 表格转换和原件保存。[v137 验证](../reports/ui-source/v137/validation.md)
 
 2026-12-03 **v136 / dev126** 对照 Flutter 的 `PasteTextIntent`，正文输入框将系统交付的表格文本接到现有 Rust 转换、原件校验和草稿写入。预检覆盖替换后的完整正文，转换期间移动选区或切换输入目标会停止粘贴。[v136 验证](../reports/ui-source/v136/validation.md)

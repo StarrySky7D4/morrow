@@ -4614,13 +4614,26 @@ struct Index {
     }
     this.selected = c.id; this.detailId = c.id; this.message = ''; this.updateMarkdown();
   }
-  private closeDetail(): void {
+  private closeDetail(afterClose?: () => void): void {
     if (this.busy || !this.detailId) { return; }
     const card = this.detailId;
     this.beginStudioExit('detail', () => {
       if (!this.pageAlive || this.busy || this.detailId !== card) { return; }
       this.editorInputEpoch++; this.finishSavedTaskDrag();
       this.detailPluginCard = ''; this.detailId = ''; this.selected = ''; this.updateMarkdown();
+      afterClose?.();
+    });
+  }
+  private canAskCodexFromDetail(card: CardView): boolean {
+    return this.detailId === card.id && this.detailPluginCard !== card.id && this.foreground && !this.studioClosing &&
+      this.codexInitial === null && !!card.source && this.canChangeCard(card);
+  }
+  private askCodexFromDetail(card: CardView): void {
+    if (!this.canAskCodexFromDetail(card)) { return; }
+    const id = card.id, source = card.source;
+    this.closeDetail((): void => {
+      const current = this.cards.find((item: CardView): boolean => item.id === id && item.source === source);
+      if (current) { this.showCodex(current); }
     });
   }
   private toggleDetailPlugin(c: CardView): void {
@@ -7323,6 +7336,11 @@ struct Index {
     }
   }
   @Builder
+  private DetailCopy(card: CardView) {
+    Button(this.t('复制'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
+      .height(40).borderRadius(this.round(10)).onClick(() => this.copyCard(card)).id('detail-copy')
+  }
+  @Builder
   Detail(c: CardView) {
     Column() {
       this.StudioHeader(this.icon(c.category), c.title || this.t('还没起名字的想法'), 'detail-title',
@@ -7399,27 +7417,45 @@ struct Index {
           setTimeout(() => { if (this.pageAlive && this.detailId === c.id) { this.detailScroller.scrollTo({ xOffset: 0, yOffset: offset }); } }, 16);
         })
       Divider().color(this.line()).margin({ top: 20, bottom: 16 })
-      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End }) {
-        Button(this.t('复制'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40).onClick(() => this.copyCard(c)).id('detail-copy')
+      if (!c.deleted && this.detailPluginCard !== c.id) {
+        Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End,
+          space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
+          this.DetailCopy(c)
+          Button(this.t('插件任务'), { type: ButtonType.Normal })
+            .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40).borderRadius(this.round(10))
+            .id('detail-plugin-tasks').enabled(this.canChangeCard(c)).onClick(() => this.toggleDetailPlugin(c))
+          Button(this.t(c.favorite ? '取消收藏' : '收藏'), { type: ButtonType.Normal })
+            .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40).borderRadius(this.round(10))
+            .enabled(this.canChangeCard(c)).onClick(() => this.favoriteCard(c))
+        }.width('100%').margin({ bottom: 8 }).id('detail-utility-actions')
+      }
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End,
+        space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
         if (this.detailPluginCard === c.id) {
+          this.DetailCopy(c)
           Button(this.t('返回详情'), { type: ButtonType.Normal })
-            .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40)
+            .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40).borderRadius(this.round(10))
             .id('detail-plugin-tasks-back').enabled(this.canChangeCard(c)).onClick(() => this.toggleDetailPlugin(c))
         } else if (c.deleted) {
-          Button(this.t('撤销删除（8秒内）'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40)
+          this.DetailCopy(c)
+          Button(this.t('撤销删除（8秒内）'), { type: ButtonType.Normal })
+            .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40).borderRadius(this.round(10))
             .enabled(!this.busy && !this.pending).onClick(() => this.restoreDeleted(c))
         } else {
-          Button(this.t('插件任务'), { type: ButtonType.Normal })
-            .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40)
-            .id('detail-plugin-tasks').enabled(this.canChangeCard(c)).onClick(() => this.toggleDetailPlugin(c))
-          Button(c.favorite ? '取消收藏' : '收藏', { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40).enabled(this.canChangeCard(c)).onClick(() => this.favoriteCard(c))
+          Button(this.locale.startsWith('zh') ? '问 Codex' : 'Ask Codex', { type: ButtonType.Normal }).id('detail-codex')
+            .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40).borderRadius(this.round(10))
+            .enabled(this.canAskCodexFromDetail(c)).onClick(() => this.askCodexFromDetail(c))
           Button(this.t('删除'), { type: ButtonType.Normal }).id('detail-delete')
-            .fontSize(12).fontColor(this.muted()).backgroundColor(Color.Transparent).height(40)
+            .fontSize(12).fontColor(this.muted()).backgroundColor(Color.Transparent).height(40).borderRadius(this.round(10))
             .enabled(this.canChangeCard(c)).onClick(() => this.deleteCard(c))
-          Button(this.t('编辑'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40).enabled(this.canChangeCard(c)).id('detail-edit').onClick(() => this.select(c))
+          Button(this.t('编辑'), { type: ButtonType.Normal })
+            .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40).borderRadius(this.round(10))
+            .enabled(this.canChangeCard(c)).id('detail-edit').onClick(() => this.select(c))
         }
-        Button(this.t('完成'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.ink()).backgroundColor(alpha(this.accent(), .12)).height(40).enabled(!this.busy).onClick(() => this.closeDetail())
-      }.width('100%')
+        Button(this.t('完成'), { type: ButtonType.Normal }).id('detail-done').fontSize(12).fontColor(this.ink())
+          .backgroundColor(alpha(this.accent(), .12)).height(40).borderRadius(this.round(12))
+          .enabled(!this.busy).onClick(() => this.closeDetail())
+      }.width('100%').id('detail-primary-actions')
     }.padding(24).width(this.studioDialogWidth(this.detailPluginCard === c.id ? 668 : 460))
       .constraintSize({ maxHeight: this.studioDialogHeight() })
       .studioSurface().overlay(this.Rim('', 28, 'card-detail'))
