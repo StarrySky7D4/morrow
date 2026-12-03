@@ -1,6 +1,7 @@
 import { util } from '@kit.ArkTS';
 import { CodexFormat, CodexItem, CodexPart, CodexResponse, CodexRound, CodexCall } from './CodexResponse';
 import { ReadCodexAttachment, CodexAttachmentPage } from './CodexAttachment';
+import { scalarPrefix } from './CodexText';
 import { AssetView } from './Attachments';
 import { EndpointRecord } from './PluginEndpoints';
 import { controlHttpTask, HttpTaskError, HttpTaskView, httpTaskPlugin, prepareHttpTask, submitHttpTask } from './PluginHttpTasks';
@@ -127,10 +128,14 @@ function prompt(turn: CodexTurn, history: CodexTurn[], maxRequestBytes: number):
     references: turn.references.map((item: CodexLink, index: number): PromptLink => ({ ref: 'card:' + (index + 1), title: item.title })),
     turn_number: turn.number, recent_turns: recent(history), history_index: history.length ? 'history' : undefined };
   if (byteLength(JSON.stringify(value)) > Math.floor(maxRequestBytes / 3)) {
-    const chars = Array.from(value.question);
+    const length = scalarPrefix(value.question, value.question.length).characters;
     value.question_ref = 'question';
-    value.question_characters = chars.length;
-    value.question = chars.length > 1800 ? chars.slice(0, 900).join('') + '\n[…]\n' + chars.slice(-900).join('') : value.question;
+    value.question_characters = length;
+    if (length > 1800) {
+      const head = scalarPrefix(value.question, 900).end;
+      const tail = scalarPrefix(value.question, length - 900).end;
+      value.question = value.question.slice(0, head) + '\n[…]\n' + value.question.slice(tail);
+    }
     value.recent_turns = [];
   }
   return value;
@@ -183,7 +188,7 @@ export class CodexTurnReader {
     const history = this.history.filter((turn: CodexTurn): boolean => turn.state === 'complete');
     if (args.ref === 'history') {
       const questions = history.slice(args.offset, args.offset + 24).map((turn: CodexTurn): HistoryEntry => ({
-        turn: turn.number, question: Array.from(turn.question).slice(0, 120).join('') }));
+        turn: turn.number, question: turn.question.slice(0, scalarPrefix(turn.question, 120).end) }));
       const next = args.offset + questions.length;
       const value: HistoryPage = { questions, next_offset: next < history.length ? next : null };
       return { text: JSON.stringify(value) };
@@ -211,10 +216,12 @@ export class CodexTurnReader {
         })) : undefined };
       text = JSON.stringify(value);
     }
-    const characters = Array.from(text);
-    const next = args.offset + 2400;
-    const value: ReadPage = { ref: args.ref, text: characters.slice(args.offset, next).join(''),
-      next_offset: next < characters.length ? next : null, characters: characters.length };
+    const start = scalarPrefix(text, args.offset);
+    const page = scalarPrefix(text, 2400, start.end);
+    const rest = scalarPrefix(text, text.length, page.end);
+    const next = start.characters + page.characters;
+    const value: ReadPage = { ref: args.ref, text: text.slice(start.end, page.end),
+      next_offset: page.end < text.length ? next : null, characters: next + rest.characters };
     return { text: JSON.stringify(value) };
   }
 

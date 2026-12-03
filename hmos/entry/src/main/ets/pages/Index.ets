@@ -1898,11 +1898,12 @@ struct Index {
     }
     check(); return plan;
   }
-  private async openMarkdownLink(href: string): Promise<void> {
+  private async openMarkdownLink(href: string, fromCodex: boolean = false): Promise<void> {
     // Only the validated native projection supplies these URLs. Attachment
     // handles stay inside the library and are never opened as external paths.
     const value = href.toLowerCase();
-    if (!this.pageAlive || (!this.editorOpen && !this.detailId) || (!value.startsWith('https://') && !value.startsWith('http://') && !value.startsWith('mailto:'))) { return; }
+    if (!this.pageAlive || (fromCodex ? !this.codexVisible() : (!this.editorOpen && !this.detailId)) ||
+      (!value.startsWith('https://') && !value.startsWith('http://') && !value.startsWith('mailto:'))) { return; }
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       await context.openLink(href, { appLinkingOnly: false, hideFailureTipDialog: true });
@@ -8327,7 +8328,8 @@ struct Index {
   }
   @Builder
   CodexBody() {
-    CodexAssistant({ locale: this.locale, initial: this.codexInitial, ink: this.ink(), muted: this.muted(), accent: this.accent(),
+    CodexAssistant({ locale: this.locale, openKeyboardOnFocus: this.viewportWidth < 1050, initial: this.codexInitial,
+      ink: this.ink(), muted: this.muted(), accent: this.accent(),
       surface: this.surface(), line: this.line(), family: this.fontFamily || 'HarmonyOS Sans',
       active: this.pageAlive && this.foreground && this.ready && this.codexVisible() && !this.detailId && !this.settingsOpen &&
         !this.draftsOpen && !this.editorOpen && !this.attachmentPreviewOpen,
@@ -8335,6 +8337,7 @@ struct Index {
       readCard: (id: string): Promise<CardView | undefined> => this.readCodexCard(id),
       readAttachment: (card: CardView, asset: AssetView, offset: number, imageBudget: number): Promise<CodexAttachmentPage> =>
         this.readCodexAsset(card, asset, offset, imageBudget),
+      onOpenLink: (href: string): void => { this.openMarkdownLink(href, true); },
       onOpenCard: (id: string): void => {
         const card = this.cards.find((item: CardView): boolean => item.id === id && !item.deleted);
         if (card) { this.dismissCompactCodex(); this.openDetail(card); }

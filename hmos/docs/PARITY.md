@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-03 **v119 / dev109** 对照 Flutter 的长文编辑、问题摘要、回答展示和聊天滚动。鸿蒙沿用会话草稿与 Rust Markdown 预览，统一长问题和附件文本分页的 Unicode 偏移。[v119 验证](../reports/ui-source/v119/validation.md)
+
 2026-12-03 **v118 / dev108** 对照 Flutter 的 Codex 会话菜单和归档窗口。鸿蒙沿用现有会话记录、卡片引用和 Rust 助手插件，新增会话管理及草稿恢复。[v118 验证](../reports/ui-source/v118/validation.md)
 
 2026-12-03 **v117 / dev107** 对照 Flutter 的右栏卡片拖放和面板切换。鸿蒙沿用现有卡片拖动、外观偏好和 Codex 会话存储，通过拖放加入卡片引用。[v117 验证](../reports/ui-source/v117/validation.md)

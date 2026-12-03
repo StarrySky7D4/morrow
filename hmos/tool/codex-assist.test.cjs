@@ -22,6 +22,7 @@ function load(name, imports = {}, globals = {}) {
 }
 
 const response = load('CodexResponse');
+const codexText = load('CodexText');
 const kit = { util: {
   TextEncoder: class { encodeInto(str) { return new TextEncoder().encode(str); } },
   TextDecoder: { create() { const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -69,7 +70,7 @@ test('Chat Completions collects one tool call and rejects a truncated stop', () 
 });
 
 function assistant(http = {}) {
-  return load('CodexAssist', { '@kit.ArkTS': kit, './CodexResponse': response, './PluginHttpTasks': http });
+  return load('CodexAssist', { '@kit.ArkTS': kit, './CodexResponse': response, './PluginHttpTasks': http, './CodexText': codexText });
 }
 
 function sessionHistory(journal) {
@@ -184,6 +185,30 @@ test('session loading rejects an archived current session or malformed optional 
 const turn = { number: 2, question: 'Read the linked card', action: 'codex.assist.ask', state: 'sending',
   answer: '', error: '', references: [{ id: 'one', title: 'Linked', source: 'frozen' }] };
 
+test('the Windows question threshold and collapsed preview retain whole Unicode characters', () => {
+  const inline = '🧪'.repeat(900);
+  assert.equal(codexText.codexQuestionPreview(inline), inline);
+  assert.equal(codexText.codexQuestionPreview(inline + '!'), '🧪'.repeat(420) + '…');
+  const boundary = '字'.repeat(419) + '🚀' + 'x'.repeat(2000);
+  assert.equal(codexText.codexQuestionPreview(boundary), '字'.repeat(419) + '🚀…');
+});
+
+test('question and history reads use scalar offsets across a surrogate pair and an exact page boundary', async () => {
+  const first = 'a'.repeat(2399) + '🧪';
+  const tail = '🚀界!';
+  const question = first + tail;
+  const { CodexTurnReader } = assistant();
+  const prior = { ...turn, number: 1, state: 'complete', question: '源'.repeat(119) + '🧪rest' };
+  const reader = new CodexTurnReader({ ...turn, question }, [prior], async () => {
+    assert.fail('Reading the current question must not look up a card');
+  });
+  const read = async (ref, offset) => JSON.parse((await reader.read({ ...call(ref), arguments: JSON.stringify({ ref, offset }) })).text);
+  assert.deepEqual(await read('question', 0), { ref: 'question', text: first, next_offset: 2400, characters: 2403 });
+  assert.deepEqual(await read('question', 2400), { ref: 'question', text: tail, next_offset: null, characters: 2403 });
+  assert.deepEqual(await read('question', 2405), { ref: 'question', text: '', next_offset: null, characters: 2403 });
+  assert.deepEqual(await read('history', 0), { questions: [{ turn: 1, question: '源'.repeat(119) + '🧪' }], next_offset: null });
+});
+
 test('reference reads expose only the selected card revision and completed conversation turns', async () => {
   const { CodexTurnReader } = assistant();
   let revision = 'frozen';
@@ -215,6 +240,7 @@ test('attachment pagination follows Rust Unicode scalar offsets on ArkTS', async
   }
   const { readCodexAttachment } = load('CodexAttachment', {
     'libmorrow.so': {},
+    './CodexText': codexText,
     '@kit.ArkTS': kit, '@kit.CoreFileKit': {}, '@kit.ImageKit': {}, '@kit.PDFKit': {},
     './AttachmentFiles': { ATTACHMENT_EXPORT_LIMIT: 200 * 1024 * 1024 },
     './Workbench': { workbench: { async sendRaw(wire) {
@@ -241,6 +267,7 @@ test('PDF without PDFKit uses the verified private descriptor and releases it on
   const calls = [];
   let result = { ok: true, page };
   const { readCodexAttachment } = load('CodexAttachment', {
+    './CodexText': codexText,
     'libmorrow.so': { default: { async codexPdf(request, fd) {
       assert.equal(fd, 81);
       assert.deepEqual(JSON.parse(request), { byte_length: 1024, sha256: asset.sha256, offset: 1, image_budget: 2800 });

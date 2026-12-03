@@ -1,10 +1,14 @@
 import { common } from '@kit.AbilityKit';
+import { pasteboard } from '@kit.BasicServicesKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { CodexFormat } from '../model/CodexResponse';
 import { ReadCodexAttachment } from '../model/CodexAttachment';
 import { CodexChat, CodexChatUpdate, CodexHistory, CodexJournal, CodexSessionChange, changeCodexSession, newCodexChat,
   updateCodexChat } from '../model/CodexHistory';
 import { CodexSessionDialog, CodexSessionDialogKind } from './CodexSessionDialog';
+import { CodexMessageDialog } from './CodexMessageDialog';
+import { CodexTranscript } from './CodexTranscript';
+import { scalarPrefix } from '../model/CodexText';
 import { CodexConnection, CodexLink, CodexLinkRequest, CodexProposal, CodexProvider, CodexRun, CodexTurn, canAskCodex, codexActions,
   codexPackage, codexPackageId, codexPackageVersion, codexProposal, codexTransport, validCodexConnection } from '../model/CodexAssist';
 import { EndpointRecord, readEndpointApprovals } from '../model/PluginEndpoints';
@@ -16,6 +20,7 @@ interface SendReview { connection: CodexConnection; origin: string; chat: CodexC
 @Component
 export struct CodexAssistant {
   @Prop locale: string = 'zh';
+  @Prop openKeyboardOnFocus: boolean = true;
   @Prop @Watch('activityChanged') active: boolean = false;
   @Prop @Watch('initialChanged') initial: CodexLinkRequest | null = null;
   @Prop ink: string = '#302D43';
@@ -28,6 +33,7 @@ export struct CodexAssistant {
   readCard: (id: string) => Promise<CardView | undefined> = async (): Promise<CardView | undefined> => undefined;
   readAttachment?: ReadCodexAttachment;
   onOpenCard: (id: string) => void = (): void => {};
+  onOpenLink: (url: string) => void = (): void => {};
   onReviewDraft: (turn: CodexTurn, proposal: CodexProposal, create: boolean) => void = (): void => {};
   onSetup: () => void = (): void => {};
   onClose: () => void = (): void => {};
@@ -58,6 +64,7 @@ export struct CodexAssistant {
   private appliedInitial: string = '';
   private draftTimer: number = -1;
   private sessionDialog?: CustomDialogController;
+  private messageDialog?: CustomDialogController;
 
   private t(zh: string, en: string): string { return this.locale.startsWith('zh') ? zh : en; }
   private chat(): CodexChat | undefined {
@@ -106,6 +113,7 @@ export struct CodexAssistant {
   aboutToDisappear(): void {
     this.flushDraft();
     this.closeSessionDialog();
+    this.closeMessageDialog();
     this.alive = false;
     this.runner?.stop();
     this.library?.dispose();
@@ -163,7 +171,7 @@ export struct CodexAssistant {
   private activityChanged(): void {
     if (!this.alive) { return; }
     if (this.active) { this.initialChanged(); }
-    else { this.flushDraft(); this.closeSessionDialog(); }
+    else { this.flushDraft(); this.closeSessionDialog(); this.closeMessageDialog(); }
   }
 
   private cancelDraftWrite(): void {
@@ -269,7 +277,7 @@ export struct CodexAssistant {
 
   private openSessionDialog(kind: CodexSessionDialogKind, id: string): void {
     const chat = this.chat();
-    if (!this.active || this.busy || !chat || chat.id !== id || this.sessionDialog) { return; }
+    if (!this.active || this.busy || !chat || chat.id !== id || this.sessionDialog || this.messageDialog) { return; }
     const dialog = new CustomDialogController({
       builder: CodexSessionDialog({ kind, selected: chat,
         archived: this.journal?.chats.filter((item: CodexChat): boolean => item.archived === true) ?? [],
@@ -290,6 +298,51 @@ export struct CodexAssistant {
     const dialog = this.sessionDialog;
     this.sessionDialog = undefined;
     dialog?.close();
+  }
+
+  private openMessageDialog(id: string, text: string, edit: boolean): void {
+    if (!this.alive || !this.active || this.journal?.current !== id || (edit && this.busy) ||
+      this.messageDialog || this.sessionDialog) { return; }
+    const save = (): boolean => this.messageDialog === dialog && (!edit || this.journal?.current === id && this.flushDraft());
+    const dialog = new CustomDialogController({
+      builder: CodexMessageDialog({ edit, text, openKeyboardOnFocus: this.openKeyboardOnFocus,
+        locale: this.locale, family: this.family, surface: this.surface,
+        ink: this.ink, muted: this.muted, accent: this.accent, line: this.line,
+        onEdit: (value: string): void => { if (this.messageDialog === dialog) { this.editPrompt(id, value, this.action); } },
+        onDone: (): boolean => {
+          if (!save()) { return false; }
+          this.closeMessageDialog();
+          return true;
+        }
+      }),
+      alignment: DialogAlignment.Center, customStyle: true,
+      onWillDismiss: (action: DismissDialogAction): void => { if (save()) { action.dismiss(); } },
+      onDidDisappear: (): void => { if (this.messageDialog === dialog) { this.messageDialog = undefined; } }
+    });
+    this.messageDialog = dialog;
+    dialog.open();
+  }
+
+  private closeMessageDialog(): void {
+    const dialog = this.messageDialog;
+    this.messageDialog = undefined;
+    dialog?.close();
+  }
+
+  private async copyAnswer(text: string): Promise<void> {
+    if (!this.alive || !this.active || !text) { return; }
+    try {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+      const properties = data.getProperty(); properties.shareOption = pasteboard.ShareOption.LOCALDEVICE;
+      data.setProperty(properties);
+      await pasteboard.getSystemPasteboard().setData(data);
+    } catch (_) {
+      if (this.alive && this.active) { this.status = 'CodexCopyFailed'; }
+      return;
+    }
+    if (this.alive && this.active) {
+      this.getUIContext().getPromptAction().showToast({ message: this.t('回答已复制', 'Answer copied') });
+    }
   }
 
   private async showConnection(): Promise<void> {
@@ -351,7 +404,7 @@ export struct CodexAssistant {
     this.status = ''; this.preview = '';
     const turn = review.turn;
     let admitted = false;
-    const title = review.chat.title || Array.from(turn.question).slice(0, 40).join('');
+    const title = review.chat.title || turn.question.slice(0, scalarPrefix(turn.question, 42).end);
     try {
       await this.refresh();
       const endpoint = this.connectionEndpoint(review.connection);
@@ -375,8 +428,9 @@ export struct CodexAssistant {
       turn.state = 'complete';
     } catch (error) {
       turn.state = this.runner?.cancelled() || !this.active ? 'stopped' : 'failed';
-      turn.error = (error as Error).message || 'CodexRequestFailed';
-      this.status = turn.error;
+      turn.answer = this.preview;
+      turn.error = turn.state === 'stopped' ? 'CodexStopped' : (error as Error).message || 'CodexRequestFailed';
+      if (!admitted) { this.status = turn.error; }
     } finally {
       const chat = this.chat();
       if (admitted && chat?.id === review.chat.id) {
@@ -402,6 +456,7 @@ export struct CodexAssistant {
   private message(error: string): string {
     switch (error) {
       case 'CodexHistoryUnavailable': return this.t('会话记录未能读取或保存。', 'The conversation could not be read or saved.');
+      case 'CodexCopyFailed': return this.t('未能复制回答。', 'Could not copy the answer.');
       case 'CodexInvalidConnection': return this.t('请检查模型名称和请求路径。', 'Check the model name and request path.');
       case 'CodexReferenceChanged': return this.t('卡片已更新，请重新引用后发送。', 'A card changed. Link it again before sending.');
       case 'CodexReferenceLimit': return this.t('一次会话最多引用 16 张卡片。', 'A conversation can link up to 16 cards.');
@@ -441,37 +496,6 @@ export struct CodexAssistant {
   }
 
   @Builder
-  Transcript() {
-    Scroll() {
-      Column({ space: 12 }) {
-        ForEach(this.chat()?.turns ?? [], (turn: CodexTurn) => {
-          Column({ space: 5 }) {
-            Text(turn.question).fontFamily(this.family).fontWeight(600).fontSize(14).fontColor(this.ink).width('100%')
-            if (turn.state === 'complete' || (turn.state === 'sending' && this.preview)) {
-              Text(turn.state === 'complete' ? turn.answer : this.preview).id('codex-answer:' + turn.number)
-                .fontFamily(this.family).fontSize(14).fontColor(this.ink).width('100%').copyOption(CopyOptions.LocalDevice)
-            } else if (turn.state !== 'sending') {
-              Text(this.message(turn.error)).fontSize(12).fontColor(this.muted).width('100%')
-            }
-            if (turn.state === 'complete') {
-              Row({ space: 5 }) {
-                Button(this.t('作为新草稿', 'New draft'), { type: ButtonType.Normal }).id('codex-draft:' + turn.number)
-                  .fontSize(11).fontColor(this.accent).backgroundColor(Color.Transparent).enabled(!this.busy)
-                  .onClick(() => this.review(turn, true))
-                if (turn.action === 'codex.assist.rewrite' && turn.references.length === 1) {
-                  Button(this.t('审阅正文', 'Review rewrite'), { type: ButtonType.Normal }).id('codex-rewrite:' + turn.number)
-                    .fontSize(11).fontColor(this.accent).backgroundColor(Color.Transparent).enabled(!this.busy)
-                    .onClick(() => this.review(turn, false))
-                }
-              }.width('100%')
-            }
-          }.width('100%').padding(10).borderRadius(10).border({ width: 1, color: this.line })
-        }, (turn: CodexTurn): string => turn.number + ':' + turn.state)
-      }.width('100%')
-    }.width('100%').layoutWeight(1).scrollBar(BarState.Off).id('codex-transcript')
-  }
-
-  @Builder
   LinkPicker() {
     Column({ space: 8 }) {
       TextInput({ text: this.search, placeholder: this.t('搜索要引用的卡片', 'Find a card to link') }).id('codex-find-card')
@@ -502,8 +526,16 @@ export struct CodexAssistant {
           }
         }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%')
       }
-      TextArea({ text: this.question, placeholder: this.t('输入问题…', 'Ask a question…') }).id('codex-prompt').fontSize(13)
-        .height(76).enabled(!this.busy).onChange((value: string): void => this.editPrompt(id, value, this.action))
+      Row({ space: 4 }) {
+        TextArea({ text: this.question, placeholder: this.t('输入问题…', 'Ask a question…') }).id('codex-prompt').fontSize(13)
+          .height(76).layoutWeight(1).enabled(!this.busy).onChange((value: string, preview?: PreviewText): void => {
+            if (!preview?.value.length && !this.messageDialog) { this.editPrompt(id, value, this.action); }
+          })
+        Button('⤢', { type: ButtonType.Normal }).id('codex-long-edit').width(32).height(38).padding(0)
+          .fontSize(17).fontColor(this.muted).backgroundColor(Color.Transparent)
+          .accessibilityText(this.t('展开输入框', 'Expand message editor')).enabled(!this.busy)
+          .onClick(() => this.openMessageDialog(id, this.question, true))
+      }.width('100%').alignItems(VerticalAlign.Top)
       Row({ space: 5 }) {
         Button(this.t('引用卡片', 'Link card'), { type: ButtonType.Normal }).id('codex-add-card').fontSize(11)
           .fontColor(this.accent).backgroundColor(Color.Transparent).enabled(!this.busy)
@@ -563,7 +595,12 @@ export struct CodexAssistant {
         this.SessionBar()
         ForEach([this.chat()!], (chat: CodexChat) => {
           if (this.choosing) { this.LinkPicker() }
-          this.Transcript()
+          CodexTranscript({ turns: this.chat()?.turns ?? [], preview: this.preview, busy: this.busy, locale: this.locale,
+            family: this.family, ink: this.ink, muted: this.muted, accent: this.accent, line: this.line,
+            onReadQuestion: (turn: CodexTurn): void => this.openMessageDialog(chat.id, turn.question, false),
+            onCopyAnswer: (text: string): void => { this.copyAnswer(text); }, onOpenLink: this.onOpenLink,
+            onReview: (turn: CodexTurn, create: boolean): void => { this.review(turn, create); },
+            errorMessage: (error: string): string => this.message(error) })
           this.Compose(chat.id)
         }, (chat: CodexChat): string => chat.id)
       } else if (!this.status) { LoadingProgress().width(22).height(22).color(this.accent) }

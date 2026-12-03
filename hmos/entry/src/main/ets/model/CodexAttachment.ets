@@ -6,6 +6,7 @@ import { pdfService } from '@kit.PDFKit';
 import { AttachmentFiles, ATTACHMENT_EXPORT_LIMIT } from './AttachmentFiles';
 import { AssetView } from './Attachments';
 import { CardView, workbench } from './Workbench';
+import { scalarPrefix } from './CodexText';
 
 export interface CodexAttachmentPage {
   text: string;
@@ -26,7 +27,6 @@ interface AttachmentRequest {
   codex_attachment_offset?: number;
 }
 interface TextReply { ok: boolean; error: string; codex_attachment?: CodexAttachmentPage; }
-interface ScalarPrefix { end: number; characters: number; }
 interface PdfRequest { byte_length: number; sha256: string; offset: number; image_budget: number; }
 interface PdfPreview { text: string; pages: number; next_offset: number | null; image: string; text_preview_truncated: boolean; }
 interface PdfReply { ok: boolean; error?: string; page?: PdfPreview; }
@@ -35,21 +35,6 @@ const imageExtensions: string[] = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', '
 const maxImagePixels: number = 48000000;
 const previewSide: number = 1600;
 const pdfTextPreview: number = 2800;
-
-function scalarPrefix(text: string, limit: number): ScalarPrefix {
-  // ArkTS can split a surrogate pair when turning a string into an array.
-  let end = 0;
-  let characters = 0;
-  while (end < text.length && characters < limit) {
-    const first = text.charCodeAt(end++);
-    if (first >= 0xd800 && first <= 0xdbff && end < text.length) {
-      const second = text.charCodeAt(end);
-      if (second >= 0xdc00 && second <= 0xdfff) { end++; }
-    }
-    characters++;
-  }
-  return { end, characters };
-}
 
 function dataUrl(mime: string, bytes: Uint8Array): string {
   return 'data:' + mime + ';base64,' + new util.Base64Helper().encodeToStringSync(bytes);

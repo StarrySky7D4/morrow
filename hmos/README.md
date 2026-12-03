@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-03 **v119 / dev109** Codex 支持展开编辑长文、回看完整问题和复制回答原文。完成的回答显示 Markdown，停止生成后保留已收到的文字。[v119 验证](reports/ui-source/v119/validation.md)
+
 2026-12-03 **v118 / dev108** Codex 新增会话重命名、归档、恢复和删除。未发送的输入和操作选项随会话保存，切换或重启后可继续。[v118 验证](reports/ui-source/v118/validation.md)
 
 2026-12-03 **v117 / dev107** 宽屏可以把工作台卡片拖到右栏，直接在 Codex 会话中添加引用。右栏可在外观和 Codex 之间切换，重启后恢复上次选中的面板。[v117 验证](reports/ui-source/v117/validation.md)
