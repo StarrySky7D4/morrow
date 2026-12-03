@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-03 **v117 / dev107** 宽屏可以把工作台卡片拖到右栏，直接在 Codex 会话中添加引用。右栏可在外观和 Codex 之间切换，重启后恢复上次选中的面板。[v117 验证](reports/ui-source/v117/validation.md)
+
 2026-12-03 **v116 / dev106** 界面语言新增「跟随系统」，也可以手动选择九种语言。草稿入口、删除确认、预览提示及主题和小事清单设置随语言更新。[v116 验证](reports/ui-source/v116/validation.md)
 
 2026-12-03 **v115 / dev105** Codex 引用的 PDF 可在缺少 PDFKit 的设备上通过 Rust 读取所选页的文字层和页图像。扫描页可作为图片交给支持视觉输入的模型。[v115 验证](reports/ui-source/v115/validation.md)

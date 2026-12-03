@@ -13,6 +13,7 @@ export const codexPackageVersion = '0.4.0';
 export const codexActions = ['codex.assist.ask', 'codex.assist.rewrite', 'codex.assist.breakdown', 'codex.assist.summarize'];
 
 export interface CodexLink { id: string; title: string; source: string; }
+export interface CodexLinkRequest { readonly nonce: string; readonly link: CodexLink; }
 export interface CodexTurn {
   number: number;
   question: string;

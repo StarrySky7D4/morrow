@@ -52,9 +52,9 @@ const MAX_BYTES: number = 4 * 1024 * 1024;
 const knownKeys: string[] = ['theme', 'mode', 'opacity', 'radius', 'accent', 'grayscale', 'lightness',
   'background', 'solid', 'canvasLiquid', 'canvasBlur', 'canvasOpacity', 'font', 'locale', 'daily',
   'materials', 'visualStyle', 'styleDepth', 'texture', 'mediaPlaying', 'tipTexts', 'sidebarExpanded', 'appearanceExpanded',
-  'followSystemLanguage'];
+  'followSystemLanguage', 'codexFace'];
 const legacyOptional: string[] = ['materials', 'visualStyle', 'styleDepth', 'texture', 'mediaPlaying', 'tipTexts',
-  'sidebarExpanded', 'appearanceExpanded', 'followSystemLanguage'];
+  'sidebarExpanded', 'appearanceExpanded', 'followSystemLanguage', 'codexFace'];
 const materialKeys: string[] = ['id', 'enabled', 'mode', 'blur', 'opacity', 'radius', 'color', 'follow', 'depth'];
 const tipKeys: string[] = ['corner', 'footer', 'daily', 'caption'];
 const tipItemKeys: string[] = ['id', 'text'];
@@ -150,6 +150,7 @@ function copy(value: AppearanceSnapshot): AppearanceSnapshot {
   next.daily = value.daily.slice(); next.materials = normalizeMaterials(value.materials);
   next.tipTexts = normalizeTipTexts(value.tipTexts);
   next.sidebarExpanded = value.sidebarExpanded; next.appearanceExpanded = value.appearanceExpanded;
+  next.codexFace = value.codexFace;
   next.visualStyle = value.visualStyle; next.styleDepth = value.styleDepth; return next;
 }
 function checked(value: AppearanceSnapshot): AppearanceSnapshot {
@@ -160,6 +161,7 @@ function checked(value: AppearanceSnapshot): AppearanceSnapshot {
     !['默认', '纯色', '纹理', '透明'].includes(value.background) || !color(value.solid) ||
     typeof value.canvasLiquid !== 'boolean' || !finite(value.canvasBlur, 0, 40) || !finite(value.canvasOpacity, 0, 100) ||
     typeof value.mediaPlaying !== 'boolean' || typeof value.sidebarExpanded !== 'boolean' || typeof value.appearanceExpanded !== 'boolean' ||
+    typeof value.codexFace !== 'boolean' ||
     !scalar(value.font, 512) || !uiLanguages.includes(value.locale) || typeof value.followSystemLanguage !== 'boolean' ||
     !Array.isArray(value.daily) || value.daily.length > 4096 ||
     !visualStyles.includes(value.visualStyle) || !finite(value.styleDepth, 0, 2)) { throw new Error('Invalid appearance preferences'); }
@@ -192,6 +194,7 @@ export function decodeAppearancePreferences(raw: string | undefined): Appearance
   if (fieldValue(input, 'sidebarExpanded') === undefined) { value.sidebarExpanded = true; }
   if (fieldValue(input, 'appearanceExpanded') === undefined) { value.appearanceExpanded = true; }
   if (fieldValue(input, 'followSystemLanguage') === undefined) { value.followSystemLanguage = false; }
+  if (fieldValue(input, 'codexFace') === undefined) { value.codexFace = false; }
   const tipRaw = fieldValue(input, 'tipTexts');
   if (tipRaw === undefined) { value.tipTexts = new TipTexts(); }
   else {

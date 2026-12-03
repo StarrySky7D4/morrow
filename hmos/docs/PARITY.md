@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-03 **v117 / dev107** 对照 Flutter 的右栏卡片拖放和面板切换。鸿蒙沿用现有卡片拖动、外观偏好和 Codex 会话存储，通过拖放加入卡片引用。[v117 验证](../reports/ui-source/v117/validation.md)
+
 2026-12-03 **v116 / dev106** 对照 Flutter 的系统语言选项和英语回退。保留旧版已保存的明确语言，补齐工作台、草稿及外观面板的一批九语文案。[v116 验证](../reports/ui-source/v116/validation.md)
 
 2026-12-03 **v115 / dev105** Codex PDF 引用新增纯 Rust 的页文字层提取和渲染。原生后台读取经过摘要校验的文件描述符，保留原有的连接预算和单轮引用范围。[v115 验证](../reports/ui-source/v115/validation.md)

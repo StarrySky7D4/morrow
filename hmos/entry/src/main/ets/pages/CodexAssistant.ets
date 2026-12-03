@@ -3,7 +3,7 @@ import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { CodexFormat } from '../model/CodexResponse';
 import { ReadCodexAttachment } from '../model/CodexAttachment';
 import { CodexChat, CodexHistory, CodexJournal, newCodexChat } from '../model/CodexHistory';
-import { CodexConnection, CodexLink, CodexProposal, CodexProvider, CodexRun, CodexTurn, canAskCodex, codexActions,
+import { CodexConnection, CodexLink, CodexLinkRequest, CodexProposal, CodexProvider, CodexRun, CodexTurn, canAskCodex, codexActions,
   codexPackage, codexPackageId, codexPackageVersion, codexProposal, codexTransport, validCodexConnection } from '../model/CodexAssist';
 import { EndpointRecord, readEndpointApprovals } from '../model/PluginEndpoints';
 import { PluginEntry, PluginView, PluginWorkbench } from '../model/PluginWorkbench';
@@ -14,8 +14,8 @@ interface SendReview { connection: CodexConnection; origin: string; chat: CodexC
 @Component
 export struct CodexAssistant {
   @Prop locale: string = 'zh';
-  @Prop active: boolean = false;
-  @Prop @Watch('initialChanged') initial: CodexLink | null = null;
+  @Prop @Watch('initialChanged') active: boolean = false;
+  @Prop @Watch('initialChanged') initial: CodexLinkRequest | null = null;
   @Prop ink: string = '#302D43';
   @Prop muted: string = '#6C667A';
   @Prop accent: string = '#7662BA';
@@ -29,12 +29,13 @@ export struct CodexAssistant {
   onReviewDraft: (turn: CodexTurn, proposal: CodexProposal, create: boolean) => void = (): void => {};
   onSetup: () => void = (): void => {};
   onClose: () => void = (): void => {};
+  onLinkHandled: (nonce: string) => void = (): void => {};
 
   @State private journal: CodexJournal | null = null;
   @State private catalog: PluginView = new PluginView();
   @State private endpoints: EndpointRecord[] = [];
   @State private digest: string = '';
-  @State private busy: boolean = false;
+  @State @Watch('initialChanged') private busy: boolean = false;
   @State private running: boolean = false;
   @State private status: string = '';
   @State private configuring: boolean = false;
@@ -52,7 +53,7 @@ export struct CodexAssistant {
   private history?: CodexHistory;
   private runner?: CodexRun;
   private alive: boolean = false;
-  private appliedInitial: CodexLink | null = null;
+  private appliedInitial: string = '';
 
   private t(zh: string, en: string): string { return this.locale.startsWith('zh') ? zh : en; }
   private chat(): CodexChat | undefined {
@@ -87,7 +88,10 @@ export struct CodexAssistant {
         this.model = saved.model; this.target = saved.target; this.format = saved.format;
       }
       this.initialChanged();
-    } catch (_) { this.status = 'CodexHistoryUnavailable'; }
+    } catch (_) {
+      this.status = 'CodexHistoryUnavailable';
+      if (this.initial) { this.onLinkHandled(this.initial.nonce); }
+    }
     this.start(context);
   }
 
@@ -141,20 +145,25 @@ export struct CodexAssistant {
   }
 
   private initialChanged(): void {
-    const link = this.initial;
-    if (link && link !== this.appliedInitial && this.chat() && !this.busy) {
-      this.appliedInitial = link;
-      this.addLink(link);
+    const request = this.initial;
+    if (this.alive && this.active && request && request.nonce !== this.appliedInitial && !this.busy) {
+      this.appliedInitial = request.nonce;
+      this.addLink(request.link);
+      this.onLinkHandled(request.nonce);
     }
   }
 
   private addLink(link: CodexLink): void {
     const chat = this.chat();
-    if (!chat || this.busy || (chat.links.length >= 16 && !chat.links.some((item: CodexLink): boolean => item.id === link.id))) { return; }
+    if (!chat || this.busy) { return; }
     const links = chat.links.slice();
     const index = links.findIndex((item: CodexLink): boolean => item.id === link.id);
+    if (index < 0 && links.length >= 16) { this.status = 'CodexReferenceLimit'; return; }
     if (index >= 0) { links[index] = link; } else { links.push(link); }
-    if (this.changeChat({ id: chat.id, title: chat.title, links, turns: chat.turns })) { this.choosing = false; this.search = ''; }
+    if (this.changeChat({ id: chat.id, title: chat.title, links, turns: chat.turns })) {
+      if (this.status === 'CodexReferenceLimit') { this.status = ''; }
+      this.choosing = false; this.search = '';
+    }
   }
 
   private removeLink(id: string): void {
@@ -272,7 +281,6 @@ export struct CodexAssistant {
         this.changeChat({ id: review.chat.id, title, links: review.chat.links, turns: review.chat.turns.concat(turn) });
       }
       this.runner = undefined; this.preview = ''; this.running = false; this.busy = false;
-      this.initialChanged();
     }
   }
 
@@ -294,6 +302,7 @@ export struct CodexAssistant {
       case 'CodexHistoryUnavailable': return this.t('会话记录未能读取或保存。', 'The conversation could not be read or saved.');
       case 'CodexInvalidConnection': return this.t('请检查模型名称和请求路径。', 'Check the model name and request path.');
       case 'CodexReferenceChanged': return this.t('卡片已更新，请重新引用后发送。', 'A card changed. Link it again before sending.');
+      case 'CodexReferenceLimit': return this.t('一次会话最多引用 16 张卡片。', 'A conversation can link up to 16 cards.');
       case 'CodexConnectionChanged': return this.t('模型端点已变更，请重新选择。', 'The model endpoint changed. Select it again.');
       case 'CodexIncompleteResponse': return this.t('未收到完整回答。', 'The answer was incomplete.');
       case 'CodexStopped': return this.t('已停止本次请求。', 'This request was stopped.');

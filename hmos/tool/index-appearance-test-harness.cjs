@@ -31,7 +31,7 @@ const fieldNames=['appearanceStatus','appearanceView','preferenceStore','appeara
   'texture','mediaPlaying','textureCanvas','textureImporting','textureImportFailed','textureUnavailable','textureFiles','textureKey','textureLoad','textureVideo','textureVideoView',
   'textureMotionReduced','textureMotionListening','textureMotionChanged',
   'textureRouteEpoch','texturePickerReturn','textureLinkOpen','studioClosing','studioExitFinish','settingsOpen','settingsPage','viewportWidth','showAppearance','sidebarExpanded',
-  'hoveredSection','settingsTransitionBusy','deleteNotice','deleteNoticeTimer',
+  'hoveredSection','settingsTransitionBusy','deleteNotice','deleteNoticeTimer','codexFace','codexDropHovered',
   'locale','daily','materials','visualStyle','styleDepth','tipTexts','tipDraft','tipCaption','tipEpoch','tipSaveError','tipFocused','materialSaving',
   'tipChanged','useDefaultTips','useDefaultCaption','materialDraft','materialReturnPage','tipRowAreas','draggedTip'];
 const methodNames=['appearanceOwner','appearanceOwned','appearanceStore','appearanceModel','refreshAppearanceState','waitAppearanceForeground','applyAppearance','restoreAppearance',

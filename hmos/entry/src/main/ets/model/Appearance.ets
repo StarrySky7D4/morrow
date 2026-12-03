@@ -78,6 +78,7 @@ export class AppearanceSnapshot {
   font: string = '';
   locale: string = 'zh';
   followSystemLanguage: boolean = false;
+  codexFace: boolean = false;
   daily: string[] = [];
   materials: MaterialChoice[] = [];
   tipTexts: TipTexts = new TipTexts();

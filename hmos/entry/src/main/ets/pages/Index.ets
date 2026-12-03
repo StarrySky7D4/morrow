@@ -27,6 +27,7 @@ import { EditorViewLease } from './EditorViewLease';
 import { SettingsPageTransition } from './SettingsPageTransition';
 import { AppearanceSlider } from './AppearanceSlider';
 import { CollapsiblePanel } from './CollapsiblePanel';
+import { WorkspaceSideFaces } from './WorkspaceSideFaces';
 import { EditorTodosStatus } from '../model/EditorTodos';
 import { ClipboardInput, ClipboardSnapshot, ClipboardSource } from '../model/ClipboardInput';
 import { ClipboardPaste, ClipboardPasteAttachment, ClipboardPastePlan, ClipboardPasteBoundary,
@@ -68,7 +69,7 @@ import { util } from '@kit.ArkTS';
 import native from 'libmorrow.so';
 import { CardView, Command, Reply, TaskView, workbench } from '../model/Workbench';
 import { CardDeletion, confirmedCardDeletion, deletionUndoRemaining } from '../model/CardDeletion';
-import { CodexLink, CodexProposal, CodexTurn } from '../model/CodexAssist';
+import { CodexLink, CodexLinkRequest, CodexProposal, CodexTurn } from '../model/CodexAssist';
 import { CodexAttachmentPage, readCodexAttachment } from '../model/CodexAttachment';
 import { CodexAssistant } from './CodexAssistant';
 import { mergeWorkspaceCard } from '../model/WorkspaceCatalog';
@@ -250,8 +251,10 @@ struct Index {
   @State message: string = '';
   @State private deleteNotice: CardDeletion | null = null;
   private deleteNoticeTimer: number = -1;
-  @State private codexOpen: boolean = false;
-  @State private codexInitial: CodexLink | null = null;
+  @State @Watch('revokeTextureRoute') private codexFace: boolean = false;
+  @State private compactCodexOpen: boolean = false;
+  @State private codexInitial: CodexLinkRequest | null = null;
+  @State private codexDropHovered: boolean = false;
   @State @Watch('updateMarkdown') editorOpen: boolean = false;
   private shortcutTitleOwner: string = '';
   @State editorTitleFocusOwner: string = '';
@@ -729,7 +732,7 @@ struct Index {
     if (this.draftsOpen) { this.closeDrafts(); return true; }
     if (this.editorOpen) { this.closeEditor(); return true; }
     if (this.detailId) { this.closeDetail(); return true; }
-    if (this.codexOpen && this.viewportWidth < 1050 && !this.settingsOpen) { this.closeCodex(); return true; }
+    if (this.compactCodexOpen && this.viewportWidth < 1050 && !this.settingsOpen) { this.dismissCompactCodex(); return true; }
     if (this.themeView?.preview) { this.themeWorkbench?.cancel(); return true; }
     if (this.settingsOpen) { this.backSettings(); return true; }
     return this.settingsTransitionBusy;
@@ -738,7 +741,7 @@ struct Index {
     return this.pageAlive && this.foreground && this.ready && !this.settingsTransitionBusy &&
       !this.editorOpen && !this.detailId && !this.draftsOpen && !this.attachmentPreviewOpen && !this.importDecisionOpen &&
       !this.musicView.lyricsOpen && !this.musicView.lyricsSearch && !this.textureLinkOpen &&
-      !(this.codexOpen && this.viewportWidth < 1050 && !this.settingsOpen);
+      !(this.compactCodexOpen && this.viewportWidth < 1050 && !this.settingsOpen);
   }
   private workbenchShortcutAvailable(): boolean {
     return !this.settingsOpen && this.foregroundSurfaceAvailable();
@@ -3078,13 +3081,24 @@ struct Index {
   }
   private showCodex(card?: CardView): void {
     if (!this.workbenchShortcutAvailable() || this.busy || this.pending ||
-      (card && (card.deleted || this.cards.find((item: CardView): boolean => item.id === card.id)?.source !== card.source))) { return; }
-    this.codexInitial = card ? this.codexLink(card) : null;
-    this.codexOpen = true;
+      (card && (this.codexInitial !== null || !this.canChangeCard(card)))) { return; }
+    if (card) { this.codexInitial = { nonce: util.generateRandomUUID(true), link: this.codexLink(card) }; }
+    const saveFace = !this.codexFace || !this.showAppearance;
+    this.codexFace = true;
+    this.showAppearance = true;
+    this.compactCodexOpen = this.viewportWidth < 1050;
+    if (saveFace) { this.persistAppearance(); }
   }
-  private closeCodex(): void { this.codexInitial = null; this.codexOpen = false; }
+  private dismissCompactCodex(): void { this.codexInitial = null; this.compactCodexOpen = false; }
+  private closeCodex(): void {
+    this.dismissCompactCodex();
+    if (this.codexFace) { this.codexFace = false; this.persistAppearance(); }
+  }
+  private codexVisible(): boolean {
+    return this.viewportWidth >= 1050 ? this.showAppearance && this.codexFace : this.compactCodexOpen;
+  }
   private async readCodexCard(id: string): Promise<CardView | undefined> {
-    if (!this.pageAlive || !this.ready || !this.foreground || !this.codexOpen) { return undefined; }
+    if (!this.pageAlive || !this.ready || !this.foreground || !this.codexVisible()) { return undefined; }
     const command = new Command(); command.id = id;
     const result = await workbench.send(JSON.stringify(command));
     const card = result.ok ? result.cards?.find((value: CardView): boolean => value.id === id) : undefined;
@@ -3092,12 +3106,12 @@ struct Index {
   }
   private async readCodexAsset(card: CardView, asset: AssetView, offset: number, imageBudget: number): Promise<CodexAttachmentPage> {
     const files = this.attachmentFiles;
-    if (!files || !this.pageAlive || !this.foreground || !this.codexOpen) { throw new Error('CodexStopped'); }
+    if (!files || !this.pageAlive || !this.foreground || !this.codexVisible()) { throw new Error('CodexStopped'); }
     return readCodexAttachment(files, card, asset, offset, imageBudget);
   }
   private reviewCodexDraft(turn: CodexTurn, proposal: CodexProposal, create: boolean): void {
-    if (!this.ready || !this.foreground || !this.codexOpen || !this.editorIdleForRead()) { return; }
-    this.closeCodex();
+    if (!this.ready || !this.foreground || !this.codexVisible() || !this.editorIdleForRead()) { return; }
+    this.dismissCompactCodex();
     if (create) {
       const title = (turn.references[0]?.title || turn.question).trim().split('\n')[0];
       this.newCard(undefined, proposal, Array.from(title).slice(0, 60).join(''));
@@ -3861,6 +3875,7 @@ struct Index {
     this.daily = v.daily; this.materials = v.materials; this.tipTexts = v.tipTexts;
     this.visualStyle = v.visualStyle; this.styleDepth = v.styleDepth;
     this.sidebarExpanded = v.sidebarExpanded; this.showAppearance = v.appearanceExpanded;
+    this.codexFace = v.codexFace;
     this.dark = this.theme === '深色' || (this.theme === '自定义' && this.lightness < 46);
     this.refreshPreview();
   }
@@ -3887,6 +3902,7 @@ struct Index {
     v.daily = this.daily; v.materials = this.materials; v.tipTexts = this.tipTexts;
     v.visualStyle = this.visualStyle; v.styleDepth = this.styleDepth;
     v.sidebarExpanded = this.sidebarExpanded; v.appearanceExpanded = this.showAppearance;
+    v.codexFace = this.codexFace;
     return v;
   }
   private previewAppearanceInput(): void {
@@ -3956,6 +3972,7 @@ struct Index {
   }
 
   private revokeTextureRoute(): void {
+    if (!this.showAppearance) { this.codexDropHovered = false; }
     this.textureRouteEpoch++;
     this.textureLinkOpen = false;
     const returned = this.texturePickerReturn;
@@ -3976,7 +3993,7 @@ struct Index {
 
   private textureRouteOpen(): boolean {
     return !this.themeOverridesMaterials() && this.pageAlive && this.canvasBackground === '纹理' &&
-      (this.settingsOpen ? this.settingsPage === '设置' : this.viewportWidth >= 1050 && this.showAppearance);
+      (this.settingsOpen ? this.settingsPage === '设置' : this.viewportWidth >= 1050 && this.showAppearance && !this.codexFace);
   }
 
   private canEditTexture(): boolean {
@@ -5104,6 +5121,30 @@ struct Index {
     const held = this.heldCard;
     return held && dragPayloadMatches(extra, held.nonce) && this.ownsCardDrag(held) ? held : undefined;
   }
+  private codexDropCard(event: DragEvent, extra: string | undefined): CardDrag | undefined {
+    if (this.viewportWidth < 1050 || !this.showAppearance || !this.workbenchShortcutAvailable() || this.codexInitial) { return undefined; }
+    const held = this.matchingCardDrag(extra);
+    if (!held) { return undefined; }
+    const bounds = this.dragBounds('codex-drop-target');
+    const point: CardDragPoint = { x: event.getWindowX(), y: event.getWindowY() };
+    return bounds && cardDropSide(point, bounds) ? held : undefined;
+  }
+  private hoverCodexDrop(event: DragEvent, extra: string | undefined): void {
+    this.codexDropHovered = this.codexDropCard(event, extra) !== undefined;
+    event.setResult(this.codexDropHovered ? DragResult.DROP_ENABLED : DragResult.DROP_DISABLED);
+    if (this.codexDropHovered) {
+      this.leaveWorkspaceDrag();
+      event.dragBehavior = DragBehavior.COPY;
+    }
+  }
+  private dropCodexCard(event: DragEvent, extra: string | undefined): void {
+    const held = this.codexDropCard(event, extra);
+    this.codexDropHovered = false;
+    if (!held) { event.setResult(DragResult.DRAG_FAILED); return; }
+    this.endCardDrag();
+    this.showCodex(held.card);
+    event.setResult(DragResult.DRAG_SUCCESSFUL);
+  }
   private dragBounds(id: string): CardDragBounds | undefined {
     return componentDragBounds(this.getUIContext(), id);
   }
@@ -5214,6 +5255,7 @@ struct Index {
     this.leaveWorkspaceDrag();
     this.heldCard = undefined;
     this.dragSource = '';
+    this.codexDropHovered = false;
   }
   private clearDeleteNotice(): void {
     if (this.deleteNoticeTimer >= 0) { clearTimeout(this.deleteNoticeTimer); this.deleteNoticeTimer = -1; }
@@ -5650,7 +5692,7 @@ struct Index {
       Button('Codex', { type: ButtonType.Normal }).id('workspace-codex')
         .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
         .height(38).padding({ left: 5, right: 5 }).enabled(this.ready && !this.busy)
-        .onClick(() => { if (this.codexOpen) { this.closeCodex(); } else { this.showCodex(); } })
+        .onClick(() => { if (this.codexVisible()) { this.closeCodex(); } else { this.showCodex(); } })
       Button(this.t('草稿') + (this.draftRecords.length > 0 ? ' ' + this.draftRecords.length : ''), { type: ButtonType.Normal })
         .id('workspace-drafts')
         .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
@@ -8232,21 +8274,44 @@ struct Index {
         if (!this.editorOpen && !this.detailId) { this.FileOpenNotice() }
         Row() {
           this.Workspace()
-          if (this.viewportWidth >= 1050 && this.codexOpen) {
-            Column() { this.CodexBody() }.margin({ left: 24 }).width(Math.min(480, Math.max(330, this.viewportWidth * .31)))
-              .height('100%').id('codex-workspace-rail')
-          } else if (this.viewportWidth >= 1050) {
+          if (this.viewportWidth >= 1050) {
             CollapsiblePanel({ panelId: 'settings-side-panel', expanded: this.showAppearance,
-              animate: this.animateWorkspacePanels(), extent: 276, content: (): void => { this.WorkspaceAppearancePanel(); } })
+              animate: this.animateWorkspacePanels(), extent: this.sidePanelWidth(),
+              content: (): void => { this.WorkspaceSidePanel(); } })
           }
         }.layoutWeight(1).width('100%').alignItems(VerticalAlign.Top)
       }.layoutWeight(1).height('100%')
     }.padding(this.viewportWidth >= 1050 ? 24 : 12).width('100%').height('100%')
   }
 
+  private sidePanelWidth(): number {
+    return this.codexFace ? Math.min(480, Math.max(330, this.viewportWidth * .31)) : 276;
+  }
+
+  @Builder
+  WorkspaceSidePanel() {
+    Blank().width(24).flexGrow(0)
+    Stack() {
+      WorkspaceSideFaces({ codex: this.codexFace, animate: this.animateWorkspacePanels(),
+        appearance: (): void => { this.WorkspaceAppearancePanel(); },
+        assistant: (): void => { this.WorkspaceCodexPanel(); } })
+      if (this.codexDropHovered) {
+        Stack() {
+          Text(this.t('松开以引用卡片')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.accent())
+            .padding({ left: 14, right: 14, top: 8, bottom: 8 }).borderRadius(18).backgroundColor(this.surface())
+        }.width('100%').height('100%').borderRadius(18).border({ width: 2, color: this.accent() })
+          .hitTestBehavior(HitTestMode.None).id('codex-drop-hint')
+      }
+    }.width(this.sidePanelWidth() - 24).height('100%').id('codex-drop-target')
+      .onDragEnter((event: DragEvent, extra?: string): void => this.hoverCodexDrop(event, extra))
+      .onDragMove((event: DragEvent, extra?: string): void => this.hoverCodexDrop(event, extra))
+      .onDragLeave((): void => { this.codexDropHovered = false; })
+      .onDrop((event: DragEvent, extra?: string): void => this.dropCodexCard(event, extra))
+      .onDisAppear((): void => { this.codexDropHovered = false; })
+  }
+
   @Builder
   WorkspaceAppearancePanel() {
-    Blank().width(24).flexGrow(0)
     Scroll() {
       Column({ space: 20 }) {
         this.Appearance()
@@ -8254,13 +8319,17 @@ struct Index {
         if (!this.textureVideoView.audible) { this.MusicPanel() }
         this.Quote()
       }
-    }.width(252).height('100%').scrollBar(BarState.Off).align(Alignment.TopStart).id('workspace-appearance-scroll')
+    }.width('100%').height('100%').scrollBar(BarState.Off).align(Alignment.TopStart).id('workspace-appearance-scroll')
+  }
+  @Builder
+  WorkspaceCodexPanel() {
+    Column() { this.CodexBody() }.width('100%').height('100%').id('codex-workspace-rail')
   }
   @Builder
   CodexBody() {
     CodexAssistant({ locale: this.locale, initial: this.codexInitial, ink: this.ink(), muted: this.muted(), accent: this.accent(),
       surface: this.surface(), line: this.line(), family: this.fontFamily || 'HarmonyOS Sans',
-      active: this.pageAlive && this.foreground && this.ready && this.codexOpen && !this.detailId && !this.settingsOpen &&
+      active: this.pageAlive && this.foreground && this.ready && this.codexVisible() && !this.detailId && !this.settingsOpen &&
         !this.draftsOpen && !this.editorOpen && !this.attachmentPreviewOpen,
       findCards: (query: string): CodexLink[] => this.codexCards(query),
       readCard: (id: string): Promise<CardView | undefined> => this.readCodexCard(id),
@@ -8268,10 +8337,11 @@ struct Index {
         this.readCodexAsset(card, asset, offset, imageBudget),
       onOpenCard: (id: string): void => {
         const card = this.cards.find((item: CardView): boolean => item.id === id && !item.deleted);
-        if (card) { this.closeCodex(); this.openDetail(card); }
+        if (card) { this.dismissCompactCodex(); this.openDetail(card); }
       },
       onReviewDraft: (turn: CodexTurn, proposal: CodexProposal, create: boolean): void => this.reviewCodexDraft(turn, proposal, create),
-      onSetup: (): void => { this.closeCodex(); this.openSettings('网络与文件访问'); },
+      onSetup: (): void => { this.dismissCompactCodex(); this.openSettings('网络与文件访问'); },
+      onLinkHandled: (nonce: string): void => { if (this.codexInitial?.nonce === nonce) { this.codexInitial = null; } },
       onClose: (): void => this.closeCodex() })
   }
   @Builder
@@ -8405,9 +8475,9 @@ struct Index {
           dimColor: this.studioBarrierColor(), content: (): void => { this.StudioDetailBody(); },
           onDismiss: (): void => { this.closeDetail(); },
           onExitComplete: (): void => { this.finishStudioExit('detail'); } })
-      } else if (this.codexOpen && !this.settingsOpen && this.viewportWidth < 1050) {
+      } else if (this.compactCodexOpen && !this.settingsOpen && this.viewportWidth < 1050) {
         StudioDialogLayer({ animate: this.studioDialogsAnimate(), dimColor: this.studioBarrierColor(),
-          content: (): void => { this.CodexCompact(); }, onDismiss: (): void => this.closeCodex() }).id('codex-compact-dialog')
+          content: (): void => { this.CodexCompact(); }, onDismiss: (): void => this.dismissCompactCodex() }).id('codex-compact-dialog')
       } else if (this.message.length > 0 || this.deleteNotice) {
         Row({ space: 8 }) {
           Text(this.t(this.message) || this.t('已删除「{title}」').replace('{title}',

@@ -1,6 +1,7 @@
 // Generated from the active Flutter ARB catalogs; protocol values remain Chinese.
 const messages: Record<string, Record<string, string>> = {
   "en": {
+    "松开以引用卡片": "Drop to link card",
     "正文": "Body",
     "标题": "Title",
     "结论": "Conclusion",
@@ -1107,6 +1108,7 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "View lyrics"
   },
   "ja": {
+    "松开以引用卡片": "ここにドロップしてカードを参照",
     "正文": "本文",
     "标题": "タイトル",
     "结论": "結論",
@@ -2213,6 +2215,7 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "歌詞を表示"
   },
   "ko": {
+    "松开以引用卡片": "놓아서 카드 참조 추가",
     "正文": "본문",
     "标题": "제목",
     "结论": "결론",
@@ -3319,6 +3322,7 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "가사 보기"
   },
   "de": {
+    "松开以引用卡片": "Karte hier ablegen, um sie zu verknüpfen",
     "正文": "Text",
     "标题": "Titel",
     "结论": "Fazit",
@@ -4425,6 +4429,7 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "Liedtext ansehen"
   },
   "fr": {
+    "松开以引用卡片": "Déposer pour référencer la carte",
     "正文": "Corps du texte",
     "标题": "Titre",
     "结论": "Conclusion",
@@ -5531,6 +5536,7 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "Voir les paroles"
   },
   "es": {
+    "松开以引用卡片": "Suelta para vincular la tarjeta",
     "正文": "Cuerpo del texto",
     "标题": "Título",
     "结论": "Conclusión",
@@ -6637,6 +6643,7 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "Ver letras"
   },
   "pt": {
+    "松开以引用卡片": "Solte para vincular o cartão",
     "正文": "Corpo do texto",
     "标题": "Título",
     "结论": "Conclusão",
@@ -7743,6 +7750,7 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "Ver letras"
   },
   "ru": {
+    "松开以引用卡片": "Отпустите, чтобы связать карточку",
     "正文": "Основной текст",
     "标题": "Заголовок",
     "结论": "Вывод",

@@ -3,6 +3,7 @@
 const fs = require('node:fs'), vm = require('node:vm'), path = require('node:path');
 const assert = require('node:assert/strict'), { test } = require('node:test');
 const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
+const { member } = require('./index-appearance-test-harness.cjs');
 const source = fs.readFileSync(path.resolve(__dirname, '../entry/src/main/ets/model/CardOrder.ets'), 'utf8');
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
 const catalogSource = fs.readFileSync(path.resolve(__dirname, '../entry/src/main/ets/model/WorkspaceCatalog.ets'), 'utf8');
@@ -39,6 +40,60 @@ test('stable page identities include the five Flutter pages and exclude trash', 
   assert.equal(h.api.cardOrderPage('进行中'), Q); assert.equal(h.api.cardOrderPage(Q), Q);
   assert.equal(h.api.cardOrderPage('回收站'), ''); h.api.cardOrderPages.push('bad');
   assert.equal(h.api.cardOrderPage('bad'), ''); h.coordinator.dispose();
+});
+
+test('Codex rail accepts only the current local card drag inside the expanded wide rail', () => {
+  const { api } = harness();
+  const methods = ['canChangeCard', 'ownsCardDrag', 'matchingCardDrag', 'codexDropCard',
+    'hoverCodexDrop', 'dropCodexCard', 'endCardDrag'];
+  const code = ts.transpileModule('class CodexDrop {\n' + methods.map(name => member(name)).join('\n') + '\n}', {
+    compilerOptions: { target: ts.ScriptTarget.ES2020 }
+  }).outputText;
+  const result = { DROP_ENABLED: 1, DROP_DISABLED: 2, DRAG_SUCCESSFUL: 3, DRAG_FAILED: 4 };
+  const page = vm.runInNewContext(code + '\nnew CodexDrop()', {
+    dragPayloadMatches: api.dragPayloadMatches, cardDropSide: api.cardDropSide,
+    DragResult: result, DragBehavior: { COPY: 0 }
+  });
+  const card = { id: 'local', title: 'Example', source: 'v1', deleted: false };
+  const opened = [];
+  Object.assign(page, { viewportWidth: 1107, showAppearance: true, pageAlive: true, ready: true, pending: '',
+    cards: [card], heldCard: { card, token: 'current-view', nonce: 'local-drag', revision: 7 },
+    cardOrder: { revision: 7 }, canOrderCards: () => true, workbenchShortcutAvailable: () => true,
+    cardViewToken: () => 'current-view', dragBounds: () => ({ left: 800, top: 100, right: 1050, bottom: 600 }),
+    showCodex: selected => opened.push(selected), leaveWorkspaceDrag() {} });
+  let latest, x = 900;
+  const drop = { getWindowX: () => x, getWindowY: () => 240, setResult: value => { latest = value; } };
+  const local = JSON.stringify({ extraInfo: 'local-drag' });
+  const rejects = payload => {
+    page.hoverCodexDrop(drop, payload);
+    assert.equal(latest, result.DROP_DISABLED);
+    assert.equal(page.codexDropHovered, false);
+    page.dropCodexCard(drop, payload);
+    assert.equal(latest, result.DRAG_FAILED);
+    assert.deepEqual(opened, []);
+  };
+  rejects(JSON.stringify({ extraInfo: 'foreign' }));
+  page.cardOrder.revision = 8;
+  rejects(local);
+  page.cardOrder.revision = 7;
+  page.cards = [{ ...card, source: 'v2' }];
+  rejects(local);
+  page.cards = [card];
+  page.showAppearance = false;
+  rejects(local);
+  page.showAppearance = true;
+  x = 1050;
+  rejects(local);
+  x = 900;
+  page.hoverCodexDrop(drop, local);
+  assert.equal(latest, result.DROP_ENABLED);
+  assert.equal(drop.dragBehavior, 0);
+  assert.equal(page.codexDropHovered, true);
+  page.dropCodexCard(drop, local);
+  assert.equal(latest, result.DRAG_SUCCESSFUL);
+  assert.deepEqual(opened, [card]);
+  assert.equal(page.heldCard, undefined);
+  assert.equal(page.codexDropHovered, false);
 });
 
 test('restore retains source v1 schema, manual flags and page-specific orders', async () => {
