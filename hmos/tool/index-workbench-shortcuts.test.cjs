@@ -8,7 +8,7 @@ const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEc
 const methods = ['topStudioDialog', 'foregroundSurfaceAvailable', 'workbenchShortcutAvailable', 'focusWorkbenchSearch', 'newCardFromShortcut',
   'focusFreshEditorTitle', 'escapeForegroundFromShortcut', 'onBackPress', 'closeTextureLink', 'studioDialogsAnimate',
   'beginStudioExit', 'finishStudioExit', 'requestMusicLyricsClose', 'requestMusicLyricsSearchClose', 'closeDrafts', 'closeImportDecisions',
-  'draftHistorySplit', 'studioDialogWidth', 'clearDraftHistorySelection'];
+  'draftHistorySplit', 'studioDialogWidth', 'clearDraftHistorySelection', 'cardSelectorMenuChanged'];
 const code = ts.transpileModule('export class ActualShortcuts {\n' + methods.map(name => member(name)).join('\n') + '\n}', {
   reportDiagnostics: true,
   compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS }
@@ -22,7 +22,8 @@ function page(patch = {}) {
   const view = Object.assign(new context.exports.ActualShortcuts(), {
     pageAlive: true, foreground: true, ready: true, settingsOpen: false, settingsPage: '设置', editorOpen: false, detailId: '',
     draftsOpen: false, attachmentPreviewOpen: false, textureLinkOpen: false, musicView: { lyricsOpen: false },
-    editorViewOwner: '', editorViewVisible: true, editorTitleFocusOwner: '', keyboardMenuAnchor: '', textureMotionReduced: true, studioClosing: '', textureRouteEpoch: 0,
+    editorViewOwner: '', editorViewVisible: true, editorTitleFocusOwner: '', keyboardMenuAnchor: '', cardSelectorMenu: '',
+    textureMotionReduced: true, studioClosing: '', textureRouteEpoch: 0,
     getUIContext: () => ({ getFocusController: () => ({
       requestFocus: id => actions.push(['focus', id]),
       clearFocus: () => actions.push(['clear-focus'])
@@ -209,4 +210,31 @@ test('Esc leaves the component menu to handle its own dismissal', () => {
   view.escapeForegroundFromShortcut();
   assert.equal(view.settingsOpen, true);
   assert.deepEqual(actions, []);
+});
+
+test('Esc closes the active card selector before its dialog', () => {
+  const { view, actions } = page({ detailId: 'existing' });
+  view.cardSelectorMenuChanged('detail-category', true);
+  view.cardSelectorMenuChanged('detail-stage', true);
+  view.cardSelectorMenuChanged('detail-category', false);
+  assert.equal(view.cardSelectorMenu, 'detail-stage');
+  view.escapeForegroundFromShortcut();
+  assert.equal(view.cardSelectorMenu, '');
+  assert.equal(view.detailId, 'existing');
+  assert.deepEqual(actions, []);
+  view.escapeForegroundFromShortcut();
+  assert.deepEqual(actions, [['close-detail']]);
+});
+
+test('system Back closes the draft selector and keeps the editor open', () => {
+  const { view, actions } = page({ editorOpen: true });
+  view.cardSelectorMenuChanged('detail-category', true);
+  assert.equal(view.cardSelectorMenu, '');
+  view.cardSelectorMenuChanged('draft-category', true);
+  assert.equal(view.onBackPress(), true);
+  assert.equal(view.cardSelectorMenu, '');
+  assert.equal(view.editorOpen, true);
+  assert.deepEqual(actions, []);
+  view.onBackPress();
+  assert.deepEqual(actions, [['close-editor']]);
 });

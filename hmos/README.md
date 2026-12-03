@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-04 **v143 / dev133** 分类和项目阶段菜单可用键盘选择。Esc 和系统返回先关闭下拉菜单，卡片详情或编辑器保留当前内容。[v143 验证](reports/ui-source/v143/validation.md)
+
 2026-12-04 **v142 / dev132** 卡片详情和新建编辑器的分类采用浮动标签与整行下拉区。卡片的项目阶段与两项保存操作集中在待办区域。[v142 验证](reports/ui-source/v142/validation.md)
 
 2026-12-04 **v141 / dev131** 恢复草稿后，标题可还原保存的光标位置和选区。按 Tab 进入标题后，可直接在原位置输入或替换原选区。[v141 验证](reports/ui-source/v141/validation.md)
