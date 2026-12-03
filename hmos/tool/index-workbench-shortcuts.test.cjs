@@ -8,7 +8,9 @@ const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEc
 const methods = ['topStudioDialog', 'foregroundSurfaceAvailable', 'workbenchShortcutAvailable', 'focusWorkbenchSearch', 'newCardFromShortcut',
   'focusFreshEditorTitle', 'escapeForegroundFromShortcut', 'onBackPress', 'closeTextureLink', 'studioDialogsAnimate',
   'beginStudioExit', 'finishStudioExit', 'requestMusicLyricsClose', 'requestMusicLyricsSearchClose', 'closeDrafts', 'closeImportDecisions',
-  'draftHistorySplit', 'studioDialogWidth', 'clearDraftHistorySelection', 'cardSelectorMenuChanged'];
+  'draftHistorySplit', 'studioDialogWidth', 'clearDraftHistorySelection', 'cardSelectorMenuChanged',
+  'keyboardMenuDismissed', 'editorRecoveryAvailable', 'editorRecoveryMenu', 'menuItem', 'openDrafts', 'draftActionsAvailable',
+  'openSaveRecovery', 'openHandoffRecovery', 'canOpenImportDecisions', 'openImportDecisions', 'draftRecoveryBackLabel'];
 const code = ts.transpileModule('export class ActualShortcuts {\n' + methods.map(name => member(name)).join('\n') + '\n}', {
   reportDiagnostics: true,
   compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS }
@@ -21,7 +23,7 @@ function page(patch = {}) {
   const actions = [];
   const view = Object.assign(new context.exports.ActualShortcuts(), {
     pageAlive: true, foreground: true, ready: true, settingsOpen: false, settingsPage: '设置', editorOpen: false, detailId: '',
-    draftsOpen: false, attachmentPreviewOpen: false, textureLinkOpen: false, musicView: { lyricsOpen: false },
+    draftsOpen: false, draftsReturnToWorkbench: false, attachmentPreviewOpen: false, textureLinkOpen: false, musicView: { lyricsOpen: false },
     editorViewOwner: '', editorViewVisible: true, editorTitleFocusOwner: '', keyboardMenuAnchor: '', cardSelectorMenu: '',
     textureMotionReduced: true, studioClosing: '', textureRouteEpoch: 0,
     getUIContext: () => ({ getFocusController: () => ({
@@ -41,6 +43,12 @@ function page(patch = {}) {
     closeEditor() { actions.push(['close-editor']); this.editorOpen = false; },
     dismissCompactCodex() { actions.push(['close-codex']); this.compactCodexOpen = false; },
     releaseStudioInput() {},
+    t(label) { return label; },
+    loadBusinessIntents() { actions.push(['read-editor-intents']); },
+    refreshDraftList() { actions.push(['read-drafts']); },
+    refreshSaveRecovery() { actions.push(['read-pending-edits']); },
+    refreshHandoffRecovery() { actions.push(['read-handoffs']); },
+    refreshImportDecisions() { actions.push(['read-import-decisions']); },
     musicAction(action) {
       actions.push([action]);
       if (action === 'lyrics_search_close') { this.musicView.lyricsSearch = undefined; }
@@ -237,4 +245,54 @@ test('system Back closes the draft selector and keeps the editor open', () => {
   assert.deepEqual(actions, []);
   view.onBackPress();
   assert.deepEqual(actions, [['close-editor']]);
+});
+
+test('the workspace recovery menu opens each existing route directly', () => {
+  const routes = [
+    ['保留的草稿', ['read-editor-intents', 'read-drafts']],
+    ['待核对编辑', ['read-pending-edits']],
+    ['核对附件放弃决定', ['read-import-decisions']],
+    ['草稿交接恢复', ['read-handoffs']]
+  ];
+  for (const [index, [label, reads]] of routes.entries()) {
+    const { view, actions } = page({ keyboardMenuAnchor: 'editor-recovery' });
+    const menu = view.editorRecoveryMenu();
+    assert.deepEqual(Array.from(menu, item => item.value), routes.map(([title]) => title));
+    assert.equal(menu[index].value, label);
+    menu[index].action();
+    assert.deepEqual(actions, reads.map(read => [read]));
+    assert.equal(view.keyboardMenuAnchor, '');
+    assert.equal(view.draftsOpen, index !== 2);
+    assert.equal(Boolean(view.saveRecoveryOpen), index === 1);
+    assert.equal(Boolean(view.importDecisionOpen), index === 2);
+    assert.equal(Boolean(view.handoffRecoveryOpen), index === 3);
+    view.onBackPress();
+    assert.equal(view.topStudioDialog(), '');
+  }
+});
+
+test('recovery within the draft journal returns to its list', () => {
+  const { view } = page();
+  view.openDrafts();
+  view.openSaveRecovery();
+  assert.equal(view.draftRecoveryBackLabel(), '返回草稿列表');
+  view.onBackPress();
+  assert.equal(view.draftsOpen, true);
+  assert.equal(view.saveRecoveryOpen, false);
+});
+
+test('the recovery menu owns Escape and keeps workspace shortcuts behind it', () => {
+  const { view, actions } = page({ keyboardMenuAnchor: 'editor-recovery' });
+  const [drafts] = view.editorRecoveryMenu();
+  view.focusWorkbenchSearch();
+  view.newCardFromShortcut();
+  assert.deepEqual(actions, []);
+  view.escapeForegroundFromShortcut();
+  assert.equal(view.keyboardMenuAnchor, '');
+  view.focusWorkbenchSearch();
+  assert.deepEqual(actions, [['focus', 'workbench-search']]);
+  view.editorOpen = true;
+  drafts.action();
+  assert.equal(view.draftsOpen, false);
+  assert.deepEqual(actions, [['focus', 'workbench-search']]);
 });

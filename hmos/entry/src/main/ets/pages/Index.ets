@@ -308,6 +308,7 @@ struct Index {
   @State draftStatus: string = '';
   @State draftRecords: DraftRecord[] = [];
   @State draftsOpen: boolean = false;
+  @State draftsReturnToWorkbench: boolean = false;
   @State draftWorking: boolean = false;
   @State draftReview: DraftRecord | undefined = undefined;
   @State draftActionBusy: boolean = false;
@@ -750,6 +751,7 @@ struct Index {
   }
   onBackPress(): boolean {
     if (this.cardSelectorMenu) { this.cardSelectorMenu = ''; return true; }
+    if (this.keyboardMenuAnchor === 'editor-recovery') { this.keyboardMenuDismissed('editor-recovery'); return true; }
     if (this.studioClosing || this.attachmentPreviewClosing) { return true; }
     switch (this.topStudioDialog()) {
       case 'texture': this.closeTextureLink(); return true;
@@ -792,12 +794,12 @@ struct Index {
     if (this.keyboardMenuAnchor === anchor) { this.keyboardMenuAnchor = ''; }
   }
   private focusWorkbenchSearch(): void {
-    if (!this.workbenchShortcutAvailable()) { return; }
+    if (this.keyboardMenuAnchor || !this.workbenchShortcutAvailable()) { return; }
     try { this.getUIContext().getFocusController().requestFocus('workbench-search'); }
     catch (_) { /* The header can be unmounted while focus transfers. */ }
   }
   private newCardFromShortcut(): void {
-    if (this.workbenchShortcutAvailable()) { this.newCard(); }
+    if (!this.keyboardMenuAnchor && this.workbenchShortcutAvailable()) { this.newCard(); }
   }
   private focusFreshEditorTitle(owner: string): void {
     if (!owner || owner !== this.editorTitleFocusOwner) { return; }
@@ -808,8 +810,8 @@ struct Index {
     catch (_) { /* The editor can close before the field receives focus. */ }
   }
   private escapeForegroundFromShortcut(): void {
-    if (!this.pageAlive || !this.foreground || this.keyboardMenuAnchor) { return; }
-    if (this.cardSelectorMenu || this.topStudioDialog() || this.studioClosing || this.attachmentPreviewClosing) {
+    if (!this.pageAlive || !this.foreground || (this.keyboardMenuAnchor && this.keyboardMenuAnchor !== 'editor-recovery')) { return; }
+    if (this.keyboardMenuAnchor || this.cardSelectorMenu || this.topStudioDialog() || this.studioClosing || this.attachmentPreviewClosing) {
       this.onBackPress();
       return;
     }
@@ -1037,15 +1039,16 @@ struct Index {
     if (!this.draftsOpen || this.draftActionBusy || this.attachmentWorking || this.studioClosing) { return; }
     if (this.saveRecoveryOpen) {
       if (this.saveRecoveryDetail) { this.saveRecoveryDetail = undefined; this.saveRecoveryNotice = ''; return; }
-      this.saveRecoveryOpen = false;
-      return;
+      if (!this.draftsReturnToWorkbench) { this.saveRecoveryOpen = false; return; }
     }
     if (this.handoffRecoveryOpen) {
       if (this.handoffRecoveryDetail && !this.handoffRecoverySplit()) {
         this.handoffRecoveryDetail = undefined; this.handoffRecoveryNotice = ''; return;
       }
-      this.handoffRecoveryOpen = false; this.handoffRecoveryDetail = undefined;
-      return;
+      if (!this.draftsReturnToWorkbench) {
+        this.handoffRecoveryOpen = false; this.handoffRecoveryDetail = undefined;
+        return;
+      }
     }
     if (this.draftHistoryOpen) {
       if (this.draftHistorySelected && !this.draftHistorySplit()) { this.clearDraftHistorySelection(); return; }
@@ -1055,17 +1058,27 @@ struct Index {
     }
     this.draftDrawerStatus = '';
     if (this.draftReview) { this.draftReview = undefined; return; }
-    this.beginStudioExit('drafts', (): void => { this.draftsOpen = false; });
+    this.beginStudioExit('drafts', (): void => {
+      this.draftsOpen = false;
+      this.draftsReturnToWorkbench = false;
+      this.saveRecoveryOpen = false;
+      this.handoffRecoveryOpen = false;
+      this.handoffRecoveryDetail = undefined;
+    });
   }
-  private openDrafts(): void {
+  private openDrafts(entry: 'drafts' | 'edits' | 'handoffs' = 'drafts'): void {
     this.draftReview = undefined;
     this.draftHistoryOpen = false;
     this.handoffRecoveryOpen = false;
     this.saveRecoveryOpen = false;
+    this.draftsReturnToWorkbench = entry !== 'drafts';
     this.draftsOpen = true;
+    if (entry === 'edits') { this.openSaveRecovery(); return; }
+    if (entry === 'handoffs') { this.openHandoffRecovery(); return; }
     this.loadBusinessIntents();
     this.refreshDraftList();
   }
+  private draftRecoveryBackLabel(): string { return this.draftsReturnToWorkbench ? '关闭' : '返回草稿列表'; }
   private draftActionsAvailable(): boolean {
     return this.pageAlive && this.foreground && this.draftsOpen && !this.draftActionBusy && !this.attachmentWorking &&
       !this.attachmentPreviewOpen && !this.businessWorking && !this.studioClosing;
@@ -5626,6 +5639,29 @@ struct Index {
       }
     };
   }
+  private editorRecoveryAvailable(): boolean {
+    return this.workbenchShortcutAvailable() && !this.busy && !this.pending && !this.businessWorking &&
+      !this.draftActionBusy && !this.attachmentWorking;
+  }
+  private editorRecoveryMenu(): MenuElement[] {
+    const allowed = (): boolean => this.editorRecoveryAvailable();
+    return [
+      this.menuItem('保留的草稿', allowed, () => this.openDrafts()),
+      this.menuItem('待核对编辑', allowed, () => this.openDrafts('edits')),
+      this.menuItem('核对附件放弃决定', allowed, () => this.openImportDecisions()),
+      this.menuItem('草稿交接恢复', allowed, () => this.openDrafts('handoffs'))
+    ];
+  }
+  @Builder
+  private EditorRecoveryOptions() {
+    Menu() {
+      ForEach(this.editorRecoveryMenu(), (item: MenuElement) => {
+        MenuItem({ content: item.value }).height(48).enabled(item.enabled !== false)
+          .contentFont({ size: 14, family: this.fontFamily || 'HarmonyOS Sans' })
+          .contentFontColor(this.ink()).onClick((): void => { item.action(); })
+      }, (item: MenuElement): string => String(item.value))
+    }.radius(this.round(12))
+  }
   private canUseSurfaceAction(settingsHome: boolean): boolean {
     return this.contextMenuAvailable(settingsHome) && !this.busy && !this.pending && !this.businessWorking && !this.businessPending();
   }
@@ -5831,6 +5867,14 @@ struct Index {
         .bindContextMenuByResponseType(this.surfaceMenu('search'), ResponseType.RightClick)
         .bindMenu(this.keyboardMenuAnchor === 'search', this.surfaceMenu('search'),
           { onDisappear: () => this.keyboardMenuDismissed('search') })
+      Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf7ef, 19, () => this.muted()) }
+        .width(40).height(38).backgroundColor(Color.Transparent).id('workspace-drafts').focusOnTouch(true)
+        .accessibilityText(this.t('待核对编辑')).enabled(this.editorRecoveryAvailable())
+        .onClick((): void => { if (this.editorRecoveryAvailable()) { this.keyboardMenuAnchor = 'editor-recovery'; } })
+        .bindMenu(this.keyboardMenuAnchor === 'editor-recovery', this.EditorRecoveryOptions, {
+          placement: Placement.BottomRight, showInSubWindow: false, backgroundColor: this.surface(), backgroundBlurStyle: BlurStyle.NONE,
+          onWillDisappear: () => this.keyboardMenuDismissed('editor-recovery')
+        })
       Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf0258,  19, () => this.muted()) }
         .width(40).height(38).backgroundColor(Color.Transparent).id('appearance-toggle')
         .accessibilityText(this.t(this.viewportWidth >= 1050 && this.showAppearance ? '收起外观设置' : '显示外观设置'))
@@ -5839,11 +5883,6 @@ struct Index {
         .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
         .height(38).padding({ left: 5, right: 5 }).enabled(this.ready && !this.busy)
         .onClick(() => { if (this.codexVisible()) { this.closeCodex(); } else { this.showCodex(); } })
-      Button(this.t('草稿') + (this.draftRecords.length > 0 ? ' ' + this.draftRecords.length : ''), { type: ButtonType.Normal })
-        .id('workspace-drafts')
-        .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
-        .height(38).padding({ left: 8, right: 8 }).accessibilityText(this.t('保留的草稿'))
-        .enabled(this.ready && !this.busy && this.pending.length === 0).onClick(() => this.openDrafts())
     }.width('100%').height(40)
       .keyboardShortcut('k', [ModifierKey.CTRL], () => this.focusWorkbenchSearch())
       .keyboardShortcut('n', [ModifierKey.CTRL], () => this.newCardFromShortcut())
@@ -7916,7 +7955,7 @@ struct Index {
   HandoffRecoveryPanel() {
     Column({ space: 12 }) {
       this.StudioHeader(0xf4a1, this.t('草稿交接恢复'), 'draft-handoff-title', 'draft-handoff-back',
-        this.handoffRecoveryDetail && !this.handoffRecoverySplit() ? '返回历史列表' : '返回草稿列表',
+        this.handoffRecoveryDetail && !this.handoffRecoverySplit() ? '返回历史列表' : this.draftRecoveryBackLabel(),
         this.draftActionsAvailable(), () => this.closeDrafts())
       if (this.draftActionBusy) {
         LoadingProgress().width(20).height(20).color(this.accent()).id('draft-handoff-busy')
@@ -8014,7 +8053,7 @@ struct Index {
   SaveRecoveryPanel() {
     Column({ space: 12 }) {
       this.StudioHeader(0xf4a1, this.t('待核对编辑'), 'editor-save-recovery-title', 'editor-save-recovery-back',
-        this.saveRecoveryDetail ? '返回待核对列表' : '返回草稿列表', this.draftActionsAvailable(), () => this.closeDrafts())
+        this.saveRecoveryDetail ? '返回待核对列表' : this.draftRecoveryBackLabel(), this.draftActionsAvailable(), () => this.closeDrafts())
       if (this.draftActionBusy) {
         LoadingProgress().width(20).height(20).color(this.accent()).id('editor-save-recovery-busy')
       }

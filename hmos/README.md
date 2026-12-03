@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-04 **v144 / dev134** 工作台的恢复菜单可直达保留的草稿、待核对编辑、附件放弃决定和草稿交接恢复。[v144 验证](reports/ui-source/v144/validation.md)
+
 2026-12-04 **v143 / dev133** 分类和项目阶段菜单可用键盘选择。Esc 和系统返回先关闭下拉菜单，卡片详情或编辑器保留当前内容。[v143 验证](reports/ui-source/v143/validation.md)
 
 2026-12-04 **v142 / dev132** 卡片详情和新建编辑器的分类采用浮动标签与整行下拉区。卡片的项目阶段与两项保存操作集中在待办区域。[v142 验证](reports/ui-source/v142/validation.md)
