@@ -13,6 +13,21 @@ export class MaterialChoice {
   depth: number = -1;
 }
 
+export const materialModes: string[] = ['跟随主题', '磨砂', '超透', '液体玻璃'];
+
+export interface MaterialPreset {
+  blur: number;
+  opacity: number;
+}
+
+export function materialPreset(mode: string, frostedOpacity: number): MaterialPreset {
+  switch (mode) {
+    case '超透': return { blur: 1, opacity: 10 };
+    case '液体玻璃': return { blur: 6, opacity: 18 };
+    default: return { blur: 22, opacity: frostedOpacity };
+  }
+}
+
 export interface TipItem { id: string; text: string; }
 
 export class TipTexts {
@@ -113,6 +128,18 @@ function materialIndex(materials: MaterialChoice[]): Map<string, MaterialChoice>
 function materialFollow(entries: Map<string, MaterialChoice>, id: string): string {
   return entries.get(id)?.follow ?? (entries.has('summary') && summaryMaterialIds.includes(id) ? 'summary' : '');
 }
+export function materialFollowChain(materials: MaterialChoice[], id: string): string[] {
+  const entries = materialIndex(materials);
+  const visited = new Set<string>([id]);
+  const chain: string[] = [];
+  let current = materialFollow(entries, id);
+  while (current && !visited.has(current)) {
+    visited.add(current);
+    chain.push(current);
+    current = materialFollow(entries, current);
+  }
+  return chain;
+}
 export function resolveMaterial(materials: MaterialChoice[], id: string): MaterialChoice | undefined {
   const entries = materialIndex(materials);
   const visited = new Set<string>(); let current = id; let inherited = false;
@@ -152,7 +179,7 @@ export function normalizeMaterials(input: MaterialChoice[]): MaterialChoice[] {
     v.follow = old.follow ?? ''; v.depth = old.depth ?? -1;
     v.inheritRadius = old.inheritRadius === undefined ? false : old.inheritRadius;
     if (typeof v.id !== 'string' || !v.id || v.id.length > 256 || ids.has(v.id) ||
-      typeof v.enabled !== 'boolean' || !['跟随主题', '磨砂', '超透', '液体玻璃'].includes(v.mode) ||
+      typeof v.enabled !== 'boolean' || !materialModes.includes(v.mode) ||
       !Number.isFinite(v.blur) || v.blur < 0 || v.blur > 40 ||
       !Number.isFinite(v.opacity) || v.opacity < 0 || v.opacity > 100 ||
       !Number.isFinite(v.radius) || v.radius < 0 || v.radius > 32 || typeof v.inheritRadius !== 'boolean' ||

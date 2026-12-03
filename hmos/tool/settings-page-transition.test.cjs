@@ -206,7 +206,7 @@ test('settings root keeps its own scroll position across subpages and foreground
   const boundary = ['settingsRouteChanged', 'rememberSettingsScroll', 'restoreSettingsScroll'].map(name => member(name)).join('\n');
   const { Page } = compile('export class Page {\n' + boundary + '\n}', context);
   const page = Object.assign(new Page(), { settingsOpen: true, pageAlive: true, settingsPage: '设置',
-    settingsScrollTimer: -1, settingsRootOffset: 0, settingsTransitionBusy: false,
+    settingsScrollTimer: -1, settingsRootOffset: 0, materialListOffset: 0, settingsTransitionBusy: false,
     revokeFontRoute() {}, revokeTextureRoute() {},
     settingsScroller: { currentOffset: () => ({ yOffset: currentY }), scrollTo: target => changes.push(target.yOffset) }
   });
@@ -231,4 +231,16 @@ test('settings root keeps its own scroll position across subpages and foreground
   page.rememberSettingsScroll();
   assert.equal(page.settingsRootOffset, 147);
   assert.deepEqual(changes, [0, 147, 147]);
+  page.settingsTransitionBusy = false;
+  page.settingsPage = '组件与卡片';
+  currentY = 399;
+  page.rememberSettingsScroll();
+  for (const route of ['材质 / 首页引导', '组件与卡片', '设置']) {
+    page.settingsPage = route;
+    page.settingsRouteChanged();
+    currentY = 0;
+    page.rememberSettingsScroll();
+    frame();
+  }
+  assert.deepEqual(changes.slice(3), [0, 399, 147]);
 });

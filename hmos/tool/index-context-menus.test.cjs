@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const vm = require('node:vm');
 const { member, source } = require('./index-appearance-test-harness.cjs');
-const { MaterialChoice, TipTexts, canFollow, normalizeMaterials, resolveMaterial, summaryMaterialId, summaryMaterialIds,
+const { MaterialChoice, TipTexts, canFollow, normalizeMaterials, resolveMaterial, materialModes, materialPreset, summaryMaterialId, summaryMaterialIds,
   defaultDailyTipIds: dailyTasks, tipCompletion, tipComponentIds, workspaceTipItems } = require('./appearance-preferences-test-harness.cjs');
 const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
 
@@ -13,7 +13,7 @@ const methods = [
   'surfaceMenu', 'cardMenu', 'workspaceSearchChanged', 'clearWorkspaceSearch', 'canCaptureIdea',
   'beginMaterial', 'finishMaterial', 'backSettings', 'materialTitle',
   'escapeForegroundFromShortcut', 'themeOverridesMaterials', 'material', 'materialIds', 'materialSource', 'followIds', 'previewMaterials',
-  'previewMaterial', 'applyMaterial', 'statLabel', 'statCount', 'loadTipDraft', 'dailyTipIds'
+  'previewMaterial', 'applyMaterial', 'changeMaterial', 'setMaterialValue', 'editingOwnMaterial', 'statLabel', 'statCount', 'loadTipDraft', 'dailyTipIds'
 ];
 const KeyCode = { KEYCODE_MENU: 2067, KEYCODE_F10: 2099 };
 const KeyType = { Down: 1, Up: 2 };
@@ -23,7 +23,7 @@ const code = ts.transpileModule('export class ActualContextMenus {\n' + methods.
 });
 assert.deepEqual((code.diagnostics || []).filter(diagnostic => diagnostic.category === ts.DiagnosticCategory.Error), []);
 const context = { exports: {}, defaultDailyTipIds: dailyTasks, KeyCode, KeyType, MaterialChoice, canFollow, normalizeMaterials,
-  resolveMaterial, summaryMaterialId, summaryMaterialIds, tipCompletion, tipComponentIds, workspaceTipItems };
+  resolveMaterial, materialModes, materialPreset, summaryMaterialId, summaryMaterialIds, tipCompletion, tipComponentIds, workspaceTipItems };
 vm.runInNewContext(code.outputText, context);
 
 function page(patch = {}) {
@@ -32,7 +32,7 @@ function page(patch = {}) {
     pageAlive: true, ready: true, foreground: true, busy: false, pending: '', settingsOpen: false, settingsPage: '设置',
     editorOpen: false, detailId: '', draftsOpen: false, attachmentPreviewOpen: false, textureLinkOpen: false,
     keyboardMenuAnchor: '', businessWorking: false, section: '概览', search: '', capture: '', daily: [],
-    cards: [], materials: [], locale: 'zh', tipTexts: new TipTexts(), tipRowAreas: new Map(), tipEpoch: 0,
+    cards: [], materials: [], mode: '磨砂', glassOpacity: 76, locale: 'zh', tipTexts: new TipTexts(), tipRowAreas: new Map(), tipEpoch: 0,
     musicView: { lyricsOpen: false, canWrite: true, library: { show_lyrics: false } },
     t: name => name, label: name => name, businessPending: () => false,
     getUIContext: () => ({ getFocusController: () => ({ clearFocus: () => actions.push(['clear-focus']) }) }),
@@ -123,6 +123,62 @@ test('direct material settings return to the invoking surface and clone the reta
   assert.equal(view.settingsPage, '组件与卡片');
 });
 
+test('new component drafts seed the active glass preset and saved drafts keep their exact values', () => {
+  for (const [mode, blur, opacity] of [['磨砂', 22, 63], ['超透', 1, 10], ['液体玻璃', 6, 18]]) {
+    const saved = Object.assign(new MaterialChoice(), { id: 'search', mode: '液体玻璃', blur: 4, opacity: 48 });
+    const { view } = page({ mode, glassOpacity: 63, materials: [saved] });
+    view.beginMaterial('hero');
+    assert.equal(view.materialDraft.mode, '跟随主题');
+    assert.equal(view.materialDraft.enabled, false);
+    assert.deepEqual([view.materialDraft.blur, view.materialDraft.opacity], [blur, opacity]);
+    view.beginMaterial('search');
+    assert.notEqual(view.materialDraft, saved);
+    assert.deepEqual([view.materialDraft.mode, view.materialDraft.blur, view.materialDraft.opacity], ['液体玻璃', 4, 48]);
+  }
+});
+
+test('mode chips apply Flutter presets only to an independently editable draft', () => {
+  const { view, actions } = page({ glassOpacity: 58 });
+  view.beginMaterial('hero');
+  view.changeMaterial('mode', '超透');
+  assert.equal(view.materialDraft.mode, '跟随主题');
+  view.changeMaterial('enabled', 'true');
+  Object.assign(view.materialDraft, { color: '#328477', radius: 14, inheritRadius: false, depth: .6 });
+  for (const [mode, blur, opacity] of [['超透', 1, 10], ['液体玻璃', 6, 18], ['磨砂', 22, 58], ['跟随主题', 22, 58]]) {
+    view.changeMaterial('mode', mode);
+    const draft = view.materialDraft;
+    assert.deepEqual([draft.mode, draft.blur, draft.opacity], [mode, blur, opacity]);
+    assert.deepEqual([draft.color, draft.radius, draft.inheritRadius, draft.depth], ['#328477', 14, false, .6]);
+  }
+  view.changeMaterial('follow', 'search');
+  view.changeMaterial('mode', '液体玻璃');
+  view.setMaterialValue('opacity', 13);
+  assert.equal(view.materialDraft.mode, '跟随主题');
+  view.changeMaterial('follow', '');
+  assert.deepEqual([view.materialDraft.blur, view.materialDraft.opacity], [22, 58]);
+  assert.deepEqual(view.materials, []);
+  assert.deepEqual(actions, [['settings', '材质 / 首页引导']]);
+});
+
+test('a theme takeover leaves stored materials intact and still allows tip text to be saved', () => {
+  const { view, actions } = page();
+  view.beginMaterial('hero');
+  view.changeMaterial('enabled', 'true');
+  view.themeView = { presentation: { entry: { overrideMaterials: true } } };
+  view.applyMaterial();
+  assert.deepEqual(view.materials, []);
+  assert.deepEqual(actions, [['settings', '材质 / 首页引导']]);
+  view.beginMaterial('search');
+  assert.equal(view.materialDraft.id, 'hero');
+  view.beginMaterial('daily');
+  view.tipChanged = true;
+  view.materialDraft.opacity = 1;
+  const saved = [];
+  view.saveTipSettings = materials => saved.push(materials);
+  view.applyMaterial();
+  assert.deepEqual(saved, [[]]);
+});
+
 test('section menu edits its own material and starts with the inherited legacy preview', () => {
   const legacy = Object.assign(new MaterialChoice(), { id: 'summary', enabled: true, radius: 13 });
   const { view, actions } = page({ section: '灵感', materials: [legacy] });
@@ -152,6 +208,8 @@ test('legacy material editor rejects a follow back through an inherited section'
   view.beginMaterial('summary');
   const projects = summaryMaterialId('进行中');
   assert.equal(view.followIds().includes(projects), false);
+  view.changeMaterial('follow', projects);
+  assert.equal(view.materialDraft.follow, '');
   view.materialDraft.follow = projects;
   view.applyMaterial();
   assert.equal(view.settingsOpen, true);

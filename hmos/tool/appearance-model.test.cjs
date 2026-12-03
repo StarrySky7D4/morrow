@@ -7,7 +7,7 @@ const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEc
 const source = fs.readFileSync(path.resolve(__dirname, '../entry/src/main/ets/model/Appearance.ets'), 'utf8');
 const exportsObject = {};
 vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText, { exports: exportsObject });
-const { MaterialChoice, normalizeMaterials, resolveMaterial, canFollow, styleRadiusScale, visualStyles,
+const { MaterialChoice, normalizeMaterials, resolveMaterial, canFollow, materialFollowChain, styleRadiusScale, visualStyles,
   summaryMaterialId, summaryMaterialIds, defaultInputAppearance, inputBorderPaint } = exportsObject;
 const material = (id, values = {}) => Object.assign(new MaterialChoice(), { id }, values);
 test('the seven Flutter input styles share their enabled, focused and disabled outline rules', () => {
@@ -40,6 +40,14 @@ test('follow resolves complete terminal material even through disabled links', (
   target.enabled=false;
   assert.equal(resolveMaterial([material('a',{follow:'b'}),target],'a'),undefined);
   assert.equal(resolveMaterial([material('a',{follow:'missing'})],'a'),undefined);
+});
+test('a draft follow chain reports intermediate and missing sources while bounding a legacy loop', () => {
+  const values = [material('hero', { follow: 'search' }), material('search', { follow: 'missing' })];
+  assert.deepEqual(Array.from(materialFollowChain(values, 'hero')), ['search', 'missing']);
+  assert.deepEqual(Array.from(materialFollowChain(values, 'other')), []);
+  const lab = summaryMaterialId('实验');
+  const legacy = [material('summary', { follow: 'hero' }), material('hero', { follow: lab })];
+  assert.deepEqual(Array.from(materialFollowChain(legacy, lab)), ['summary', 'hero']);
 });
 test('all cycles rejected including disabled components, missing targets allowed', () => {
   for(const values of [[material('a',{follow:'a'})],[material('a',{follow:'b'}),material('b',{follow:'a'})]]) {
