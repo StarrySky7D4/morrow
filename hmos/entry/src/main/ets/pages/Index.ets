@@ -7903,6 +7903,7 @@ struct Index {
             if (!c.description.trim()) { Text(this.t('给这个念头，留一点生长的空间。')).fontSize(13).fontColor(this.muted()) }
             MarkdownPreview({ document: this.markdownDoc, ink: this.ink(), muted: this.muted(), accent: this.accent(),
               line: this.line(), family: this.fontFamily || 'HarmonyOS Sans', locale: this.locale,
+              selectionEnabled: this.foreground && this.topStudioDialog() === 'detail' && !this.studioClosing,
               attachments: this.markdownAssets, images: this.markdownImages,
               openImage: (id: string): void => this.openInlineImage(id),
               retryImage: (id: string): void => this.inlineImages.retry(id),
@@ -8012,6 +8013,7 @@ struct Index {
         }
         MarkdownPreview({ document: this.markdownDoc, ink: this.ink(), muted: this.muted(), accent: this.accent(),
           line: this.line(), family: this.fontFamily || 'HarmonyOS Sans', locale: this.locale,
+          selectionEnabled: this.foreground && this.topStudioDialog() === 'editor' && !this.studioClosing,
           attachments: this.markdownAssets, images: this.markdownImages,
           openImage: (id: string): void => this.openInlineImage(id),
           retryImage: (id: string): void => this.inlineImages.retry(id),

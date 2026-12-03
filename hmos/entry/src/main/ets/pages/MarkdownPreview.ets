@@ -1,3 +1,5 @@
+import { SelectionContainer, SelectionContainerAttribute, SelectionContainerController,
+  SelectionContainerTextJoinStyle } from '@kit.ArkUI';
 import { MarkdownDoc, MarkdownBlock, MarkdownRun, MarkdownRow, MarkdownAttachment,
   markdownRunGroups, markdownTableColumns, resolveMarkdownImage } from '../model/Markdown';
 import { VerifiedImageView } from '../model/VerifiedImages';
@@ -13,6 +15,7 @@ export struct MarkdownPreview {
   @Prop line: string = '#227662BA';
   @Prop family: string = 'HarmonyOS Sans';
   @Prop locale: string = 'zh';
+  @Prop @Watch('selectionVisibilityChanged') selectionEnabled: boolean = true;
   openLink: (href: string) => void = (): void => {};
   @Prop attachments: MarkdownAttachment[] = [];
   @Prop images: VerifiedImageView[] = [];
@@ -23,8 +26,21 @@ export struct MarkdownPreview {
   @State failedImages: string[] = [];
   @State tableWidths: number[] = [];
   private imageEpoch: number = 0;
+  private selection: SelectionContainerController = new SelectionContainerController();
 
-  private documentChanged(): void { this.imageEpoch++; this.requestedImages = []; this.failedImages = []; }
+  aboutToDisappear(): void { this.selection.clearTextSelection(); }
+
+  private documentChanged(): void {
+    this.selection.clearTextSelection();
+    this.imageEpoch++;
+    this.requestedImages = [];
+    this.failedImages = [];
+  }
+
+  private selectionVisibilityChanged(): void {
+    if (!this.selectionEnabled) { this.selection.clearTextSelection(); }
+  }
+
   private imageFailure(run: MarkdownRun, epoch: number): () => void {
     return (): void => {
       if (epoch === this.imageEpoch && this.requestedImages.includes(run.href)) { this.failedImages = this.failedImages.concat([run.href]); }
@@ -58,7 +74,7 @@ export struct MarkdownPreview {
           .decoration({ type: run.strike ? TextDecorationType.LineThrough : run.href ? TextDecorationType.Underline : TextDecorationType.None })
           .onClick(() => { if (run.href && !run.href.startsWith('attachment:')) { this.openLink(run.href); } })
       })
-    }.fontSize(size).lineHeight(size * 1.8).width('100%').textAlign(alignment).copyOption(CopyOptions.LocalDevice)
+    }.fontSize(size).lineHeight(size * 1.8).width('100%').textAlign(alignment)
   }
   @Builder
   ImageRun(run: MarkdownRun) {
@@ -75,7 +91,9 @@ export struct MarkdownPreview {
           .fontSize(12).fontColor(this.muted).backgroundColor(Color.Transparent).padding(10).borderRadius(8)
           .id('markdown-attachment-status:' + this.attachmentId(run))
           .enabled(this.imageView(run)?.phase === 'failed').onClick(() => this.retryImage(this.attachmentId(run)))
-        if (this.imageView(run)?.error) { Text(this.imageView(run)!.error).fontSize(11).fontColor(this.muted) }
+        if (this.imageView(run)?.error) {
+          Text(this.imageView(run)!.error).fontSize(11).fontColor(this.muted).copyOption(CopyOptions.None)
+        }
       }
     } else if (this.canLoadImage(run) && this.requestedImages.includes(run.href) && !this.failedImages.includes(run.href)) {
       Image(resolveMarkdownImage(run.href, this.attachments).href).objectFit(ImageFit.Contain).constraintSize({ maxHeight: 220 }).width('100%')
@@ -119,19 +137,22 @@ export struct MarkdownPreview {
     }
   }
   private t(text: string): string { return uiText(text, this.locale); }
-  build() {
+  @Builder
+  private DocumentBody() {
     Column({ space: 12 }) {
       ForEach(this.document.blocks, (block: MarkdownBlock, index: number) => {
         Row({ space: 8 }) {
-          if (block.marker.length > 0) { Text(block.marker).fontSize(13).fontColor(this.ink).width(30).padding({ top: 2 }) }
+          if (block.marker.length > 0) {
+            Text(block.marker).fontSize(13).fontColor(this.ink).width(30).padding({ top: 2 }).copyOption(CopyOptions.None)
+          }
           else if (block.indent > 0) { Blank().width(30) }
           Column({ space: 8 }) {
             if (block.kind === 'rule') { Divider().color(this.line).margin({ top: 6, bottom: 6 }) }
             else if (block.kind === 'table') { this.Table(block, index, markdownTableColumns(block)) }
             else if (block.kind === 'code') {
-              if (block.language) { Text(block.language).fontSize(10).fontColor(this.muted) }
+              if (block.language) { Text(block.language).fontSize(10).fontColor(this.muted).copyOption(CopyOptions.None) }
               Text(block.runs.map((run: MarkdownRun) => run.text).join('')).fontFamily('monospace').fontSize(12)
-                .fontColor(this.accent).lineHeight(20).width('100%').copyOption(CopyOptions.LocalDevice)
+                .fontColor(this.accent).lineHeight(20).width('100%')
             } else { this.Content(block.runs, this.blockFontSize(block), block.kind === 'heading') }
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
             .padding(block.kind === 'code' || block.quote > 0 ? 12 : 0)
@@ -142,5 +163,15 @@ export struct MarkdownPreview {
           .id('markdown-block:' + index.toString() + ':' + block.kind)
       })
     }.alignItems(HorizontalAlign.Start).width('100%')
+  }
+
+  build() {
+    SelectionContainer({ controller: this.selection }) {
+      this.DocumentBody()
+    }.width('100%').id('markdown-selection')
+      .copyOption(this.selectionEnabled ? CopyOptions.LocalDevice : CopyOptions.None)
+      .textJoinStyle(SelectionContainerTextJoinStyle.NEWLINE)
+      .caretColor(this.accent).selectedBackgroundColor(alpha(this.accent, .22))
+      .onWillCopy((): boolean => this.selectionEnabled)
   }
 }
