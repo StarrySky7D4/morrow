@@ -70,7 +70,7 @@ import { util } from '@kit.ArkTS';
 import native from 'libmorrow.so';
 import { CardView, Command, Reply, TaskView, workbench } from '../model/Workbench';
 import { CardDeletion, confirmedCardDeletion, deletionUndoRemaining } from '../model/CardDeletion';
-import { CodexLink, CodexLinkRequest, CodexProposal, CodexReferenceChoice, CodexTurn } from '../model/CodexAssist';
+import { CodexLink, CodexLinkRequest, CodexProposal, CodexReferenceChoice, CodexTurn, canReviewCodexOriginal } from '../model/CodexAssist';
 import { CodexAttachmentPage, readCodexAttachment } from '../model/CodexAttachment';
 import { CodexAssistant } from './CodexAssistant';
 import { mergeWorkspaceCard } from '../model/WorkspaceCatalog';
@@ -3022,6 +3022,7 @@ struct Index {
       const reply = await workbench.send(JSON.stringify(read));
       if (!reply.ok || reply.error !== '' || !Array.isArray(reply.cards)) { throw new Error(reply.error || 'Current card read is incomplete'); }
       const card = reply.cards.find((value: CardView): boolean => value.id === c.id);
+      if (proposal && (!card || card.deleted || card.source !== c.source)) { throw new Error('CodexOriginalChanged'); }
       if (!card || card.deleted || !this.currentEditorCardComplete(card)) {
         throw new Error('当前卡片的完整版本与任务来源尚未确认');
       }
@@ -3029,21 +3030,37 @@ struct Index {
       const drafts = await workbench.send(JSON.stringify(command));
       if (!drafts.ok || drafts.error !== '' || !Array.isArray(drafts.drafts)) { throw new Error(drafts.error || 'Current draft list is incomplete'); }
       if (!this.editorOpenCurrent(identity)) { throw new Error('读取期间编辑归属已变化，未替换任何输入'); }
+      if (proposal && !this.codexVisible()) { return; }
       recovered = drafts.drafts.find((record: DraftRecord): boolean => record.scope.card_id === card.id && record.active &&
         record.current_active && record.generation === record.current_generation);
-      if (proposal && (recovered || card.source !== c.source)) {
+      if (proposal && recovered) {
         recovered = undefined;
-        throw new Error(this.locale.startsWith('zh') ? '原卡片已更新或已有草稿' : 'The card changed or has an existing draft');
+        throw new Error('CodexOriginalHasDraft');
       }
       if (recovered) { validateRecord(recovered, true); }
       this.cards = this.workspaceReplyCards(reply, c.id); this.draftRecords = drafts.drafts;
       if (!recovered) {
+        let body = proposal?.body ?? card.description;
+        if (proposal?.todos?.length) {
+          const checklist = proposal.todos.map((text: string): string => '- [ ] ' + text).join('\n');
+          body = body ? body + '\n\n' + checklist : checklist;
+        }
+        if (proposal) { this.dismissCompactCodex(); }
         this.detailId = ''; this.taskEditId = ''; this.taskText = ''; this.taskRenameText = '';
-        this.previewBody = false; this.selected = card.id; this.title = card.title; this.description = proposal?.body ?? card.description;
+        this.previewBody = false; this.selected = card.id; this.title = card.title; this.description = card.description;
         this.hypothesis = card.hypothesis; this.conclusion = card.conclusion; this.category = card.category;
-        this.dirty = !!proposal; this.editorOpen = true; this.message = ''; this.attachDraft(card); this.refreshPreview();
+        this.dirty = false; this.editorOpen = true; this.message = ''; this.attachDraft(card);
+        if (body !== card.description) {
+          const suggested = new DraftTextValue();
+          suggested.text = body;
+          this.adoptExternalInput('description', suggested);
+        }
+        this.refreshPreview();
       }
-    } catch (error) { this.message = '重新编辑未打开：' + String(error) + '。现有文字与任务未改变。'; }
+    } catch (error) {
+      if (proposal) { throw error as Error; }
+      this.message = '重新编辑未打开：' + String(error) + '。现有文字与任务未改变。';
+    }
     finally { if (this.editorOpenIdentity === identity) { this.businessWorking = false; } }
     if (recovered && this.editorOpenCurrent(identity)) { this.detailId = ''; this.restoreDraft(recovered); }
   }
@@ -3127,18 +3144,20 @@ struct Index {
     if (!files || !this.pageAlive || !this.foreground || !this.codexVisible()) { throw new Error('CodexStopped'); }
     return readCodexAttachment(files, card, asset, offset, imageBudget);
   }
-  private reviewCodexDraft(turn: CodexTurn, proposal: CodexProposal, create: boolean): void {
-    if (!this.ready || !this.foreground || !this.codexVisible() || !this.editorIdleForRead()) { return; }
-    this.dismissCompactCodex();
+  private async reviewCodexDraft(turn: CodexTurn, proposal: CodexProposal, create: boolean): Promise<void> {
+    if (!this.ready || !this.foreground || !this.codexVisible() || !this.editorIdleForRead() ||
+      this.businessWorking || this.businessPending()) { throw new Error('CodexDraftUnavailable'); }
     if (create) {
       const title = (turn.references[0]?.title || turn.question).trim().split('\n')[0];
-      this.newCard(undefined, proposal, Array.from(title).slice(0, 60).join(''));
-    } else if (proposal.body && turn.references.length === 1) {
-      const reference = turn.references[0];
-      const card = this.cards.find((item: CardView): boolean => item.id === reference.id && !item.deleted && item.source === reference.source);
-      if (card) { this.openCardEditor(card, proposal); }
-      else { this.message = this.locale.startsWith('zh') ? '原卡片已更新，请重新引用。' : 'The original card changed. Link it again.'; }
+      if (!this.newCard(undefined, proposal, Array.from(title).slice(0, 60).join(''))) { throw new Error('CodexDraftUnavailable'); }
+      this.dismissCompactCodex();
+      return;
     }
+    if (!canReviewCodexOriginal(turn)) { throw new Error('CodexDraftUnavailable'); }
+    const reference = turn.references[0];
+    const card = this.cards.find((item: CardView): boolean => item.id === reference.id && !item.deleted && item.source === reference.source);
+    if (!card) { throw new Error('CodexOriginalChanged'); }
+    await this.openCardEditor(card, proposal);
   }
   private command(action: string): Command {
     const c = this.current(); const cmd = new Command();
@@ -8385,7 +8404,7 @@ struct Index {
         const card = this.cards.find((item: CardView): boolean => item.id === id && !item.deleted);
         if (card) { this.dismissCompactCodex(); this.openDetail(card); }
       },
-      onReviewDraft: (turn: CodexTurn, proposal: CodexProposal, create: boolean): void => this.reviewCodexDraft(turn, proposal, create),
+      onReviewDraft: (turn: CodexTurn, proposal: CodexProposal, create: boolean): Promise<void> => this.reviewCodexDraft(turn, proposal, create),
       onSetup: (): void => { this.dismissCompactCodex(); this.openSettings('网络与文件访问'); },
       onLinkHandled: (nonce: string): void => { if (this.codexInitial?.nonce === nonce) { this.codexInitial = null; } },
       onClose: (): void => this.closeCodex() })

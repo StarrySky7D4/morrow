@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-03 **v134 / dev124** 对照 Flutter 的原卡草稿审阅，鸿蒙将 Codex 拆解建议作为 Markdown 清单追加到相同卡片的编辑草稿。沿用 Rust 插件的建议转换、原卡版本校验和草稿保存事务。[v134 验证](../reports/ui-source/v134/validation.md)
+
 2026-12-03 **v133 / dev123** 对照 Flutter 的 Codex 卡片引用目录，鸿蒙可浏览全部可引用的标题。列表滚动时按需渲染，点选时沿用 Rust 的单卡读取，保存核对后的当前卡片版本。[v133 验证](../reports/ui-source/v133/validation.md)
 
 2026-12-03 **v132 / dev122** 对照 Flutter 的 `GlassMaterialTween`，共享玻璃面板使用同一次 360 毫秒过渡绘制底色、模糊、普通边线和液体边光。材质预览采用同一规则，快速反向切换以显示中的状态为起点。[v132 验证](../reports/ui-source/v132/validation.md)
@@ -300,7 +302,7 @@ dev.15 历史源码交付 `0.1.0-hmos-dev.15` / `1000015`：文件选择器按�
 | 字段字数、完整选区粘贴与业务准入 | Flutter `main.dart` / `tip_list_editor.dart` / `characters 1.4.1`，`editor_field.rs` / `editor_input.rs` | Unicode16/Windows formatter原真实对照保持，Index新卡多行1000/100行及一次create真实TaskId保持。v24 AFF普通字段焦点门禁与83B一次性初建回声能力修复已冻；B62旧native UI候选恢复`first 汉字 🧪 é.`并显示13/1000、keep关闭各限定PASS，业务提交0。新的文字/IME、多行编辑、业务保存/重启全闭环未由该流程验收；SDK实时输入、全篇连续选择与既有V2全文编辑仍OPEN，见 [实际阶段](../reports/ui-source/v24/device-fixed/progress-clipboard.json) |
 | 搜索和查询 | Flutter `loadVersioned`、`searchField`、`collectionHeader`、`cardSortMenu`，Rust `query_v2` / `query_plan_v2` | v64 工作台分页与原快照游标共用，查询按批读取。普通变更回传一张完整卡片，编辑器回读指定卡片。回收站继续使用独立搜索与恢复。开发库上限为 10,000 张，完整大库性能和正式宿主待验证。[v64 验证](../reports/ui-source/v64/validation.md) · [v63 搜索交互](../reports/ui-source/v63/validation.md) |
 | 阅读详情、卡片菜单、每页手动排序 | Flutter `openIdea` / `component_menus` / `card_order_preferences` / `hold_reorder` | v61 补齐工作台卡片的插入线和边缘滚动，沿用触屏拖动柄。五页的自定义顺序独立保存，筛选时保留隐藏卡片的槽位。v42 接通右键和键盘菜单。Markdown 阅读、待办和草稿编辑沿用原入口。[v61 验证](../reports/ui-source/v61/validation.md) · [v42 验证](../reports/ui-source/v42/validation.md) |
-| Codex 卡片助手 | Flutter `pages/codex_cards.dart`、`plugins/codex_*` 与 Rust `plugins/codex_assist` | v133 支持滚动浏览全部可引用卡片，并读取点选卡片的当前版本。v125 为扫描页接入系统文字识别，真机识别待验。v115 在缺少 PDFKit 的设备上读取 PDF 页和文字层。v114 补齐附件分段和图片传送。v113 接入侧栏与窄屏弹层、获批 API、正文引用、本地会话、流式回答及草稿审阅。Windows 桌面登录和原生订阅会话仍待适配。[v133 验证](../reports/ui-source/v133/validation.md) · [v125 验证](../reports/ui-source/v125/validation.md) · [v115 验证](../reports/ui-source/v115/validation.md) · [v114 验证](../reports/ui-source/v114/validation.md) · [v113 验证](../reports/ui-source/v113/validation.md) |
+| Codex 卡片助手 | Flutter `pages/codex_cards.dart`、`plugins/codex_*` 与 Rust `plugins/codex_assist` | v134 支持在原卡草稿中审阅拆解建议。v133 支持滚动浏览全部可引用卡片，并读取点选卡片的当前版本。v125 为扫描页接入系统文字识别，真机识别待验。v115 在缺少 PDFKit 的设备上读取 PDF 页和文字层。v114 补齐附件分段和图片传送。v113 接入侧栏与窄屏弹层、获批 API、正文引用、本地会话、流式回答及草稿审阅。Windows 桌面登录和原生订阅会话仍待适配。[v134 验证](../reports/ui-source/v134/validation.md) · [v133 验证](../reports/ui-source/v133/validation.md) · [v125 验证](../reports/ui-source/v125/validation.md) · [v115 验证](../reports/ui-source/v115/validation.md) · [v114 验证](../reports/ui-source/v114/validation.md) · [v113 验证](../reports/ui-source/v113/validation.md) |
 | 卡片附件摘要和收藏缩略图 | Flutter `ideaCard`、`attachmentHint`、`TrackCover` | v62 以首个附件名生成摘要，按原附件顺序找第一张图片或 GIF 作收藏缩略图。只为可见收藏卡片请求原件，通过现有 Rust 附件读取和临时预览释放。纯文本和其他文件使用各自的图标。[v62 验证](../reports/ui-source/v62/validation.md) |
 | ArkUI 原生节点 | 新 `entry/src/main/cpp/bridge.cpp` | 实际 NativeNode Column/Text 外观预览，NodeContent 挂载和销毁；编辑控件/导航为 ArkTS，非全 NDK UI |
 | ArkTS ↔ Rust | 新 N-API async work + Rust C ABI | 异步执行、串行准入、长度/UTF-8 校验、配对释放；不是 IPC 隔离或插件授权通道 |

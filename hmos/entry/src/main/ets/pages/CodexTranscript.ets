@@ -1,5 +1,5 @@
 import { alpha } from '../model/Appearance';
-import { CodexTurn } from '../model/CodexAssist';
+import { CodexTurn, canReviewCodexOriginal } from '../model/CodexAssist';
 import { codexInlineQuestionLimit, codexQuestionPreview } from '../model/CodexText';
 import { MarkdownDoc, validMarkdownDoc } from '../model/Markdown';
 import { Command, workbench } from '../model/Workbench';
@@ -167,8 +167,8 @@ export struct CodexTranscript {
             Button(this.t('作为新草稿', 'New draft'), { type: ButtonType.Normal }).id('codex-draft:' + turn.number)
               .fontSize(11).fontColor(this.accent).backgroundColor(Color.Transparent).enabled(!this.busy)
               .onClick(() => this.onReview(turn, true))
-            if (turn.action === 'codex.assist.rewrite' && turn.references.length === 1) {
-              Button(this.t('审阅正文', 'Review rewrite'), { type: ButtonType.Normal }).id('codex-rewrite:' + turn.number)
+            if (canReviewCodexOriginal(turn)) {
+              Button(this.t('审阅原卡修改', 'Review in original draft'), { type: ButtonType.Normal }).id('codex-review-original:' + turn.number)
                 .fontSize(11).fontColor(this.accent).backgroundColor(Color.Transparent).enabled(!this.busy)
                 .onClick(() => this.onReview(turn, false))
             }

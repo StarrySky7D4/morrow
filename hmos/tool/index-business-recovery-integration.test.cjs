@@ -92,6 +92,38 @@ test('actual migrated legacy classification opens current_v2 with no raw LF reco
   assert.equal(h.page.newCardTodos(), false); assert.equal(h.page.editorMetadataReady(h.page.editorViewOwner), false);
 });
 
+test('Codex breakdown appends Markdown to the draft and preserves the original task rows', async t => {
+  const h = context(t), c = card();
+  h.page.cards = [c]; h.page.viewportWidth = 440; h.page.compactCodexOpen = true;
+  routeFresh(h, c);
+  await h.page.openCardEditor(c, { todos: ['Prepare the plan', 'Confirm materials'] });
+  assert.equal(h.page.editorDraft.scope.source, c.source);
+  assert.equal(h.page.editorDraft.current.description.text, c.description + '\n\n- [ ] Prepare the plan\n- [ ] Confirm materials');
+  assert.equal(h.page.editorDraft.current.todos.text, '');
+  assert.deepEqual(plain(h.page.cards[0].tasks), c.tasks);
+  assert.equal(h.page.compactCodexOpen, false);
+  assert.equal(h.page.dirty, true);
+  assert.equal(h.page.editorDraft.dirty, true);
+  assert.deepEqual(h.calls.map(w => JSON.parse(w).action), ['list', 'draft_list']);
+});
+
+test('Codex review keeps the transcript open when the native revision or active draft has changed', async t => {
+  const c = card();
+  for (const [current, drafts, expected] of [
+    [card({ source: '0a020b0c', revision: '8' }), [], 'CodexOriginalChanged'],
+    [c, [{ scope: { card_id: c.id }, active: true, current_active: true, generation: '2', current_generation: '2' }], 'CodexOriginalHasDraft']
+  ]) {
+    const h = context(t);
+    h.page.cards = [c]; h.page.viewportWidth = 440; h.page.compactCodexOpen = true;
+    routeFresh(h, current, drafts);
+    await assert.rejects(h.page.openCardEditor(c, { todos: ['Do not overwrite'] }), new RegExp(expected));
+    assert.equal(h.page.compactCodexOpen, true);
+    assert.equal(h.page.editorDraft, undefined);
+    assert.equal(h.page.editorOpen, false);
+    assert.equal(h.page.businessWorking, false);
+  }
+});
+
 test('actual fresh read rejects missing or unknown content kind, regardless of task ids or editor markers', async t => {
   for (const kind of [undefined, '', 'unknown', 'editor-marker']) {
     const h = context(t), original = card(), bad = card({ content_kind: kind }); h.page.cards = [original]; routeFresh(h, bad);

@@ -27,6 +27,10 @@ export interface CodexTurn {
   error: string;
 }
 export interface CodexProposal { body?: string; todos?: string[]; }
+export function canReviewCodexOriginal(turn: CodexTurn): boolean {
+  return turn.state === 'complete' && turn.references.length === 1 && !!turn.references[0].source &&
+    (turn.action === 'codex.assist.rewrite' || turn.action === 'codex.assist.breakdown');
+}
 export interface CodexConnection { reference: string; revision: string; model: string; format: CodexFormat; target: string; }
 export interface CodexProvider { endpoint: EndpointRecord; transport: PluginEntry; revision: string; connection: CodexConnection; }
 interface PromptLink { ref: string; title: string; }
@@ -154,10 +158,14 @@ export async function codexProposal(library: PluginWorkbench, revision: string, 
   const input: ProposalInput = { action: turn.action, text: turn.answer };
   if (byteLength(turn.answer) > 32768 && turn.action !== 'codex.assist.breakdown') { input.text_ref = 'full_reply'; input.text = undefined; }
   const value = JSON.parse(await transform(library, revision, assistant, 'codex.assist.proposal', JSON.stringify(input))) as ProposalReply;
-  if (value.body_ref === 'full_reply' && input.text_ref === 'full_reply') { return { body: turn.answer.trim() }; }
-  if (typeof value.body === 'string' && value.body.trim()) { return { body: value.body }; }
-  if (Array.isArray(value.todos) && value.todos.length && value.todos.every((text: string): boolean => typeof text === 'string')) {
-    return { todos: value.todos };
+  if (turn.action === 'codex.assist.breakdown') {
+    if (Array.isArray(value?.todos) && value.todos.length > 0 && value.todos.length <= 64 &&
+      value.todos.every((text: string): boolean => typeof text === 'string' && !!text.trim() && byteLength(text) <= 512)) {
+      return { todos: value.todos };
+    }
+  } else {
+    if (value?.body_ref === 'full_reply' && input.text_ref === 'full_reply') { return { body: turn.answer.trim() }; }
+    if (typeof value?.body === 'string' && value.body.trim()) { return { body: value.body }; }
   }
   throw new Error('CodexIncompleteResponse');
 }

@@ -79,6 +79,38 @@ function assistant(http = {}) {
     './CodexText': codexText, './CodexModels': codexModels });
 }
 
+test('the original-draft action accepts a completed breakdown or rewrite of one pinned card', () => {
+  const model = assistant();
+  const reference = { id: 'card', title: 'Original', source: 'pinned-revision' };
+  const breakdown = { state: 'complete', references: [reference], action: 'codex.assist.breakdown' };
+  assert.equal(model.canReviewCodexOriginal(breakdown), true);
+  assert.equal(model.canReviewCodexOriginal({ ...breakdown, action: 'codex.assist.rewrite' }), true);
+  assert.equal(model.canReviewCodexOriginal({ ...breakdown, action: 'codex.assist.ask' }), false);
+  assert.equal(model.canReviewCodexOriginal({ ...breakdown, state: 'stopped' }), false);
+  assert.equal(model.canReviewCodexOriginal({ ...breakdown, references: [{ ...reference, source: '' }] }), false);
+  assert.equal(model.canReviewCodexOriginal({ ...breakdown, references: [reference, { ...reference, id: 'other' }] }), false);
+});
+
+test('the proposal handler keeps checklist output tied to a breakdown action', async () => {
+  const handler = { name: 'codex.assist.proposal' };
+  const entry = { enabled: true, runnable: true, handlers: [handler] };
+  const breakdown = { state: 'complete', action: 'codex.assist.breakdown', answer: '- One\n- Two' };
+  const model = assistant();
+  const project = (turn, output) => model.codexProposal({
+    async transformBytes(revision, plugin, selected, bytes) {
+      assert.equal(revision, '9'); assert.equal(plugin, entry); assert.equal(selected, handler);
+      assert.deepEqual(JSON.parse(Buffer.from(bytes).toString('utf8')), { action: turn.action, text: turn.answer });
+      return Buffer.from(JSON.stringify(output));
+    }
+  }, '9', entry, turn);
+  assert.deepEqual(plain(await project(breakdown, { todos: ['One', 'Two'] })), { todos: ['One', 'Two'] });
+  await assert.rejects(project(breakdown, { body: 'A replacement body' }), /CodexIncompleteResponse/);
+  await assert.rejects(project(breakdown, { todos: ['One', '  '] }), /CodexIncompleteResponse/);
+  const rewrite = { ...breakdown, action: 'codex.assist.rewrite' };
+  assert.deepEqual(plain(await project(rewrite, { body: 'Revised body' })), { body: 'Revised body' });
+  await assert.rejects(project(rewrite, { todos: ['One'] }), /CodexIncompleteResponse/);
+});
+
 function connectionSetup(handle = () => assert.fail('Address validation must not read or write an approval')) {
   const workbench = { sendRaw: async wire => JSON.stringify(await handle(JSON.parse(wire))) };
   const endpoints = load('PluginEndpoints', { './Workbench': { workbench } });

@@ -14,7 +14,8 @@ import { CodexConnectionDialog } from './CodexConnectionDialog';
 import { CodexTranscript } from './CodexTranscript';
 import { CodexModelScope, chooseCodexModel, codexModelsTarget, modelForScope, validCodexModelId } from '../model/CodexModels';
 import { scalarPrefix } from '../model/CodexText';
-import { CodexConnection, CodexLink, CodexLinkRequest, CodexProposal, CodexProvider, CodexReferenceChoice, CodexRun, CodexTurn, canAskCodex, codexActions,
+import { CodexConnection, CodexLink, CodexLinkRequest, CodexProposal, CodexProvider, CodexReferenceChoice, CodexRun, CodexTurn,
+  canAskCodex, canReviewCodexOriginal, codexActions,
   codexPackage, codexPackageId, codexPackageVersion, codexProposal, codexTransport, codexTransportId, validCodexConnection } from '../model/CodexAssist';
 import { CodexConnectionPlan, codexConnectionFromPlan, codexHttpBundle, codexHttpDigest, codexTransportReady,
   saveCodexApproval } from '../model/CodexSetup';
@@ -66,7 +67,7 @@ export struct CodexAssistant {
   readAttachment?: ReadCodexAttachment;
   onOpenCard: (id: string) => void = (): void => {};
   onOpenLink: (url: string) => void = (): void => {};
-  onReviewDraft: (turn: CodexTurn, proposal: CodexProposal, create: boolean) => void = (): void => {};
+  onReviewDraft: (turn: CodexTurn, proposal: CodexProposal, create: boolean) => Promise<void> = async (): Promise<void> => {};
   onSetup: () => void = (): void => {};
   onClose: () => void = (): void => {};
   onLinkHandled: (nonce: string) => void = (): void => {};
@@ -785,15 +786,18 @@ export struct CodexAssistant {
   }
 
   private async review(turn: CodexTurn, create: boolean): Promise<void> {
-    if (!this.active || this.busy || !this.library) { return; }
+    if (!this.active || this.busy || !this.library || (!create && !canReviewCodexOriginal(turn))) { return; }
     this.busy = true;
+    this.status = '';
     try {
       await this.refresh();
       const assistant = this.assistant();
       if (!assistant || !this.active || !this.alive) { return; }
       const proposal = await codexProposal(this.library, this.catalog.revision, assistant, turn);
-      if (this.active && this.alive) { this.onReviewDraft(turn, proposal, create); }
-    } catch (_) { this.status = 'CodexIncompleteResponse'; }
+      if (this.active && this.alive) { await this.onReviewDraft(turn, proposal, create); }
+    } catch (error) {
+      if (this.active && this.alive) { this.status = error instanceof Error ? error.message : 'CodexDraftUnavailable'; }
+    }
     finally { this.busy = false; }
   }
 
@@ -805,6 +809,9 @@ export struct CodexAssistant {
       case 'CodexInvalidConnection': return this.t('请检查模型名称和请求路径。', 'Check the model name and request path.');
       case 'CodexReferenceChanged': return this.t('卡片已更新，请重新引用后发送。', 'A card changed. Link it again before sending.');
       case 'CodexReferenceUnavailable': return this.t('无法读取所选卡片，请重新选择。', 'Could not read the selected card. Choose a card again.');
+      case 'CodexOriginalChanged': return this.t('原卡片已更新。请用当前版本重新生成建议，或存为新卡。', 'The original card changed. Generate a suggestion from its current version or save this as a new card.');
+      case 'CodexOriginalHasDraft': return this.t('原卡片已有编辑草稿。请从草稿列表继续编辑，或将建议存为新卡。', 'The original card already has a draft. Resume it from Drafts or save this suggestion as a new card.');
+      case 'CodexDraftUnavailable': return this.t('当前无法打开编辑草稿。请完成正在进行的编辑后重试。', 'Could not open the draft. Finish the current edit and try again.');
       case 'CodexReferenceLimit': return this.t('一次会话最多引用 16 张卡片。', 'A conversation can link up to 16 cards.');
       case 'CodexConnectionChanged': return this.t('模型端点已变更，请重新选择。', 'The model endpoint changed. Select it again.');
       case 'CodexIncompleteResponse': return this.t('未收到完整回答。', 'The answer was incomplete.');
