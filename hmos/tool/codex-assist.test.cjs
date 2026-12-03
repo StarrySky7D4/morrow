@@ -500,11 +500,14 @@ const modelScope = { reference: 'a'.repeat(64), origin: 'http://127.0.0.1:18743'
 
 function composerForTest() {
   const source = readFileSync(resolve(__dirname, '../entry/src/main/ets/pages/CodexAssistant.ets'), 'utf8');
-  const header = source.slice(source.indexOf('function sameConnection('), source.indexOf('\n@Component'));
-  const methods = ['promptChanged', 'composerKey', 'label', 'prompt', 'canConfirmSend', 'confirmSend', 'updateLinkSearch'];
+  const header = source.slice(source.indexOf('class CodexReferenceSource '), source.indexOf('\n@Component'))
+    .replace('class CodexReferenceSource', 'export class CodexReferenceSource');
+  const methods = ['promptChanged', 'composerKey', 'label', 'prompt', 'canConfirmSend', 'confirmSend', 'canEditSessions',
+    'updateLinkSearch', 'closeLinkPicker', 'chooseReference'];
   const members = methods.map(name => {
-    const index = source.indexOf('  private ' + name + '(');
-    assert.ok(index >= 0, name);
+    const match = new RegExp('^  private (?:async )?' + name + '\\(', 'm').exec(source);
+    assert.ok(match, name);
+    const index = match.index;
     const prefix = 'class Composer {\n';
     const parsed = ts.createSourceFile('composer-member.ts', prefix + source.slice(index) + '\n}', ts.ScriptTarget.ES2020, true);
     const member = parsed.statements[0].members[0];
@@ -518,13 +521,17 @@ function composerForTest() {
   const code = ts.transpileModule(header + '\nexport class Composer {\n' + members.join('\n') + '\n}', {
     compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS }
   });
-  vm.runInNewContext(code.outputText, { exports: exported, KeyCode, KeyType, canAskCodex: model.canAskCodex, codexActions: model.codexActions });
+  vm.runInNewContext(code.outputText, { exports: exported, KeyCode, KeyType, ScrollAlign: { START: 0 },
+    canAskCodex: model.canAskCodex, codexActions: model.codexActions, uiText: load('UiStrings').uiText });
   const connection = { reference: modelScope.reference, revision: '1', model: 'fixture-default', format: 'chat', target: '/v1/chat/completions' };
   const chat = { ...savedSession };
   const alerts = [];
   const sent = [];
+  const scrolls = [];
   const view = Object.assign(new exported.Composer(), {
     active: true, alive: true, busy: false, journal: { current: chat.id }, question: 'Saved draft', action: model.codexActions[0],
+    choosing: true, referenceCount: 0, referenceRead: 0, readingReference: false,
+    references: new exported.CodexReferenceSource(), referenceScroller: { scrollToIndex: (...args) => scrolls.push(args) },
     chat: () => chat, selectedConnection: () => connection, connectionEndpoint: () => ({ policy: { origin: modelScope.origin } }),
     assistant: () => true, flushDraft: () => true, t: (_, en) => en, getUIContext: () => ({ showAlertDialog: alert => alerts.push(alert) }),
     editPrompt(id, value, action) { assert.equal(id, chat.id); this.question = value; this.action = action; },
@@ -532,7 +539,7 @@ function composerForTest() {
   });
   const key = (keyCode, flags = [], extra = {}) => ({ keyCode, type: KeyType.Down,
     getModifierKeyState: wanted => wanted.every(flag => flags.includes(flag)), ...extra });
-  return { view, chat, alerts, sent, connection, key, KeyCode, KeyType };
+  return { view, chat, alerts, sent, connection, scrolls, key, KeyCode, KeyType };
 }
 
 test('the exact composer shortcut opens one review, respects IME composition, and leaves plain Enter to the editor', () => {
@@ -573,14 +580,58 @@ test('a destination change is named at review, and a dismissed review cannot dis
   assert.equal(alerts[1].title, 'Confirm send');
 });
 
-test('reference search returns only cards that are not already linked', () => {
-  const { view } = composerForTest();
+test('the reference picker keeps all matching titles, excludes linked cards, and returns to the start on a new search', () => {
+  const { view, scrolls } = composerForTest();
+  const source = readFileSync(resolve(__dirname, '../entry/src/main/ets/pages/Index.ets'), 'utf8');
+  const method = source.slice(source.indexOf('  private codexCards('), source.indexOf('  private showCodex('));
+  const output = ts.transpileModule('export class Workbench {\n' + method + '\n}', {
+    compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS }
+  });
+  const exported = {};
+  vm.runInNewContext(output.outputText, { exports: exported });
   const linked = { id: 'card', title: 'old', source: 'revision' };
-  const result = { id: 'new', title: 'new', source: 'revision' };
-  view.findCards = query => { assert.equal(query, 'query'); return [linked, result]; };
-  view.updateLinkSearch('query');
-  assert.equal(view.search, 'query');
-  assert.deepEqual(view.matches, [result]);
+  const rows = Array.from({ length: 96 }, (_, i) => ({ id: 'picker-' + i, title: 'Library match ' + i, source: 'revision-' + i }));
+  const workbench = Object.assign(new exported.Workbench(), { cards: [linked, ...rows, { id: 'deleted', title: 'Library', source: 'revision', deleted: true }], t: value => value });
+  view.findCards = query => workbench.codexCards(query);
+  view.updateLinkSearch('');
+  assert.equal(view.referenceCount, 96);
+  assert.equal(view.references.totalCount(), 96);
+  assert.deepEqual(plain(view.references.getData(95)), { id: 'picker-95', title: 'Library match 95' });
+  view.updateLinkSearch('MATCH 95');
+  assert.equal(view.referenceCount, 1);
+  assert.deepEqual(plain(view.references.getData(0)), { id: 'picker-95', title: 'Library match 95' });
+  assert.deepEqual(scrolls, [[0, false, 0]]);
+});
+
+test('choosing a reference pins the current card and expires reads from a closed picker', async () => {
+  const { view } = composerForTest();
+  const choice = { id: 'picker-95', title: 'Prior title' };
+  const picked = [];
+  let release;
+  view.addLink = value => { picked.push(plain(value)); view.closeLinkPicker(); };
+  view.readCard = () => new Promise(resolveRead => { release = resolveRead; });
+  const pending = view.chooseReference(choice);
+  assert.equal(view.readingReference, true);
+  assert.equal(view.canConfirmSend(), false);
+  view.closeLinkPicker();
+  release({ id: choice.id, title: 'Current title', source: 'current-record' });
+  await pending;
+  assert.deepEqual(picked, []);
+  view.choosing = true;
+  view.readCard = async () => ({ id: choice.id, title: 'Current title', source: 'current-record' });
+  await view.chooseReference(choice);
+  assert.deepEqual(picked, [{ id: choice.id, title: 'Current title', source: 'current-record' }]);
+  view.choosing = true;
+  view.readCard = async () => ({ id: choice.id, title: 'Deleted card', source: 'deleted-record', deleted: true });
+  await view.chooseReference(choice);
+  assert.equal(view.status, 'CodexReferenceUnavailable');
+  assert.equal(view.choosing, true);
+  assert.equal(view.readingReference, false);
+  assert.equal(picked.length, 1);
+  view.locale = 'en';
+  view.readCard = async () => ({ id: choice.id, title: '', source: 'untitled-record' });
+  await view.chooseReference(choice);
+  assert.deepEqual(picked[1], { id: choice.id, title: load('UiStrings').uiText('还没起名字的想法', 'en'), source: 'untitled-record' });
 });
 
 test('the last destination and selected operation survive a draft save and cold history load', () => {

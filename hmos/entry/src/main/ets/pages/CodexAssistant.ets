@@ -14,15 +14,34 @@ import { CodexConnectionDialog } from './CodexConnectionDialog';
 import { CodexTranscript } from './CodexTranscript';
 import { CodexModelScope, chooseCodexModel, codexModelsTarget, modelForScope, validCodexModelId } from '../model/CodexModels';
 import { scalarPrefix } from '../model/CodexText';
-import { CodexConnection, CodexLink, CodexLinkRequest, CodexProposal, CodexProvider, CodexRun, CodexTurn, canAskCodex, codexActions,
+import { CodexConnection, CodexLink, CodexLinkRequest, CodexProposal, CodexProvider, CodexReferenceChoice, CodexRun, CodexTurn, canAskCodex, codexActions,
   codexPackage, codexPackageId, codexPackageVersion, codexProposal, codexTransport, codexTransportId, validCodexConnection } from '../model/CodexAssist';
 import { CodexConnectionPlan, codexConnectionFromPlan, codexHttpBundle, codexHttpDigest, codexTransportReady,
   saveCodexApproval } from '../model/CodexSetup';
 import { EndpointRecord, readEndpointApprovals } from '../model/PluginEndpoints';
 import { PluginEntry, PluginView, PluginWorkbench } from '../model/PluginWorkbench';
+import { uiText } from '../model/UiStrings';
 import { CardView } from '../model/Workbench';
 
 interface SendReview { connection: CodexConnection; origin: string; chat: CodexChat; history: CodexTurn[]; turn: CodexTurn; }
+
+class CodexReferenceSource implements IDataSource {
+  private choices: CodexReferenceChoice[] = [];
+  private listeners: DataChangeListener[] = [];
+
+  totalCount(): number { return this.choices.length; }
+  getData(index: number): CodexReferenceChoice { return this.choices[index]; }
+  registerDataChangeListener(listener: DataChangeListener): void {
+    if (!this.listeners.includes(listener)) { this.listeners.push(listener); }
+  }
+  unregisterDataChangeListener(listener: DataChangeListener): void {
+    this.listeners = this.listeners.filter((entry: DataChangeListener): boolean => entry !== listener);
+  }
+  replace(choices: CodexReferenceChoice[]): void {
+    this.choices = choices;
+    this.listeners.forEach((listener: DataChangeListener): void => listener.onDataReloaded());
+  }
+}
 
 function sameConnection(left: CodexConnection | undefined, right: CodexConnection): boolean {
   return !!left && left.reference === right.reference && left.revision === right.revision &&
@@ -42,7 +61,7 @@ export struct CodexAssistant {
   @Prop surface: string = '#F8F7FC';
   @Prop line: string = '#237662BA';
   @Prop family: string = 'HarmonyOS Sans';
-  findCards: (query: string) => CodexLink[] = (): CodexLink[] => [];
+  findCards: (query: string) => CodexReferenceChoice[] = (): CodexReferenceChoice[] => [];
   readCard: (id: string) => Promise<CardView | undefined> = async (): Promise<CardView | undefined> => undefined;
   readAttachment?: ReadCodexAttachment;
   onOpenCard: (id: string) => void = (): void => {};
@@ -62,7 +81,8 @@ export struct CodexAssistant {
   @State private status: string = '';
   @State private choosing: boolean = false;
   @State private search: string = '';
-  @State private matches: CodexLink[] = [];
+  @State private referenceCount: number = 0;
+  @State private readingReference: boolean = false;
   @State private question: string = '';
   @State private action: string = 'codex.assist.ask';
   @State private promptComposing: boolean = false;
@@ -70,6 +90,9 @@ export struct CodexAssistant {
   private library?: PluginWorkbench;
   private history?: CodexHistory;
   private historyRead: number = 0;
+  private referenceRead: number = 0;
+  private readonly references: CodexReferenceSource = new CodexReferenceSource();
+  private readonly referenceScroller: Scroller = new Scroller();
   private runner?: CodexRun;
   private alive: boolean = false;
   private appliedInitial: string = '';
@@ -126,6 +149,7 @@ export struct CodexAssistant {
     this.closeMessageDialog();
     this.closeModelPicker();
     this.closeConnection();
+    this.closeLinkPicker();
     this.pendingReview = undefined;
     this.historyRead++;
     this.alive = false;
@@ -205,6 +229,7 @@ export struct CodexAssistant {
       this.historyRead++;
       this.loadingTurns = false;
       this.pendingReview = undefined;
+      this.closeLinkPicker();
       this.flushDraft(); this.closeSessionDialog(); this.closeMessageDialog(); this.closeModelPicker(); this.closeConnection();
     }
   }
@@ -220,7 +245,8 @@ export struct CodexAssistant {
     this.action = chat?.action ?? codexActions[0];
     this.promptComposing = false;
     this.pendingReview = undefined;
-    this.choosing = false; this.search = ''; this.matches = []; this.status = '';
+    this.closeLinkPicker();
+    this.status = '';
     this.readCurrentTurns();
   }
 
@@ -297,8 +323,30 @@ export struct CodexAssistant {
     if (index < 0 && links.length >= 16) { this.status = 'CodexReferenceLimit'; return; }
     if (index >= 0) { links[index] = link; } else { links.push(link); }
     if (this.changeChat(chat.id, { links })) {
-      if (this.status === 'CodexReferenceLimit') { this.status = ''; }
-      this.choosing = false; this.search = '';
+      if (this.status === 'CodexReferenceLimit' || this.status === 'CodexReferenceUnavailable') { this.status = ''; }
+      this.closeLinkPicker();
+    }
+  }
+
+  private async chooseReference(choice: CodexReferenceChoice): Promise<void> {
+    const chat = this.chat();
+    if (!this.alive || !chat || !this.choosing || !this.canEditSessions() || this.readingReference) { return; }
+    const request = ++this.referenceRead;
+    const owns = (): boolean => this.alive && this.choosing && this.canEditSessions() &&
+      this.referenceRead === request && this.chat()?.id === chat.id;
+    this.readingReference = true;
+    try {
+      const card = await this.readCard(choice.id);
+      if (!owns()) { return; }
+      if (!card || card.id !== choice.id || card.deleted || !card.source) {
+        this.status = 'CodexReferenceUnavailable';
+        return;
+      }
+      this.addLink({ id: card.id, source: card.source, title: card.title || uiText('还没起名字的想法', this.locale) });
+    } catch (_) {
+      if (owns()) { this.status = 'CodexReferenceUnavailable'; }
+    } finally {
+      if (this.referenceRead === request) { this.readingReference = false; }
     }
   }
 
@@ -312,16 +360,33 @@ export struct CodexAssistant {
   }
 
   private updateLinkSearch(value: string): void {
+    if (!this.choosing || !this.canEditSessions()) { return; }
+    this.referenceRead++;
+    this.readingReference = false;
     this.search = value;
     const links = this.chat()?.links ?? [];
     const attached = new Set<string>(links.map((link: CodexLink): string => link.id));
-    this.matches = this.findCards(value).filter((link: CodexLink): boolean => !attached.has(link.id));
+    const matches = this.findCards(value).filter((choice: CodexReferenceChoice): boolean => !attached.has(choice.id));
+    const hadResults = this.referenceCount > 0;
+    this.references.replace(matches);
+    this.referenceCount = matches.length;
+    if (hadResults && matches.length > 0) { this.referenceScroller.scrollToIndex(0, false, ScrollAlign.START); }
+  }
+
+  private closeLinkPicker(): void {
+    this.referenceRead++;
+    this.readingReference = false;
+    this.choosing = false;
+    this.search = '';
+    this.references.replace([]);
+    this.referenceCount = 0;
   }
 
   private toggleLinks(): void {
     if (!this.canEditSessions() || (this.chat()?.links.length ?? 0) >= 16) { return; }
-    this.choosing = !this.choosing;
-    if (this.choosing) { this.updateLinkSearch(''); }
+    if (this.choosing) { this.closeLinkPicker(); return; }
+    this.choosing = true;
+    this.updateLinkSearch('');
   }
 
   private selectChat(id: string): void {
@@ -618,7 +683,7 @@ export struct CodexAssistant {
   private canConfirmSend(): boolean {
     const chat = this.chat();
     const connection = this.selectedConnection();
-    return this.active && this.alive && !this.busy && !this.pendingReview && !this.promptComposing && !this.messageDialog &&
+    return this.active && this.alive && !this.busy && !this.pendingReview && !this.promptComposing && !this.messageDialog && !this.readingReference &&
       !!chat?.turns && !!this.assistant() && !!connection && !!this.connectionEndpoint(connection) &&
       canAskCodex(this.action, chat.links.length, this.prompt());
   }
@@ -739,6 +804,7 @@ export struct CodexAssistant {
       case 'CodexCopyFailed': return this.t('未能复制回答。', 'Could not copy the answer.');
       case 'CodexInvalidConnection': return this.t('请检查模型名称和请求路径。', 'Check the model name and request path.');
       case 'CodexReferenceChanged': return this.t('卡片已更新，请重新引用后发送。', 'A card changed. Link it again before sending.');
+      case 'CodexReferenceUnavailable': return this.t('无法读取所选卡片，请重新选择。', 'Could not read the selected card. Choose a card again.');
       case 'CodexReferenceLimit': return this.t('一次会话最多引用 16 张卡片。', 'A conversation can link up to 16 cards.');
       case 'CodexConnectionChanged': return this.t('模型端点已变更，请重新选择。', 'The model endpoint changed. Select it again.');
       case 'CodexIncompleteResponse': return this.t('未收到完整回答。', 'The answer was incomplete.');
@@ -754,19 +820,27 @@ export struct CodexAssistant {
   @Builder
   LinkPicker() {
     Column({ space: 8 }) {
-      TextInput({ text: this.search, placeholder: this.t('搜索要引用的卡片', 'Find a card to link') }).id('codex-find-card')
-        .fontSize(12).width('100%').onChange((value: string): void => this.updateLinkSearch(value))
-      if (this.matches.length === 0) {
+      Row({ space: 8 }) {
+        TextInput({ text: this.search, placeholder: this.t('搜索要引用的卡片', 'Find a card to link') }).id('codex-find-card')
+          .fontFamily(this.family).fontSize(12).layoutWeight(1).onChange((value: string): void => this.updateLinkSearch(value))
+        if (this.readingReference) {
+          LoadingProgress().width(16).height(16).color(this.accent).id('codex-reference-loading')
+        }
+      }.width('100%')
+      if (this.referenceCount === 0) {
         Text(this.t('没有可添加的卡片。', 'No matching cards to add.')).fontSize(12).fontColor(this.muted)
       } else {
-        Scroll() {
-          Column({ space: 2 }) {
-            ForEach(this.matches, (link: CodexLink) => {
-              Button(link.title, { type: ButtonType.Normal }).id('codex-link:' + link.id).fontSize(12).width('100%')
-                .fontColor(this.accent).backgroundColor(Color.Transparent).onClick(() => this.addLink(link))
-            }, (link: CodexLink): string => link.id)
-          }.width('100%')
-        }.width('100%').constraintSize({ maxHeight: 108 }).align(Alignment.TopStart).scrollBar(BarState.Off)
+        List({ scroller: this.referenceScroller }) {
+          LazyForEach(this.references, (choice: CodexReferenceChoice) => {
+            ListItem() {
+              Button(choice.title, { type: ButtonType.Normal }).id('codex-link:' + choice.id)
+                .fontFamily(this.family).fontSize(12).fontColor(this.accent).backgroundColor(Color.Transparent)
+                .width('100%').height(36).enabled(!this.readingReference && this.canEditSessions())
+                .onClick((): void => { this.chooseReference(choice); })
+            }.width('100%')
+          }, (choice: CodexReferenceChoice): string => choice.id + ':' + choice.title)
+        }.id('codex-reference-results').width('100%').height(Math.min(this.openKeyboardOnFocus ? 108 : 216, this.referenceCount * 36))
+          .cachedCount(2).scrollBar(BarState.Auto).edgeEffect(EdgeEffect.None)
       }
     }.width('100%')
   }

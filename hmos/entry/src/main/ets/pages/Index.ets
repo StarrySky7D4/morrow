@@ -70,7 +70,7 @@ import { util } from '@kit.ArkTS';
 import native from 'libmorrow.so';
 import { CardView, Command, Reply, TaskView, workbench } from '../model/Workbench';
 import { CardDeletion, confirmedCardDeletion, deletionUndoRemaining } from '../model/CardDeletion';
-import { CodexLink, CodexLinkRequest, CodexProposal, CodexTurn } from '../model/CodexAssist';
+import { CodexLink, CodexLinkRequest, CodexProposal, CodexReferenceChoice, CodexTurn } from '../model/CodexAssist';
 import { CodexAttachmentPage, readCodexAttachment } from '../model/CodexAttachment';
 import { CodexAssistant } from './CodexAssistant';
 import { mergeWorkspaceCard } from '../model/WorkspaceCatalog';
@@ -3086,10 +3086,16 @@ struct Index {
   private codexLink(c: CardView): CodexLink {
     return { id: c.id, title: c.title || this.t('还没起名字的想法'), source: c.source };
   }
-  private codexCards(query: string): CodexLink[] {
+  private codexCards(query: string): CodexReferenceChoice[] {
     const keyword = query.trim().toLowerCase();
-    return this.cards.filter((card: CardView): boolean => !card.deleted && !!card.source &&
-      this.codexLink(card).title.toLowerCase().includes(keyword)).slice(0, 24).map((card: CardView): CodexLink => this.codexLink(card));
+    const untitled = this.t('还没起名字的想法');
+    const matches: CodexReferenceChoice[] = [];
+    for (const card of this.cards) {
+      if (card.deleted || !card.source) { continue; }
+      const title = card.title || untitled;
+      if (title.toLowerCase().includes(keyword)) { matches.push({ id: card.id, title }); }
+    }
+    return matches;
   }
   private showCodex(card?: CardView): void {
     if (!this.workbenchShortcutAvailable() || this.busy || this.pending ||
@@ -8370,7 +8376,7 @@ struct Index {
       surface: this.surface(), line: this.line(), family: this.fontFamily || 'HarmonyOS Sans',
       active: this.pageAlive && this.foreground && this.ready && this.codexVisible() && !this.detailId && !this.settingsOpen &&
         !this.draftsOpen && !this.editorOpen && !this.attachmentPreviewOpen,
-      findCards: (query: string): CodexLink[] => this.codexCards(query),
+      findCards: (query: string): CodexReferenceChoice[] => this.codexCards(query),
       readCard: (id: string): Promise<CardView | undefined> => this.readCodexCard(id),
       readAttachment: (card: CardView, asset: AssetView, offset: number, imageBudget: number): Promise<CodexAttachmentPage> =>
         this.readCodexAsset(card, asset, offset, imageBudget),
