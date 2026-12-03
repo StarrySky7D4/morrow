@@ -27,7 +27,7 @@ function builder(name) {
 }
 const fieldNames=['appearanceStatus','appearanceView','preferenceStore','appearancePreferences','appearancePage','appearanceEpoch',
   'appearanceInputRevision','appearanceInputError','appearanceOperation','pageAlive','dark','theme','mode','glassOpacity','radius','themeColor','toneGray','lightness',
-  'canvasBackground','solid','canvasLiquid','canvasBlur','canvasOpacity','fontFamily','legacyFontFamily','fontRouteEpoch','fontPickerReturn',
+  'canvasBackground','solid','canvasLiquid','canvasBlur','canvasOpacity','canvasColor','fontFamily','legacyFontFamily','fontRouteEpoch','fontPickerReturn',
   'texture','mediaPlaying','textureCanvas','textureImporting','textureImportFailed','textureUnavailable','textureFiles','textureKey','textureLoad','textureVideo','textureVideoView',
   'textureMotionReduced','textureMotionListening','textureMotionChanged',
   'textureRouteEpoch','texturePickerReturn','textureLinkOpen','studioClosing','studioExitFinish','settingsOpen','settingsPage','viewportWidth','showAppearance','sidebarExpanded',

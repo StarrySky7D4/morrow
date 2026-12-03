@@ -7,6 +7,7 @@ export class MaterialChoice {
   blur: number = 22;
   opacity: number = 76;
   radius: number = 20;
+  inheritRadius: boolean = true;
   color: string = '';
   follow: string = '';
   depth: number = -1;
@@ -73,6 +74,7 @@ export class AppearanceSnapshot {
   canvasLiquid: boolean = false;
   canvasBlur: number = 0;
   canvasOpacity: number = 0;
+  canvasColor: string = '';
   texture: TextureSelection | null = null;
   mediaPlaying: boolean = true;
   font: string = '';
@@ -148,11 +150,12 @@ export function normalizeMaterials(input: MaterialChoice[]): MaterialChoice[] {
     v.id = old.id; v.enabled = old.enabled; v.mode = old.mode; v.blur = old.blur;
     v.opacity = old.opacity; v.radius = old.radius; v.color = old.color;
     v.follow = old.follow ?? ''; v.depth = old.depth ?? -1;
+    v.inheritRadius = old.inheritRadius === undefined ? false : old.inheritRadius;
     if (typeof v.id !== 'string' || !v.id || v.id.length > 256 || ids.has(v.id) ||
       typeof v.enabled !== 'boolean' || !['跟随主题', '磨砂', '超透', '液体玻璃'].includes(v.mode) ||
       !Number.isFinite(v.blur) || v.blur < 0 || v.blur > 40 ||
       !Number.isFinite(v.opacity) || v.opacity < 0 || v.opacity > 100 ||
-      !Number.isFinite(v.radius) || v.radius < 0 || v.radius > 32 ||
+      !Number.isFinite(v.radius) || v.radius < 0 || v.radius > 32 || typeof v.inheritRadius !== 'boolean' ||
       !Number.isFinite(v.depth) || (v.depth !== -1 && (v.depth < 0 || v.depth > 2)) ||
       typeof v.follow !== 'string' || v.follow.length > 256 ||
       (v.color !== '' && !/^#[0-9a-fA-F]{6}$/.test(v.color))) { throw new Error('Invalid material'); }

@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-04 **v157 / dev147** 透明画布可独立预览和应用染色。组件材质可分别恢复主题染色和圆角，圆角继承后随主题调整。[v157 验证](reports/ui-source/v157/validation.md)
+
 2026-12-04 **v156 / dev146** 主题色、纯色背景和组件材质在当前界面上打开色彩罗盘。支持拖动选色、明度、HEX 预览和应用。明度降到零后可找回原色相，取消会还原主题预览。[v156 验证](reports/ui-source/v156/validation.md)
 
 2026-12-04 **v155 / dev145** Tab 可聚焦卡片标题，Enter 或空格打开详情。关闭详情会回到原卡片。搜索框中用 Ctrl+N 新建卡片，关闭编辑器后可继续搜索。[v155 验证](reports/ui-source/v155/validation.md)

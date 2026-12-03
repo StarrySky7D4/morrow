@@ -50,12 +50,12 @@ const namespaces: Map<string, AppearanceNamespace> = new Map<string, AppearanceN
 
 const MAX_BYTES: number = 4 * 1024 * 1024;
 const knownKeys: string[] = ['theme', 'mode', 'opacity', 'radius', 'accent', 'grayscale', 'lightness',
-  'background', 'solid', 'canvasLiquid', 'canvasBlur', 'canvasOpacity', 'font', 'locale', 'daily',
+  'background', 'solid', 'canvasLiquid', 'canvasBlur', 'canvasOpacity', 'canvasColor', 'font', 'locale', 'daily',
   'materials', 'visualStyle', 'styleDepth', 'texture', 'mediaPlaying', 'tipTexts', 'sidebarExpanded', 'appearanceExpanded',
   'followSystemLanguage', 'codexFace'];
 const legacyOptional: string[] = ['materials', 'visualStyle', 'styleDepth', 'texture', 'mediaPlaying', 'tipTexts',
-  'sidebarExpanded', 'appearanceExpanded', 'followSystemLanguage', 'codexFace'];
-const materialKeys: string[] = ['id', 'enabled', 'mode', 'blur', 'opacity', 'radius', 'color', 'follow', 'depth'];
+  'sidebarExpanded', 'appearanceExpanded', 'followSystemLanguage', 'codexFace', 'canvasColor'];
+const materialKeys: string[] = ['id', 'enabled', 'mode', 'blur', 'opacity', 'radius', 'inheritRadius', 'color', 'follow', 'depth'];
 const tipKeys: string[] = ['corner', 'footer', 'daily', 'caption'];
 const tipItemKeys: string[] = ['id', 'text'];
 
@@ -143,7 +143,7 @@ function copy(value: AppearanceSnapshot): AppearanceSnapshot {
   next.theme = value.theme; next.mode = value.mode; next.opacity = value.opacity; next.radius = value.radius;
   next.accent = value.accent; next.grayscale = value.grayscale; next.lightness = value.lightness;
   next.background = value.background; next.solid = value.solid; next.canvasLiquid = value.canvasLiquid;
-  next.canvasBlur = value.canvasBlur; next.canvasOpacity = value.canvasOpacity; next.font = value.font;
+  next.canvasBlur = value.canvasBlur; next.canvasOpacity = value.canvasOpacity; next.canvasColor = value.canvasColor; next.font = value.font;
   next.texture = value.texture === null ? null : checkedTextureSelection(value.texture);
   next.mediaPlaying = value.mediaPlaying;
   next.locale = value.locale; next.followSystemLanguage = value.followSystemLanguage;
@@ -159,7 +159,7 @@ function checked(value: AppearanceSnapshot): AppearanceSnapshot {
     !finite(value.opacity, 20, 100) || !finite(value.radius, 0, 32) || !color(value.accent) ||
     !finite(value.grayscale, 0, 100) || !finite(value.lightness, 0, 100) ||
     !['默认', '纯色', '纹理', '透明'].includes(value.background) || !color(value.solid) ||
-    typeof value.canvasLiquid !== 'boolean' || !finite(value.canvasBlur, 0, 40) || !finite(value.canvasOpacity, 0, 100) ||
+    typeof value.canvasLiquid !== 'boolean' || !finite(value.canvasBlur, 0, 40) || !finite(value.canvasOpacity, 0, 100) || !color(value.canvasColor) ||
     typeof value.mediaPlaying !== 'boolean' || typeof value.sidebarExpanded !== 'boolean' || typeof value.appearanceExpanded !== 'boolean' ||
     typeof value.codexFace !== 'boolean' ||
     !scalar(value.font, 512) || !uiLanguages.includes(value.locale) || typeof value.followSystemLanguage !== 'boolean' ||
@@ -187,6 +187,7 @@ export function decodeAppearancePreferences(raw: string | undefined): Appearance
   if (fieldValue(input, 'materials') === undefined) { value.materials = []; }
   if (fieldValue(input, 'visualStyle') === undefined) { value.visualStyle = 'flat'; }
   if (fieldValue(input, 'styleDepth') === undefined) { value.styleDepth = 1; }
+  if (fieldValue(input, 'canvasColor') === undefined) { value.canvasColor = ''; }
   const textureRaw = fieldValue(input, 'texture');
   if (textureRaw === undefined) { value.texture = null; }
   else if (value.texture !== null) { fields(textureRaw); }
@@ -218,7 +219,7 @@ export function validateAppearanceCandidate(value: AppearanceSnapshot): Appearan
   const result = checked(value);
   for (const material of result.materials) {
     // Historic optional defaults apply only while decoding old records. A UI
-    // candidate must explicitly own every field, including follow and depth.
+    // candidate must explicitly own every field, including inherited radius.
     const original = value.materials.find((item: MaterialChoice): boolean => item.id === material.id)!;
     const keys = Object.keys(original);
     if (keys.length !== materialKeys.length || materialKeys.some((key: string): boolean => !keys.includes(key))) {

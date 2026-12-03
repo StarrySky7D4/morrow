@@ -28,7 +28,7 @@ test('existing explicit languages and the new system choice round-trip through t
 test('complete real snapshot and all supported styles round-trip', () => {
   for (const visualStyle of ['flat', 'neumorphism', 'paper', 'clay', 'fluent', 'brutalist', 'industrial']) {
     const value = snapshot({ theme: '自定义', mode: '液体玻璃', opacity: 20, radius: 0, accent: '#123456', grayscale: 100,
-      lightness: 0, background: '透明', solid: '#FFFFFF', canvasLiquid: true, canvasBlur: 40, canvasOpacity: 100,
+      lightness: 0, background: '透明', solid: '#FFFFFF', canvasLiquid: true, canvasBlur: 40, canvasOpacity: 100, canvasColor: '#E7C7DB',
       font: 'HarmonyOS Sans', locale: 'ru', daily: ['给自己倒一杯水'], materials: [material('music', { depth: 2 })], visualStyle, styleDepth: 2 });
     assert.deepEqual(plain(decode(encode(value, undefined))), plain(value));
   }
@@ -45,6 +45,30 @@ test('legacy optional materials, texture, tips and panels preserve stored values
   assert.equal(restored.codexFace, false);
   assert.equal(decode(encode(snapshot({ codexFace: true }), JSON.stringify(old))).codexFace, true);
 });
+test('legacy canvas colors and component radii upgrade independently and preserve other fields', () => {
+  const old = plain(snapshot({ solid: '#F1E2D3', canvasOpacity: 43, materials: [
+    material('hero', { enabled: true, radius: 0, opacity: 35, color: '#112233' })
+  ] }));
+  delete old.canvasColor;
+  delete old.materials[0].inheritRadius;
+  const raw = JSON.stringify(old).replace('"id":"hero"', '"id":"hero","future":9007199254740993');
+  const restored = decode(raw);
+  assert.equal(restored.canvasColor, '');
+  assert.equal(restored.materials[0].inheritRadius, false);
+  assert.equal(restored.materials[0].radius, 0);
+  restored.canvasColor = '#12AA34';
+  restored.materials[0].inheritRadius = true;
+  const encoded = encode(restored, raw);
+  assert.ok(encoded.includes('"future":9007199254740993'));
+  assert.deepEqual(plain(decode(encoded)), plain(restored));
+  assert.equal(restored.solid, '#F1E2D3');
+  assert.equal(restored.canvasOpacity, 43);
+  assert.equal(restored.materials[0].opacity, 35);
+  assert.equal(restored.materials[0].color, '#112233');
+  const invalid = JSON.parse(encoded);
+  invalid.materials[0].inheritRadius = null;
+  assert.throws(() => decode(JSON.stringify(invalid)), /Invalid material/);
+});
 test('texture preferences bind exact private identity and media limits without provider paths', () => {
   const texture = { name: '旧照片.PNG', kind: 'image', asset: 'a'.repeat(64), byteLength: 25 * 1024 * 1024 };
   const value = snapshot({ background: '纹理', texture, mediaPlaying: false });
@@ -57,7 +81,7 @@ test('texture preferences bind exact private identity and media limits without p
 });
 test('missing core fields and missing candidate fields cannot become defaults', () => {
   for (const key of Object.keys(snapshot()).filter(key => !['materials', 'visualStyle', 'styleDepth', 'texture', 'mediaPlaying', 'tipTexts',
-    'sidebarExpanded', 'appearanceExpanded', 'followSystemLanguage', 'codexFace'].includes(key))) {
+    'sidebarExpanded', 'appearanceExpanded', 'followSystemLanguage', 'codexFace', 'canvasColor'].includes(key))) {
     const missing = plain(snapshot()); delete missing[key]; assert.throws(() => decode(JSON.stringify(missing)), /Incomplete/);
   }
   for (const key of Object.keys(snapshot())) {
@@ -66,7 +90,7 @@ test('missing core fields and missing candidate fields cannot become defaults', 
 });
 test('all root known wrong types reject instead of coercion or clamping', () => {
   const invalid = { theme: true, mode: 0, opacity: '76', radius: null, accent: 3, grayscale: '1', lightness: false,
-    background: [], solid: {}, canvasLiquid: 'false', canvasBlur: '0', canvasOpacity: null, font: 7, locale: true,
+    background: [], solid: {}, canvasLiquid: 'false', canvasBlur: '0', canvasOpacity: null, canvasColor: '#12345678', font: 7, locale: true,
     daily: {}, materials: {}, visualStyle: null, styleDepth: '1', texture: {}, mediaPlaying: 'true',
     sidebarExpanded: 'false', appearanceExpanded: 1, followSystemLanguage: 'true', codexFace: 'false' };
   for (const [key, value] of Object.entries(invalid)) assert.throws(() => decode(JSON.stringify(snapshot({ [key]: value }))), key);
@@ -130,7 +154,7 @@ test('unknown-field encoded budget is checked before writing', () => {
 test('full candidate rejects undeclared properties instead of installing a new unknown contract', () => {
   assert.throws(() => validate(snapshot({future:'new'})), /Incomplete/);
   assert.throws(() => validate(snapshot({materials:[material('a',{future:true})]})), /Incomplete/);
-  for (const key of ['follow','depth']) {
+  for (const key of ['follow','depth','inheritRadius']) {
     const old=plain(material('a'));delete old[key];
     assert.doesNotThrow(()=>decode(JSON.stringify(snapshot({materials:[old]}))));
     assert.throws(()=>validate(snapshot({materials:[old]})),/Incomplete/);

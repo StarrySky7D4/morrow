@@ -40,7 +40,8 @@ vm.runInNewContext(compile(motionMethods, motionFile), { exports: motion, ...app
   GradientDirection: { RightBottom: 'right-bottom' },
   GlassRim: props => paintedRims.push(plain(props)),
   curves: { cubicBezierCurve(...controls) { assert.deepEqual(controls, [.645, .045, .355, 1]); return { interpolate: t => t }; } } });
-const methods = ['themePalette', 'themeOverridesMaterials', 'surfaceShadow', 'surfaceHighlight', 'depthFor', 'material', 'modeFor', 'round', 'surface', 'tone', 'baseColor', 'ink',
+const methods = ['themePalette', 'themeOverridesMaterials', 'surfaceShadow', 'surfaceHighlight', 'depthFor', 'material', 'modeFor', 'round', 'surface',
+  'surfaceRadius', 'previewRadius', 'compassPreviewFor', 'tone', 'baseColor', 'ink',
   'muted', 'accent', 'line', 'glassEdge', 'glassBorder', 'targetGlassBorder', 'materialBlur', 'gradient', 'materialGradient', 'hasLiquidRim', 'rimHitTest',
   'liquidMotionEnabled', 'dialogGradient', 'canvasBackgroundColorValue', 'studioDialogHeight', 'studioDialogWidth',
   'studioBarrierColor', 'inputAppearanceTarget', 'inputAppearance', 'editorFieldFocused', 'leaseFocusChanged', 'glassPaintTarget',
@@ -68,9 +69,28 @@ function page(density = 1) {
     getUIContext: () => ({ vp2px: value => { pxCalls.push(value); return value * density; }, createAnimator(config) {
       const a = { config, play() {}, cancel() { this.onCancel?.(); } }; animations.push(a); return a;
     } }),
-    rememberSurface() {}, previewMode: () => p.mode, previewRadius: () => p.round(20), previewDepth: () => p.styleDepth, previewMaterial: () => undefined });
-  return { p, nodes, pxCalls, animations, material: (id, values) => Object.assign(new appearance.MaterialChoice(), { id, enabled: true }, values) };
+    rememberSurface() {}, previewMode: () => p.mode, previewDepth: () => p.styleDepth, previewMaterial: () => undefined });
+  return { p, nodes, pxCalls, animations, material: (id, values = {}) => Object.assign(new appearance.MaterialChoice(),
+    { id, enabled: true, inheritRadius: !Object.hasOwn(values, 'radius') }, values) };
 }
+
+test('the live material and draft preview use the theme radius after restoring inheritance', () => {
+  const { p, material } = page();
+  const own = material('hero', { radius: 8, opacity: 35, color: '#224466' });
+  p.materials = [own, material('search', { follow: 'hero' })];
+  p.previewMaterial = () => own;
+  assert.equal(p.round(20, 'search'), 8);
+  assert.equal(p.previewRadius(), 8);
+  own.inheritRadius = true;
+  p.radius = 13;
+  p.visualStyle = 'industrial';
+  const effective = 13 * appearance.styleRadiusScale('industrial');
+  assert.equal(p.round(20, 'hero'), effective);
+  assert.equal(p.round(20, 'search'), effective);
+  assert.equal(p.previewRadius(), effective);
+  assert.equal(p.material('hero').opacity, 35);
+  assert.equal(p.material('hero').color, '#224466');
+});
 
 test('theme plugin tokens follow light and dark while material override is independently reversible', () => {
   const { p, material } = page();

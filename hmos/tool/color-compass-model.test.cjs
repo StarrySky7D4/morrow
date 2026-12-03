@@ -23,7 +23,7 @@ const model = compile(fs.readFileSync(path.join(__dirname, '../entry/src/main/et
 const { parseCompassHex, hsvFromHex, hexFromHsv, hsvFromWheel } = model;
 const methods = ['paneRoute', 'rememberPaneFocus', 'foregroundSurfaceAvailable', 'topStudioDialog', 'studioDialogsAnimate',
   'beginStudioExit', 'finishStudioExit', 'themePalette', 'themeOverridesMaterials', 'applyThemeView', 'editingOwnMaterial',
-  'colorTargetAvailable', 'openColorCompass', 'colorCompassEditable', 'revokeColorCompass', 'selectCompassColor',
+  'colorTargetAvailable', 'openColorCompass', 'colorCompassEditable', 'revokeColorCompass', 'compassPreviewFor', 'canvasTint', 'selectCompassColor',
   'editCompassHex', 'submitCompassHex', 'closeColorCompass'];
 const { ActualCompass } = compile('export class ActualCompass {\n' + methods.map(name => member(name)).join('\n') + '\n}', model);
 
@@ -32,7 +32,7 @@ function fixture(overrides = {}) {
   const view = Object.assign(new ActualCompass(), {
     ready: true, foreground: true, pageAlive: true, section: '概览', libraryScope: 'fixture',
     settingsOpen: true, settingsPage: '设置', musicView: { lyricsOpen: false }, themeView: {},
-    themeColor: '#7662BA', solid: '#E5DEF0', canvasBackground: '纯色', compassThemePreview: '',
+    themeColor: '#7662BA', solid: '#E5DEF0', canvasBackground: '纯色', canvasColor: '', compassPreview: '',
     studioClosing: '', textureMotionReduced: false, materialDraft: { id: 'hero', color: '#916092', enabled: true, follow: '' },
     accent: () => '#7662BA',
     surface: () => '#FFFFFF',
@@ -40,7 +40,7 @@ function fixture(overrides = {}) {
     syncTextureCanvas() {},
     releaseStudioInput() {},
     animateGlass(update) { update(); },
-    persistAppearance() { changes.push(['preferences', this.themeColor, this.solid]); },
+    persistAppearance() { changes.push(['preferences', this.themeColor, this.solid, this.canvasColor]); },
     changeMaterial(key, color) { changes.push(['material-draft', key, color, this.materialDraft.id]); }
   }, overrides);
   return { view, changes };
@@ -69,17 +69,17 @@ test('theme HEX preview leaves saved input separate, and apply commits exactly o
   const { view, changes } = fixture();
   view.openColorCompass('theme', 'theme-color-compass');
   view.editCompassHex('2da561');
-  assert.equal(view.compassThemePreview, '');
+  assert.equal(view.compassPreviewFor('theme'), '');
   view.submitCompassHex(false);
   assert.equal(view.compassHex, '#2DA561');
-  assert.equal(view.compassThemePreview, '#2DA561');
+  assert.equal(view.compassPreviewFor('theme'), '#2DA561');
   assert.equal(view.themeColor, '#7662BA');
   view.submitCompassHex(true);
   assert.deepEqual(changes, []);
   view.finishStudioExit('color-compass');
   view.finishStudioExit('color-compass');
-  assert.equal(view.compassThemePreview, '');
-  assert.deepEqual(changes, [['preferences', '#2DA561', '#E5DEF0']]);
+  assert.equal(view.compassPreview, '');
+  assert.deepEqual(changes, [['preferences', '#2DA561', '#E5DEF0', '']]);
 });
 
 test('invalid and composing HEX input cannot publish a color', () => {
@@ -91,7 +91,7 @@ test('invalid and composing HEX input cannot publish a color', () => {
   view.editCompassHex('112233', { value: '112233' });
   view.submitCompassHex(true);
   assert.equal(view.studioClosing, '');
-  assert.equal(view.compassThemePreview, '');
+  assert.equal(view.compassPreview, '');
   assert.deepEqual(changes, []);
 });
 
@@ -109,7 +109,7 @@ test('cancellation and an intervening theme change discard the preview and the p
       view.closeColorCompass();
     }
     view.finishStudioExit('color-compass');
-    assert.equal(view.compassThemePreview, '');
+    assert.equal(view.compassPreview, '');
     assert.equal(view.themeColor, '#7662BA');
     assert.deepEqual(changes, []);
   }
@@ -119,7 +119,7 @@ test('solid and material apply affect their own targets, with material still a d
   const { view, changes } = fixture();
   view.openColorCompass('solid', 'solid-color-compass');
   view.selectCompassColor(hsvFromHex('#112233'));
-  assert.equal(view.compassThemePreview, '');
+  assert.equal(view.compassPreview, '');
   assert.equal(view.solid, '#E5DEF0');
   view.submitCompassHex(true);
   view.finishStudioExit('color-compass');
@@ -128,5 +128,41 @@ test('solid and material apply affect their own targets, with material still a d
   view.editCompassHex('445566');
   view.submitCompassHex(true);
   view.finishStudioExit('color-compass');
-  assert.deepEqual(changes, [['preferences', '#7662BA', '#112233'], ['material-draft', 'color', '#445566', 'hero']]);
+  assert.deepEqual(changes, [['preferences', '#7662BA', '#112233', ''], ['material-draft', 'color', '#445566', 'hero']]);
+});
+
+test('canvas tint previews only the translucent layer and commits through the same preference route', () => {
+  const { view, changes } = fixture({ canvasBackground: '透明', canvasColor: '#224466' });
+  view.openColorCompass('canvas', 'canvas-color-compass');
+  assert.equal(view.compassHex, '#224466');
+  view.selectCompassColor(hsvFromHex('#D02A63'));
+  assert.equal(view.canvasTint(), '#D02A63');
+  assert.equal(view.canvasColor, '#224466');
+  assert.equal(view.compassPreviewFor('theme'), '');
+  view.closeColorCompass();
+  view.finishStudioExit('color-compass');
+  assert.equal(view.canvasTint(), '#224466');
+  assert.deepEqual(changes, []);
+  view.openColorCompass('canvas', 'canvas-color-compass');
+  view.editCompassHex('226699');
+  view.submitCompassHex(true);
+  view.finishStudioExit('color-compass');
+  assert.deepEqual(changes, [['preferences', '#7662BA', '#E5DEF0', '#226699']]);
+});
+
+test('canvas color cannot commit into a replacement backdrop or a full theme', () => {
+  for (const replacement of ['texture', 'theme']) {
+    const { view, changes } = fixture({ canvasBackground: '透明', canvasColor: '#224466' });
+    view.openColorCompass('canvas', 'canvas-color-compass');
+    view.selectCompassColor(hsvFromHex('#112233'));
+    view.submitCompassHex(true);
+    if (replacement === 'texture') { view.canvasBackground = '纹理'; }
+    else {
+      view.applyThemeView({ presentation: { entry: { digest: 'theme', overrideMaterials: true }, description: { light: {} } } });
+    }
+    view.finishStudioExit('color-compass');
+    assert.equal(view.canvasColor, '#224466');
+    assert.equal(view.compassPreview, '');
+    assert.deepEqual(changes, []);
+  }
 });

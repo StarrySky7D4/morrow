@@ -145,7 +145,7 @@ interface BodyPreviewPress { owner: string; source: SourceType; value: DraftText
 interface BodyPasteCaretEcho { owner: string; target: DraftTextValue; caret: number; }
 interface EditorFieldFocus { owner: string; name: string; }
 interface PaneFocusOrigin { id: string; library: string; route: string; keyboard?: boolean; }
-type ColorCompassTarget = 'theme' | 'solid' | 'material';
+type ColorCompassTarget = 'theme' | 'solid' | 'canvas' | 'material';
 interface ColorCompassSession { target: ColorCompassTarget; route: string; material: string; }
 type StudioDialogKind = '' | 'drafts' | 'editor' | 'detail' | 'codex' | 'attachment' | 'import-decisions' |
   'lyrics' | 'lyrics-search' | 'texture' | 'color-compass';
@@ -463,6 +463,7 @@ struct Index {
   @State canvasLiquid: boolean = false;
   @State canvasBlur: number = 0;
   @State canvasOpacity: number = 0;
+  @State canvasColor: string = '';
   @State texture: TextureSelection | null = null;
   @State mediaPlaying: boolean = true;
   @State textureMotionReduced: boolean = false;
@@ -524,7 +525,7 @@ struct Index {
   @State private compassHexComposing: boolean = false;
   @State private compassHexFocused: boolean = false;
   @State private compassRevoked: boolean = false;
-  @State private compassThemePreview: string = '';
+  @State private compassPreview: string = '';
   @State showTone: boolean = false;
   @State playlistOpen: boolean = false;
   @State @Watch('updateMarkdown') previewBody: boolean = false;
@@ -4069,6 +4070,7 @@ struct Index {
     const compass = this.colorCompass;
     if ((compass?.target === 'theme' && v.accent !== this.themeColor) ||
       (compass?.target === 'solid' && (v.solid !== this.solid || v.background !== this.canvasBackground)) ||
+      (compass?.target === 'canvas' && (v.canvasColor !== this.canvasColor || v.background !== this.canvasBackground)) ||
       (compass?.target === 'material' &&
         v.materials.find((material: MaterialChoice) => material.id === compass.material)?.color !==
           this.materials.find((material: MaterialChoice) => material.id === compass.material)?.color)) {
@@ -4077,7 +4079,7 @@ struct Index {
     this.theme = v.theme; this.mode = v.mode; this.glassOpacity = v.opacity; this.radius = v.radius;
     this.themeColor = v.accent; this.toneGray = v.grayscale; this.lightness = v.lightness;
     this.canvasBackground = v.background; this.solid = v.solid; this.canvasLiquid = v.canvasLiquid;
-    this.canvasBlur = v.canvasBlur; this.canvasOpacity = v.canvasOpacity;
+    this.canvasBlur = v.canvasBlur; this.canvasOpacity = v.canvasOpacity; this.canvasColor = v.canvasColor;
     this.texture = v.texture; this.mediaPlaying = v.mediaPlaying;
     this.legacyFontFamily = v.font;
     if (!this.fontView || this.fontView.revision === '0') { this.fontFamily = v.font; }
@@ -4107,7 +4109,7 @@ struct Index {
     v.theme = this.theme; v.mode = this.mode; v.opacity = this.glassOpacity; v.radius = this.radius;
     v.accent = this.themeColor; v.grayscale = this.toneGray; v.lightness = this.lightness;
     v.background = this.canvasBackground; v.solid = this.solid; v.canvasLiquid = this.canvasLiquid;
-    v.canvasBlur = this.canvasBlur; v.canvasOpacity = this.canvasOpacity;
+    v.canvasBlur = this.canvasBlur; v.canvasOpacity = this.canvasOpacity; v.canvasColor = this.canvasColor;
     v.texture = this.texture; v.mediaPlaying = this.mediaPlaying;
     v.font = this.legacyFontFamily; v.locale = this.locale; v.followSystemLanguage = this.followSystemLanguage;
     v.daily = this.daily; v.materials = this.materials; v.tipTexts = this.tipTexts;
@@ -4416,7 +4418,7 @@ struct Index {
   private tone(color: string, amount: number = .08): string {
     const theme = this.themePalette();
     if (theme) { return mix(color, theme.accent, amount); }
-    return themeTint(color, this.compassThemePreview || this.themeColor, this.theme === '自定义' ? this.toneGray : undefined, amount);
+    return themeTint(color, this.compassPreviewFor('theme') || this.themeColor, this.theme === '自定义' ? this.toneGray : undefined, amount);
   }
   private baseColor(): string {
     const theme = this.themePalette();
@@ -4426,6 +4428,9 @@ struct Index {
   }
   private canvasBackgroundColorValue(): string {
     return !this.themeOverridesMaterials() && this.canvasBackground === '纯色' && this.solid.length > 0 ? this.solid : this.baseColor();
+  }
+  private canvasTint(): string {
+    return this.compassPreviewFor('canvas') || this.canvasColor || this.surface();
   }
   private surface(): string {
     return this.themePalette()?.surface ?? (this.theme === '自定义'
@@ -4711,9 +4716,12 @@ struct Index {
       if (this.pageAlive) { this.materialSaving = false; this.refreshAppearanceState(); }
     }
   }
-  private setMaterialValue(field: string, value: number): void {
+  private setMaterialValue(field: string, value: number, inheritRadius: boolean = false): void {
     const v = JSON.parse(JSON.stringify(this.materialDraft)) as MaterialChoice;
-    if (field === 'blur') { v.blur = value; } else if (field === 'opacity') { v.opacity = value; } else if (field === 'depth') { v.depth = value; } else { v.radius = value; }
+    if (field === 'blur') { v.blur = value; }
+    else if (field === 'opacity') { v.opacity = value; }
+    else if (field === 'depth') { v.depth = value; }
+    else { v.radius = value; v.inheritRadius = inheritRadius; }
     this.animateGlass((): void => { this.materialDraft = v; });
   }
   private cardAction(c: CardView, action: string, value: string = ''): void {
@@ -5582,7 +5590,7 @@ struct Index {
   private accent(): string {
     const theme = this.themePalette();
     if (theme) { return theme.accent; }
-    const custom = this.compassThemePreview || this.themeColor;
+    const custom = this.compassPreviewFor('theme') || this.themeColor;
     if (!custom) { return this.tone(this.dark ? '#C0AFFA' : '#7662BA', 0); }
     const selected = this.tone(custom, 0); const base = this.baseColor();
     if (contrast(selected, base) >= 4.5) { return selected; }
@@ -5616,9 +5624,11 @@ struct Index {
   }
   private styleEdgeWidth(): number { return this.visualStyle === 'brutalist' ? 1.8 : 1; }
   private round(value: number, id: string = ''): number {
-    const local = this.material(id);
+    return value * this.surfaceRadius(this.material(id)) / 20;
+  }
+  private surfaceRadius(local?: MaterialChoice): number {
     const radius = this.themeOverridesMaterials() ? this.themePalette()?.radius ?? this.radius : this.radius;
-    return value * (local ? local.radius : radius * styleRadiusScale(this.visualStyle)) / 20;
+    return local && !local.inheritRadius ? local.radius : radius * styleRadiusScale(this.visualStyle);
   }
   private label(section: string): string {
     return this.t(section === '灵感' ? '灵感收件箱' : section === '进行中' ? '小项目' : section === '实验' ? '实验室' : section === '收藏' ? '已收藏' : section);
@@ -6022,7 +6032,7 @@ struct Index {
             }
           }, (theme: ThemePresentation): string => theme.entry.digest)
         } else {
-          IdeaOrb({ themeColor: this.compassThemePreview || this.themeColor, toneGray: this.theme === '自定义' ? this.toneGray : undefined,
+          IdeaOrb({ themeColor: this.compassPreviewFor('theme') || this.themeColor, toneGray: this.theme === '自定义' ? this.toneGray : undefined,
             accent: this.accent() }).position({ right: this.contentWidth < 520 ? -145 : -20, top: -70 }).opacity(this.contentWidth < 520 ? .24 : 1)
         }
       }.width('100%').height('100%').borderRadius(this.glassCorner(23, 'panel:hero')).clip(true).hitTestBehavior(HitTestMode.None)
@@ -6731,7 +6741,8 @@ struct Index {
           .border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(11) })
           .onClick(() => this.openColorCompass('theme', 'theme-color-compass'))
         Row() {
-          Text(this.compassThemePreview || this.themeColor ? '全局颜色 · ' + (this.compassThemePreview || this.themeColor) : '默认主题色 · 全局控件')
+          Text(this.compassPreviewFor('theme') || this.themeColor ?
+            '全局颜色 · ' + (this.compassPreviewFor('theme') || this.themeColor) : '默认主题色 · 全局控件')
             .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()).layoutWeight(1).id('theme-color-value')
           Text(this.t('恢复默认')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent())
             .onClick(() => this.animateGlass((): void => { this.themeColor = ''; this.persistAppearance(); }))
@@ -6781,12 +6792,13 @@ struct Index {
           .onClick(() => this.openColorCompass('solid', 'solid-color-compass'))
       }
       if (this.canvasBackground === '透明') {
-        this.SettingLabel('画布模糊', () => `${Math.round(this.canvasBlur * 2.5)}%`)
-        this.SettingsSlider('canvas-blur', '画布模糊', () => this.canvasBlur, 40,
+        this.SettingLabel('磨砂效果', () => `${Math.round(this.canvasBlur * 2.5)}%`)
+        this.SettingsSlider('canvas-blur', '磨砂效果', () => this.canvasBlur, 40,
           (v: number) => { this.canvasBlur = v; }, { step: .4, compact: true, save: true })
-        this.SettingLabel('画布不透明度', () => `${Math.round(this.canvasOpacity)}%`)
-        this.SettingsSlider('canvas-opacity', '画布不透明度', () => this.canvasOpacity, 100,
+        this.SettingLabel('染色不透明度', () => `${Math.round(this.canvasOpacity)}%`)
+        this.SettingsSlider('canvas-opacity', '染色不透明度', () => this.canvasOpacity, 100,
           (v: number) => { this.canvasOpacity = v; }, { compact: true, save: true })
+        this.SurfaceColorButton('canvas', 'canvas-color-compass', () => this.accent())
       }
       if (this.canvasBackground === '纹理') {
         this.TextureSettings()
@@ -6966,7 +6978,7 @@ struct Index {
   }
   private previewMaterial(): MaterialChoice | undefined { return resolveMaterial(this.previewMaterials(), this.materialDraft.id); }
   private editingOwnMaterial(): boolean { return this.materialDraft.enabled && this.materialDraft.follow.length === 0; }
-  private previewRadius(): number { return this.previewMaterial()?.radius ?? this.radius * styleRadiusScale(this.visualStyle); }
+  private previewRadius(): number { return this.surfaceRadius(this.previewMaterial()); }
   private previewDepth(): number { const depth = this.previewMaterial()?.depth ?? -1; return depth < 0 ? this.styleDepth : depth; }
   private previewMode(): string { const m = this.previewMaterial(); return m && m.mode !== '跟随主题' ? m.mode : this.mode; }
   private materialSource(id: string): string {
@@ -6980,6 +6992,7 @@ struct Index {
   }
   private colorTargetAvailable(target: ColorCompassTarget): boolean {
     if (target === 'solid') { return !this.themeOverridesMaterials() && this.canvasBackground === '纯色'; }
+    if (target === 'canvas') { return !this.themeOverridesMaterials() && this.canvasBackground === '透明'; }
     if (this.themePalette()) { return false; }
     return target === 'theme' || (this.settingsOpen && this.settingsPage.startsWith('材质 /') &&
       this.editingOwnMaterial() && !this.materialSaving);
@@ -6987,7 +7000,8 @@ struct Index {
   private openColorCompass(target: ColorCompassTarget, opener: string): void {
     if (!this.foregroundSurfaceAvailable() || !this.colorTargetAvailable(target)) { return; }
     const color = target === 'theme' ? this.themeColor || this.accent() :
-      target === 'solid' ? this.solid || '#E5DEF0' : this.materialDraft.color || this.surface();
+      target === 'solid' ? this.solid || '#E5DEF0' : target === 'canvas' ? this.canvasTint() :
+        this.materialDraft.color || this.surface();
     this.compassColor = hsvFromHex(color);
     this.compassHex = hexFromHsv(this.compassColor);
     this.compassHexInvalid = false;
@@ -7005,7 +7019,10 @@ struct Index {
   }
   private revokeColorCompass(): void {
     this.compassRevoked = true;
-    this.compassThemePreview = '';
+    this.compassPreview = '';
+  }
+  private compassPreviewFor(target: ColorCompassTarget): string {
+    return this.colorCompass?.target === target ? this.compassPreview : '';
   }
   private selectCompassColor(color: CompassColor): void {
     if (!this.colorCompassEditable()) { return; }
@@ -7013,9 +7030,10 @@ struct Index {
     this.compassHex = hexFromHsv(color);
     this.compassHexInvalid = false;
     this.compassHexComposing = false;
-    if (this.colorCompass?.target === 'theme' && this.compassThemePreview !== this.compassHex) {
-      this.finishGlassPaint();
-      this.compassThemePreview = this.compassHex;
+    const target = this.colorCompass?.target;
+    if ((target === 'theme' || target === 'canvas') && this.compassPreview !== this.compassHex) {
+      if (target === 'theme') { this.finishGlassPaint(); }
+      this.compassPreview = this.compassHex;
     }
   }
   private editCompassHex(value: string, preview?: PreviewText): void {
@@ -7037,19 +7055,39 @@ struct Index {
     this.beginStudioExit('color-compass', () => {
       if (this.colorCompass !== session) { return; }
       const selected = this.colorCompassEditable() ? value : undefined;
-      this.colorCompass = undefined;
-      if (!this.pageAlive || !this.foreground) { this.compassThemePreview = ''; return; }
-      if (selected && session.target === 'material') { this.changeMaterial('color', selected); return; }
-      if (selected || this.compassThemePreview) {
-        this.animateGlass((): void => {
-          this.compassThemePreview = '';
-          if (selected && session.target === 'theme') { this.themeColor = selected; }
-          if (selected && session.target === 'solid') { this.solid = selected; }
-        });
+      if (!this.pageAlive || !this.foreground) {
+        this.colorCompass = undefined;
+        this.compassPreview = '';
+        return;
       }
+      if (session.target === 'material') {
+        this.colorCompass = undefined;
+        if (selected) { this.changeMaterial('color', selected); }
+        return;
+      }
+      if (!selected && !this.compassPreview) { this.colorCompass = undefined; return; }
+      this.animateGlass((): void => {
+        this.colorCompass = undefined;
+        this.compassPreview = '';
+        if (!selected) { return; }
+        if (session.target === 'theme') { this.themeColor = selected; }
+        else if (session.target === 'solid') { this.solid = selected; }
+        else { this.canvasColor = selected; }
+      });
       if (selected) { this.persistAppearance(); }
     });
     this.releaseStudioInput();
+  }
+  @Builder
+  private SurfaceColorButton(target: ColorCompassTarget, id: string, iconColor: () => string) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 8 }) {
+        this.Glyph(() => 0xf24f, 16, iconColor)
+        Text(this.t('调色罗盘 · 自定义')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent())
+      }.justifyContent(FlexAlign.Center)
+    }.width('100%').height(38).backgroundColor(Color.Transparent)
+      .border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(11) })
+      .id(id).enabled(this.colorTargetAvailable(target)).onClick(() => this.openColorCompass(target, id))
   }
   @Builder
   MaterialList() {
@@ -7200,19 +7238,28 @@ struct Index {
       this.SettingLabel('不透明度', () => Math.round(this.materialDraft.opacity) + '%')
       this.SettingsSlider('component-opacity', '不透明度', () => this.materialDraft.opacity, 100,
         (v: number) => this.setMaterialValue('opacity', v))
-      this.SettingLabel('圆角', () => Math.round(this.materialDraft.radius / 32 * 100) + '%')
-      this.SettingsSlider('component-radius', '圆角', () => this.materialDraft.radius, 32,
+      this.SettingLabel('圆角', () => Math.round((this.materialDraft.inheritRadius ? this.radius : this.materialDraft.radius) / 32 * 100) + '%')
+      this.SettingsSlider('component-radius', '圆角', () => this.materialDraft.inheritRadius ? this.radius : this.materialDraft.radius, 32,
         (v: number) => this.setMaterialValue('radius', v), { step: .32 })
+      Row() {
+        Button(this.t('跟随主题'), { type: ButtonType.Normal }).id('component-radius-inherit')
+          .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
+          .enabled(!this.materialDraft.inheritRadius).onClick(() => this.setMaterialValue('radius', this.radius, true))
+      }.width('100%').justifyContent(FlexAlign.End)
       if (this.visualStyle !== 'flat') {
         this.SettingLabel('立体深度', () => Math.round(this.previewDepth() * 100) + '%')
         this.SettingsSlider('component-style-depth', '立体深度', () => this.previewDepth() * 100, 200,
           (v: number) => this.setMaterialValue('depth', v / 100), { step: 2 })
         Button(this.t('跟随主题'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
-          .onClick(() => this.setMaterialValue('depth', -1))
+          .enabled(this.materialDraft.depth >= 0).onClick(() => this.setMaterialValue('depth', -1))
       }
-      Button(this.t('自定义颜色'), { type: ButtonType.Normal }).id('material-color-compass').fontSize(12)
-        .borderRadius(this.round(11)).fontColor(this.accent()).backgroundColor(Color.Transparent)
-        .enabled(this.colorTargetAvailable('material')).onClick(() => this.openColorCompass('material', 'material-color-compass'))
+      if (!this.themePalette()) {
+        this.SurfaceColorButton('material', 'material-color-compass', () => this.materialDraft.color || this.accent())
+        Button(this.t('使用主题染色'), { type: ButtonType.Normal }).id('component-color-inherit')
+          .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
+          .enabled(this.colorTargetAvailable('material') && this.materialDraft.color.length > 0)
+          .onClick(() => this.changeMaterial('color', ''))
+      }
       }.width('100%').enabled(this.editingOwnMaterial()).opacity(this.editingOwnMaterial() ? 1 : .5)
       Text(this.t('预览中的改动仅在应用后保存。关闭自定义即可重新跟随全局主题。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).lineHeight(19).fontColor(this.muted())
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End }) {
@@ -7299,13 +7346,20 @@ struct Index {
         .onClick(() => this.submitCompassHex(false))
     }.width('100%').padding({ left: 12, right: 4 })
   }
+  private colorCompassTitle(): string {
+    const target = this.colorCompass;
+    switch (target?.target) {
+      case 'theme': return this.t('主题色彩色罗盘');
+      case 'canvas': return this.t('画布染色罗盘');
+      case 'material': return this.materialTitle(target.material) + ' · ' + this.t('自定义颜色');
+      default: return this.t('给空间一点颜色');
+    }
+  }
   @Builder
   private ColorCompassPanel() {
     Flex({ direction: FlexDirection.Column, alignItems: ItemAlign.Stretch }) {
       Column() {
-        this.StudioHeader(0xf24f, this.colorCompass?.target === 'theme' ? this.t('主题色彩色罗盘') :
-          this.colorCompass?.target === 'material' ? this.materialTitle(this.colorCompass.material) + ' · ' + this.t('自定义颜色') :
-            this.t('给空间一点颜色'),
+        this.StudioHeader(0xf24f, this.colorCompassTitle(),
           'color-compass-title', 'color-compass-close', () => '关闭', () => !this.studioClosing,
           () => this.closeColorCompass())
       }.width('100%').flexShrink(0)
@@ -8982,7 +9036,7 @@ struct Index {
           .hitTestBehavior(HitTestMode.None).id('theme-plugin-canvas')
       } else if (this.canvasBackground === '默认') {
         AmbientBackdrop({ dark: this.dark, clear: this.modeFor() === '超透',
-          themeColor: this.themePalette()?.accent ?? (this.compassThemePreview || this.themeColor),
+          themeColor: this.themePalette()?.accent ?? (this.compassPreviewFor('theme') || this.themeColor),
           toneGray: this.theme === '自定义' ? this.toneGray : undefined, accent: this.accent() })
       }
       if (!this.themeOverridesMaterials() && this.canvasBackground === '纹理') {
@@ -8999,7 +9053,11 @@ struct Index {
           }, (view: ResolvedTexture): string => view.token.toString())
         }
       }
-      if (!this.themeOverridesMaterials() && this.canvasBackground === '透明') { Rect().width('100%').height('100%').fill(alpha(this.surface(), this.canvasOpacity / 100)).backdropBlur(this.canvasBlur).hitTestBehavior(HitTestMode.None) }
+      if (!this.themeOverridesMaterials() && this.canvasBackground === '透明') {
+        Rect().width('100%').height('100%').fill(Color.Transparent).backgroundColor(alpha(this.canvasTint(), this.canvasOpacity / 100))
+          .animation({ duration: this.studioDialogsAnimate() ? 280 : 0 }).backdropBlur(this.canvasBlur)
+          .hitTestBehavior(HitTestMode.None).id('transparent-canvas-tint')
+      }
       if (!this.themeOverridesMaterials() && this.canvasLiquid) { this.CanvasGlass() }
       if (this.ready) {
         SettingsPageTransition({ showSettings: this.settingsOpen, animate: this.foreground && !this.textureMotionReduced,

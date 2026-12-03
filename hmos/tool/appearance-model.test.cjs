@@ -28,10 +28,11 @@ test('old material preferences retain values and inherit depth', () => {
   const old = { id:'hero', enabled:true, mode:'超透', blur:7, opacity:39, radius:13, color:'#AABBCC' };
   const [loaded] = normalizeMaterials([old]);
   assert.equal(loaded.follow, ''); assert.equal(loaded.depth, -1);
+  assert.equal(loaded.inheritRadius, false);
   for (const key of Object.keys(old)) assert.equal(loaded[key], old[key]);
 });
 test('follow resolves complete terminal material even through disabled links', () => {
-  const target = material('b', { enabled:true, depth:0, radius:0, opacity:0, blur:0, color:'#123456' });
+  const target = material('b', { enabled:true, depth:0, radius:0, inheritRadius:false, opacity:0, blur:0, color:'#123456' });
   const chain = normalizeMaterials([material('a', {follow:'b'}), target, material('c', {follow:'a'})]);
   for(const id of ['a','b','c']) {
     const v=resolveMaterial(chain,id); assert.equal(v.id,'b'); assert.equal(v.depth,0); assert.equal(v.radius,0); assert.equal(v.opacity,0); assert.equal(v.blur,0);
