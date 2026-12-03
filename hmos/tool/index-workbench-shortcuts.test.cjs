@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const { member } = require('./index-appearance-test-harness.cjs');
 const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
 
-const methods = ['foregroundSurfaceAvailable', 'workbenchShortcutAvailable', 'focusWorkbenchSearch', 'newCardFromShortcut',
+const methods = ['topStudioDialog', 'foregroundSurfaceAvailable', 'workbenchShortcutAvailable', 'focusWorkbenchSearch', 'newCardFromShortcut',
   'focusFreshEditorTitle', 'escapeForegroundFromShortcut', 'onBackPress', 'closeTextureLink', 'studioDialogsAnimate',
   'beginStudioExit', 'finishStudioExit', 'requestMusicLyricsClose', 'requestMusicLyricsSearchClose', 'closeDrafts', 'closeImportDecisions',
   'draftHistorySplit', 'studioDialogWidth', 'clearDraftHistorySelection'];
@@ -38,6 +38,7 @@ function page(patch = {}) {
     editorTextEnabled() { return true; },
     closeDetail() { actions.push(['close-detail']); this.detailId = ''; },
     closeEditor() { actions.push(['close-editor']); this.editorOpen = false; },
+    dismissCompactCodex() { actions.push(['close-codex']); this.compactCodexOpen = false; },
     releaseStudioInput() {},
     musicAction(action) {
       actions.push([action]);
@@ -181,6 +182,26 @@ test('Esc reaches the normal dialog close routes while the workbench is undernea
   view.escapeForegroundFromShortcut();
   assert.equal(view.detailId, '');
   assert.deepEqual(actions, [['close-editor'], ['close-detail']]);
+});
+
+test('Esc closes the visible compact Codex dialog and restores workbench shortcuts', () => {
+  const { view, actions } = page({ compactCodexOpen: true, viewportWidth: 440 });
+  assert.equal(view.topStudioDialog(), 'codex');
+  view.focusWorkbenchSearch();
+  view.escapeForegroundFromShortcut();
+  view.focusWorkbenchSearch();
+  assert.deepEqual(actions, [['close-codex'], ['focus', 'workbench-search']]);
+});
+
+test('stacked dialogs keep the upper layer current through its exit and then return to its parent', () => {
+  const { view } = page({ draftsOpen: true, importDecisionOpen: true, textureMotionReduced: false });
+  assert.equal(view.topStudioDialog(), 'import-decisions');
+  view.escapeForegroundFromShortcut();
+  assert.equal(view.topStudioDialog(), 'import-decisions');
+  assert.equal(view.foregroundSurfaceAvailable(), false);
+  view.finishStudioExit('import-decisions');
+  assert.equal(view.topStudioDialog(), 'drafts');
+  assert.equal(view.foregroundSurfaceAvailable(), false);
 });
 
 test('Esc leaves the component menu to handle its own dismissal', () => {

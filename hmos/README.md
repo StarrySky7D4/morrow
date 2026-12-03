@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-04 **v140 / dev130** 弹窗打开时，Tab 和 Shift+Tab 在最上层弹窗内移动。Esc 逐层返回，关闭最后一层后工作台恢复键盘操作。[v140 验证](reports/ui-source/v140/validation.md)
+
 2026-12-03 **v139 / dev129** 新建灵感、`Ctrl+N` 和首次编辑卡片会自动聚焦标题。恢复草稿时，编辑器保留原有输入并等待用户选择字段。[v139 验证](reports/ui-source/v139/validation.md)
 
 2026-12-03 **v138 / dev128** 卡片详情新增「问 Codex」，可直接把当前卡片加入会话引用。详情底部的主要操作按 Flutter 顺序排列。[v138 验证](reports/ui-source/v138/validation.md)

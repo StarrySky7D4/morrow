@@ -4,6 +4,7 @@ import { AnimatorResult, curves } from '@kit.ArkUI';
 export struct StudioDialogLayer {
   @Prop @Watch('sync') animate: boolean = true;
   @Prop @Watch('sync') closing: boolean = false;
+  @Prop focusEnabled: boolean = true;
   @Prop dimColor: string = '#33000000';
   @BuilderParam content: () => void;
   onDismiss: () => void = (): void => {};
@@ -94,7 +95,7 @@ export struct StudioDialogLayer {
         Rect().width('100%').height('100%').fill(Color.Transparent).onClick(() => {})
           .hitTestBehavior(HitTestMode.Block).accessibilityLevel('no')
       }
-    }.width('100%').height('100%')
+    }.width('100%').height('100%').focusable(this.focusEnabled)
       .onKeyPreIme(() => this.closing).onKeyEvent(() => this.closing)
       .onAppear(() => { this.shown = true; this.sync(); })
   }

@@ -6,6 +6,7 @@ import { AnimatorResult, curves } from '@kit.ArkUI';
 export struct SettingsPageTransition {
   @Prop @Watch('sync') showSettings: boolean = false;
   @Prop @Watch('sync') animate: boolean = true;
+  @Prop focusEnabled: boolean = true;
   @BuilderParam workspace: () => void;
   @BuilderParam settings: () => void;
   onSwitching: (busy: boolean) => void = (_busy: boolean): void => {};
@@ -99,6 +100,6 @@ export struct SettingsPageTransition {
         Rect().width('100%').height('100%').fill(Color.Transparent)
           .onClick(() => {}).hitTestBehavior(HitTestMode.Block).accessibilityLevel('no')
       }
-    }.width('100%').height('100%').clip(true)
+    }.width('100%').height('100%').clip(true).focusable(this.focusEnabled)
   }
 }

@@ -140,6 +140,8 @@ interface RawForkRetirementCommand { fork_retirement: RawForkRetirementIdentity;
 interface BodyPreviewPress { owner: string; source: SourceType; value: DraftTextValue; }
 interface BodyPasteCaretEcho { owner: string; target: DraftTextValue; caret: number; }
 interface EditorFieldFocus { owner: string; name: string; }
+type StudioDialogKind = '' | 'drafts' | 'editor' | 'detail' | 'codex' | 'attachment' | 'import-decisions' |
+  'lyrics' | 'lyrics-search' | 'texture';
 interface DetailTaskInput { incarnation: number; taskId: string; source: string; text: string; composing: boolean; }
 interface SavedTaskDrag {
   card: CardView;
@@ -730,27 +732,42 @@ struct Index {
     this.previewCleanupPending = this.attachmentFiles.previewCleanupPending();
     this.restoreCardOrder();
   }
+  private topStudioDialog(): StudioDialogKind {
+    // Independent layers stack in build order above the mutually exclusive primary dialogs.
+    if (this.textureLinkOpen) { return 'texture'; }
+    if (this.musicView.lyricsSearch || this.lyricsSearchExitView) { return 'lyrics-search'; }
+    if (this.musicView.lyricsOpen) { return 'lyrics'; }
+    if (this.importDecisionOpen) { return 'import-decisions'; }
+    if (this.attachmentPreviewOpen) { return 'attachment'; }
+    if (this.draftsOpen) { return 'drafts'; }
+    if (this.editorOpen) { return 'editor'; }
+    if (this.detailId) { return 'detail'; }
+    if (this.compactCodexOpen && this.viewportWidth < 1050 && !this.settingsOpen) { return 'codex'; }
+    return '';
+  }
   onBackPress(): boolean {
     if (this.studioClosing || this.attachmentPreviewClosing) { return true; }
-    if (this.textureLinkOpen) { this.closeTextureLink(); return true; }
-    if (this.musicView.lyricsSearch) { this.requestMusicLyricsSearchClose(); return true; }
-    if (this.musicView.lyricsOpen) { this.requestMusicLyricsClose(); return true; }
-    if (this.attachmentPreviewOpen && this.mediaFullscreen) { this.exitMediaFullscreen(); return true; }
-    if (this.attachmentPreviewOpen) { this.requestAttachmentPreviewClose(); return true; }
-    if (this.importDecisionOpen) { this.closeImportDecisions(); return true; }
-    if (this.draftsOpen) { this.closeDrafts(); return true; }
-    if (this.editorOpen) { this.closeEditor(); return true; }
-    if (this.detailId) { this.closeDetail(); return true; }
-    if (this.compactCodexOpen && this.viewportWidth < 1050 && !this.settingsOpen) { this.dismissCompactCodex(); return true; }
+    switch (this.topStudioDialog()) {
+      case 'texture': this.closeTextureLink(); return true;
+      case 'lyrics-search': this.requestMusicLyricsSearchClose(); return true;
+      case 'lyrics': this.requestMusicLyricsClose(); return true;
+      case 'import-decisions': this.closeImportDecisions(); return true;
+      case 'attachment':
+        if (this.mediaFullscreen) { this.exitMediaFullscreen(); }
+        else { this.requestAttachmentPreviewClose(); }
+        return true;
+      case 'drafts': this.closeDrafts(); return true;
+      case 'editor': this.closeEditor(); return true;
+      case 'detail': this.closeDetail(); return true;
+      case 'codex': this.dismissCompactCodex(); return true;
+    }
     if (this.themeView?.preview) { this.themeWorkbench?.cancel(); return true; }
     if (this.settingsOpen) { this.backSettings(); return true; }
     return this.settingsTransitionBusy;
   }
   private foregroundSurfaceAvailable(): boolean {
     return this.pageAlive && this.foreground && this.ready && !this.settingsTransitionBusy &&
-      !this.editorOpen && !this.detailId && !this.draftsOpen && !this.attachmentPreviewOpen && !this.importDecisionOpen &&
-      !this.musicView.lyricsOpen && !this.musicView.lyricsSearch && !this.textureLinkOpen &&
-      !(this.compactCodexOpen && this.viewportWidth < 1050 && !this.settingsOpen);
+      !this.studioClosing && !this.attachmentPreviewClosing && this.topStudioDialog() === '';
   }
   private workbenchShortcutAvailable(): boolean {
     return !this.settingsOpen && this.foregroundSurfaceAvailable();
@@ -788,8 +805,7 @@ struct Index {
   }
   private escapeForegroundFromShortcut(): void {
     if (!this.pageAlive || !this.foreground || this.keyboardMenuAnchor) { return; }
-    if (this.textureLinkOpen || this.musicView.lyricsOpen || this.musicView.lyricsSearch || this.attachmentPreviewOpen ||
-      this.editorOpen || this.detailId || this.draftsOpen) {
+    if (this.topStudioDialog() || this.studioClosing || this.attachmentPreviewClosing) {
       this.onBackPress();
       return;
     }
@@ -5083,7 +5099,7 @@ struct Index {
       TextInput({ text: this.activeDetailTaskInput(input)?.text ?? '', placeholder: this.t(input.taskId ? '重命名' : '待办内容') })
         .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.ink()).backgroundColor(this.glass()).layoutWeight(1)
         .id(input.taskId ? 'detail-task-rename-input' : 'detail-task-add-input').enterKeyType(EnterKeyType.Done)
-        .enabled(this.detailTaskInputEnabled(c, input, epoch))
+        .enableKeyboardOnFocus(false).enabled(this.detailTaskInputEnabled(c, input, epoch))
         .onChange((text: string, preview?: PreviewText): void => this.detailTaskTextChanged(c.id, input, text, preview))
         .onSubmit((): void => { this.submitDetailTaskText(c, input, epoch); })
       if (input.taskId) {
@@ -8638,6 +8654,7 @@ struct Index {
       if (!this.themeOverridesMaterials() && this.canvasLiquid) { this.CanvasGlass() }
       if (this.ready) {
         SettingsPageTransition({ showSettings: this.settingsOpen, animate: this.foreground && !this.textureMotionReduced,
+          focusEnabled: this.topStudioDialog() === '',
           workspace: (): void => { this.WorkspacePane(); },
           settings: (): void => { this.Settings(); },
           onSwitching: (busy: boolean): void => { this.settingsTransitionBusy = busy; } })
@@ -8665,23 +8682,27 @@ struct Index {
       }
       if (this.draftsOpen) {
         StudioDialogLayer({ animate: this.studioDialogsAnimate(), closing: this.studioClosing === 'drafts',
+          focusEnabled: this.topStudioDialog() === 'drafts',
           dimColor: this.studioBarrierColor(), content: (): void => { this.DraftsSurface(); },
           onDismiss: (): void => { this.closeDrafts(); },
           onExitComplete: (): void => { this.finishStudioExit('drafts'); } }).id('draft-list-dialog')
       } else if (this.editorOpen) {
         StudioDialogLayer({ animate: this.studioDialogsAnimate() && this.quickCapturePhase !== 'saving',
           closing: this.studioClosing === 'editor',
+          focusEnabled: this.topStudioDialog() === 'editor',
           dimColor: this.quickCapturePhase === 'saving' ? '#00000000' : this.studioBarrierColor(),
           content: (): void => { this.StudioEditorBody(); },
           onDismiss: (): void => { this.closeEditor(); },
           onExitComplete: (): void => { this.finishStudioExit('editor'); } })
       } else if (this.detailId) {
         StudioDialogLayer({ animate: this.studioDialogsAnimate(), closing: this.studioClosing === 'detail',
+          focusEnabled: this.topStudioDialog() === 'detail',
           dimColor: this.studioBarrierColor(), content: (): void => { this.StudioDetailBody(); },
           onDismiss: (): void => { this.closeDetail(); },
           onExitComplete: (): void => { this.finishStudioExit('detail'); } })
       } else if (this.compactCodexOpen && !this.settingsOpen && this.viewportWidth < 1050) {
         StudioDialogLayer({ animate: this.studioDialogsAnimate(), dimColor: this.studioBarrierColor(),
+          focusEnabled: this.topStudioDialog() === 'codex',
           content: (): void => { this.CodexCompact(); }, onDismiss: (): void => this.dismissCompactCodex() }).id('codex-compact-dialog')
       } else if (this.ready && (this.message.length > 0 || this.deleteNotice)) {
         Row({ space: 8 }) {
@@ -8696,11 +8717,13 @@ struct Index {
               .onClick(() => { this.message = ''; this.clearDeleteNotice(); })
           }
         }.padding(14).width('90%').backgroundColor(this.dark ? '#F5292634' : '#F5FFFFFF').borderRadius(this.round(12))
+          .focusable(this.topStudioDialog() === '')
           .border({ width: this.styleEdgeWidth(), color: this.line() }).position({ x: '5%', y: Math.max(0, this.viewportHeight - 124) })
       }
       if (this.attachmentPreviewOpen) {
         StudioDialogLayer({ animate: !this.mediaFullscreen && this.studioDialogsAnimate(),
           closing: this.attachmentPreviewExiting(),
+          focusEnabled: this.topStudioDialog() === 'attachment',
           dimColor: this.mediaFullscreen ? '#FF000000' : this.studioBarrierColor(),
           content: (): void => { this.AttachmentPreviewSurface(); },
           onDismiss: (): void => { this.requestAttachmentPreviewClose(); },
@@ -8708,24 +8731,28 @@ struct Index {
       }
       if (this.importDecisionOpen) {
         StudioDialogLayer({ animate: this.studioDialogsAnimate(), closing: this.studioClosing === 'import-decisions',
+          focusEnabled: this.topStudioDialog() === 'import-decisions',
           dimColor: this.studioBarrierColor(), content: (): void => { this.ImportDecisionSurface(); },
           onDismiss: (): void => { this.closeImportDecisions(); },
           onExitComplete: (): void => { this.finishStudioExit('import-decisions'); } }).id('import-decisions-dialog')
       }
       if (this.musicView.lyricsOpen) {
         StudioDialogLayer({ animate: this.studioDialogsAnimate(), closing: this.studioClosing === 'lyrics',
+          focusEnabled: this.topStudioDialog() === 'lyrics',
           dimColor: this.studioBarrierColor(), content: (): void => { this.MusicLyricsPanel('music-lyrics-panel'); },
           onDismiss: (): void => { this.requestMusicLyricsClose(); },
           onExitComplete: (): void => { this.finishStudioExit('lyrics'); } }).id('music-lyrics-dialog')
       }
       if (this.musicView.lyricsSearch || this.lyricsSearchExitView) {
         StudioDialogLayer({ animate: this.studioDialogsAnimate(), closing: this.studioClosing === 'lyrics-search',
+          focusEnabled: this.topStudioDialog() === 'lyrics-search',
           dimColor: this.studioBarrierColor(), content: (): void => { this.MusicLyricsPanel('music-lyrics-search-panel'); },
           onDismiss: (): void => { this.requestMusicLyricsSearchClose(); },
           onExitComplete: (): void => { this.finishStudioExit('lyrics-search'); } }).id('music-lyrics-search-dialog')
       }
       if (this.textureLinkOpen) {
         StudioDialogLayer({ animate: this.studioDialogsAnimate(), closing: this.studioClosing === 'texture',
+          focusEnabled: this.topStudioDialog() === 'texture',
           dimColor: this.studioBarrierColor(), content: (): void => { this.TextureLinkContents(); },
           onDismiss: (): void => { this.closeTextureLink(); },
           onExitComplete: (): void => { this.finishStudioExit('texture'); } }).id('texture-link-dialog')

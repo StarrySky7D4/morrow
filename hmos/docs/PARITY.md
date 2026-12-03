@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-04 **v140 / dev130** 对照 Flutter 弹窗路由的键盘焦点，将鸿蒙 Tab、Esc 和工作台快捷键的作用范围绑定到当前弹窗层级。草稿恢复后的标题选区回放仍待修复。[v140 验证](../reports/ui-source/v140/validation.md)
+
 2026-12-03 **v139 / dev129** 对照 Flutter 区分首次打开编辑器与恢复草稿的标题焦点。新建与首次编辑使用当前编辑器的焦点请求，草稿继续使用原有选区恢复机制。[v139 验证](../reports/ui-source/v139/validation.md)
 
 2026-12-03 **v138 / dev128** 对照 Flutter 卡片详情的「问 Codex」及底部操作顺序。关闭详情后按当前卡片和修订进入助手，沿用既有引用、会话及发送确认。[v138 验证](../reports/ui-source/v138/validation.md)
