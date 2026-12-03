@@ -238,6 +238,36 @@ test('native body table paste replaces the verified selection and retains exact 
     assert.match(h.page.message, /表格已转换/);
   } finally { gate.resolve(); h.close(); }
 });
+test('native table paste accepts the confirmed caret of an untouched empty body', async () => {
+  const tsv = 'Name\tCount\nOrchid\t12', table = '| Name | Count |\n| --- | --- |\n| Orchid | 12 |';
+  const h = harness([], { convert: files => async (_serialized, fd) =>
+    JSON.stringify(conversionReply(files.read(files.fdPath(fd)), table)) });
+  try {
+    const values = h.draft.current;
+    values.description = new h.models.draft.TextValue();
+    h.page.editorValues = h.models.draft.copyValues(values);
+    h.page.description = '';
+    h.draft.update(values);
+    await h.draft.flush();
+    assert.equal(h.draft.current.description.selection_base, -1);
+    assert.equal(h.draft.current.description.selection_extent, -1);
+    const paste = h.page.pasteContent.bind(h.page);
+    let work;
+    h.page.pasteContent = text => { work = paste(text); };
+    h.page.descriptionController = { getSelection: () => undefined };
+    h.page.pasteBodyTable(h.page.editorViewOwner, tsv, { preventDefault() {} });
+    assert.equal(work, undefined);
+    assert.match(h.page.message, /选区无法确认/);
+    h.page.descriptionController = { getSelection: () => ({ start: 0, end: 0 }) };
+    h.page.pasteBodyTable(h.page.editorViewOwner, tsv, { preventDefault() {} });
+    assert.ok(work);
+    await work;
+    assert.equal(h.draft.confirmed.values.description.text, table);
+    assert.equal(h.draft.current.assets.length, 1);
+    assert.match(h.page.message, /表格已转换/);
+  } finally { h.close(); }
+});
+
 test('native body table paste refuses an uncertain selection and stops when the focused field changes', async () => {
   const tsv = 'A\tB\nC\tD', gate = deferred(), entered = deferred();
   const h = harness([], { convert: files => async (_serialized, fd) => {

@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-03 **v137 / dev127** 修复空白正文首次粘贴 TSV 被拒绝的问题。粘贴后可保留 Markdown 表格和原始附件。[v137 验证](reports/ui-source/v137/validation.md)
+
 2026-12-03 **v136 / dev126** 正文输入框的系统粘贴接入表格转换。粘贴 TSV 时，Markdown 插入当前选区，原始 TSV 随草稿保留。[v136 验证](reports/ui-source/v136/validation.md)
 
 2026-12-03 **v135 / dev125** 编辑器标题、实验字段及 Codex 的常用输入框采用 Flutter 的主题填色、边线与凹陷，焦点样式随输入框更新。滚动或输入框伸缩时，描边限制在各自的边界内。[v135 验证](reports/ui-source/v135/validation.md)

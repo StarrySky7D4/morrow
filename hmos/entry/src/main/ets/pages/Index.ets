@@ -1720,8 +1720,11 @@ struct Index {
       this.message = '请完成当前编辑，再粘贴表格。'; return;
     }
     const range = this.descriptionController.getSelection(), value = this.draftField('description');
-    if (range?.start !== Math.min(value.selection_base, value.selection_extent) ||
-      range?.end !== Math.max(value.selection_base, value.selection_extent)) {
+    // An untouched field has no recorded range. Its normal paste position is the end of its text.
+    const unset = value.selection_base === -1 && value.selection_extent === -1;
+    const start = unset ? value.text.length : Math.min(value.selection_base, value.selection_extent);
+    const end = unset ? start : Math.max(value.selection_base, value.selection_extent);
+    if (range?.start !== start || range?.end !== end) {
       this.message = '文字选区无法确认，请重新选择插入位置。'; return;
     }
     this.pasteContent(text);
