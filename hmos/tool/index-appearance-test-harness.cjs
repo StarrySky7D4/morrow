@@ -31,7 +31,7 @@ const fieldNames=['appearanceStatus','appearanceView','preferenceStore','appeara
   'texture','mediaPlaying','textureCanvas','textureImporting','textureImportFailed','textureUnavailable','textureFiles','textureKey','textureLoad','textureVideo','textureVideoView',
   'textureMotionReduced','textureMotionListening','textureMotionChanged',
   'textureRouteEpoch','texturePickerReturn','textureLinkOpen','studioClosing','studioExitFinish','settingsOpen','settingsPage','viewportWidth','showAppearance','sidebarExpanded',
-  'hoveredSection','settingsTransitionBusy',
+  'hoveredSection','settingsTransitionBusy','deleteNotice','deleteNoticeTimer',
   'locale','daily','materials','visualStyle','styleDepth','tipTexts','tipDraft','tipCaption','tipEpoch','tipSaveError','tipFocused','materialSaving',
   'tipChanged','useDefaultTips','useDefaultCaption','materialDraft','materialReturnPage','tipRowAreas','draggedTip'];
 const methodNames=['appearanceOwner','appearanceOwned','appearanceStore','appearanceModel','refreshAppearanceState','waitAppearanceForeground','applyAppearance','restoreAppearance',
@@ -39,7 +39,7 @@ const methodNames=['appearanceOwner','appearanceOwned','appearanceStore','appear
   'revokeTextureRoute','backgroundModeChanged','themeOverridesMaterials','textureShouldPlay','textureRouteOpen','canEditTexture','openTextureLink','applyTextureLink',
   'closeTextureLink','studioDialogsAnimate','beginStudioExit','finishStudioExit','releaseStudioInput',
   'importTexture','syncTextureCanvas','texturePlaybackFailed',
-  'aboutToAppear','aboutToDisappear','foregroundChanged','t','tipSettingsRoute','canEditTipDraft','canApplyTipSettings','saveTipSettings',
+  'aboutToAppear','aboutToDisappear','clearDeleteNotice','foregroundChanged','t','tipSettingsRoute','canEditTipDraft','canApplyTipSettings','saveTipSettings',
   'loadTipDraft','resetTipDraft','editTipText','tipRow','updateTipDraft','moveTip','removeTip','finishMaterial',
   'animateWorkspacePanels','toggleSidebar','toggleAppearancePanel','liquidMotionEnabled','SettingsSlider'];
 const pageCode=compile('export class ActualIndexAppearance {\n'+fieldNames.map(name=>member(name,true)).join('\n')+'\n'+

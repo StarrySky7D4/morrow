@@ -65,7 +65,7 @@ names.push('captureChanged', 'canCaptureIdea', 'captureInputMatches', 'captureId
   'workspaceSearchChanged', 'clearWorkspaceSearch', 'newCard', 'attachDraft', 'restoreDraft', 'openDraftRecord', 'foregroundSurfaceAvailable',
   'contextMenuAvailable', 'canUseSurfaceAction', 'cardCategories', 'categoryOptionLabel', 'categoryOptions',
   'newDraftStage', 'editorMetadataReady', 'chooseDraftCategory', 'cardAction', 'stageOptions', 'chooseCardStage',
-  'cardStageItems', 'menuItem');
+  'cardStageItems', 'menuItem', 'clearDeleteNotice', 'showDeleteNotice');
 // Root may introduce another business predicate while wiring Index. Include
 // its actual method rather than substituting a hand-written truthy helper.
 for (const match of source.matchAll(/^  private (?:async )?(business\w+)\(/gm)) {
@@ -107,7 +107,7 @@ function harness(options = {}) {
   }
   const m = { ...load('EditorDraft'), ...load('EditorFieldPolicy'), ...load('EditorBusiness'), ...load('EditorBusinessSession'),
     ...load('EditorDraftFork'), ...load('EditorPaste'), ...load('EditorBusinessHandoff'), ...load('EditorBusinessRecovery'),
-    ...load('WorkspaceCatalog'), ...load('CardOrder') };
+    ...load('WorkspaceCatalog'), ...load('CardOrder'), ...load('CardDeletion') };
   const wb = load('Workbench'), actualSend = wb.workbench.send.bind(wb.workbench);
   wb.workbench.send = wire => {
     const action = JSON.parse(wire).action; calls.push(wire); events.push({ kind: 'admit', action, wire }); return actualSend(wire);
@@ -242,7 +242,7 @@ function harness(options = {}) {
     clearTimeout: id => timers.delete(id), setInterval: fn => { const id = ++timer; timers.set(id, fn); return id; },
     clearInterval: id => timers.delete(id), DragResult: { DROP_DISABLED: 'disabled', DROP_ENABLED: 'enabled', DRAG_FAILED: 'failed', DRAG_SUCCESSFUL: 'moved' },
     DragBehavior: { MOVE: 'move' } }); vm.runInContext(pageCode, context, { filename: sourcePath }); page = new context.exports.ActualIndexBusiness();
-  Object.assign(page, { savedTaskDragTimer: -1, visibleSavedTaskRows: new Set() });
+  Object.assign(page, { savedTaskDragTimer: -1, visibleSavedTaskRows: new Set(), deleteNoticeTimer: -1, deleteNotice: null });
   const fieldPolicy = new m.EditorFieldPolicy(async wire => { const request = JSON.parse(wire); events.push({ kind: 'field', request });
     if (options.fieldIntercept) await options.fieldIntercept(request, page, draft); return JSON.stringify(fieldReply(request.field, request.text)); });
   Object.assign(page, { ready: true, pageAlive: true, foreground: true, textureMotionReduced: true, editorOpen: true, editorDraft: draft, editorValues: m.copyValues(values), fieldPolicy,

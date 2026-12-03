@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-03 **v112 / dev102** 对照 Windows test.58，删除确认后工作台直接提供撤销。鸿蒙按删除回执定位原卡片的已删除修订，复用 Rust 的恢复操作及 8 秒期限。[v112 验证](../reports/ui-source/v112/validation.md)
+
 2026-12-03 **v111 / dev101** 普通附件按 Windows 的点按行为交给系统默认应用。沿用原 Rust 附件读取和校验，外部应用接收只读副本。系统预览和另存仍可从附件行进入。[v111 验证](../reports/ui-source/v111/validation.md)
 
 2026-12-03 **v110 / dev100** 保留服务发布表单的当前输入，运行页在审批更新后重新读取可用端点。端点凭据的有效期从 Rust 原有审批检查取得。[v110 验证](../reports/ui-source/v110/validation.md)
@@ -251,7 +253,7 @@ dev.15 历史源码交付 `0.1.0-hmos-dev.15` / `1000015`：文件选择器按�
 | 功能块 | 现有来源 | 本次 HMOS 状态 / 验证边界 |
 |---|---|---|
 | Protobuf/LZ4、完整记录/未知字段、SQLite 事务、CAS、原操作查询 | `core` | 原样快照并编译 ARM64/x64；设备侧自检覆盖建卡、重启、幂等和 CAS；不是全核心平台回归 |
-| 卡片 V2、类别/阶段、收藏、删除与限时撤销 | `plugins/workbench/cards_v2.rs` | 直接复用；UI 接入；共享 5 项专项测试在 Windows 通过，设备 UI 建卡保存通过 |
+| 卡片 V2、类别/阶段、收藏、删除与限时撤销 | `plugins/workbench/cards_v2.rs` | 直接复用。Windows 共享核心 5 项专项测试通过，设备已验证建卡与保存。v112 接入工作台删除提示与 8 秒撤销。 |
 | TaskId 待办、同名独立、历史歧义 | `plugins/workbench/tasks_v2.rs`，Flutter `versioned_task_panel.dart` | v60 在卡片详情接入新增、改名、菜单和拖动排序、按原身份移除及批量完成和阶段事务。窄屏验证两条同名任务、移除后保留另一条及重启状态。保留 v33 对 completion=2 的两向明确决定。回执异常时保留同一 TaskId、卡片修订和原请求。[v60 验证](../reports/ui-source/v60/validation.md) · [v33 验证](../reports/ui-source/v33/validation.md) |
 | 字段字数、完整选区粘贴与业务准入 | Flutter `main.dart` / `tip_list_editor.dart` / `characters 1.4.1`，`editor_field.rs` / `editor_input.rs` | Unicode16/Windows formatter原真实对照保持，Index新卡多行1000/100行及一次create真实TaskId保持。v24 AFF普通字段焦点门禁与83B一次性初建回声能力修复已冻；B62旧native UI候选恢复`first 汉字 🧪 é.`并显示13/1000、keep关闭各限定PASS，业务提交0。新的文字/IME、多行编辑、业务保存/重启全闭环未由该流程验收；SDK实时输入、全篇连续选择与既有V2全文编辑仍OPEN，见 [实际阶段](../reports/ui-source/v24/device-fixed/progress-clipboard.json) |
 | 搜索和查询 | Flutter `loadVersioned`、`searchField`、`collectionHeader`、`cardSortMenu`，Rust `query_v2` / `query_plan_v2` | v64 工作台分页与原快照游标共用，查询按批读取。普通变更回传一张完整卡片，编辑器回读指定卡片。回收站继续使用独立搜索与恢复。开发库上限为 10,000 张，完整大库性能和正式宿主待验证。[v64 验证](../reports/ui-source/v64/validation.md) · [v63 搜索交互](../reports/ui-source/v63/validation.md) |

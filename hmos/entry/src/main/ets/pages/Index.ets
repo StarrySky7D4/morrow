@@ -66,6 +66,7 @@ import { KeyCode } from '@kit.InputKit';
 import { util } from '@kit.ArkTS';
 import native from 'libmorrow.so';
 import { CardView, Command, Reply, TaskView, workbench } from '../model/Workbench';
+import { CardDeletion, confirmedCardDeletion, deletionUndoRemaining } from '../model/CardDeletion';
 import { mergeWorkspaceCard } from '../model/WorkspaceCatalog';
 import { CardDataSource, WorkspaceCard } from '../model/CardDataSource';
 import { cardAttachmentLabel, cardCoverKey, cardCoverTargets, firstCardImage } from '../model/CardAttachments';
@@ -243,6 +244,8 @@ struct Index {
   @State busy: boolean = false;
   @State ready: boolean = false;
   @State message: string = '';
+  @State private deleteNotice: CardDeletion | null = null;
+  private deleteNoticeTimer: number = -1;
   @State @Watch('updateMarkdown') editorOpen: boolean = false;
   private shortcutTitleOwner: string = '';
   @State editorTitleFocusOwner: string = '';
@@ -775,6 +778,7 @@ struct Index {
     this.settingsOpen = false;
   }
   aboutToDisappear(): void {
+    this.clearDeleteNotice();
     this.finishGlassPaint();
     if (this.heldCard) { this.endCardDrag(); }
     if (this.savedTaskDrag) { this.finishSavedTaskDrag(); }
@@ -3112,6 +3116,7 @@ struct Index {
     this.submittedRename = cmd.action === 'task_rename' ? copyText(rename) : undefined;
     this.submittedRenameEpoch = inputEpoch; this.submittedRenameEditor = editor;
     this.submittedTaskCard = taskSnapshot; this.submittedDetailTaskInput = detailInput;
+    this.clearDeleteNotice();
     this.pending = JSON.stringify(cmd); await this.retry();
   }
   private async retry(): Promise<void> {
@@ -3123,6 +3128,7 @@ struct Index {
     const detailInput = this.submittedDetailTaskInput;
     const acceptsTaskReply = (): boolean => !boundTask || this.taskReplyCurrent(original, cmd.id, owner, selected, detail, open, replyDraft, replyIdentity, replyEpoch);
     if (!acceptsTaskReply()) { return; }
+    let closeDeletedDetail = false;
     this.busy = true;
     try {
       const result = await workbench.send(original);
@@ -3135,6 +3141,7 @@ struct Index {
         return;
       }
       if (boundTask && !this.taskReceipt(cmd, result)) { throw new Error('原任务操作回执未确认。'); }
+      const deletion = confirmedCardDeletion(cmd, result);
       this.cards = this.workspaceReplyCards(result, cmd.id); this.pending = '';
       this.submittedTaskCard = undefined; this.submittedDetailTaskInput = undefined;
       if (detailInput) { this.finishDetailTaskInput(detailInput); }
@@ -3188,12 +3195,19 @@ struct Index {
       }
       this.submittedRaw = undefined; this.submittedRename = undefined;
       this.refreshPreview();
+      if (deletion && this.pageAlive) {
+        this.showDeleteNotice(deletion);
+        closeDeletedDetail = detail === deletion.id && this.detailId === detail;
+      }
     } catch (_) {
       if (acceptsTaskReply()) {
         this.message = '回复未确认。请用原请求核对，不会创建新的操作。';
       }
     }
-    finally { this.busy = false; }
+    finally {
+      this.busy = false;
+      if (closeDeletedDetail && this.pageAlive && this.detailId === detail) { this.closeDetail(); }
+    }
   }
   private async save(): Promise<void> {
     if (this.attachmentWorking || this.pasteWorking || !this.businessImportsReady()) { this.message = '请先确认文件或粘贴操作，完整输入仍保留。'; return; }
@@ -3674,7 +3688,7 @@ struct Index {
     if (this.taskEditId.length > 0 && action !== 'task_rename') { this.message = '请先保存或取消待办重命名'; return; }
     if (this.dirty) { this.message = '请先保存正文编辑'; return; }
     const c = this.current(); if (!c) { return; }
-    if (action === 'restore' && (Date.now() < Number(c.deleted_at) || Date.now() - Number(c.deleted_at) >= 8000)) {
+    if (action === 'restore' && deletionUndoRemaining(c.deleted_at, Date.now()) === 0) {
       this.message = '已超过共享核心的 8 秒撤销删除期限，卡片保持删除状态。'; return;
     }
     const cmd = this.command(action);
@@ -5143,13 +5157,47 @@ struct Index {
     this.heldCard = undefined;
     this.dragSource = '';
   }
+  private clearDeleteNotice(): void {
+    if (this.deleteNoticeTimer >= 0) { clearTimeout(this.deleteNoticeTimer); this.deleteNoticeTimer = -1; }
+    this.deleteNotice = null;
+  }
+  private showDeleteNotice(deletion: CardDeletion): void {
+    this.clearDeleteNotice();
+    this.message = '';
+    this.deleteNotice = deletion;
+    const remaining = deletionUndoRemaining(deletion.deletedAt, Date.now());
+    this.deleteNoticeTimer = setTimeout((): void => {
+      if (this.deleteNotice?.source === deletion.source) { this.clearDeleteNotice(); }
+    }, remaining || 3000);
+  }
+  private undoDeletion(deletion: CardDeletion): void {
+    if (!this.workbenchShortcutAvailable() || this.busy || this.pending ||
+      this.deleteNotice?.id !== deletion.id || this.deleteNotice?.source !== deletion.source) { return; }
+    const current = this.cards.find((card: CardView): boolean => card.id === deletion.id);
+    if (current && (!current.deleted || current.source !== deletion.source)) { this.clearDeleteNotice(); return; }
+    this.submitRestore(deletion.id, deletion.source, deletion.deletedAt);
+  }
   private restoreDeleted(c: CardView): void {
-    if (!c.deleted || this.busy || this.pending || this.editorOpen || this.cards.find((v: CardView) => v.id === c.id)?.source !== c.source) { return; }
-    if (Date.now() < Number(c.deleted_at) || Date.now() - Number(c.deleted_at) >= 8000) {
+    if (!c.deleted || this.busy || this.pending || this.editorOpen ||
+      this.cards.find((v: CardView) => v.id === c.id)?.source !== c.source) { return; }
+    this.submitRestore(c.id, c.source, c.deleted_at);
+  }
+  private submitRestore(id: string, source: string, deletedAt: string): void {
+    const now = Date.now();
+    if (deletionUndoRemaining(deletedAt, now) === 0) {
+      this.clearDeleteNotice();
       this.message = '已超过共享核心的 8 秒撤销删除期限，卡片保持删除状态。'; return;
     }
-    const cmd = new Command(); cmd.action = 'restore'; cmd.id = c.id; cmd.source = c.source;
-    cmd.operation = util.generateRandomUUID(true); cmd.now_ms = Date.now().toString(); this.submit(cmd);
+    const cmd = new Command(); cmd.action = 'restore'; cmd.id = id; cmd.source = source;
+    cmd.operation = util.generateRandomUUID(true); cmd.now_ms = now.toString(); this.submit(cmd);
+  }
+  @Builder
+  UndoDeleteButton(deletion: CardDeletion) {
+    if (deletionUndoRemaining(deletion.deletedAt, Date.now()) > 0) {
+      Button(this.t('撤销'), { type: ButtonType.Normal }).id('workspace-undo-delete')
+        .fontSize(11).backgroundColor(Color.Transparent).fontColor(this.accent())
+        .enabled(!this.busy && this.workbenchShortcutAvailable()).onClick(() => this.undoDeletion(deletion))
+    }
   }
   @Builder
   Rim(id: string = '', base: number = 20, layoutId: string = id) {
@@ -7120,7 +7168,9 @@ struct Index {
             .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40)
             .id('detail-plugin-tasks').enabled(this.canChangeCard(c)).onClick(() => this.toggleDetailPlugin(c))
           Button(c.favorite ? '取消收藏' : '收藏', { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40).enabled(this.canChangeCard(c)).onClick(() => this.favoriteCard(c))
-          Button('删除', { type: ButtonType.Normal }).fontSize(12).fontColor(this.muted()).backgroundColor(Color.Transparent).height(40).enabled(this.canChangeCard(c)).onClick(() => this.deleteCard(c))
+          Button(this.t('删除'), { type: ButtonType.Normal }).id('detail-delete')
+            .fontSize(12).fontColor(this.muted()).backgroundColor(Color.Transparent).height(40)
+            .enabled(this.canChangeCard(c)).onClick(() => this.deleteCard(c))
           Button(this.t('编辑'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40).enabled(this.canChangeCard(c)).id('detail-edit').onClick(() => this.select(c))
         }
         Button('完成', { type: ButtonType.Normal }).fontSize(12).fontColor(this.ink()).backgroundColor(alpha(this.accent(), .12)).height(40).enabled(!this.busy).onClick(() => this.closeDetail())
@@ -8254,11 +8304,18 @@ struct Index {
           dimColor: this.studioBarrierColor(), content: (): void => { this.StudioDetailBody(); },
           onDismiss: (): void => { this.closeDetail(); },
           onExitComplete: (): void => { this.finishStudioExit('detail'); } })
-      } else if (this.message.length > 0) {
+      } else if (this.message.length > 0 || this.deleteNotice) {
         Row({ space: 8 }) {
-          Text(this.message).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.ink()).layoutWeight(1)
-          if (this.pending.length > 0 && !this.busy) { Button(this.t('核对')).fontSize(11).backgroundColor(this.accent()).onClick(() => this.retry()) }
-          else { Text(this.t('×')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(18).fontColor(this.muted()).onClick(() => { this.message = ''; }) }
+          Text(this.message || this.t('已删除「{title}」').replace('{title}',
+            (): string => this.deleteNotice?.title || this.t('还没起名字的想法')))
+            .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.ink()).layoutWeight(1)
+          if (this.pending.length > 0 && !this.busy) {
+            Button(this.t('核对')).fontSize(11).backgroundColor(this.accent()).onClick(() => this.retry())
+          } else {
+            if (this.deleteNotice && !this.message) { this.UndoDeleteButton(this.deleteNotice) }
+            Text(this.t('×')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(18).fontColor(this.muted())
+              .onClick(() => { this.message = ''; this.clearDeleteNotice(); })
+          }
         }.padding(14).width('90%').backgroundColor(this.dark ? '#F5292634' : '#F5FFFFFF').borderRadius(this.round(12))
           .border({ width: this.styleEdgeWidth(), color: this.line() }).position({ x: '5%', y: Math.max(0, this.viewportHeight - 124) })
       }
