@@ -87,6 +87,9 @@ export struct AttachmentMediaPreview {
   private surfaceId: string = '';
   private surfaceEpoch: number = 0;
   private alive: boolean = false;
+  private readonly seekBarHeight: number = 28;
+  private readonly transportRowHeight: number = 32;
+  private readonly controlsGap: number = 4;
   private gestures: AttachmentMediaGestures = new AttachmentMediaGestures();
   private controlsVisibility: AttachmentControlVisibility = new AttachmentControlVisibility((visible: boolean): void => {
     if (this.alive) { this.controlsVisible = visible; }
@@ -189,19 +192,31 @@ export struct AttachmentMediaPreview {
   }
 
   @Builder
+  PlayButton(token: string, size: number, fontSize: number) {
+    Button(this.view.phase === 'playing' ? 'Ⅱ' : '▷', { type: ButtonType.Normal })
+      .fontFamily(this.family).fontSize(fontSize).fontColor(Color.White)
+      .backgroundColor(Color.Transparent).width(Math.max(44, size)).height(size)
+      .accessibilityText(this.t(this.view.phase === 'playing' ? '暂停' : '播放')).enabled(this.ready()).id('attachment-media-toggle')
+      .onClick((): void => {
+        if (token === this.view.token && this.ready()) { this.controlsVisibility.interact(token); this.onToggle(token); }
+      })
+  }
+
+  private controlsBottomInset(): number { return this.fullscreen ? 42 : 8; }
+  private centerPlaySize(): number { return this.fullscreen ? 56 : 48; }
+  private playInTransportRow(): boolean {
+    const timelineHeight = this.seekBarHeight + this.controlsGap + this.transportRowHeight + this.controlsBottomInset();
+    return this.contentHeight < timelineHeight * 2 + this.centerPlaySize();
+  }
+
+  @Builder
   Controls(token: string) {
     Stack() {
-      Button(this.view.phase === 'playing' ? 'Ⅱ' : '▷', { type: ButtonType.Normal })
-        .fontFamily(this.family).fontSize(this.fullscreen ? 44 : 38).fontColor(Color.White)
-        .backgroundColor(Color.Transparent).width(this.fullscreen ? 56 : 48).height(this.fullscreen ? 56 : 48)
-        .accessibilityText(this.t(this.view.phase === 'playing' ? '暂停' : '播放')).enabled(this.ready()).id('attachment-media-toggle')
-        .onClick((): void => {
-          if (token === this.view.token && this.ready()) { this.controlsVisibility.interact(token); this.onToggle(token); }
-        })
-      Column({ space: 4 }) {
+      if (!this.playInTransportRow()) { this.PlayButton(token, this.centerPlaySize(), this.fullscreen ? 44 : 38) }
+      Column({ space: this.controlsGap }) {
         Slider({ value: this.seeking ? this.seekPosition : this.view.positionMs, min: 0,
           max: Math.max(1, this.view.durationMs), step: 1, style: SliderStyle.OutSet })
-          .width('100%').height(28).selectedColor(Color.Red).trackColor('#61FFFFFF')
+          .width('100%').height(this.seekBarHeight).selectedColor(Color.Red).trackColor('#61FFFFFF')
           .enabled(this.ready() && this.view.durationMs > 0).id('attachment-media-seek')
           .onChange((value: number, mode: SliderChangeMode): void => {
             if (token !== this.view.token || !this.ready() || !Number.isFinite(value)) { return; }
@@ -214,17 +229,18 @@ export struct AttachmentMediaPreview {
             }
           })
         Row({ space: 12 }) {
+          if (this.playInTransportRow()) { this.PlayButton(token, this.transportRowHeight, 22) }
           Text(this.positionLabel() + ' / ' + playbackTime(this.view.durationMs)).fontFamily(this.family)
             .fontSize(12).fontColor(Color.White).id('attachment-media-time')
           Blank()
           Button(this.t(this.fullscreen ? '退出全屏' : '全屏'), { type: ButtonType.Normal })
             .fontFamily(this.family).fontSize(12).fontColor(Color.White).backgroundColor(Color.Transparent)
-            .height(32).enabled(!this.loading && !this.failed() && this.view.phase !== 'closing')
+            .height(this.transportRowHeight).enabled(!this.loading && !this.failed() && this.view.phase !== 'closing')
             .onClick((): void => { if (token === this.view.token && this.alive) { this.onFullscreen(token); } })
             .id('attachment-media-fullscreen')
-        }.width('100%').height(32)
+        }.width('100%').height(this.transportRowHeight)
       }.width('100%').height('100%').justifyContent(FlexAlign.End)
-        .padding({ left: 16, right: 16, bottom: this.fullscreen ? 42 : 8 })
+        .padding({ left: 16, right: 16, bottom: this.controlsBottomInset() })
         .hitTestBehavior(HitTestMode.Transparent)
     }.width('100%').height('100%').backgroundColor('#66000000')
       .opacity(this.controlsVisible ? 1 : 0).animation({ duration: 300, curve: Curve.EaseInOut })

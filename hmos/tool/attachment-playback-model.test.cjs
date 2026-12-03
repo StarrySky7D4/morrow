@@ -5,6 +5,25 @@ const compile=source=>ts.transpileModule(source,{compilerOptions:{module:ts.Modu
 const api={};vm.runInNewContext(compile(fs.readFileSync(path.resolve(__dirname,'../entry/src/main/ets/model/AttachmentPlayback.ets'),'utf8')),{exports:api,Error});
 const settle=async()=>{for(let i=0;i<40;i++)await Promise.resolve();};
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
+
+test('preview places play in the transport row when centered play would overlap the timeline', () => {
+  const file = path.resolve(__dirname, '../entry/src/main/ets/pages/AttachmentMediaPreview.ets');
+  const source = fs.readFileSync(file, 'utf8');
+  const dimensions = source.match(/^  private readonly (?:seekBarHeight|transportRowHeight|controlsGap): number = \d+;/gm);
+  assert.equal(dimensions.length, 3);
+  const start = source.indexOf('  private controlsBottomInset():');
+  const end = source.indexOf('  @Builder\n  Controls(', start);
+  assert.ok(start >= 0 && end > start);
+  const exports = {};
+  vm.runInNewContext(compile('export class Layout {\n' + dimensions.join('\n') + '\n' + source.slice(start, end) + '}'), { exports });
+  const layout = new exports.Layout();
+  for (const [height, fullscreen, inTransport] of [[113, false, true], [191, false, true], [192, false, false],
+    [320, false, false], [267, true, true], [268, true, false]]) {
+    Object.assign(layout, { contentHeight: height, fullscreen });
+    assert.equal(layout.playInTransportRow(), inTransport);
+  }
+});
+
 function player(){
   const calls=[],listeners={};
   const p={calls,listeners,

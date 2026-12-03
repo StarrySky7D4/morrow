@@ -88,7 +88,7 @@ test('reducing motion during exit resolves it once and destruction cancels stale
 const pageMethods = [
   'studioDialogsAnimate', 'beginStudioExit', 'finishStudioExit', 'revokeEditorView',
   'studioDialogWidth', 'studioDialogHeight', 'attachmentPreviewIsMedia', 'attachmentPreviewContentWidth',
-  'attachmentPreviewCanvasHeight', 'attachmentImageControlHeight', 'attachmentPreviewContentHeight',
+  'attachmentPreviewCanvasHeight', 'attachmentImageControlHeight', 'attachmentPreviewPreferredHeight', 'resizeAttachmentPreview',
   'attachmentPreviewExiting', 'requestAttachmentPreviewClose', 'closeAttachmentPreview', 'attachmentPreviewCloseLabel',
 ];
 const pageExports = {};
@@ -144,6 +144,7 @@ function attachment() {
     pageAlive: true, foreground: true, textureMotionReduced: false, studioClosing: '',
     attachmentWorking: true, attachmentPreviewOpen: true, attachmentPreviewEpoch: 51, attachmentPreviewLoading: true,
     attachmentPreviewClosing: false, attachmentPreviewFailure: '', attachmentPreviewKind: 'video',
+    attachmentPreviewFrameHeight: -1,
     attachmentPreview: preview, attachmentFiles: {}, mediaFullscreen: false,
     mediaView: { phase: 'paused' }, fullscreenState: { phase: 'idle' },
     glassBorder: () => ({ width: 1 }),
@@ -154,24 +155,31 @@ function attachment() {
   return { page, events, preview };
 }
 
-test('attachment preview caps the panel width and sizes its interactive body on a short viewport', () => {
+test('attachment preview uses the measured frame to size its interactive canvas', () => {
   const { page } = attachment();
   page.viewportWidth = 1107;
   page.viewportHeight = 740;
   assert.equal(page.attachmentPreviewContentWidth(), 410);
-  assert.equal(page.attachmentPreviewContentHeight(), 320);
+  assert.equal(page.attachmentPreviewPreferredHeight(), 320);
+  assert.equal(page.attachmentPreviewCanvasHeight(), 320);
   page.viewportWidth = 440;
   assert.equal(page.attachmentPreviewContentWidth(), 350);
   page.attachmentPreviewKind = 'image';
   assert.equal(page.attachmentPreviewCanvasHeight(), 320);
-  assert.equal(page.attachmentPreviewContentHeight(), 360);
+  assert.equal(page.attachmentPreviewPreferredHeight(), 360);
   page.viewportHeight = 430;
-  assert.equal(page.attachmentPreviewContentHeight(), 124);
+  page.resizeAttachmentPreview(109.4);
+  assert.equal(page.attachmentPreviewCanvasHeight(), 69);
+  assert.equal(page.attachmentPreviewPreferredHeight(), 360);
+  page.resizeAttachmentPreview(Number.NaN);
+  assert.equal(page.attachmentPreviewCanvasHeight(), 69);
   page.attachmentPreviewKind = 'video';
   page.mediaFullscreen = true;
   page.viewportWidth = 760;
   assert.equal(page.attachmentPreviewContentWidth(), 724);
-  assert.equal(page.attachmentPreviewContentHeight(), page.attachmentPreviewCanvasHeight());
+  assert.equal(page.attachmentPreviewPreferredHeight(), 430);
+  page.resizeAttachmentPreview(315);
+  assert.equal(page.attachmentPreviewCanvasHeight(), 315);
 });
 
 test('the attachment layer stops input on exit and retains its verified source until player release settles', async () => {

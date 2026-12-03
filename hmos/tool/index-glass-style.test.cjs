@@ -498,10 +498,10 @@ test('studio dialogs use the reference viewport insets and dim texture backgroun
     assert.ok(source.includes(`.studioSurface().overlay(this.Rim('', 28, '${id}'))`));
   }
   const layers = [];
-  p.EditorRim = () => layers.push(['rim']);
+  p.PositionedDialogRim = id => layers.push(['rim', id]);
   p.EditorContents = owner => layers.push(['inputs', owner]);
   p.Editor('test-editor');
-  assert.deepEqual(layers, [['rim'], ['inputs', 'test-editor']]);
+  assert.deepEqual(layers, [['rim', 'studio-editor'], ['inputs', 'test-editor']]);
   assert.deepEqual(plain(nodes[0].attributes.width), [820]);
   assert.deepEqual(plain(nodes[0].attributes.constraintSize), [{ maxHeight: 760 }]);
   assert.equal(nodes[0].attributes.height, undefined);

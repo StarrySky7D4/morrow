@@ -357,6 +357,7 @@ struct Index {
   @State attachmentPreviewFailure: string = '';
   @State attachmentPreviewKind: string = 'image';
   @State attachmentPreviewTitle: string = '';
+  @State private attachmentPreviewFrameHeight: number = -1;
   @State attachmentPreviewClosing: boolean = false;
   @State mediaFullscreen: boolean = false;
   @State fullscreenState: FullscreenView = new FullscreenView();
@@ -2815,7 +2816,8 @@ struct Index {
     const draft = this.editorDraft, files = this.attachmentFiles, epoch = ++this.attachmentPreviewEpoch;
     let candidate: VerifiedPreview | undefined = undefined;
     this.attachmentWorking = true; this.attachmentPreviewOpen = true; this.attachmentPreviewLoading = true; this.attachmentPreviewFailure = '';
-    this.attachmentPreviewKind = asset.kind; this.attachmentPreviewTitle = asset.name; this.mediaFullscreen = false;
+    this.attachmentPreviewKind = asset.kind; this.attachmentPreviewTitle = asset.name;
+    this.attachmentPreviewFrameHeight = -1; this.mediaFullscreen = false;
     try {
       const original = this.attachmentReadRequest(asset, c, review);
       const verified = await files.previewFile(original, asset.name,
@@ -7244,14 +7246,19 @@ struct Index {
     return Math.max(1, this.studioDialogWidth(460) - 48 - (typeof edge === 'number' ? edge * 2 : 0));
   }
   private attachmentPreviewCanvasHeight(): number {
-    if (this.mediaFullscreen) { return Math.max(160, this.viewportHeight - 130); }
-    // Size the interactive canvas within the space left by the shared header
-    // and actions. A scroll container would intercept the media's own input.
-    return Math.max(72, Math.min(320, this.studioDialogHeight() - 266 - this.attachmentImageControlHeight()));
+    const preferred = this.attachmentPreviewPreferredHeight();
+    const frame = this.attachmentPreviewFrameHeight < 0 ? preferred : Math.min(preferred, this.attachmentPreviewFrameHeight);
+    return Math.max(1, frame - this.attachmentImageControlHeight());
   }
   private attachmentImageControlHeight(): number { return this.attachmentPreviewIsMedia() ? 0 : 40; }
-  private attachmentPreviewContentHeight(): number {
-    return this.attachmentPreviewCanvasHeight() + this.attachmentImageControlHeight();
+  private attachmentPreviewPreferredHeight(): number {
+    return this.mediaFullscreen ? this.viewportHeight : 320 + this.attachmentImageControlHeight();
+  }
+  private resizeAttachmentPreview(height: number): void {
+    const measured = Math.floor(height);
+    if (Number.isFinite(measured) && measured >= 0 && measured !== this.attachmentPreviewFrameHeight) {
+      this.attachmentPreviewFrameHeight = measured;
+    }
   }
   private attachmentPreviewCloseLabel(): string {
     if (this.attachmentPreviewClosing) { return '正在关闭…'; }
@@ -7353,17 +7360,19 @@ struct Index {
 
   @Builder
   AttachmentPreviewPanel() {
-    Column() {
-      if (this.mediaFullscreen) {
-        Text(this.attachmentPreview?.name || this.attachmentPreviewTitle || this.t('本地附件预览'))
-          .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(15).fontColor(Color.White)
-          .width('100%').maxLines(1).margin({ bottom: 12 }).id('attachment-preview-title')
-      } else {
-        this.StudioHeader(0xeea9, this.attachmentPreview?.name || this.attachmentPreviewTitle || this.t('本地附件预览'),
-          'attachment-preview-title', 'attachment-preview-header-close', () => '关闭', () => !this.attachmentPreviewExiting(),
-          () => this.requestAttachmentPreviewClose())
-        this.StudioSubtitle('本地附件预览')
-      }
+    Flex({ direction: FlexDirection.Column, alignItems: ItemAlign.Stretch }) {
+      Column() {
+        if (this.mediaFullscreen) {
+          Text(this.attachmentPreview?.name || this.attachmentPreviewTitle || this.t('本地附件预览'))
+            .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(15).fontColor(Color.White)
+            .width('100%').maxLines(1).margin({ bottom: 12 }).id('attachment-preview-title')
+        } else {
+          this.StudioHeader(0xeea9, this.attachmentPreview?.name || this.attachmentPreviewTitle || this.t('本地附件预览'),
+            'attachment-preview-title', 'attachment-preview-header-close', () => '关闭', () => !this.attachmentPreviewExiting(),
+            () => this.requestAttachmentPreviewClose())
+          this.StudioSubtitle('本地附件预览')
+        }
+      }.width('100%').flexShrink(0)
       Stack() {
         if (this.attachmentPreviewIsMedia()) {
           AttachmentMediaPreview({ view: this.mediaView, loading: this.attachmentPreviewLoading, failure: this.attachmentPreviewFailure,
@@ -7384,18 +7393,22 @@ struct Index {
             contentWidth: this.attachmentPreviewContentWidth(), contentHeight: this.attachmentPreviewCanvasHeight(),
             ink: this.ink(), muted: this.muted(), accent: this.accent(), family: this.fontFamily || 'HarmonyOS Sans', locale: this.locale })
         }
-      }.width(this.attachmentPreviewContentWidth()).height(this.attachmentPreviewContentHeight()).id('attachment-preview-content')
-      if (this.fullscreenState.error) {
-        Text(this.fullscreenState.error).fontSize(11).fontColor(this.mediaFullscreen ? '#DEFFFFFF' : this.muted())
-          .width('100%').id('attachment-fullscreen-failure')
-      }
-      if (!this.mediaFullscreen) { Divider().color(this.line()).margin({ top: 20, bottom: 16 }) }
-      Row() {
-        Button(this.t(this.attachmentPreviewCloseLabel()), { type: ButtonType.Normal }).fontFamily(this.fontFamily || 'HarmonyOS Sans')
-          .fontSize(12).fontColor(this.mediaFullscreen ? Color.White : this.accent()).backgroundColor(Color.Transparent).height(40)
-          .enabled(!this.attachmentPreviewExiting()).onClick(() => this.requestAttachmentPreviewClose()).id('attachment-preview-close')
-      }.width('100%').justifyContent(FlexAlign.End).margin({ top: this.mediaFullscreen ? 8 : 0 })
-    }.padding(this.mediaFullscreen ? 18 : 24).width(this.mediaFullscreen ? this.viewportWidth : this.studioDialogWidth(460))
+      }.width(this.attachmentPreviewContentWidth()).height(this.attachmentPreviewPreferredHeight()).flexShrink(1).clip(true)
+        .id('attachment-preview-content').onAreaChange((_, area: Area) => this.resizeAttachmentPreview(Number(area.height)))
+      Column() {
+        if (this.fullscreenState.error) {
+          Text(this.fullscreenState.error).fontSize(11).fontColor(this.mediaFullscreen ? '#DEFFFFFF' : this.muted())
+            .width('100%').id('attachment-fullscreen-failure')
+        }
+        if (!this.mediaFullscreen) { Divider().color(this.line()).margin({ top: 20, bottom: 16 }) }
+        Row() {
+          Button(this.t(this.attachmentPreviewCloseLabel()), { type: ButtonType.Normal }).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+            .fontSize(12).fontColor(this.mediaFullscreen ? Color.White : this.accent()).backgroundColor(Color.Transparent).height(40)
+            .enabled(!this.attachmentPreviewExiting()).onClick(() => this.requestAttachmentPreviewClose()).id('attachment-preview-close')
+        }.width('100%').justifyContent(FlexAlign.End).margin({ top: this.mediaFullscreen ? 8 : 0 })
+      }.width('100%').flexShrink(0)
+    }.height(LayoutPolicy.wrapContent).padding(this.mediaFullscreen ? 18 : 24)
+      .width(this.mediaFullscreen ? this.viewportWidth : this.studioDialogWidth(460))
       .constraintSize({ maxHeight: this.mediaFullscreen ? this.viewportHeight : this.studioDialogHeight() })
       .backdropBlur(this.mediaFullscreen ? 0 : this.glassPaint('dialog').blur)
       .linearGradient(this.mediaFullscreen ? { colors: [[Color.Black, 0], [Color.Black, 1]] } : this.glassPaint('dialog').gradient)
@@ -7407,8 +7420,8 @@ struct Index {
 
   @Builder
   AttachmentPreviewSurface() {
-    Stack() {
-      if (!this.mediaFullscreen) { this.Rim('', 28, 'attachment-preview-panel') }
+    Column() {
+      if (!this.mediaFullscreen) { this.PositionedDialogRim('attachment-preview-panel') }
       this.AttachmentPreviewPanel()
     }
   }
@@ -8356,7 +8369,7 @@ struct Index {
   @Builder
   Editor(owner: string) {
     Column() {
-      this.EditorRim()
+      this.PositionedDialogRim('studio-editor')
       this.EditorContents(owner)
     }.width(this.studioDialogWidth(820)).constraintSize({ maxHeight: this.studioDialogHeight() })
       .studioSurface()
@@ -8364,8 +8377,8 @@ struct Index {
   }
 
   @Builder
-  private EditorRim() {
-    Stack() { this.Rim('', 28, 'studio-editor') }
+  private PositionedDialogRim(id: string) {
+    Stack() { this.Rim('', 28, id) }
       .position({ x: 0, y: 0 }).hitTestBehavior(HitTestMode.None)
   }
   @Builder
