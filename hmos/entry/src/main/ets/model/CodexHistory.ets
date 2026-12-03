@@ -2,14 +2,15 @@ import { util } from '@kit.ArkTS';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { CodexConnection, CodexLink, CodexTurn, codexActions, validCodexConnection } from './CodexAssist';
+import { CodexModelChoice, validCodexModelChoices } from './CodexModels';
 
 export interface CodexChat {
   id: string; title: string; links: CodexLink[]; turns: CodexTurn[];
-  archived?: boolean; draft?: string; action?: string;
+  archived?: boolean; draft?: string; action?: string; models?: CodexModelChoice[];
 }
 export interface CodexChatUpdate {
   title?: string; links?: CodexLink[]; turns?: CodexTurn[];
-  archived?: boolean; draft?: string; action?: string;
+  archived?: boolean; draft?: string; action?: string; models?: CodexModelChoice[];
 }
 export interface CodexJournal { version: number; current: string; chats: CodexChat[]; connection?: CodexConnection; }
 export type CodexSessionChange = 'archive' | 'restore' | 'delete';
@@ -20,7 +21,8 @@ export function newCodexChat(): CodexChat {
 
 export function updateCodexChat(chat: CodexChat, update: CodexChatUpdate): CodexChat {
   return { id: chat.id, title: update.title ?? chat.title, links: update.links ?? chat.links, turns: update.turns ?? chat.turns,
-    archived: update.archived ?? chat.archived, draft: update.draft ?? chat.draft, action: update.action ?? chat.action };
+    archived: update.archived ?? chat.archived, draft: update.draft ?? chat.draft, action: update.action ?? chat.action,
+    models: update.models ?? chat.models };
 }
 
 export function changeCodexSession(journal: CodexJournal, id: string, change: CodexSessionChange): CodexJournal | undefined {
@@ -54,7 +56,9 @@ function validateJournal(value: CodexJournal): void {
       (chat.archived !== undefined && typeof chat.archived !== 'boolean') ||
       (chat.draft !== undefined && typeof chat.draft !== 'string') ||
       (chat.action !== undefined && !codexActions.includes(chat.action)) ||
-      !validateLinks(chat.links) || !Array.isArray(chat.turns)) { throw new Error('CodexHistoryUnavailable'); }
+      !validCodexModelChoices(chat.models) || !validateLinks(chat.links) || !Array.isArray(chat.turns)) {
+      throw new Error('CodexHistoryUnavailable');
+    }
     chat.turns.forEach((turn: CodexTurn, index: number): void => {
       if (!turn || turn.number !== index + 1 || typeof turn.question !== 'string' || typeof turn.answer !== 'string' ||
         typeof turn.error !== 'string' || !codexActions.includes(turn.action) || !validateLinks(turn.references) ||

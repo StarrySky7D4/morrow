@@ -29,6 +29,7 @@ const kit = { util: {
     return { decodeWithStream(bytes, options) { return decoder.decode(bytes, options); } }; } },
   Base64Helper: class { decodeSync(text) { return new Uint8Array(Buffer.from(text, 'base64')); } }
 } };
+const codexModels = load('CodexModels', { '@kit.ArkTS': kit });
 const event = value => 'data: ' + JSON.stringify(value) + '\r\n\r\n';
 const done = 'data: [DONE]\r\n\r\n';
 const delta = (text) => event({ type: 'response.output_text.delta', delta: text });
@@ -70,7 +71,8 @@ test('Chat Completions collects one tool call and rejects a truncated stop', () 
 });
 
 function assistant(http = {}) {
-  return load('CodexAssist', { '@kit.ArkTS': kit, './CodexResponse': response, './PluginHttpTasks': http, './CodexText': codexText });
+  return load('CodexAssist', { '@kit.ArkTS': kit, './CodexResponse': response, './PluginHttpTasks': http,
+    './CodexText': codexText, './CodexModels': codexModels });
 }
 
 function sessionHistory(journal) {
@@ -99,7 +101,7 @@ function sessionHistory(journal) {
   };
   const api = load('CodexHistory', {
     '@kit.ArkTS': { util: { ...kit.util, generateRandomUUID: () => 'fixture-' + ++serial } },
-    '@kit.CoreFileKit': { fileIo: fs }, './CodexAssist': assistant()
+    '@kit.CoreFileKit': { fileIo: fs }, './CodexAssist': assistant(), './CodexModels': codexModels
   });
   return { ...api, open: () => new api.CodexHistory('/fixture'), files, path,
     rejectRename(value) { rejectRename = value; } };
@@ -179,6 +181,108 @@ test('session loading rejects an archived current session or malformed optional 
     const history = fixture.open();
     assert.throws(() => history.load(), /CodexHistoryUnavailable/);
     assert.equal(fixture.files.get(fixture.path), JSON.stringify({ version: 1, current: 'a', chats: [{ ...savedSession, ...patch }] }));
+  }
+});
+
+const modelScope = { reference: 'a'.repeat(64), origin: 'http://127.0.0.1:18743', target: '/v1/models' };
+
+test('model discovery follows the exact API suffix and only shows valid distinct model IDs', () => {
+  assert.equal(codexModels.codexModelsTarget('/proxy/v1/responses', 'responses'), '/proxy/v1/models');
+  assert.equal(codexModels.codexModelsTarget('/proxy/v1/chat/completions', 'chat'), '/proxy/v1/models');
+  for (const target of ['/proxy/custom', '/proxy/responses', '/a/../chat/completions', 'https://example.test/v1/chat/completions']) {
+    assert.equal(codexModels.codexModelsTarget(target, 'chat'), '');
+  }
+  assert.deepEqual(plain(codexModels.parseCodexModelList(JSON.stringify({ data: [null, 'model', { id: 'fixture-1' },
+    { id: 'fixture-1' }, { id: ' fixture-2' }, { id: 'bad\nmodel' }, { id: '🚀'.repeat(33) }, { id: 'fixture-2' }] }))),
+  ['fixture-1', 'fixture-2']);
+  assert.throws(() => codexModels.parseCodexModelList('{"data":{}}'), /CodexModelListUnavailable/);
+});
+
+test('a selected model survives session updates and restart at its own approved origin and API path', () => {
+  const connection = { reference: modelScope.reference, revision: '1', model: 'legacy-default',
+    target: '/v1/responses', format: 'responses' };
+  const fixture = sessionHistory({ version: 1, connection, current: 'a', chats: [savedSession, { ...savedSession, id: 'b' }] });
+  const store = fixture.open();
+  const journal = store.load();
+  const otherPath = { ...modelScope, target: '/other/models' };
+  const picks = codexModels.chooseCodexModel(undefined, modelScope, 'fixture-1');
+  journal.chats[0] = fixture.updateCodexChat(journal.chats[0], { models: codexModels.chooseCodexModel(picks, otherPath, 'fixture-2') });
+  journal.chats[0] = fixture.updateCodexChat(journal.chats[0], { draft: 'Existing draft', title: 'Renamed session' });
+  store.save(journal);
+  const read = fixture.open().load();
+  assert.equal(codexModels.modelForScope(read.chats[0].models, modelScope), 'fixture-1');
+  assert.equal(codexModels.modelForScope(read.chats[0].models, otherPath), 'fixture-2');
+  assert.equal(codexModels.modelForScope(read.chats[0].models, { ...modelScope, origin: 'http://127.0.0.1:18744' }), undefined);
+  assert.equal(codexModels.modelForScope(read.chats[1].models, modelScope), undefined);
+  assert.equal(read.connection.model, 'legacy-default');
+  assert.deepEqual(plain(read.chats[0].turns), savedSession.turns);
+  assert.throws(() => store.save({ ...read, chats: [{ ...read.chats[0], models: picks.concat(picks) }, read.chats[1]] }), /CodexHistoryUnavailable/);
+});
+
+const modelTransport = { id: 'org.example.morrow.http-forward' };
+const modelProvider = {
+  endpoint: { reference: modelScope.reference, revision: '7', usesCredential: false,
+    policy: { packageId: modelTransport.id, methods: ['GET', 'POST'], timeoutMs: 1000, maxResponseBytes: 65536 } },
+  connection: { reference: modelScope.reference, revision: '7', model: 'original', format: 'chat', target: '/proxy/v1/chat/completions' },
+  transport: modelTransport, revision: '3'
+};
+
+test('a model request uses one GET and reconciles the original receipt through the approved HTTP transport', async () => {
+  let submits = 0;
+  const controls = [];
+  const task = { submission: 'model-operation', state: 'ready', status: 'completed', httpStatus: 200 };
+  const body = JSON.stringify({ data: [{ id: 'hosted-model' }] });
+  const { CodexRun } = assistant({
+    httpTaskPlugin: (_endpoint, entries) => entries[0],
+    prepareHttpTask(revision, transport, endpoint, method, target, headers, requestBody, encoded, timeout) {
+      assert.deepEqual([revision, transport, endpoint], ['3', modelTransport, modelProvider.endpoint]);
+      assert.deepEqual([method, target, headers, requestBody, encoded, timeout],
+        ['GET', '/proxy/v1/models', 'Accept: application/json', '', false, '1000']);
+      return { plugin: { httpTask: { submission: task.submission } } };
+    },
+    async submitHttpTask() { submits++; throw Object.assign(new Error('missing reply'), { uncertain: true }); },
+    async controlHttpTask(action, submission) {
+      controls.push([action, submission]);
+      if (!submission) return { job: null };
+      return { job: task, result: { encoding: 'text', body, bodyBytes: Buffer.byteLength(body) } };
+    }
+  });
+  assert.deepEqual(plain(await new CodexRun(modelProvider, () => true).listModels()), ['hosted-model']);
+  assert.equal(submits, 1);
+  assert.deepEqual(controls, [['plugin_http_status', undefined], ['plugin_http_status', task.submission],
+    ['plugin_http_read', task.submission], ['plugin_http_status', task.submission], ['plugin_http_acknowledge', task.submission]]);
+});
+
+test('closing the picker cancels one in-flight model lookup and releases it without reading the reply', async () => {
+  const calls = [];
+  let state = 'running';
+  const submission = 'cancel-model-operation';
+  const { CodexRun } = assistant({
+    httpTaskPlugin: (_endpoint, entries) => entries[0],
+    prepareHttpTask: () => ({ plugin: { httpTask: { submission } } }),
+    async submitHttpTask() { run.stop(); return { job: { submission, state } }; },
+    async controlHttpTask(action, target, offset) {
+      assert.equal(offset, undefined);
+      if (!target) return { job: null };
+      assert.equal(target, submission);
+      calls.push(action);
+      if (action === 'plugin_http_cancel') state = 'ready';
+      return { job: { submission, state } };
+    }
+  });
+  const run = new CodexRun(modelProvider, () => true);
+  await assert.rejects(run.listModels(), /CodexStopped/);
+  assert.equal(calls.filter(action => action === 'plugin_http_cancel').length, 1);
+  assert.equal(calls.filter(action => action === 'plugin_http_acknowledge').length, 1);
+  assert.ok(!calls.includes('plugin_http_read'));
+});
+
+test('a POST-only or replaced endpoint cannot dispatch model discovery', async () => {
+  const { CodexRun } = assistant({ prepareHttpTask() { assert.fail('model discovery was not approved'); } });
+  const endpoint = modelProvider.endpoint;
+  for (const change of [{ policy: { ...endpoint.policy, methods: ['POST'] } }, { revision: '8' }]) {
+    await assert.rejects(new CodexRun({ ...modelProvider, endpoint: { ...endpoint, ...change } }, () => true).listModels(),
+      /CodexModelListUnavailable/);
   }
 });
 

@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-03 **v120 / dev110** Codex 可以在输入栏为每个会话选择模型。打开选择器时会从允许读取模型列表的 API 端点加载模型，也可使用已保存的模型或手动输入 ID。[v120 验证](reports/ui-source/v120/validation.md)
+
 2026-12-03 **v119 / dev109** Codex 支持展开编辑长文、回看完整问题和复制回答原文。完成的回答显示 Markdown，停止生成后保留已收到的文字。[v119 验证](reports/ui-source/v119/validation.md)
 
 2026-12-03 **v118 / dev108** Codex 新增会话重命名、归档、恢复和删除。未发送的输入和操作选项随会话保存，切换或重启后可继续。[v118 验证](reports/ui-source/v118/validation.md)

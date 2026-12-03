@@ -7,7 +7,9 @@ import { CodexChat, CodexChatUpdate, CodexHistory, CodexJournal, CodexSessionCha
   updateCodexChat } from '../model/CodexHistory';
 import { CodexSessionDialog, CodexSessionDialogKind } from './CodexSessionDialog';
 import { CodexMessageDialog } from './CodexMessageDialog';
+import { CodexModelPicker } from './CodexModelPicker';
 import { CodexTranscript } from './CodexTranscript';
+import { CodexModelScope, chooseCodexModel, codexModelsTarget, modelForScope, validCodexModelId } from '../model/CodexModels';
 import { scalarPrefix } from '../model/CodexText';
 import { CodexConnection, CodexLink, CodexLinkRequest, CodexProposal, CodexProvider, CodexRun, CodexTurn, canAskCodex, codexActions,
   codexPackage, codexPackageId, codexPackageVersion, codexProposal, codexTransport, validCodexConnection } from '../model/CodexAssist';
@@ -16,6 +18,11 @@ import { PluginEntry, PluginView, PluginWorkbench } from '../model/PluginWorkben
 import { CardView } from '../model/Workbench';
 
 interface SendReview { connection: CodexConnection; origin: string; chat: CodexChat; turn: CodexTurn; }
+
+function sameConnection(left: CodexConnection | undefined, right: CodexConnection): boolean {
+  return !!left && left.reference === right.reference && left.revision === right.revision &&
+    left.target === right.target && left.format === right.format && left.model === right.model;
+}
 
 @Component
 export struct CodexAssistant {
@@ -65,6 +72,8 @@ export struct CodexAssistant {
   private draftTimer: number = -1;
   private sessionDialog?: CustomDialogController;
   private messageDialog?: CustomDialogController;
+  private modelDialog?: CustomDialogController;
+  private modelLookup?: CodexRun;
 
   private t(zh: string, en: string): string { return this.locale.startsWith('zh') ? zh : en; }
   private chat(): CodexChat | undefined {
@@ -114,6 +123,7 @@ export struct CodexAssistant {
     this.flushDraft();
     this.closeSessionDialog();
     this.closeMessageDialog();
+    this.closeModelPicker();
     this.alive = false;
     this.runner?.stop();
     this.library?.dispose();
@@ -171,7 +181,7 @@ export struct CodexAssistant {
   private activityChanged(): void {
     if (!this.alive) { return; }
     if (this.active) { this.initialChanged(); }
-    else { this.flushDraft(); this.closeSessionDialog(); this.closeMessageDialog(); }
+    else { this.flushDraft(); this.closeSessionDialog(); this.closeMessageDialog(); this.closeModelPicker(); }
   }
 
   private cancelDraftWrite(): void {
@@ -329,6 +339,87 @@ export struct CodexAssistant {
     dialog?.close();
   }
 
+  private modelScope(connection: CodexConnection, endpoint: EndpointRecord): CodexModelScope {
+    return { reference: connection.reference, origin: endpoint.policy.origin,
+      target: codexModelsTarget(connection.target, connection.format) || connection.target };
+  }
+
+  private selectedConnection(): CodexConnection | undefined {
+    const connection = this.journal?.connection;
+    if (!connection) { return undefined; }
+    const endpoint = this.connectionEndpoint(connection);
+    const model = endpoint ? modelForScope(this.chat()?.models, this.modelScope(connection, endpoint)) : undefined;
+    return model ? { reference: connection.reference, revision: connection.revision, format: connection.format,
+      target: connection.target, model } : connection;
+  }
+
+  private async loadModelOptions(connection: CodexConnection, ownsPicker: () => boolean): Promise<string[]> {
+    if (!ownsPicker() || this.busy) { throw new Error('CodexModelListUnavailable'); }
+    this.busy = true;
+    try {
+      await this.refresh();
+      const endpoint = this.connectionEndpoint(connection);
+      const transport = endpoint ? codexTransport(endpoint, this.catalog.entries) : undefined;
+      if (!ownsPicker() || !this.catalog.ready || this.catalog.error || !endpoint || !transport) {
+        throw new Error('CodexModelListUnavailable');
+      }
+      const request = new CodexRun({ endpoint, transport, connection, revision: this.catalog.revision }, ownsPicker);
+      this.modelLookup = request;
+      return await request.listModels();
+    } finally {
+      this.modelLookup = undefined;
+      this.busy = false;
+    }
+  }
+
+  private openModelPicker(id: string): void {
+    if (!this.alive || !this.active || this.busy || this.journal?.current !== id ||
+      this.modelDialog || this.messageDialog || this.sessionDialog) { return; }
+    const connection = this.journal.connection;
+    const endpoint = connection ? this.connectionEndpoint(connection) : undefined;
+    if (!connection || !endpoint) { this.showConnection(); return; }
+    const scope = this.modelScope(connection, endpoint);
+    const current = modelForScope(this.chat()?.models, scope) ?? connection.model;
+    const saved: string[] = [connection.model];
+    for (const chat of this.journal.chats) {
+      const model = modelForScope(chat.models, scope);
+      if (model) { saved.push(model); }
+    }
+    const discover = endpoint.policy.methods.includes('GET') && !!codexModelsTarget(connection.target, connection.format);
+    const owned = (): boolean => this.alive && this.active && this.modelDialog === dialog && this.journal?.current === id &&
+      sameConnection(this.journal.connection, connection) && this.connectionEndpoint(connection)?.policy.origin === scope.origin;
+    const dialog = new CustomDialogController({
+      builder: CodexModelPicker({ current, saved, origin: scope.origin, locale: this.locale, family: this.family,
+        surface: this.surface, ink: this.ink, muted: this.muted, accent: this.accent,
+        loadModels: discover ? (): Promise<string[]> => this.loadModelOptions(connection, owned) : undefined,
+        onSelect: (model: string): boolean => {
+          if (!owned() || !validCodexModelId(model) || !this.flushDraft() ||
+            !this.changeChat(id, { models: chooseCodexModel(this.chat()?.models, scope, model) })) { return false; }
+          this.closeModelPicker();
+          return true;
+        },
+        onClose: (): void => { if (this.modelDialog === dialog) { this.closeModelPicker(); } }
+      }),
+      alignment: DialogAlignment.Center, customStyle: true,
+      onWillDismiss: (action: DismissDialogAction): void => {
+        if (this.modelDialog === dialog) { this.modelDialog = undefined; this.modelLookup?.stop(); }
+        action.dismiss();
+      },
+      onDidDisappear: (): void => {
+        if (this.modelDialog === dialog) { this.modelDialog = undefined; this.modelLookup?.stop(); }
+      }
+    });
+    this.modelDialog = dialog;
+    dialog.open();
+  }
+
+  private closeModelPicker(): void {
+    const dialog = this.modelDialog;
+    this.modelDialog = undefined;
+    this.modelLookup?.stop();
+    dialog?.close();
+  }
+
   private async copyAnswer(text: string): Promise<void> {
     if (!this.alive || !this.active || !text) { return; }
     try {
@@ -380,7 +471,7 @@ export struct CodexAssistant {
   }
 
   private confirmSend(): void {
-    const connection = this.journal?.connection;
+    const connection = this.selectedConnection();
     const endpoint = connection ? this.connectionEndpoint(connection) : undefined;
     if (!this.active || this.busy || !this.chat() || !connection || !endpoint || !this.assistant() ||
       !canAskCodex(this.action, this.chat()!.links.length, this.prompt()) || !this.flushDraft()) { return; }
@@ -399,7 +490,8 @@ export struct CodexAssistant {
 
   private async send(review: SendReview): Promise<void> {
     const library = this.library;
-    if (!this.active || !this.alive || this.busy || !library || this.chat() !== review.chat) { return; }
+    if (!this.active || !this.alive || this.busy || !library || this.chat() !== review.chat ||
+      !sameConnection(this.selectedConnection(), review.connection)) { return; }
     this.busy = true;
     this.status = ''; this.preview = '';
     const turn = review.turn;
@@ -410,7 +502,8 @@ export struct CodexAssistant {
       const endpoint = this.connectionEndpoint(review.connection);
       const assistant = this.assistant();
       const transport = endpoint ? codexTransport(endpoint, this.catalog.entries) : undefined;
-      if (!this.active || !this.alive || this.chat() !== review.chat || !assistant || !this.catalog.ready || !endpoint || !transport ||
+      if (!this.active || !this.alive || this.chat() !== review.chat || !sameConnection(this.selectedConnection(), review.connection) ||
+        !assistant || !this.catalog.ready || !endpoint || !transport ||
         review.origin !== endpoint.policy.origin) { throw new Error('CodexConnectionChanged'); }
       for (const reference of turn.references) {
         const card = await this.readCard(reference.id);
@@ -543,7 +636,16 @@ export struct CodexAssistant {
         Select(codexActions.map((action: string): SelectOption => ({ value: this.label(action) })))
           .id('codex-actions').value(this.label(this.action)).enabled(!this.busy)
           .onSelect((index: number): void => this.editPrompt(id, this.question, codexActions[index]))
-        Blank().layoutWeight(1)
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 2 }) {
+            Text(this.selectedConnection()?.model || this.t('选择模型', 'Choose model'))
+              .fontFamily(this.family).fontSize(11).fontColor(this.muted).layoutWeight(1)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text('⌄').fontSize(12).fontColor(this.muted)
+          }.width('100%')
+        }.id('codex-model-picker').accessibilityText(this.t('选择模型', 'Choose model')).layoutWeight(1)
+          .backgroundColor(Color.Transparent).height(36).padding({ left: 3, right: 3 }).enabled(!this.busy)
+          .onClick(() => this.openModelPicker(id))
         if (this.running) {
           Button(this.t('停止', 'Stop')).fontSize(11).id('codex-stop').onClick(() => this.runner?.stop())
         } else {

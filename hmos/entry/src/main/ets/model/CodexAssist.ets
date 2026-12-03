@@ -1,10 +1,11 @@
 import { util } from '@kit.ArkTS';
 import { CodexFormat, CodexItem, CodexPart, CodexResponse, CodexRound, CodexCall } from './CodexResponse';
 import { ReadCodexAttachment, CodexAttachmentPage } from './CodexAttachment';
+import { codexModelsTarget, parseCodexModelList, validCodexModelId, validCodexTarget } from './CodexModels';
 import { scalarPrefix } from './CodexText';
 import { AssetView } from './Attachments';
 import { EndpointRecord } from './PluginEndpoints';
-import { controlHttpTask, HttpTaskError, HttpTaskView, httpTaskPlugin, prepareHttpTask, submitHttpTask } from './PluginHttpTasks';
+import { controlHttpTask, HttpTaskError, HttpTaskResult, HttpTaskView, httpTaskPlugin, prepareHttpTask, submitHttpTask } from './PluginHttpTasks';
 import { PluginEntry, PluginWorkbench } from './PluginWorkbench';
 import { CardView, TaskView } from './Workbench';
 
@@ -98,9 +99,7 @@ export function codexTransport(endpoint: EndpointRecord, plugins: PluginEntry[])
 
 export function validCodexConnection(value: CodexConnection): boolean {
   return (value.format === 'responses' || value.format === 'chat') && /^[a-f0-9]{64}$/.test(value.reference) &&
-    /^[1-9]\d{0,19}$/.test(value.revision) && value.model.trim() === value.model && !!value.model &&
-    !/[\x00-\x1f\x7f]/.test(value.model) && byteLength(value.model) <= 128 && value.target.length <= 1800 &&
-    /^(?:\/[A-Za-z0-9._~-]+)+$/.test(value.target) && !/\/\.{1,2}(?:\/|$)/.test(value.target);
+    /^[1-9]\d{0,19}$/.test(value.revision) && validCodexModelId(value.model) && validCodexTarget(value.target);
 }
 
 export function canAskCodex(action: string, count: number, question: string): boolean {
@@ -326,11 +325,38 @@ export class CodexRun {
     }
   }
 
+  async listModels(): Promise<string[]> {
+    const connection = this.provider.connection;
+    const endpoint = this.provider.endpoint;
+    const target = codexModelsTarget(connection.target, connection.format);
+    if (!target || connection.reference !== endpoint.reference || connection.revision !== endpoint.revision ||
+      !endpoint.policy.methods.includes('GET') || !codexTransport(endpoint, [this.provider.transport])) {
+      throw new Error('CodexModelListUnavailable');
+    }
+    const result = await this.request('GET', target, '', 'application/json');
+    this.check();
+    return parseCodexModelList(result.body);
+  }
+
   private async exchange(body: string, allowReads: boolean, preview: (value: string) => void): Promise<CodexRound> {
+    const format = this.provider.connection.format;
+    const stream = new CodexResponse(format, allowReads);
+    const value = await this.request('POST', this.provider.connection.target, body, 'text/event-stream',
+      (chunk: string): void => preview(stream.push(chunk)));
+    this.check();
+    if (!value.headers.some(header => header.name.toLowerCase() === 'content-type' && header.encoding === 'text' &&
+      header.value.split(';')[0].trim().toLowerCase() === 'text/event-stream')) { throw new Error('CodexIncompleteResponse'); }
+    const complete = new CodexResponse(format, allowReads);
+    complete.push(value.body);
+    return complete.finish();
+  }
+
+  private async request(method: string, target: string, body: string, accept: string,
+    preview?: (value: string) => void): Promise<HttpTaskResult> {
     const provider = this.provider;
     const timeout = Math.min(30000, provider.endpoint.policy.timeoutMs);
-    const command = prepareHttpTask(provider.revision, provider.transport, provider.endpoint, 'POST', provider.connection.target,
-      'Content-Type: application/json\nAccept: text/event-stream', body, false, timeout.toString());
+    const headers = (method === 'POST' ? 'Content-Type: application/json\n' : '') + 'Accept: ' + accept;
+    const command = prepareHttpTask(provider.revision, provider.transport, provider.endpoint, method, target, headers, body, false, timeout.toString());
     const status = await controlHttpTask('plugin_http_status');
     if (status.job || status.otherSession) { throw new Error('PluginHttpJobActive'); }
     this.check();
@@ -338,7 +364,6 @@ export class CodexRun {
     this.submission = submission;
     this.cancelSent = false;
     const deadline = Date.now() + timeout + 5000;
-    const stream = new CodexResponse(provider.connection.format, allowReads);
     const decoder = util.TextDecoder.create('utf-8', { fatal: true });
     let offset = 0;
     try {
@@ -354,17 +379,17 @@ export class CodexRun {
         if (Date.now() >= deadline) { throw new Error('CodexUnconfirmedRequest'); }
         if (this.stopped || !this.current()) { await this.cancel(); }
         const chunk = view.preview;
-        if (chunk && !this.stopped && this.current()) {
+        if (preview && chunk && !this.stopped && this.current()) {
           try {
             const bytes = new util.Base64Helper().decodeSync(chunk.bytes);
             if (bytes.length === chunk.nextOffset - offset) {
               offset = chunk.nextOffset;
-              preview(stream.push(decoder.decodeWithStream(bytes, { stream: true })));
+              preview(decoder.decodeWithStream(bytes, { stream: true }));
             }
           } catch (_) { offset = 65536; }
         }
         await new Promise<void>((resolve: () => void): void => { setTimeout(resolve, 80); });
-        view = await controlHttpTask('plugin_http_status', submission, offset);
+        view = await controlHttpTask('plugin_http_status', submission, preview ? offset : undefined);
       }
       this.check();
       if (view.job.status !== 'completed' || view.job.httpStatus < 200 || view.job.httpStatus >= 300) {
@@ -373,12 +398,8 @@ export class CodexRun {
       const value = (await controlHttpTask('plugin_http_read', submission)).result!;
       this.check();
       if (value.encoding !== 'text' || byteLength(value.body) !== value.bodyBytes ||
-        value.bodyBytes > provider.endpoint.policy.maxResponseBytes || !value.headers.some(header =>
-          header.name.toLowerCase() === 'content-type' && header.encoding === 'text' &&
-          header.value.split(';')[0].trim().toLowerCase() === 'text/event-stream')) { throw new Error('CodexIncompleteResponse'); }
-      const complete = new CodexResponse(provider.connection.format, allowReads);
-      complete.push(value.body);
-      return complete.finish();
+        value.bodyBytes > provider.endpoint.policy.maxResponseBytes) { throw new Error('CodexIncompleteResponse'); }
+      return value;
     } finally { await this.release(submission); }
   }
 

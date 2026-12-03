@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-03 **v120 / dev110** 对照 Flutter 的 Codex 模型选择器。鸿蒙沿用会话记录以及 Rust 插件的端点审批、HTTP 任务和取消回执，在会话内按 API 地址保存所选模型。[v120 验证](../reports/ui-source/v120/validation.md)
+
 2026-12-03 **v119 / dev109** 对照 Flutter 的长文编辑、问题摘要、回答展示和聊天滚动。鸿蒙沿用会话草稿与 Rust Markdown 预览，统一长问题和附件文本分页的 Unicode 偏移。[v119 验证](../reports/ui-source/v119/validation.md)
 
 2026-12-03 **v118 / dev108** 对照 Flutter 的 Codex 会话菜单和归档窗口。鸿蒙沿用现有会话记录、卡片引用和 Rust 助手插件，新增会话管理及草稿恢复。[v118 验证](../reports/ui-source/v118/validation.md)
