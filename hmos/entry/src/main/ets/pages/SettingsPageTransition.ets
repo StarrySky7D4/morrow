@@ -6,10 +6,11 @@ import { AnimatorResult, curves } from '@kit.ArkUI';
 export struct SettingsPageTransition {
   @Prop @Watch('sync') showSettings: boolean = false;
   @Prop @Watch('sync') animate: boolean = true;
-  @Prop focusEnabled: boolean = true;
+  @Prop @Watch('focusAvailabilityChanged') focusEnabled: boolean = true;
   @BuilderParam workspace: () => void;
   @BuilderParam settings: () => void;
   onSwitching: (busy: boolean) => void = (_busy: boolean): void => {};
+  onFocusAvailable: () => void = (): void => {};
   @State private progress: number = 0;
   @State private switching: boolean = false;
   private mounted: boolean = false;
@@ -26,6 +27,10 @@ export struct SettingsPageTransition {
   aboutToDisappear(): void {
     this.mounted = false;
     this.cancel();
+  }
+
+  private focusAvailabilityChanged(): void {
+    if (this.mounted && this.focusEnabled) { this.onFocusAvailable(); }
   }
 
   private cancel(): void {

@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-04 **v155 / dev145** 对照 Flutter 卡片入口和弹窗焦点，鸿蒙为卡片标题提供原生键盘操作，并在详情或新建编辑器退出后恢复原先聚焦的卡片标题或搜索框。详情读取、草稿确认和卡片提交沿用现有 Rust 接口。[v155 验证](../reports/ui-source/v155/validation.md)
+
 2026-12-04 **v154 / dev144** 对照 Flutter `StudioDialog` 和附件预览，按标题与操作区实际高度分配画面空间，矮窗口将播放与进度条分开。沿用 Rust 附件读回与原件校验。[v154 验证](../reports/ui-source/v154/validation.md)
 
 2026-12-04 **v153 / dev143** 对照 Flutter 粘贴逻辑，正文按成功转换的结果选取表格 XML、HTML、纯文本和 RTF。沿用 Rust 剪贴板转换、原件导入、图片校验与草稿确认。[v153 验证](../reports/ui-source/v153/validation.md)

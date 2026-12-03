@@ -63,6 +63,7 @@ for (const name of ['editorInputChanged', 'draftTextChanged', 'restoreSelection'
   'closeSavedEditor', 'retireDraft', 'focusDraftField', 'blurDraftField', 'directInputChanged']) if (!names.includes(name)) names.push(name);
 names.push('captureChanged', 'canCaptureIdea', 'captureInputMatches', 'captureIdea', 'completeQuickCapture',
   'workspaceSearchChanged', 'clearWorkspaceSearch', 'newCard', 'attachDraft', 'restoreDraft', 'openDraftRecord', 'topStudioDialog', 'foregroundSurfaceAvailable',
+  'rememberWorkbenchFocus', 'workbenchShortcutAvailable',
   'contextMenuAvailable', 'canUseSurfaceAction', 'cardCategories', 'categoryOptionLabel', 'categoryOptions',
   'newDraftStage', 'editorMetadataReady', 'chooseDraftCategory', 'cardAction', 'stageOptions', 'chooseCardStage',
   'cardStageItems', 'menuItem', 'clearDeleteNotice', 'showDeleteNotice');

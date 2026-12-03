@@ -11,7 +11,7 @@ const source = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/pages
 const start = source.indexOf('export struct SettingsPageTransition');
 const core = source.slice(start, source.indexOf('  build() {'))
   .replace('export struct', 'export class')
-  .replace(/@Prop |@Watch\('sync'\) |@State |@BuilderParam /g, '') + '}';
+  .replace(/@Prop |@Watch\('\w+'\) |@State |@BuilderParam /g, '') + '}';
 
 function compile(input, context) {
   const output = ts.transpileModule(input, {

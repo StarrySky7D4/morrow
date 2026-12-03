@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-04 **v155 / dev145** Tab 可聚焦卡片标题，Enter 或空格打开详情。关闭详情会回到原卡片。搜索框中用 Ctrl+N 新建卡片，关闭编辑器后可继续搜索。[v155 验证](reports/ui-source/v155/validation.md)
+
 2026-12-04 **v154 / dev144** 图片、音频和视频预览按实际空间布置。长文件名下保留缩放和关闭入口，矮窗口的播放按钮放在进度条下方。[v154 验证](reports/ui-source/v154/validation.md)
 
 2026-12-04 **v153 / dev143** 从系统剪贴板粘贴到正文时，无法转换的表格 XML 会作为附件保留，正文采用可用的 HTML 或其他文字格式。HTML 中的标题、表格和内嵌图片可一同进入草稿。[v153 验证](reports/ui-source/v153/validation.md)

@@ -143,6 +143,7 @@ interface RawForkRetirementCommand { fork_retirement: RawForkRetirementIdentity;
 interface BodyPreviewPress { owner: string; source: SourceType; value: DraftTextValue; }
 interface BodyPasteCaretEcho { owner: string; target: DraftTextValue; caret: number; }
 interface EditorFieldFocus { owner: string; name: string; }
+interface WorkbenchFocusOrigin { id: string; library: string; section: string; }
 type StudioDialogKind = '' | 'drafts' | 'editor' | 'detail' | 'codex' | 'attachment' | 'import-decisions' |
   'lyrics' | 'lyrics-search' | 'texture';
 interface DetailTaskInput { incarnation: number; taskId: string; source: string; text: string; composing: boolean; }
@@ -268,6 +269,8 @@ struct Index {
   @State @Watch('updateMarkdown') editorOpen: boolean = false;
   private editorTitleFocusOwner: string = '';
   @State editorFieldFocus: EditorFieldFocus | null = null;
+  private workbenchFocusedId: string = '';
+  private workbenchFocusOrigin: WorkbenchFocusOrigin | undefined = undefined;
   @State keyboardMenuAnchor: string = '';
   @State cardSelectorMenu: string = '';
   @State @Watch('fontSettingsOpenChanged') settingsOpen: boolean = false;
@@ -809,6 +812,28 @@ struct Index {
     if (this.keyboardMenuAnchor || !this.workbenchShortcutAvailable()) { return; }
     try { this.getUIContext().getFocusController().requestFocus('workbench-search'); }
     catch (_) { /* The header can be unmounted while focus transfers. */ }
+  }
+  private trackWorkbenchFocus(id: string, focused: boolean): void {
+    if (focused) { this.workbenchFocusedId = id; }
+    else if (this.workbenchFocusedId === id) { this.workbenchFocusedId = ''; }
+  }
+  private rememberWorkbenchFocus(): void {
+    if (!this.workbenchShortcutAvailable()) { return; }
+    const id = this.workbenchFocusedId;
+    this.workbenchFocusOrigin = id ? { id: id, library: this.libraryScope, section: this.section } : undefined;
+  }
+  private restoreWorkbenchFocus(): void {
+    const origin = this.workbenchFocusOrigin;
+    if (!origin) { return; }
+    // Request focus after the workspace and its descendants regain focusability.
+    setTimeout(() => {
+      if (this.workbenchFocusOrigin !== origin) { return; }
+      this.workbenchFocusOrigin = undefined;
+      if (!this.workbenchShortcutAvailable() || this.keyboardMenuAnchor ||
+        this.libraryScope !== origin.library || this.section !== origin.section) { return; }
+      try { this.getUIContext().getFocusController().requestFocus(origin.id); }
+      catch (_) { /* The original control may have been removed or filtered out. */ }
+    }, 16);
   }
   private newCardFromShortcut(): void {
     if (!this.keyboardMenuAnchor && this.workbenchShortcutAvailable()) { this.newCard(); }
@@ -3211,6 +3236,7 @@ struct Index {
     if (this.businessWorking || this.businessPending()) { this.message = '请先核对原保存请求，当前编辑器仍保留。'; return false; }
     if (this.editorOpen || this.busy || this.draftWorking || this.draftRetiring || this.draftRetirementUnknown || this.pending.length > 0) { return false; }
     if (this.dirty) { this.message = '请先保存当前编辑，输入已保留。'; return false; }
+    this.rememberWorkbenchFocus();
     this.taskEditId = ''; this.taskText = proposal?.todos?.join('\n') ?? ''; this.taskRenameText = '';
     this.selected = ''; this.title = quick?.title ?? proposedTitle; this.description = proposal?.body ?? (quick ? '从一个小小的念头开始。' : '');
     this.hypothesis = ''; this.conclusion = '';
@@ -4678,6 +4704,7 @@ struct Index {
   private openDetail(c: CardView): void {
     if (!this.pageAlive || this.editorOpen || this.busy || this.pending || this.dirty ||
       this.cards.find((v: CardView): boolean => v.id === c.id)?.source !== c.source) { return; }
+    this.rememberWorkbenchFocus();
     if (this.detailId !== c.id) {
       this.detailPluginCard = ''; this.detailOffset = 0; this.editorInputEpoch++; this.bindDetailTasks(c.id);
     }
@@ -5894,7 +5921,9 @@ struct Index {
         TextInput({ controller: this.workspaceSearchController, text: this.search, placeholder: this.t('搜索你的奇思妙想…') })
           .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).placeholderFont({ size: 11 }).fontColor(this.ink())
           .placeholderColor(this.muted()).backgroundColor(Color.Transparent).padding(0).height(38).layoutWeight(1)
-          .id('workbench-search')
+          .id('workbench-search').enableKeyboardOnFocus(false)
+          .onFocus(() => this.trackWorkbenchFocus('workbench-search', true))
+          .onBlur(() => this.trackWorkbenchFocus('workbench-search', false))
           .onKeyPreIme((event: KeyEvent) => this.showKeyboardMenu(event, 'search'))
           .onChange((value: string, preview?: PreviewText) => this.workspaceSearchChanged(value, preview))
         if (this.search.length === 0 && !this.searchComposing) {
@@ -6124,8 +6153,7 @@ struct Index {
           .width(32).height(32).backgroundColor(Color.Transparent).accessibilityText(c.favorite ? '取消收藏' : '收藏')
           .enabled(!this.busy && this.pending.length === 0 && !c.deleted).onClick(() => this.favoriteCard(c))
       }.width('100%')
-      Text(c.title).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).fontWeight(600).fontColor(this.ink()).maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis }).margin({ top: 14 })
+      this.CardTitle(c, 14, 1, 14)
       Text(c.description.length > 0 ? c.description : '给这个念头，留一点生长的空间。').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).lineHeight(19.8).fontColor(this.muted())
         .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).margin({ top: 8 })
       if (c.assets.length > 0) {
@@ -6305,8 +6333,17 @@ struct Index {
       .enabled(!this.busy && this.pending.length === 0).onClick(() => this.favoriteCard(c))
   }
   @Builder
-  RecordText(c: CardView) {
-    Text(c.title).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(15).fontWeight(600).fontColor(this.ink()).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+  CardTitle(c: CardView, size: number = 15, lines: number = 2, top: number = 0) {
+    Button({ type: ButtonType.Normal }) {
+      Text(c.title || this.t('还没起名字的想法')).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+        .fontSize(size).fontWeight(600).fontColor(this.ink()).maxLines(lines).textOverflow({ overflow: TextOverflow.Ellipsis })
+        .width('100%').textAlign(TextAlign.Start)
+    }.width('100%').height(LayoutPolicy.wrapContent).constraintSize({ minHeight: 0 }).padding(0)
+      .backgroundColor(Color.Transparent).margin({ top: top }).id('card-open:' + c.id)
+      .accessibilityText(c.title || this.t('还没起名字的想法'))
+      .onFocus(() => this.trackWorkbenchFocus('card-open:' + c.id, true))
+      .onBlur(() => this.trackWorkbenchFocus('card-open:' + c.id, false))
+      .onClick(() => this.openDetail(c))
   }
   @Builder
   CardAttachmentHint(c: CardView) {
@@ -6345,7 +6382,7 @@ struct Index {
         Row({ space: 14 }) {
           this.WorkspaceCardCover(c)
           Column() {
-            this.RecordText(c)
+            this.CardTitle(c)
             Text(c.description).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).lineHeight(20.4).fontColor(this.muted())
               .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis }).margin({ top: 8 })
             this.CardAttachmentHint(c)
@@ -6361,12 +6398,12 @@ struct Index {
             ExperimentNumber({ placement: placement, fontFamily: this.fontFamily || 'HarmonyOS Sans', accent: this.accent() })
             Blank(); this.StageMenu(c); this.CardMore(c); this.Bookmark(c)
           }.width('100%').margin({ bottom: 8 })
-          this.RecordText(c)
+          this.CardTitle(c)
         } else {
           Row() {
             Row({ space: this.section === '进行中' ? 10 : 12 }) {
               this.Glyph(() => this.section === '进行中' ? 0xe2a4 : 0xf126, 20, () => this.accent())
-              Column() { this.RecordText(c) }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+              Column() { this.CardTitle(c) }.alignItems(HorizontalAlign.Start).layoutWeight(1)
             }.layoutWeight(1)
             this.CardMore(c)
             this.Bookmark(c)
@@ -8813,6 +8850,7 @@ struct Index {
           focusEnabled: this.topStudioDialog() === '',
           workspace: (): void => { this.WorkspacePane(); },
           settings: (): void => { this.Settings(); },
+          onFocusAvailable: (): void => { this.restoreWorkbenchFocus(); },
           onSwitching: (busy: boolean): void => { this.settingsTransitionBusy = busy; } })
       } else {
         Column() {

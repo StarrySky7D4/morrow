@@ -6,6 +6,7 @@ const { member } = require('./index-appearance-test-harness.cjs');
 const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
 
 const methods = ['topStudioDialog', 'foregroundSurfaceAvailable', 'workbenchShortcutAvailable', 'focusWorkbenchSearch', 'newCardFromShortcut',
+  'trackWorkbenchFocus', 'rememberWorkbenchFocus', 'restoreWorkbenchFocus',
   'focusFreshEditorTitle', 'escapeForegroundFromShortcut', 'onBackPress', 'closeTextureLink', 'studioDialogsAnimate',
   'beginStudioExit', 'finishStudioExit', 'requestMusicLyricsClose', 'requestMusicLyricsSearchClose', 'closeDrafts', 'closeImportDecisions',
   'draftHistorySplit', 'studioDialogWidth', 'clearDraftHistorySelection', 'cardSelectorMenuChanged',
@@ -17,7 +18,7 @@ const code = ts.transpileModule('export class ActualShortcuts {\n' + methods.map
   compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS }
 });
 assert.deepEqual((code.diagnostics || []).filter(diagnostic => diagnostic.category === ts.DiagnosticCategory.Error), []);
-const context = { exports: {}, BlurStyle: { NONE: 0 } };
+const context = { exports: {}, BlurStyle: { NONE: 0 }, setTimeout };
 vm.runInNewContext(code.outputText, context);
 
 function page(patch = {}) {
@@ -69,6 +70,32 @@ test('the shortcuts use the normal search component and new-card entry point', (
   view.focusFreshEditorTitle('editor-1');
   view.focusFreshEditorTitle('editor-1');
   assert.deepEqual(actions, [['focus', 'workbench-search'], ['new-card'], ['focus', 'draft-title']]);
+});
+
+test('focus returns once to the workbench control recorded before the editor took focus', async () => {
+  const { view, actions } = page({ libraryScope: 'one', section: '概览' });
+  view.trackWorkbenchFocus('workbench-search', true);
+  view.rememberWorkbenchFocus();
+  view.trackWorkbenchFocus('workbench-search', false);
+  view.editorOpen = true;
+  view.rememberWorkbenchFocus();
+  view.editorOpen = false;
+  view.restoreWorkbenchFocus();
+  view.restoreWorkbenchFocus();
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.deepEqual(actions, [['focus', 'workbench-search']]);
+});
+
+test('a closing dialog cannot restore focus into a newly opened dialog or a changed library', async () => {
+  for (const change of [{ detailId: 'other-card' }, { libraryScope: 'two' }]) {
+    const { view, actions } = page({ libraryScope: 'one', section: '概览' });
+    view.trackWorkbenchFocus('card-open:original', true);
+    view.rememberWorkbenchFocus();
+    view.restoreWorkbenchFocus();
+    Object.assign(view, change);
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.deepEqual(actions, []);
+  }
 });
 
 test('fresh title focus yields to the field already focused in that editor', () => {
