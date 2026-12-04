@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-04 **v169 / dev159** 批量关联可浏览文件或直接选择系统音频。空曲库的首批关联包含 Windows 上次选中的曲目时，随身听恢复该选曲。[v169 验证](reports/ui-source/v169/validation.md)
+
 2026-12-04 **v168 / dev158** 导入 Windows 曲单后，可以在随身听一次选择多份原音频，按完整文件名批量关联。重名曲目继续支持逐首关联。[v168 验证](reports/ui-source/v168/validation.md)
 
 2026-12-04 **v167 / dev157** 从 Windows 备份恢复随身听的曲单和歌词设置。在播放列表为曲目关联原音频后，可以按原曲单顺序播放并查看已保存的歌词。[v167 验证](reports/ui-source/v167/validation.md)

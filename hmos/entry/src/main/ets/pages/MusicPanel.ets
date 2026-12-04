@@ -119,7 +119,7 @@ export struct MusicPanelContent {
     if (action === 'relink_windows') {
       return this.allowed('add') && this.view.library.windows_tracks.some((track: WindowsMusicTrack): boolean => track.track_id === trackId);
     }
-    if (action === 'relink_windows_batch') {
+    if (action === 'relink_windows_batch' || action === 'relink_windows_batch_audio') {
       return this.allowed('add') && this.view.library.windows_tracks.some((track: WindowsMusicTrack): boolean => !!track.filename_sha256);
     }
     if (['select', 'remove', 'move'].includes(action)) {
@@ -352,10 +352,12 @@ export struct MusicPanelContent {
       Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, justifyContent: FlexAlign.SpaceBetween }) {
         Text(this.t('待关联的 Windows 曲目')).fontFamily(this.family()).fontSize(10).fontColor(this.ink)
         if (this.view.library.windows_tracks.some((track: WindowsMusicTrack): boolean => !!track.filename_sha256)) {
-          Button(this.t('按文件名批量关联'), { type: ButtonType.Normal }).fontFamily(this.family()).fontSize(10)
+          Button(this.t('按文件名批量关联') + ' ▾', { type: ButtonType.Normal }).fontFamily(this.family()).fontSize(10)
             .fontColor(this.accent).backgroundColor(Color.Transparent).height(38).padding({ left: 8, right: 8 })
             .id('music-relink-windows-batch').enabled(this.allowed('relink_windows_batch'))
-            .onClick((): void => this.issue('relink_windows_batch'))
+            .accessibilityText(this.t('按文件名批量关联'))
+            .bindMenu([this.menuAction('浏览文件', 'relink_windows_batch'),
+              this.menuAction('从系统音频选择', 'relink_windows_batch_audio')])
         }
       }.width('100%')
       List() {

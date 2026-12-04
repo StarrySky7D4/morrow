@@ -529,8 +529,20 @@ export class MusicWorkbench {
       this.guard(owner);
       files.set(key, files.has(key) ? undefined : selection);
     }
+    const state = this.library.view();
+    const pending = state.windows_tracks;
+    if (!state.selected_track_id) {
+      const previous = pending.findIndex((track: WindowsMusicTrack): boolean => track.previous_selection &&
+        !!track.filename_sha256 && !!files.get(track.filename_sha256));
+      if (previous > 0) {
+        // Rust selects the first import, then inserts the other tracks in Windows order.
+        const first = pending[previous];
+        pending.splice(previous, 1);
+        pending.unshift(first);
+      }
+    }
     let linked = 0;
-    for (const track of this.library.view().windows_tracks) {
+    for (const track of pending) {
       const selection = track.filename_sha256 ? files.get(track.filename_sha256) : undefined;
       if (!selection) { continue; }
       if (!await this.importSelection(selection, owner, track.track_id)) { return; }
@@ -546,8 +558,9 @@ export class MusicWorkbench {
     }
     const ticket = this.beginPicker();
     const folder = action === 'add_folder', withLyrics = action === 'add_with_lyrics';
+    const systemAudio = action === 'relink_windows_batch_audio';
     try {
-      const uris = folder ? [] : await this.files.selectUris(withLyrics || windowsTrack ? 1 : undefined);
+      const uris = folder ? [] : await this.files.selectUris(withLyrics || windowsTrack ? 1 : undefined, systemAudio);
       const selected = folder ? await this.files.selectFolder() : uris.length > 0;
       owner = await this.returnPicker(ticket);
       if (!selected) { return owner; }
@@ -566,7 +579,7 @@ export class MusicWorkbench {
       if (windowsTrack && !this.library.view().windows_tracks.some((track: WindowsMusicTrack): boolean => track.track_id === windowsTrack)) {
         throw new Error('待关联的 Windows 曲目已变化。');
       }
-      if (action === 'relink_windows_batch') {
+      if (action === 'relink_windows_batch' || systemAudio) {
         await this.relinkWindowsSelection(selections, owner);
       } else {
         for (const selection of selections) {
@@ -617,7 +630,8 @@ export class MusicWorkbench {
       return Promise.resolve();
     }
     return this.run(async (owner: string): Promise<void> => {
-      if (action === 'add' || action === 'add_with_lyrics' || action === 'add_folder' || action === 'relink_windows_batch') { owner = await this.add(owner, action); }
+      if (action === 'add' || action === 'add_with_lyrics' || action === 'add_folder' ||
+        action === 'relink_windows_batch' || action === 'relink_windows_batch_audio') { owner = await this.add(owner, action); }
       else if (action === 'relink_windows') { owner = await this.add(owner, action, trackId); }
       else if (action === 'cover_choose') { await this.chooseCover(owner); return; }
       else if (action === 'select' || action === 'next' || action === 'previous') {

@@ -11,7 +11,8 @@ test('Windows batch linking admits unique complete names and keeps ambiguous fil
     ['windows-audio-001', 'Second.wav', sha('second.wav')],
     ['windows-audio-002', 'Shared.flac'],
     ['windows-audio-003', 'SHARED.FLAC']
-  ].map(([track_id, name, filename_sha256]) => ({ track_id, name, title: '', previous_selection: false, filename_sha256 }));
+  ].map(([track_id, name, filename_sha256]) => ({ track_id, name, title: '',
+    previous_selection: track_id === 'windows-audio-001', filename_sha256 }));
   let f;
   f = fixture({ initial: [ready('retained')], send(wire, receive) {
     const command = JSON.parse(wire).music;
@@ -49,6 +50,49 @@ test('Windows batch linking admits unique complete names and keeps ambiguous fil
   await f.controller.action('relink_windows_batch');
   assert.deepEqual(f.imports.map(wire => JSON.parse(wire).music.request.track_id), ['windows-audio-000', 'windows-audio-001']);
   assert.equal(f.audio.get('windows-audio-001').toString(), 'different-album');
+  assert.equal(f.controller.view().library.selected_track_id, 'retained');
+});
+
+test('the system audio picker restores the matched Windows selection on the first batch without starting playback', async () => {
+  const windows = ['First.wav', 'Second.wav'].map((name, index) => ({
+    track_id: 'windows-audio-00' + index, name, title: '', previous_selection: index === 1,
+    filename_sha256: sha(name.toLowerCase())
+  }));
+  let pickerOpened = false;
+  const f = fixture({
+    picker() { assert.fail('the system audio action dispatched the document picker'); },
+    audioPicker(options) {
+      pickerOpened = true;
+      assert.equal(options.maxSelectNumber, 20);
+    },
+    send(wire, receive) {
+      const command = JSON.parse(wire).music;
+      if (command.action === 'read' && !command.after) {
+        const result = JSON.parse(receive(wire));
+        result.music.windows_playlist = true;
+        return JSON.stringify(result);
+      }
+      if (command.action === 'windows_tracks') {
+        return reply({ ...f.current('windows_tracks'), windows_tracks: windows.filter(item =>
+          !f.records.some(record => record.track_id === item.track_id)) });
+      }
+      return receive(wire);
+    }
+  });
+  f.bump();
+  f.select(windows.map(item => {
+    const uri = 'content://music/' + item.track_id;
+    f.put(uri, Buffer.from(item.name), item.name);
+    return uri;
+  }));
+
+  await f.controller.load();
+  await f.controller.action('relink_windows_batch_audio');
+  assert.equal(pickerOpened, true);
+  assert.deepEqual(f.imports.map(wire => JSON.parse(wire).music.request.track_id), ['windows-audio-001', 'windows-audio-000']);
+  assert.equal(f.controller.view().library.selected_track_id, 'windows-audio-001');
+  assert.equal(f.players.length, 0);
+  assert.ok(!actions(f).includes('select'));
 });
 
 test('one selection binds the same-name LRC to the original audio and stores it before Begin', async () => {

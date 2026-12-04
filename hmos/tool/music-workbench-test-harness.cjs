@@ -172,6 +172,8 @@ function fixture(options = {}) {
       FileUri:class { constructor(uri) { this.path = documentPath(uri); } isRemoteUri() { return options.remoteFolder === true; } }},
       picker:{DocumentSelectOptions:class{},DocumentSelectMode:{FILE:0,FOLDER:1},DocumentViewPicker:class{
         async select(config){if(options.picker)await options.picker(config);return uris.slice();}
+      },AudioSelectOptions:class{},AudioViewPicker:class{
+        async select(config){assert.ok(options.audioPicker, 'unexpected audio picker');await options.audioPicker(config);return uris.slice();}
       }}},
     '@kit.ImageKit':{image:{createImageSource(id) {
       assert.ok(fds.has(id));

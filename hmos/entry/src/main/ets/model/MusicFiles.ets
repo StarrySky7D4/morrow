@@ -249,15 +249,23 @@ export class MusicFiles implements MusicPlaybackFiles {
     if (available <= 0) { throw new Error('音乐缓存达到512 MiB，请先核对已有导入。'); }
     return Math.min(MUSIC_FILE_LIMIT, available);
   }
-  selectUris(maximum: number = MUSIC_SELECTION_LIMIT): Promise<string[]> {
+  selectUris(maximum: number = MUSIC_SELECTION_LIMIT, audioOnly: boolean = false): Promise<string[]> {
     return this.queued(async (): Promise<string[]> => {
       if (!Number.isInteger(maximum) || maximum < 1 || maximum > MUSIC_SELECTION_LIMIT || this.selection.size || this.selectedFolder) {
         throw new Error('音乐选择额度无法确认。');
       }
-      await this.remaining(); const options = new picker.DocumentSelectOptions();
-      options.maxSelectNumber = maximum;
-      options.selectMode = picker.DocumentSelectMode.FILE;
-      const uris = await new picker.DocumentViewPicker(this.context).select(options);
+      await this.remaining();
+      let uris: string[];
+      if (audioOnly) {
+        const options = new picker.AudioSelectOptions();
+        options.maxSelectNumber = maximum;
+        uris = await new picker.AudioViewPicker(this.context).select(options);
+      } else {
+        const options = new picker.DocumentSelectOptions();
+        options.maxSelectNumber = maximum;
+        options.selectMode = picker.DocumentSelectMode.FILE;
+        uris = await new picker.DocumentViewPicker(this.context).select(options);
+      }
       if (!Array.isArray(uris) || uris.length > maximum || new Set<string>(uris).size !== uris.length ||
         uris.some((uri: string): boolean => typeof uri !== 'string' || !uri || uri.length > 16384 || /[\u0000-\u001f\u007f]/.test(uri))) {
         throw new Error('系统返回的音乐选择无法确认。');
