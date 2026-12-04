@@ -148,6 +148,7 @@ interface RawForkRetirementIdentity { operation_id: string; }
 interface RawForkRetirementCommand { fork_retirement: RawForkRetirementIdentity; }
 interface BodyPreviewPress { owner: string; source: SourceType; value: DraftTextValue; }
 interface BodyPasteCaretEcho { owner: string; target: DraftTextValue; caret: number; }
+interface TodoPasteFocus { owner: string; revision: number; intent: number; }
 interface EditorFieldFocus { owner: string; name: string; }
 interface PaneFocusOrigin { id: string; library: string; route: string; keyboard?: boolean; }
 type ColorCompassTarget = 'theme' | 'solid' | 'canvas' | 'material';
@@ -551,8 +552,9 @@ struct Index {
     }, async (token: string): Promise<void> => { await this.releaseImageToken(token); },
     (): void => { this.markdownImages = this.inlineImages.views(); });
   @State pasteWorking: boolean = false;
-  @State bodyTablePaste: boolean = false;
+  @State focusedPasteField: string = '';
   private bodyPasteCaretEcho: BodyPasteCaretEcho | undefined = undefined;
+  private todoPasteFocus: TodoPasteFocus | undefined = undefined;
   private clipboardInput: ClipboardInput = new ClipboardInput();
   private clipboardPaste: ClipboardPaste | undefined = undefined;
   @State lastDraftField: string = 'description';
@@ -874,7 +876,7 @@ struct Index {
   private focusFreshEditorTitle(owner: string): void {
     if (!owner || owner !== this.editorTitleFocusOwner) { return; }
     this.editorTitleFocusOwner = '';
-    if (!this.foreground || !this.ownsEditorView(owner) || !this.editorViewVisible || !this.editorTextEnabled() ||
+    if (!this.foreground || !this.ownsEditorView(owner) || !this.editorViewVisible || !this.editorTextEnabled('title') ||
       this.editorFieldFocus?.owner === owner) { return; }
     try { this.getUIContext().getFocusController().requestFocus('draft-title'); }
     catch (_) { /* The editor can close before the field receives focus. */ }
@@ -1712,7 +1714,7 @@ struct Index {
     if (owner === this.attachmentEditorIdentity && this.pageAlive && this.editorOpen && this.editorDraft &&
         this.retirementCapture('todos', JSON.stringify(value))) { return undefined; }
     if (!this.pageAlive || !this.editorOpen || !this.editorDraft || this.editorDraft.disposed || !this.newCardTodos() ||
-      owner !== this.attachmentEditorIdentity || this.attachmentWorking || this.pasteWorking || this.draftRestoreInput || this.draftRetiring || this.draftRetirementUnknown) { return undefined; }
+      owner !== this.attachmentEditorIdentity || !this.editorTextEnabled('todos') || this.draftRestoreInput) { return undefined; }
     this.editorValues.todos = copyText(value); this.taskText = value.text; this.dirty = true; this.editorInputEpoch++;
     this.retirementInput?.delete('todos:text'); this.retirementInput?.delete('todos:selection');
     this.todoInputValue = copyText(value); this.todoInputRevision++; this.todoBusinessReady = false;
@@ -1730,6 +1732,12 @@ struct Index {
     this.todoBusinessReady = status.business_ready; this.todoFormatPending = status.format_pending;
     if (status.raw_capture_complete) { this.draftCaptureBlocked.delete('todos'); } else { this.draftCaptureBlocked.add('todos'); }
     this.draftCaptureIncomplete = this.draftCaptureBlocked.size > 0;
+  }
+  private canRestoreTodoPasteFocus(owner: string, revision: number): boolean {
+    const paste = this.todoPasteFocus;
+    return !!paste && paste.owner === owner && paste.revision === revision && revision === this.todoInputRevision &&
+      paste.intent === this.editorFocusIntent && this.foreground && this.ownsEditorView(owner) &&
+      this.topStudioDialog() === 'editor' && !this.studioClosing;
   }
   private verticalBounds(element: string): number[] {
     try {
@@ -1835,6 +1843,19 @@ struct Index {
       !this.draftCaptureIncomplete && !this.editorDraft.unknown && this.pending.length === 0 && !this.current()?.deleted &&
       (this.lastDraftField === 'todos' && this.newCardTodos() ? this.todoBusinessReady : this.directInput.canConfirm(this.lastDraftField));
   }
+  private pasteFromKeyboard(owner: string, field: string, event: KeyEvent,
+    fieldFocused: () => boolean = (): boolean => true): boolean {
+    if (event.type !== KeyType.Down || event.keyCode !== KeyCode.KEYCODE_V || event.metaKey !== 0 ||
+      !event.getModifierKeyState?.(['Ctrl']) || event.getModifierKeyState?.(['Alt']) || event.getModifierKeyState?.(['Shift']) ||
+      !this.foreground || !this.ownsEditorView(owner) || this.topStudioDialog() !== 'editor' || this.studioClosing ||
+      this.lastDraftField !== field || !this.draftFocusedFields.has(field) || !fieldFocused()) { return false; }
+    if (this.pasteWorking) { return true; }
+    if (!this.canPaste() || !this.attachmentFiles) { return false; }
+    // Claim the actual shortcut before the native text widget reads the
+    // clipboard so both paths cannot apply the same key press.
+    this.pasteContent(undefined, fieldFocused);
+    return true;
+  }
   private pasteBodyTable(editorOwner: string, text: string): boolean {
     if (!text.includes('\t') || !text.includes('\n') || !this.ownsEditorView(editorOwner)) { return false; }
     if (!this.foreground || !this.bodyInputVisible() || !this.draftFocusedFields.has('description') ||
@@ -1855,16 +1876,17 @@ struct Index {
     this.pasteContent(text);
     return true;
   }
-  private interruptBodyTablePaste(owner: string): void {
+  private interruptFocusedBodyPaste(owner: string): void {
     if (!this.ownsEditorView(owner)) { return; }
     this.bodyPasteCaretEcho = undefined;
-    if (this.bodyTablePaste) { this.editorInputEpoch++; }
+    if (this.focusedPasteField === 'description') { this.editorInputEpoch++; }
   }
-  private async pasteContent(nativeTable?: string): Promise<void> {
+  private async pasteContent(nativeTable?: string, keyboardFocus?: () => boolean): Promise<void> {
     if (!this.canPaste() || !this.attachmentFiles) { return; }
     const draft = this.editorDraft!, files = this.attachmentFiles, name = this.lastDraftField;
     const snapshot = copyText(this.draftField(name)), originalValues = draft.current, editor = this.attachmentEditorIdentity, inputEpoch = this.editorInputEpoch;
     const focusIntent = this.editorFocusIntent, fromNative = nativeTable !== undefined;
+    const fromKeyboard = keyboardFocus !== undefined;
     if (snapshot.composing_start !== -1 || snapshot.composing_end !== -1) {
       this.message = '请先完成输入法候选，再粘贴内容。'; return;
     }
@@ -1876,14 +1898,15 @@ struct Index {
       if (!this.pageAlive || !this.foreground || !this.editorOpen || this.editorDraft !== draft || draft.disposed || this.draftRetiring ||
         this.draftRetirementUnknown || this.draftCaptureIncomplete || draft.unknown || draft.conflicted || this.draftConflict ||
         this.attachmentEditorIdentity !== editor || this.editorInputEpoch !== inputEpoch || !samePasteTarget(snapshot, this.draftField(name))) { return false; }
-      if (fromNative && (!this.ownsEditorView(editor) || this.editorFocusIntent !== focusIntent ||
-        !this.draftFocusedFields.has(name) || !this.bodyInputVisible())) { return false; }
+      if ((fromNative || fromKeyboard) && (!this.ownsEditorView(editor) || this.editorFocusIntent !== focusIntent ||
+        !this.draftFocusedFields.has(name) || (name === 'description' && !this.bodyInputVisible()))) { return false; }
+      if (keyboardFocus && (!keyboardFocus() || this.topStudioDialog() !== 'editor' || this.studioClosing)) { return false; }
       const current = draft.current; current.assets = originalValues.assets;
       return sameValues(current, originalValues);
     };
     this.bodyPasteCaretEcho = fromNative && snapshot.selection_base !== snapshot.selection_extent ?
       { owner: editor, target: snapshot, caret: Math.max(snapshot.selection_base, snapshot.selection_extent) } : undefined;
-    this.bodyTablePaste = fromNative; this.pasteWorking = true;
+    this.focusedPasteField = fromNative || fromKeyboard ? name : ''; this.pasteWorking = true;
     try {
       input = nativeTable === undefined ? await this.clipboardInput.readAuthorized(owner) : this.clipboardInput.captureNativeText(nativeTable, owner);
       if (!owner() || !await this.loadImports()) { throw new Error('粘贴目标或附件记录已变化，未开始导入。'); }
@@ -1911,13 +1934,18 @@ struct Index {
           this.importClipboardAttachment(draft, files, editor, name, owner, spools, item, identity, boundary),
         commitText: async (value: DraftTextValue, _boundary: ClipboardPasteBoundary): Promise<ClipboardPasteBoundary> => {
           if (!owner()) { throw new Error('粘贴目标已变化，正文未插入。'); }
-          if (fromNative) {
+          if (this.focusedPasteField === 'description') {
             // Updating the native text may first move its caret to the end.
             this.bodyPasteCaretEcho = value.selection_extent === value.text.length ? undefined :
               { owner: editor, target: value, caret: value.text.length };
           }
+          const todoRows = name === 'todos' && this.newCardTodos();
+          if (todoRows && fromKeyboard) {
+            this.todoPasteFocus = { owner: editor, revision: this.todoInputRevision + 1, intent: focusIntent };
+          }
           this.adoptExternalInput(name, value);
-          this.draftSelectionPending.add(name); await draft.flush();
+          if (!todoRows) { this.draftSelectionPending.add(name); }
+          await draft.flush();
           const after = this.clipboardBoundary(draft, editor, name, (): boolean => true);
           const others = draft.current; others.assets = originalValues.assets;
           if (name === 'title') { others.title = originalValues.title; }
@@ -1943,7 +1971,7 @@ struct Index {
           }
         }
         if (name === 'description' && result.text_inserted) {
-          if (!fromNative) { this.setBodyPreview(true); }
+          if (!fromNative && !fromKeyboard) { this.setBodyPreview(true); }
           this.updateMarkdown();
         }
         if (result.text_inserted && (name !== 'description' || this.bodyInputVisible())) { this.restoreSelection(name); }
@@ -1967,7 +1995,7 @@ struct Index {
       }
       if (this.bodyPasteCaretEcho?.target === snapshot) { this.bodyPasteCaretEcho = undefined; }
       this.clipboardPaste = undefined;
-      this.bodyTablePaste = false; this.pasteWorking = false; this.draftChanged(); await this.loadImports();
+      this.focusedPasteField = ''; this.pasteWorking = false; this.draftChanged(); await this.loadImports();
     }
   }
 
@@ -2217,7 +2245,7 @@ struct Index {
       if (start === end && end === paste.caret && samePasteTarget(paste.target, current)) {
         // Closing the selection overlay or updating controlled text can emit a caret change without user input.
         this.bodyPasteCaretEcho = undefined;
-        if (!this.bodyTablePaste) { this.draftSelectionPending.add(name); this.restoreSelection(name); }
+        if (this.focusedPasteField !== 'description') { this.draftSelectionPending.add(name); this.restoreSelection(name); }
         return;
       }
       if (current.selection_base !== start || current.selection_extent !== end) { this.bodyPasteCaretEcho = undefined; }
@@ -7813,8 +7841,9 @@ struct Index {
   private editorFieldFocused(owner: string, name: string): boolean {
     return !!owner && this.editorFieldFocus?.owner === owner && this.editorFieldFocus?.name === name;
   }
-  private editorTextEnabled(): boolean {
-    return !this.attachmentWorking && !this.pasteWorking && !this.draftRetiring && !this.draftRetirementUnknown;
+  private editorTextEnabled(field: string): boolean {
+    return !this.attachmentWorking && (!this.pasteWorking || this.focusedPasteField === field) &&
+      !this.draftRetiring && !this.draftRetirementUnknown;
   }
 
   @Styles
@@ -8198,8 +8227,9 @@ struct Index {
       controller: this.descriptionController, fieldId: 'draft-description', singleLine: false,
       minLines: 4, maxLines: 8, horizontalInset: 0,
       fontFamily: this.fontFamily || 'HarmonyOS Sans', ink: this.ink(), muted: this.muted(),
-      editingEnabled: !this.attachmentWorking && (!this.pasteWorking || this.bodyTablePaste) && !this.draftRetiring && !this.draftRetirementUnknown,
-      onNativeInteraction: (): void => this.interruptBodyTablePaste(owner),
+      editingEnabled: this.editorTextEnabled('description'),
+      onNativeInteraction: (): void => this.interruptFocusedBodyPaste(owner),
+      onKeyDown: (event: KeyEvent): boolean => this.pasteFromKeyboard(owner, 'description', event),
       onTextPaste: (text: string): boolean => this.pasteBodyTable(owner, text),
       onText: (value: string, preview?: PreviewText): void => this.leaseTextChanged(owner, 'description', value, preview),
       onRange: (start: number, end: number): void => this.leaseSelectionChanged(owner, 'description', start, end),
@@ -8876,7 +8906,8 @@ struct Index {
     EditorTextField({ value: name === 'hypothesis' ? this.hypothesis : this.conclusion,
       controller: name === 'hypothesis' ? this.hypothesisController : this.conclusionController,
       fieldId: 'draft-' + name, label: this.t(label), singleLine: false, maxLines,
-      fontFamily: this.fontFamily || 'HarmonyOS Sans', ink: this.ink(), muted: this.muted(), editingEnabled: this.editorTextEnabled(),
+      fontFamily: this.fontFamily || 'HarmonyOS Sans', ink: this.ink(), muted: this.muted(), editingEnabled: this.editorTextEnabled(name),
+      onKeyDown: (event: KeyEvent): boolean => this.pasteFromKeyboard(owner, name, event),
       onText: (value: string, preview?: PreviewText): void => this.leaseTextChanged(owner, name, value, preview),
       onRange: (start: number, end: number): void => this.leaseSelectionChanged(owner, name, start, end),
       onFieldFocus: (focused: boolean): void => this.leaseFocusChanged(owner, name, focused),
@@ -8886,7 +8917,7 @@ struct Index {
   private ExperimentField(owner: string, name: string, label: string, maxLines: number) {
     Column({ space: 6 }) {
       Text(this.t(label)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.muted()).width('100%')
-      StyledInputFrame({ theme: this.inputAppearance(), focused: this.editorFieldFocused(owner, name), controlEnabled: this.editorTextEnabled(),
+      StyledInputFrame({ theme: this.inputAppearance(), focused: this.editorFieldFocused(owner, name), controlEnabled: this.editorTextEnabled(name),
         content: (): void => { this.ExperimentInput(owner, name, label, maxLines); } }).width('100%')
       this.FieldCounter(name)
     }.alignItems(HorizontalAlign.Start).width('100%')
@@ -8895,7 +8926,8 @@ struct Index {
   private EditorTitleInput(owner: string) {
     EditorTextField({ value: this.title, placeholder: this.t('给它起个名字'), controller: this.titleController,
       fontFamily: this.fontFamily || 'HarmonyOS Sans', ink: this.ink(), muted: this.muted(),
-      editingEnabled: this.editorTextEnabled(),
+      editingEnabled: this.editorTextEnabled('title'),
+      onKeyDown: (event: KeyEvent): boolean => this.pasteFromKeyboard(owner, 'title', event),
       onReady: (): void => this.focusFreshEditorTitle(owner),
       onText: (value: string, preview?: PreviewText): void => this.leaseTextChanged(owner, 'title', value, preview),
       onRange: (start: number, end: number): void => this.leaseSelectionChanged(owner, 'title', start, end),
@@ -8913,7 +8945,7 @@ struct Index {
       Scroll(this.editorScroller) {
         Column({ space: 16 }) {
           StyledInputFrame({ theme: this.inputAppearance(), focused: this.editorFieldFocused(owner, 'title'),
-            controlEnabled: this.editorTextEnabled(), content: (): void => { this.EditorTitleInput(owner); } }).width('100%')
+            controlEnabled: this.editorTextEnabled('title'), content: (): void => { this.EditorTitleInput(owner); } }).width('100%')
           this.FieldCounter('title')
           Row({ space: 8 }) {
             PasteButton({ icon: PasteIconStyle.LINES, text: PasteDescription.PASTE, buttonType: ButtonType.Normal })
@@ -8974,7 +9006,7 @@ struct Index {
           }
           if (this.newCardTodos()) {
             EditorTodos({ ownerKey: owner, revision: this.todoInputRevision, source: this.todoInputValue, focusIntent: this.editorFocusIntent,
-              editingEnabled: !this.attachmentWorking && !this.pasteWorking && !this.draftRestoreInput && !this.draftRetiring && !this.draftRetirementUnknown,
+              editingEnabled: this.editorTextEnabled('todos') && !this.draftRestoreInput,
               dragViewportId: 'editor-scroll', dragEnabled: this.foreground, previewSurface: this.surface(),
               title: this.t('待办事项'), ink: this.ink(), muted: this.muted(), accent: this.accent(), surface: this.glass(),
               line: this.line(), radius: this.round(12), family: this.fontFamily || 'HarmonyOS Sans', locale: this.locale, controlInk: this.muted(),
@@ -8992,6 +9024,9 @@ struct Index {
               onRowFocused: (owner: string, _row: string): void => {
                 if (this.ownsEditorView(owner)) { this.editorFocusIntent++; this.lastDraftField = 'todos'; this.draftFocusedFields.clear(); this.draftFocusedFields.add('todos'); }
               },
+              onRowKeyDown: (owner: string, event: KeyEvent, focused: () => boolean): boolean =>
+                this.pasteFromKeyboard(owner, 'todos', event, focused),
+              canRestorePasteFocus: (owner: string, revision: number): boolean => this.canRestoreTodoPasteFocus(owner, revision),
               onRevealRow: (owner: string, _row: string, element: string): void => { if (this.ownsEditorView(owner)) { this.revealTodoRow(owner, element); } },
               onScrollDrag: (owner: string, point: CardDragPoint): boolean =>
                 this.foreground && this.ownsEditorView(owner) && this.scrollAtDragEdge(point, 'editor-scroll', this.editorScroller)
@@ -9031,7 +9066,8 @@ struct Index {
             if (!this.current()?.deleted) {
               Row({ space: 8 }) {
                 TextInput({ text: this.taskText, placeholder: this.t('添加一个小步骤…'), controller: this.taskController }).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).placeholderFont({ size: 12 }).fontColor(this.ink()).backgroundColor(this.glass())
-                  .enabled(!this.attachmentWorking && !this.pasteWorking && !this.draftRetiring && !this.draftRetirementUnknown).id('draft-todos')
+                  .enabled(this.editorTextEnabled('todos')).id('draft-todos')
+                  .onKeyPreIme((event: KeyEvent): boolean => this.pasteFromKeyboard(owner, 'todos', event))
               .onChange((s: string, preview?: PreviewText) => this.leaseTextChanged(owner, 'todos', s, preview))
                   .onTextSelectionChange((start: number, end: number) => this.leaseSelectionChanged(owner, 'todos', start, end)).onFocus(() => this.leaseFocusChanged(owner, 'todos', true)).onBlur(() => this.leaseFocusChanged(owner, 'todos', false)).layoutWeight(1)
                 Button(this.t('+'), { type: ButtonType.Normal }).fontSize(21).fontColor(this.accent()).width(36).height(36).padding(0).backgroundColor('#147662BA').borderRadius(10)

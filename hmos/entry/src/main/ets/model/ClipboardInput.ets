@@ -176,7 +176,8 @@ export class ClipboardInput {
     return value;
   }
 
-  // Caller invokes this only from a successful authorized PasteButton event.
+  // Only a successful PasteButton action or the focused editor's Ctrl+V
+  // invokes this read. The system authorizes the current clipboard access.
   // Owner is the frozen editor/field/selection/IME boundary, checked after every await.
   async readAuthorized(owner: () => boolean): Promise<ClipboardSnapshot> {
     if (active) { throw new Error('已有粘贴读取尚未结束，请先处理原结果。'); }

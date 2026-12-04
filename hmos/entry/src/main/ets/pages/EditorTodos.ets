@@ -65,6 +65,9 @@ export struct EditorTodos {
   onStatus: (status: EditorTodosStatus) => void = (): void => {};
   onUncaptured: (owner: string, row: string, event: string) => void = (): void => {};
   onRowFocused: (owner: string, row: string) => void = (): void => {};
+  onRowKeyDown: (owner: string, event: KeyEvent, focused: () => boolean) => boolean =
+    (_owner: string, _event: KeyEvent, _focused: () => boolean): boolean => false;
+  canRestorePasteFocus: (owner: string, revision: number) => boolean = (_owner: string, _revision: number): boolean => false;
   onRevealRow: (owner: string, row: string, element: string) => void = (): void => {};
   onScrollDrag: (owner: string, point: CardDragPoint) => boolean = (): boolean => false;
   @State private state: EditorTodosView = new EditorTodosView();
@@ -82,6 +85,7 @@ export struct EditorTodos {
   private focusRevealed: boolean = false;
   private focusIntentEpoch: number = 0;
   private focusRequestIntent: number = 0;
+  private focusRequestOwned: (() => boolean) | undefined = undefined;
   private model: EditorTodosDraft = new EditorTodosDraft({
     capture: (value: TextValue, owner: string): number | undefined => this.alive && this.editingEnabled && owner === this.ownerKey ? this.onCapture(value, owner) : undefined,
     isCurrent: (owner: string, revision: number, value: TextValue): boolean => this.alive && this.editingEnabled && owner === this.ownerKey && this.isCurrent(owner, revision, value),
@@ -108,7 +112,15 @@ export struct EditorTodos {
     if (this.state.owner !== this.ownerKey) {
       this.focusIntentChanged(); this.finishDrag(); this.areas.clear(); this.visibleRows.clear();
     }
-    try { this.model.bind(this.ownerKey, this.revision, value); if (!this.editingEnabled) { this.model.stop(); } }
+    try {
+      const owner = this.ownerKey, revision = this.revision, previousRevision = this.state.revision;
+      this.model.bind(owner, revision, value);
+      if (!this.editingEnabled) { this.model.stop(); }
+      else if (previousRevision !== revision && this.canRestorePasteFocus(owner, revision)) {
+        const selected = this.state.rows.find((row: EditorTodoRow): boolean => row.value.selection_extent >= 0);
+        if (selected) { this.requestRowFocus(this.ticket(selected), (): boolean => this.canRestorePasteFocus(owner, revision)); }
+      }
+    }
     catch (error) {
       // Do not borrow a previous owner's status when this source cannot bind.
       const status = new EditorTodosStatus(); status.owner = this.ownerKey; status.revision = this.revision;
@@ -168,16 +180,20 @@ export struct EditorTodos {
       const ticket = this.model.ticket(id);
       // A completed model Add is not proof that ArkUI has mounted its field.
       // Wait for that row's measured area, reveal it, then focus in a later frame.
-      this.cancelFocus(); this.focusTicket = ticket; this.focusRequestIntent = intent; this.focusAttempt = 0; this.queueFocus();
+      this.requestRowFocus(ticket);
     } catch (error) {
       // A failed nonmutating Add count is not a missing raw capture or a
       // failed formatter for the current text. Parent still validates save.
       if (this.alive && owner === this.ownerKey) { this.state.error = String(error); }
     }
   }
+  private requestRowFocus(ticket: EditorTodoTicket, owned?: () => boolean): void {
+    this.cancelFocus(); this.focusTicket = ticket; this.focusRequestIntent = this.focusIntent;
+    this.focusRequestOwned = owned; this.queueFocus();
+  }
   private cancelFocus(): void {
     if (this.focusTimer !== -1) { clearTimeout(this.focusTimer); }
-    this.focusTimer = -1; this.focusTicket = undefined; this.focusAttempt = 0; this.focusRevealed = false;
+    this.focusTimer = -1; this.focusTicket = undefined; this.focusAttempt = 0; this.focusRevealed = false; this.focusRequestOwned = undefined;
   }
   private queueFocus(): void {
     if (!this.focusTicket || this.focusTimer !== -1) { return; }
@@ -185,7 +201,8 @@ export struct EditorTodos {
   }
   private focusAddedRow(): void {
     const ticket = this.focusTicket;
-    if (!ticket || !this.owns(ticket) || this.focusRequestIntent !== this.focusIntent) { this.cancelFocus(); return; }
+    if (!ticket || !this.owns(ticket) || this.focusRequestIntent !== this.focusIntent ||
+      (this.focusRequestOwned && !this.focusRequestOwned())) { this.cancelFocus(); return; }
     if (++this.focusAttempt > 12) { this.cancelFocus(); return; }
     const area = this.areas.get(ticket.id);
     if (!area || area.incarnation !== ticket.incarnation) { this.queueFocus(); return; }
@@ -359,6 +376,8 @@ export struct EditorTodos {
           onInput: (captured: EditorTodoTicket, text: string, preview?: PreviewText): Promise<void> => this.inputFor(captured, text, preview),
           onSelection: (captured: EditorTodoTicket, base: number, extent: number): Promise<void> => this.selectionFor(captured, base, extent),
           onUncaptured: (captured: EditorTodoTicket, event: string): void => this.uncapturedFor(captured, event),
+          onKeyDown: (captured: EditorTodoTicket, event: KeyEvent, focused: () => boolean): boolean =>
+            this.owns(captured) && this.onRowKeyDown(captured.owner, event, focused),
           onRowFocus: (captured: EditorTodoTicket): void => this.focusFor(captured)
         })
         if (this.rowSnapshot(row).pending) { Text(this.t('正在检查…')).fontSize(11).fontColor(this.muted).width('100%') }
@@ -422,6 +441,8 @@ struct EditorTodoRowInput {
   onSelection: (ticket: EditorTodoTicket, base: number, extent: number) => Promise<void> = async (): Promise<void> => {};
   onUncaptured: (ticket: EditorTodoTicket, event: string) => void = (): void => {};
   onRowFocus: (ticket: EditorTodoTicket) => void = (): void => {};
+  onKeyDown: (ticket: EditorTodoTicket, event: KeyEvent, focused: () => boolean) => boolean =
+    (_ticket: EditorTodoTicket, _event: KeyEvent, _focused: () => boolean): boolean => false;
   @State private text: string = '';
   @State private session: EditorTodoTicket = new EditorTodoTicket();
   private controller: TextAreaController = new TextAreaController();
@@ -526,6 +547,10 @@ struct EditorTodoRowInput {
       .minLines(1).maxLines(3, { overflowMode: MaxLinesMode.SCROLL }).textOverflow(TextOverflow.None)
       .enablePreviewText(true).onChange((text: string, preview?: PreviewText): void => this.changeFor(ticket, text, preview))
       .onTextSelectionChange((base: number, extent: number): void => this.selectionFor(ticket, base, extent))
+      .onKeyPreIme((event: KeyEvent): boolean => {
+        if (event.type !== KeyType.Down || !this.focused || this.awaitingNativeSelection || !this.ownsIdentity(ticket)) { return false; }
+        return this.onKeyDown(ticket, event, (): boolean => this.focused && this.ownsIdentity(ticket));
+      })
       .onFocus((): void => this.focusFor(ticket, true)).onBlur((): void => this.focusFor(ticket, false))
   }
   build() { this.field(this.session) }

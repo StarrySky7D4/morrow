@@ -202,6 +202,36 @@ test('successful Add reveals the exact owned element before its guarded focus ca
   assert.equal(f.raw.text, 'a\n'); assert.equal(f.reveals.length, 1); assert.equal(f.requestedFocus[0], f.reveals[0][2]);
 });
 
+test('confirmed task paste restores the row containing its caret only while the initiating editor still owns focus', async () => {
+  for (const revoke of [false, true]) {
+    const f = fixture('a\nb');
+    const old = f.ticket(1);
+    const pasted = text('a\nfirst\nlastb', { selection_base: 12, selection_extent: 12 });
+    let current = true;
+    f.external(pasted);
+    f.view.canRestorePasteFocus = (owner, revision) => current && owner === f.owner && revision === f.revision;
+    f.deliver('revision');
+    assert.equal(f.view.focusTicket, undefined);
+    f.deliver('source');
+    const last = f.ticket(2);
+    assert.equal(f.view.focusTicket.id, last.id);
+    f.view.areaFor(old, { globalPosition: { y: 100 }, height: 80 });
+    f.view.focusAddedRow();
+    assert.equal(f.reveals.length, 0);
+    f.view.areaFor(last, { globalPosition: { y: 200 }, height: 80 });
+    if (revoke) {
+      current = false;
+      f.view.focusAddedRow();
+      assert.equal(f.view.focusTicket, undefined);
+      assert.deepEqual(f.requestedFocus, []);
+    } else {
+      await waitForFocus(() => f.requestedFocus.length > 0);
+      assert.deepEqual(f.requestedFocus, ['editor-todo-' + f.owner + '-' + last.id]);
+    }
+    assert.deepEqual(JSON.parse(JSON.stringify(f.raw)), JSON.parse(JSON.stringify(pasted)));
+  }
+});
+
 test('manual row focus supersedes a pending Add focus without losing the added row', async () => {
   const f = fixture('a'); await f.view.addRow(); const added = f.ticket(1);
   f.view.areaFor(added, { globalPosition: { y: 100 }, height: 80 });

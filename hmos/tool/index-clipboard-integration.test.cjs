@@ -48,6 +48,7 @@ const integrationCode = compile('export class IndexPasteIntegration {\n' + metho
 function integrationModels(workbench) {
   const modules = new Map(), timers = new Map(); let timer = 0, operation = 0;
   const context = vm.createContext({ exports: {}, console, encodeURIComponent, Buffer,
+    KeyType: { Down: 0, Up: 1 }, KeyCode: { KEYCODE_V: 2038 },
     util: { generateRandomUUID: () => 'operation-' + (++operation) }, workbench,
     setTimeout: callback => { const id = ++timer; timers.set(id, callback); return id; }, clearTimeout: id => timers.delete(id) });
   function load(name) {
@@ -135,6 +136,7 @@ function harness(records, options = {}) {
     t: text => text,
     draftCaptureBlocked: new Set(), draftSelectionPending: new Set(),
     draftChanged: () => {}, refreshEditorAssets: () => {}, updateMarkdown: () => {}, restoreSelection: () => {},
+    topStudioDialog: () => 'editor', studioClosing: '',
     mediaPlayback: { pauseForBackground: () => events.push({ kind: 'background-media-pause' }) }, exitMediaFullscreen: () => {}, fileOpen: undefined });
   if (options.realDirectInput) {
     page.directInput = new models.directInput.EditorDirectInput({
@@ -166,6 +168,61 @@ function harness(records, options = {}) {
 }
 const imageBytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const rich = { 'text/plain': 'plain fallback', 'text/html': '<p>public fixture</p>' };
+
+function keyboardPasteEvent(modifiers = ['Ctrl'], overrides = {}) {
+  return { type: 0, keyCode: 2038, metaKey: 0,
+    getModifierKeyState: keys => keys.every(key => modifiers.includes(key)), ...overrides };
+}
+
+test('focused Ctrl+V uses the rich clipboard path once and leaves the body in editing mode', async () => {
+  const uri = 'file://docs/copied.png';
+  const h = harness([rich, { 'text/uri': uri }]);
+  h.files.putFile(uri, Buffer.from(imageBytes), { name: 'copied.png' });
+  let run;
+  const paste = h.page.pasteContent.bind(h.page);
+  h.page.pasteContent = (...args) => { run = paste(...args); return run; };
+  try {
+    const key = keyboardPasteEvent();
+    assert.equal(h.page.pasteFromKeyboard('previous-editor', 'description', key), false);
+    assert.equal(h.page.pasteFromKeyboard(h.page.editorViewOwner, 'title', key), false);
+    assert.equal(h.page.pasteFromKeyboard(h.page.editorViewOwner, 'description', keyboardPasteEvent(['Ctrl', 'Shift'])), false);
+    assert.equal(h.page.pasteFromKeyboard(h.page.editorViewOwner, 'description', keyboardPasteEvent(['Ctrl'], { type: 1 })), false);
+    assert.equal(h.clipboard.logs.some(event => event[0] === 'getData'), false);
+
+    assert.equal(h.page.pasteFromKeyboard(h.page.editorViewOwner, 'description', key), true);
+    const active = run;
+    assert.equal(h.page.pasteFromKeyboard(h.page.editorViewOwner, 'description', key), true);
+    assert.equal(run, active);
+    await active;
+    assert.equal(h.clipboard.logs.filter(event => event[0] === 'getData').length, 1);
+    assert.equal(h.draft.current.description.text, 'before converted');
+    assert.equal(h.draft.current.description.selection_extent, 'before converted'.length);
+    assert.deepEqual(h.events.filter(event => event.kind === 'native-import').map(event => event.request.name),
+      ['clipboard-record-1.html', 'copied.png']);
+    assert.equal(h.page.previewBody, false);
+  } finally { h.close(); }
+});
+
+test('keyboard paste cancels before importing when the initiating input loses focus during the read', async () => {
+  const clipboardRead = deferred();
+  const h = harness([rich], { clipboard: { read: () => clipboardRead.promise } });
+  let inputFocused = true;
+  let run;
+  const paste = h.page.pasteContent.bind(h.page);
+  h.page.pasteContent = (...args) => { run = paste(...args); return run; };
+  try {
+    assert.equal(h.page.pasteFromKeyboard(h.page.editorViewOwner, 'description', keyboardPasteEvent(), () => inputFocused), true);
+    await settle();
+    inputFocused = false;
+    clipboardRead.resolve();
+    await run;
+    assert.equal(h.draft.current.description.text, 'before after');
+    assert.equal(h.draft.current.assets.length, 0);
+    assert.equal(h.events.some(event => event.kind === 'native-import'), false);
+    assert.equal(h.page.pasteWorking, false);
+  } finally { h.close(); }
+});
+
 function imageConversion(h, imageCount = 1) {
   return async (serialized, fd) => {
     const request = JSON.parse(serialized), bytes = h.read(h.fdPath(fd));
@@ -308,7 +365,7 @@ test('a new pointer or key interaction supersedes the native paste overlay colla
     assert.equal(h.page.pasteBodyTable(h.page.editorViewOwner, tsv), true);
     assert.ok(work);
     await entered.promise;
-    h.page.interruptBodyTablePaste(h.page.editorViewOwner);
+    h.page.interruptFocusedBodyPaste(h.page.editorViewOwner);
     h.page.leaseSelectionChanged(h.page.editorViewOwner, 'description', 12, 12);
     gate.resolve();
     await work;

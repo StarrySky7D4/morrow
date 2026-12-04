@@ -22,6 +22,7 @@ export struct EditorTextField {
   onUncaptured: (event: string) => void = (_event: string): void => {};
   onNativeInteraction: () => void = (): void => {};
   onTextPaste: (text: string) => boolean = (_text: string): boolean => false;
+  onKeyDown: (event: KeyEvent) => boolean = (_event: KeyEvent): boolean => false;
 
   private ready: boolean = false;
   private settingText: boolean = false;
@@ -160,7 +161,12 @@ export struct EditorTextField {
       .onTouch((event: TouchEvent) => { if (event.type === TouchType.Down) { this.userInput(); } })
       .onMouse((event: MouseEvent) => { if (event.action === MouseAction.Press) { this.userInput(); } })
       .onKeyPreIme((event: KeyEvent) => {
-        if (event.type === KeyType.Down) { this.userInput(); }
+        if (event.type !== KeyType.Down) { return false; }
+        if (this.ready && this.onKeyDown(event)) {
+          this.nativePastePending = false;
+          return true;
+        }
+        this.userInput();
         return false;
       })
       .onSelectionChange((range: RichEditorRange) => this.selectionChanged(range))
