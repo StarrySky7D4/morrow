@@ -69,9 +69,17 @@ export function attachmentKind(name: string): string {
   const suffix = name.toLowerCase().split('.').pop() ?? '';
   if (suffix === 'gif') { return 'gif'; }
   if (['png', 'jpg', 'jpeg', 'webp', 'bmp', 'heic', 'avif'].includes(suffix)) { return 'image'; }
-  if (['mp4', 'mov', 'mkv', 'webm', 'avi'].includes(suffix)) { return 'video'; }
-  if (['mp3', 'flac', 'aac', 'm4a', 'wav', 'ogg'].includes(suffix)) { return 'audio'; }
+  if (['mp4', 'mov', 'mkv', 'webm', 'm4v', 'avi'].includes(suffix)) { return 'video'; }
+  if (['mp3', 'wav', 'flac', 'm4a', 'aac', 'ogg', 'opus', 'wma', 'ape', 'aif', 'aiff', 'alac',
+    'wv', 'dsf', 'dff', 'mp2', 'ac3', 'dts', 'au'].includes(suffix)) { return 'audio'; }
   return 'file';
+}
+
+export function attachmentPreviewKind(asset: AssetView): string {
+  if (asset.kind !== 'file') { return asset.kind; }
+  // Older imports stored some playable suffixes as ordinary files.
+  const inferred = attachmentKind(asset.name);
+  return inferred === 'audio' || inferred === 'video' ? inferred : asset.kind;
 }
 
 export function storedAssetView(pin: StoredAsset): AssetView {
@@ -98,9 +106,10 @@ export function attachmentSize(bytes: string): string {
 }
 // Use the same MaterialIcons glyphs as Flutter AttachmentTile.
 export function attachmentIcon(asset: AssetView): number {
-  if (asset.kind === 'image' || asset.kind === 'gif') { return 0xf120; }
-  if (asset.kind === 'video') { return 0xf1f5; }
-  if (asset.kind === 'audio') { return 0xeea6; }
+  const kind = attachmentPreviewKind(asset);
+  if (kind === 'image' || kind === 'gif') { return 0xf120; }
+  if (kind === 'video') { return 0xf1f5; }
+  if (kind === 'audio') { return 0xeea6; }
   const suffix = asset.name.toLowerCase().split('.').pop() ?? '';
   return ['blend', 'obj', 'fbx', 'stl', 'dwg', 'dxf', 'step', 'stp'].includes(suffix) ? 0xf497 : 0xf12d;
 }
@@ -116,5 +125,5 @@ export function attachmentDetails(asset: AssetView): string {
 }
 
 export function attachmentPreviewable(asset: AssetView): boolean {
-  return ['image', 'gif', 'audio', 'video'].includes(asset.kind);
+  return ['image', 'gif', 'audio', 'video'].includes(attachmentPreviewKind(asset));
 }

@@ -87,7 +87,7 @@ import { CardDragBounds, CardDragPoint, CardOrderPreferences, DragInsertion, car
 import { ATTACHMENT_EXPORT_LIMIT, AttachmentFiles, PreparedAttachment, VerifiedPreview, AttachmentRecoveryDiagnostic, ExportDestinationError,
   ClipboardConversion } from '../model/AttachmentFiles';
 import { AssetView, ImportRecord, ImportCommand, attachmentKind, attachmentSize, attachmentIcon, attachmentDetails,
-  attachmentPreviewable, selectedImport, sameImport, storedAssetView, ImportDecision, ImportDecisionCommand,
+  attachmentPreviewKind, attachmentPreviewable, selectedImport, sameImport, storedAssetView, ImportDecision, ImportDecisionCommand,
   ImportDecisionIntent, sameImportDecision, validImportDecision } from '../model/Attachments';
 import { QueryConditions, QueryState, QueryCoordinator } from '../model/QueryCoordinator';
 import { Values as DraftValues, TextValue as DraftTextValue, DraftScope, DraftRecord,
@@ -398,6 +398,7 @@ struct Index {
   @State fileOpenState: AttachmentOpenState = new AttachmentOpenState();
   private fileOpen: AttachmentOpen | undefined = undefined;
   private attachmentPreviewEpoch: number = 0;
+  private attachmentPreviewFallback: (() => Promise<void>) | undefined = undefined;
   @State previewCleanupPending: boolean = false;
   @State previewCleanupWorking: boolean = false;
   @State draftConflict: boolean = false;
@@ -2862,26 +2863,36 @@ struct Index {
     } finally { this.attachmentWorking = false; }
   }
   private async previewAttachment(asset: AssetView, c?: CardView, review?: DraftRecord): Promise<void> {
-    if (this.attachmentWorking || this.busy || this.attachmentPreviewOpen || !this.attachmentFiles || !attachmentPreviewable(asset)) { return; }
+    if (!this.foreground || this.attachmentWorking || this.busy || this.attachmentPreviewOpen || !this.attachmentFiles ||
+      !attachmentPreviewable(asset)) { return; }
     if (review && !this.draftActionsAvailable()) { return; }
     const draft = this.editorDraft, files = this.attachmentFiles, epoch = ++this.attachmentPreviewEpoch;
+    const kind = attachmentPreviewKind(asset);
     let candidate: VerifiedPreview | undefined = undefined;
     this.attachmentWorking = true; this.attachmentPreviewOpen = true; this.attachmentPreviewLoading = true; this.attachmentPreviewFailure = '';
-    this.attachmentPreviewKind = asset.kind; this.attachmentPreviewTitle = asset.name;
+    this.attachmentPreviewKind = kind; this.attachmentPreviewTitle = asset.name; this.attachmentPreviewFallback = undefined;
     this.attachmentPreviewFrameHeight = -1; this.mediaFullscreen = false;
     try {
       const original = this.attachmentReadRequest(asset, c, review);
       const verified = await files.previewFile(original, asset.name,
-        (serialized: string, fd: number): Promise<string> => workbench.exportFd(serialized, fd), 'dialog', asset.byte_length);
+        (serialized: string, fd: number): Promise<string> => workbench.exportFd(serialized, fd), 'dialog', asset.byte_length, asset.sha256);
       candidate = verified;
       if (!this.pageAlive || epoch !== this.attachmentPreviewEpoch || (c ? this.detailId !== c.id : this.editorDraft !== draft) ||
         this.attachmentReadRequest(asset, c, review) !== original) { return; }
       this.attachmentPreview = verified; candidate = undefined;
-      if (asset.kind === 'audio' || asset.kind === 'video') {
+      if (kind === 'audio' || kind === 'video') {
+        if (!attachmentOpenBlocked(asset.name)) {
+          this.attachmentPreviewFallback = async (): Promise<void> => {
+            if (c ? this.detailId !== c.id : this.editorDraft !== draft) { return; }
+            try { if (this.attachmentReadRequest(asset, c, review) !== original) { return; } }
+            catch (_) { return; }
+            await this.openSystemAttachment(asset, true, c, review);
+          };
+        }
         await this.music?.pauseForMedia();
         if (!this.pageAlive || !this.foreground || epoch !== this.attachmentPreviewEpoch) { return; }
         const source = new PlaybackSource(); source.token = verified.token; source.path = verified.path;
-        source.uri = verified.uri; source.kind = asset.kind; source.byteLength = Number(verified.byte_length);
+        source.uri = verified.uri; source.kind = kind; source.byteLength = Number(verified.byte_length);
         await this.mediaPlayback.open(source);
       }
     } catch (error) { if (this.pageAlive && epoch === this.attachmentPreviewEpoch) { this.attachmentPreviewFailure = '附件预览失败：' + String(error); } }
@@ -2889,6 +2900,23 @@ struct Index {
   }
   private attachmentPreviewExiting(): boolean {
     return this.studioClosing === 'attachment' || this.attachmentPreviewClosing;
+  }
+  private canOpenFailedAttachment(): boolean {
+    return this.pageAlive && this.foreground && !this.busy && !this.attachmentWorking &&
+      this.attachmentPreviewOpen && !this.attachmentPreviewExiting() && !this.mediaFullscreen &&
+      this.mediaView.phase === 'failed' && this.mediaView.token === this.attachmentPreview?.token &&
+      !!this.attachmentPreviewFallback && !this.fileOpenState.retained && !this.fileOpenState.busy;
+  }
+  private requestAttachmentFallback(): void {
+    const open = this.attachmentPreviewFallback;
+    if (!open || !this.canOpenFailedAttachment()) { return; }
+    this.attachmentPreviewEpoch++;
+    this.beginStudioExit('attachment', (): void => { this.openAttachmentAfterPreview(open); });
+  }
+  private async openAttachmentAfterPreview(open: () => Promise<void>): Promise<void> {
+    const epoch = this.attachmentPreviewEpoch + 1;
+    await this.closeAttachmentPreview();
+    if (this.pageAlive && this.foreground && !this.attachmentPreviewOpen && epoch === this.attachmentPreviewEpoch) { await open(); }
   }
   private requestAttachmentPreviewClose(): void {
     if (!this.attachmentPreviewOpen || this.attachmentPreviewClosing || this.studioClosing) { return; }
@@ -2901,6 +2929,7 @@ struct Index {
   private async closeAttachmentPreview(): Promise<void> {
     if (this.attachmentPreviewClosing) { return; }
     this.attachmentPreviewEpoch++; this.attachmentPreviewLoading = false; this.attachmentPreviewClosing = true;
+    this.attachmentPreviewFallback = undefined;
     try {
       let windowRestored: boolean = true;
       try { await this.fullscreen.exit(); } catch (_) { windowRestored = false; }
@@ -7775,11 +7804,17 @@ struct Index {
             .width('100%').id('attachment-fullscreen-failure')
         }
         if (!this.mediaFullscreen) { Divider().color(this.line()).margin({ top: 20, bottom: 16 }) }
-        Row() {
+        Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End, space: { main: LengthMetrics.vp(8) } }) {
+          if (!this.mediaFullscreen && this.mediaView.phase === 'failed' && this.attachmentPreviewFallback) {
+            Button(this.t('使用默认应用打开'), { type: ButtonType.Normal }).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+              .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40)
+              .id('attachment-preview-system-open').enabled(this.canOpenFailedAttachment())
+              .onClick(() => this.requestAttachmentFallback())
+          }
           Button(this.t(this.attachmentPreviewCloseLabel()), { type: ButtonType.Normal }).fontFamily(this.fontFamily || 'HarmonyOS Sans')
             .fontSize(12).fontColor(this.mediaFullscreen ? Color.White : this.accent()).backgroundColor(Color.Transparent).height(40)
             .enabled(!this.attachmentPreviewExiting()).onClick(() => this.requestAttachmentPreviewClose()).id('attachment-preview-close')
-        }.width('100%').justifyContent(FlexAlign.End).margin({ top: this.mediaFullscreen ? 8 : 0 })
+        }.width('100%').margin({ top: this.mediaFullscreen ? 8 : 0 })
       }.width('100%').flexShrink(0)
     }.height(LayoutPolicy.wrapContent).padding(this.mediaFullscreen ? 18 : 24)
       .width(this.mediaFullscreen ? this.viewportWidth : this.studioDialogWidth(460))

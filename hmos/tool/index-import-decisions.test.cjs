@@ -25,6 +25,33 @@ function load(name, required = {}) {
 }
 
 const actual = load('Attachments', { './EditorDraft': load('EditorDraft') });
+
+test('attachment recognition covers the Flutter video and standard audio suffixes', () => {
+  for (const extension of ['mp4', 'webm', 'mov', 'mkv', 'm4v']) {
+    assert.equal(actual.attachmentKind('clip.' + extension.toUpperCase()), 'video');
+  }
+  for (const extension of ['mp3', 'wav', 'flac', 'm4a', 'aac', 'ogg', 'opus', 'wma', 'ape', 'aif',
+    'aiff', 'alac', 'wv', 'dsf', 'dff', 'mp2', 'ac3', 'dts', 'au']) {
+    assert.equal(actual.attachmentKind('track.' + extension.toUpperCase()), 'audio');
+  }
+  assert.equal(actual.attachmentKind('sample.m4v.zip'), 'file');
+  assert.equal(actual.attachmentKind('photo.avif'), 'image');
+  assert.equal(actual.attachmentKind('old-video.avi'), 'video');
+});
+
+test('old generic media records become previewable through their names without changing stored metadata', () => {
+  for (const [name, kind, icon] of [['old.M4V', 'video', 0xf1f5], ['old.AU', 'audio', 0xeea6]]) {
+    const asset = { name, kind: 'file', media_type: 'application/octet-stream', byte_length: '12' };
+    assert.equal(actual.attachmentPreviewKind(asset), kind);
+    assert.equal(actual.attachmentPreviewable(asset), true);
+    assert.equal(actual.attachmentIcon(asset), icon);
+    assert.equal(asset.kind, 'file');
+    assert.equal(asset.media_type, 'application/octet-stream');
+  }
+  assert.equal(actual.attachmentPreviewable({ name: 'ordinary.pdf', kind: 'file' }), false);
+  assert.equal(actual.attachmentPreviewKind({ name: 'document.aiff', kind: 'image' }), 'image');
+});
+
 const methods = ['sendImportDecision', 'completeImportAbandonment', 'confirmImportAbandonment', 'readImportDecisionPage',
   'refreshImportDecisions', 'importDecisionStatus', 'actOnImportDecision'];
 const viewSource = compile('export class ImportPage {\n' + methods.map(name => member(name)).join('\n') + '\n}', 'ImportPage.ts');

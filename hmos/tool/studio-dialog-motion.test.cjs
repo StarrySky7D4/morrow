@@ -90,6 +90,7 @@ const pageMethods = [
   'studioDialogWidth', 'studioDialogHeight', 'attachmentPreviewIsMedia', 'attachmentPreviewContentWidth',
   'attachmentPreviewCanvasHeight', 'attachmentImageControlHeight', 'attachmentPreviewPreferredHeight', 'resizeAttachmentPreview',
   'attachmentPreviewExiting', 'requestAttachmentPreviewClose', 'closeAttachmentPreview', 'attachmentPreviewCloseLabel',
+  'canOpenFailedAttachment', 'requestAttachmentFallback', 'openAttachmentAfterPreview',
 ];
 const pageExports = {};
 vm.runInNewContext(compile(`export class ActualPage {\n${pageMethods.map(name => member(name)).join('\n')}\n}`), { exports: pageExports });
@@ -234,4 +235,49 @@ test('an unconfirmed disposal reopens the same attachment and permits an explici
   assert.equal(page.attachmentPreviewOpen, true);
   assert.equal(page.attachmentPreviewExiting(), false);
   assert.equal(page.attachmentPreviewCloseLabel(), '重试关闭');
+});
+
+test('media fallback waits for dialog exit and verified preview release before opening', async () => {
+  const { page, events, preview } = attachment();
+  page.attachmentWorking = false;
+  page.mediaView = { token: preview.token, phase: 'failed' };
+  page.fileOpenState = { retained: false, busy: false };
+  page.attachmentPreviewFallback = async () => { events.push('open-system'); };
+  let allowRelease;
+  const releasing = new Promise(resolve => { allowRelease = resolve; });
+  page.releaseImageToken = async token => { events.push('release-' + token); await releasing; };
+  assert.equal(page.canOpenFailedAttachment(), true);
+  page.requestAttachmentFallback();
+  assert.equal(page.canOpenFailedAttachment(), false);
+  page.requestAttachmentFallback();
+  assert.deepEqual(events, []);
+  page.finishStudioExit('attachment');
+  await new Promise(setImmediate);
+  assert.deepEqual(events, ['restore-window', 'dispose-player', 'release-verified-file']);
+  allowRelease();
+  await new Promise(setImmediate);
+  assert.deepEqual(events, ['restore-window', 'dispose-player', 'release-verified-file', 'open-system']);
+  assert.equal(page.attachmentPreviewOpen, false);
+});
+
+test('media fallback does not carry an ambiguous or stale preview through to another app', async () => {
+  for (const outcome of ['unconfirmed release', 'replacement', 'background']) {
+    const { page, events, preview } = attachment();
+    page.attachmentWorking = false;
+    page.mediaView = { token: 'stale', phase: 'failed' };
+    page.fileOpenState = { retained: false, busy: false };
+    page.attachmentPreviewFallback = async () => { events.push('open-system'); };
+    page.requestAttachmentFallback();
+    assert.equal(page.studioClosing, '');
+    page.mediaView.token = preview.token;
+    page.mediaPlayback.dispose = async () => {
+      if (outcome === 'unconfirmed release') { throw new Error('release unconfirmed'); }
+      if (outcome === 'replacement') { page.attachmentPreviewEpoch++; }
+      if (outcome === 'background') { page.foreground = false; }
+    };
+    page.requestAttachmentFallback();
+    page.finishStudioExit('attachment');
+    await new Promise(setImmediate);
+    assert.ok(!events.includes('open-system'), outcome);
+  }
 });

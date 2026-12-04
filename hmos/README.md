@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-04 **v160 / dev150** M4V 和更多音频格式可进入附件预览，已保存的同类附件升级后也可直接预览。内置播放器解码失败时，可请求用系统默认应用打开。[v160 验证](reports/ui-source/v160/validation.md)
+
 2026-12-04 **v159 / dev149** 卡片详情和 Markdown 预览可跨段拖选或全选正文，系统复制按显示顺序包括表格和长文。[v159 验证](reports/ui-source/v159/validation.md)
 
 2026-12-04 **v158 / dev148** 组件材质页按 Flutter 布置预览、材质来源和应用按钮，并用可键盘操作的选项切换玻璃样式。选择超透、液体玻璃和磨砂会应用对应预设。[v158 验证](reports/ui-source/v158/validation.md)
