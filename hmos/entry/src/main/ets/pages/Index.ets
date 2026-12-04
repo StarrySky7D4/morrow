@@ -72,7 +72,7 @@ import { GlassBorderPaint, GlassMaterialRim, GlassMaterialAnimator, GlassPaint, 
 import { RecessedGlassRelief } from './RecessedGlassRelief';
 import { AmbientBackdrop, IdeaOrb, GlassRim, PaperBackdrop } from './StudioArtwork';
 import { common, wantConstant } from '@kit.AbilityKit';
-import { NodeContent, LazyVWaterFlowLayout, LazyVWaterFlowLayoutAttribute, LengthMetrics, KeyboardAvoidMode, window } from '@kit.ArkUI';
+import { NodeContent, LazyVWaterFlowLayout, LazyVWaterFlowLayoutAttribute, ColorMetrics, LengthMetrics, KeyboardAvoidMode, window } from '@kit.ArkUI';
 import { KeyCode } from '@kit.InputKit';
 import { util } from '@kit.ArkTS';
 import native from 'libmorrow.so';
@@ -459,6 +459,7 @@ struct Index {
   @State visualStyle: string = 'flat';
   @State styleDepth: number = 1;
   @State stylePickerOpen: boolean = false;
+  @State private styleSwatchesVisible: boolean = false;
   @State surfaceAreas: Record<string, number[]> = {};
   @State private glassProgress: number = 1;
   private glassFrom: GlassPaintScene | undefined = undefined;
@@ -6695,61 +6696,78 @@ struct Index {
       },
       onCommit: (): void => { if (options.save) { this.persistAppearance(); } } })
   }
-  @Builder
-  SettingLink(icon: number, title: string, page: string) {
-    Row({ space: 12 }) { this.Glyph(() => icon,  20, () => this.ink()); Text(this.t(title)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.ink()).layoutWeight(1); Text(this.t('›')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(24).fontColor(this.muted()) }
-      .width('100%').padding({ top: 14, bottom: 14 }).id('settings-link:' + page).onClick(() => this.openSettings(page))
+  private appearanceFocusBox(): FocusBoxStyle {
+    return { margin: LengthMetrics.vp(-1), strokeWidth: LengthMetrics.vp(1.5), strokeColor: ColorMetrics.resourceColor(this.accent()) };
   }
   @Builder
-  ModeButtons() {
+  SettingLink(icon: number, title: string, page: string) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 12 }) {
+        this.Glyph(() => icon, 20, () => this.ink())
+        Text(this.t(title)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.ink()).layoutWeight(1)
+        Text('›').fontSize(24).fontColor(this.muted()).accessibilityLevel('no')
+      }.width('100%')
+    }.width('100%').height(LayoutPolicy.wrapContent).padding({ top: 14, bottom: 14 }).backgroundColor(Color.Transparent)
+      .borderRadius(this.round(10)).focusBox(this.appearanceFocusBox())
+      .id('settings-link:' + page).accessibilityText(this.t(title)).onClick(() => this.openSettings(page))
+  }
+  @Builder
+  ModeButtons(full: boolean) {
     Row({ space: 8 }) {
-      ForEach(['磨砂', '超透', '液体玻璃'], (mode: string) => {
-        Column({ space: 5 }) {
-          this.Glyph(() => mode === '磨砂' ? 0xf5c9 : mode === '超透' ? 0xf0695 : 0xe374,  15, () => this.mode === mode ? this.accent() : this.muted())
-          Text(this.t(mode)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.mode === mode ? this.accent() : this.muted())
-        }.justifyContent(FlexAlign.Center).height(62).layoutWeight(1).borderRadius(this.round(10))
+      ForEach(['磨砂', '超透', '液体玻璃'], (mode: string, index: number) => {
+        Button({ type: ButtonType.Normal }) {
+          Column({ space: 5 }) {
+            this.Glyph(() => mode === '磨砂' ? 0xf5c9 : mode === '超透' ? 0xf0695 : 0xe374, 15,
+              () => this.mode === mode ? this.accent() : this.muted())
+            Text(this.t(mode)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).textAlign(TextAlign.Center)
+              .fontColor(this.mode === mode ? this.accent() : this.muted())
+          }.width('100%')
+        }.layoutWeight(1).height(LayoutPolicy.wrapContent).constraintSize({ minHeight: 56 }).borderRadius(this.round(10))
+          .padding({ left: 3, right: 3, top: 8, bottom: 8 })
+          .id((full ? 'appearance-mode-' : 'rail-mode-') + index.toString())
+          .accessibilityText(this.t(mode)).accessibilitySelected(this.mode === mode).focusBox(this.appearanceFocusBox())
           .backgroundColor(this.mode === mode ? alpha(this.accent(), .14) : alpha(this.surface(), .12))
-          .border({ width: 1, color: this.mode === mode ? alpha(this.accent(), .5) : this.line() })
+          .border({ width: 1, color: this.mode === mode ? alpha(this.accent(), .5) : this.line(), radius: this.round(10) })
           .onClick(() => this.animateGlass((): void => { this.mode = mode; this.persistAppearance(); }))
       })
     }.width('100%')
   }
+  private visualStyleTitle(): string {
+    const index = visualStyles.indexOf(this.visualStyle);
+    const name = this.t(visualStyleLabels[Math.max(0, index)]) + (index > 1 ? ' · ' + this.t('实验性') : '');
+    const theme = this.themeView.presentation?.entry.name;
+    return theme ? theme + ' + ' + name : name;
+  }
+  private chooseVisualStyle(style: string, full: boolean): void {
+    try { this.getUIContext().getFocusController().requestFocus(full ? 'visual-style-toggle' : 'rail-visual-style-toggle'); }
+    catch (_) { /* The settings surface may already be closing. */ }
+    this.animateGlass((): void => {
+      this.visualStyle = style; this.stylePickerOpen = false; this.persistAppearance();
+    });
+  }
   @Builder
-  StylePicker() {
+  StylePicker(full: boolean) {
     Column({ space: 12 }) {
-      Row({ space: 12 }) {
-        this.Glyph(() => 0xf0258, 19, () => this.accent())
-        Column({ space: 4 }) {
-          Text(this.t('界面风格')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontWeight(FontWeight.Medium).fontColor(this.ink())
-          Text(this.t(visualStyleLabels[visualStyles.indexOf(this.visualStyle)])).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted())
-        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-        Text(this.stylePickerOpen ? '⌃' : '⌄').fontSize(20).fontColor(this.muted())
-      }.padding(13).width('100%').border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(13) })
-        .accessibilityText('界面风格 · ' + visualStyleLabels[visualStyles.indexOf(this.visualStyle)])
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: 12 }) {
+          this.Glyph(() => 0xf0258, 19, () => this.accent())
+          Column({ space: 4 }) {
+            Text(this.t('界面风格')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontWeight(600).fontColor(this.ink())
+            Text(this.visualStyleTitle()).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted())
+              .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).id(full ? 'visual-style-current' : 'rail-visual-style-current')
+          }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+          Row() { this.Glyph(() => 0xe246, 20, () => this.muted()) }
+            .rotate({ angle: this.stylePickerOpen ? 180 : 0 })
+            .animation({ duration: this.textureMotionReduced ? 0 : 220 })
+        }.width('100%')
+      }.padding({ top: 13, bottom: 13, left: 12, right: 12 }).width('100%').height(LayoutPolicy.wrapContent)
+        .backgroundColor(Color.Transparent).borderRadius(this.round(13))
+        .border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(13) })
+        .id(full ? 'visual-style-toggle' : 'rail-visual-style-toggle').accessibilityText(this.t('界面风格') + ' · ' + this.visualStyleTitle())
+        .focusOnTouch(true).focusBox(this.appearanceFocusBox())
         .onClick(() => { this.stylePickerOpen = !this.stylePickerOpen; })
-      if (this.stylePickerOpen) {
-        ForEach(visualStyles, (style: string, i: number) => {
-          Row({ space: 12 }) {
-            Stack() {
-              Text('Aa').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(18).fontColor(this.ink())
-              SurfaceRelief({ style: style, depth: this.styleDepth, dark: this.dark, radius: 13 * styleRadiusScale(style) })
-            }.width(58).height(50).backgroundColor(alpha(this.surface(), .6)).borderRadius(13 * styleRadiusScale(style))
-              .border({ width: style === 'brutalist' ? 1.8 : 1, color: style === 'brutalist' ? this.ink() : this.line() })
-              .shadow(glassShadowOptions(this.surfaceShadow('', style), this.getUIContext())).hitTestBehavior(HitTestMode.None)
-            Column({ space: 4 }) {
-              Text(this.t(visualStyleLabels[i])).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.ink())
-              Text(this.t(['轻盈边界，清晰层次', '柔和双向光影，细腻浮雕触感', '哑光纸面、细边框与克制的层次', '圆润造型与柔和隆起的色彩', '半透明层次与强调色线条', '硬朗边角、醒目边框与错位阴影', '金属质感面板、紧凑控件与利落线条'][i]))
-                .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted())
-              if (i > 1) { Text(this.t('实验性')).fontSize(9).fontColor(this.accent()) }
-            }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-            if (this.visualStyle === style) { Text('✓').fontSize(17).fontColor(this.accent()) }
-          }.padding(12).width('100%').backgroundColor(alpha(this.accent(), this.visualStyle === style ? .055 : .015))
-            .borderRadius(this.round(13)).border({ width: 1, color: this.visualStyle === style ? alpha(this.accent(), .4) : this.line() })
-            .onClick(() => this.animateGlass((): void => {
-              this.visualStyle = style; this.stylePickerOpen = false; this.persistAppearance();
-            }))
-        })
-      }
+      CollapsiblePanel({ expanded: this.stylePickerOpen, vertical: true, animate: this.animateWorkspacePanels(),
+        panelId: full ? 'visual-style-options' : 'rail-visual-style-options', content: (): void => { this.VisualStyleOptions(full); } })
       if (this.visualStyle !== 'flat') {
         this.SettingLabel('立体深度', () => Math.round(this.styleDepth * 100) + '%')
         this.SettingsSlider('style-depth', '立体深度', () => this.styleDepth * 100, 200,
@@ -6758,7 +6776,43 @@ struct Index {
         Button(this.t('恢复 100%'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
           .onClick(() => { this.styleDepth = 1; this.persistAppearance(); })
       }
-    }.width('100%').margin({ top: 16 })
+    }.width('100%').margin({ top: 23 }).onAreaChange((_, area: Area) => {
+      if (full) { this.styleSwatchesVisible = Number(area.width) >= 314; }
+    })
+  }
+  @Builder
+  private VisualStyleOptions(full: boolean) {
+    Column({ space: 14 }) {
+      this.ThemeSettings()
+      ForEach(visualStyles, (style: string, i: number) => {
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 12 }) {
+            if (full && this.styleSwatchesVisible) {
+              Stack() {
+                Text('Aa').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(18).fontColor(this.ink())
+                SurfaceRelief({ style: style, depth: this.styleDepth, dark: this.dark, radius: 13 * styleRadiusScale(style) })
+              }.width(58).height(50).backgroundColor(alpha(this.surface(), .6)).borderRadius(13 * styleRadiusScale(style))
+                .border({ width: style === 'brutalist' ? 1.8 : 1, color: style === 'brutalist' ? this.ink() : this.line() })
+                .shadow(glassShadowOptions(this.surfaceShadow('', style), this.getUIContext())).hitTestBehavior(HitTestMode.None)
+                .accessibilityLevel('no').id('visual-style-swatch-' + style)
+            }
+            Column({ space: 4 }) {
+              Text(this.t(visualStyleLabels[i])).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontWeight(600).fontColor(this.ink())
+              if (i > 1) { Text(this.t('实验性')).fontSize(10).fontWeight(600).fontColor(this.accent()) }
+              Text(this.t(['轻盈边界，清晰层次', '柔和双向光影，细腻浮雕触感', '哑光纸面、细边框与克制的层次', '圆润造型与柔和隆起的色彩', '半透明层次与强调色线条', '硬朗边角、醒目边框与错位阴影', '金属质感面板、紧凑控件与利落线条'][i]))
+                .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).lineHeight(15).fontColor(this.muted())
+            }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+            this.Glyph(() => this.visualStyle === style ? 0xf635 : 0xef53, 18,
+              () => this.visualStyle === style ? this.accent() : this.muted())
+          }.width('100%')
+        }.padding(12).width('100%').height(LayoutPolicy.wrapContent)
+          .backgroundColor(alpha(this.accent(), this.visualStyle === style ? .055 : .015))
+          .borderRadius(this.round(13)).border({ width: 1, color: this.visualStyle === style ? alpha(this.accent(), .4) : this.line(), radius: this.round(13) })
+          .id((full ? 'visual-style-' : 'rail-visual-style-') + style).accessibilitySelected(this.visualStyle === style)
+          .focusBox(this.appearanceFocusBox())
+          .onClick(() => this.chooseVisualStyle(style, full))
+      }, (style: string): string => style)
+    }.width('100%')
   }
   @Builder
   ThemePluginRow(entry: ThemeEntry) {
@@ -6840,19 +6894,23 @@ struct Index {
     }.alignItems(HorizontalAlign.Start).width('100%').margin({ top: 8 })
   }
   @Builder
-  Appearance() {
+  Appearance(full: boolean = false) {
     Column() {
       Row({ space: 8 }) {
         Row() { this.Glyph(() => 0xf0258,  16, () => this.ink()) }.width(40).height(40).justifyContent(FlexAlign.Center)
         Text(this.t('空间外观')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.ink()).layoutWeight(1)
         Text(this.t('打造你的风格')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(7).letterSpacing(1).fontColor(this.muted())
-        if (!this.settingsOpen) { Text(this.t('⤢')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(18).fontColor(this.muted()).padding(8).onClick(() => this.openSettings('设置')) }
+        if (!full) {
+          Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xe45b, 16, () => this.muted()) }
+            .width(40).height(40).padding(0).backgroundColor(Color.Transparent).id('settings-expand')
+            .focusBox(this.appearanceFocusBox())
+            .accessibilityText(this.t('展开完整设置')).onClick(() => this.openSettings('设置'))
+        }
       }.width('100%')
-      this.ThemeSettings()
       this.SettingLink(0xe87b, '插件管理', '插件管理')
       this.SettingLink(0xe32a, '网络与文件访问', '网络与文件访问')
       this.SettingLink(0xf0343, '内容保护', '内容保护')
-      this.StylePicker()
+      this.StylePicker(full)
       Column({ space: 4 }) {
         Text(this.t('界面语言')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()).width('100%')
         Select(uiLanguageChoices.map((choice: string): SelectOption => ({ value: this.languageName(choice) })))
@@ -6861,7 +6919,26 @@ struct Index {
           .backgroundColor(Color.Transparent).width('100%').onSelect((index: number) => this.selectLanguage(index))
       }.width('100%').margin({ top: 23 }).padding(8).border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(12) })
       this.SettingLink(0xf096, '字体', '字体设置')
-      Column({ space: 10 }) { this.SettingLabel('玻璃质感'); this.ModeButtons() }.width('100%').margin({ top: 18 })
+      if (!this.themeOverridesMaterials()) { this.AppearanceGlass(full) }
+      else { this.ComponentSettingsLink() }
+      this.AppearanceTone(full)
+      if (!this.themeOverridesMaterials()) { this.AppearanceCanvas(full) }
+      this.AppearanceState()
+    }.alignItems(HorizontalAlign.Start).padding(19).width('100%').borderRadius(this.glassCorner(22, 'panel:appearance'))
+      .backdropBlur(this.glassPaint('panel:appearance').blur).linearGradient(this.glassPaint('panel:appearance').gradient)
+      .overlay(this.Rim('appearance', 22))
+      .onAreaChange((_, area: Area) => this.rememberSurface('appearance', 22, area))
+      .border(this.glassBorder('appearance'))
+  }
+  @Builder
+  private ComponentSettingsLink() {
+    Button(this.t('组件与卡片 · 独立设置'), { type: ButtonType.Normal }).width('100%').height(38).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
+      .border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(11) }).margin({ top: 16, bottom: 14 }).onClick(() => this.openSettings('组件与卡片'))
+  }
+  @Builder
+  private AppearanceGlass(full: boolean) {
+    Column() {
+      Column({ space: 10 }) { this.SettingLabel('玻璃质感'); this.ModeButtons(full) }.width('100%').margin({ top: 18 })
       if (this.mode === '磨砂') {
         Column() {
           this.SettingLabel('磨砂不透明度', () => `${Math.round(this.glassOpacity)}%`)
@@ -6870,8 +6947,7 @@ struct Index {
           Row() { Text(this.t('20% · 轻盈')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).fontColor(this.muted()); Blank(); Text(this.t('100% · 纯粹')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).fontColor(this.muted()) }.width('100%')
         }.width('100%').margin({ top: 16 })
       }
-      Button(this.t('组件与卡片 · 独立设置'), { type: ButtonType.Normal }).width('100%').height(38).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
-        .border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(11) }).margin({ top: 16, bottom: 14 }).onClick(() => this.openSettings('组件与卡片'))
+      this.ComponentSettingsLink()
       Stack() {
         Circle().width(58).height(58).fill('#C9B4E0').position({ x: 20, y: 13 })
         Circle().width(76).height(76).fill('#D7E5D9').position({ right: 12, bottom: -10 })
@@ -6883,32 +6959,49 @@ struct Index {
       }.height(108).width('100%').borderRadius(this.round(14)).clip(true)
         .linearGradient({ direction: GradientDirection.RightBottom, colors: [[this.dark ? '#424260' : '#D9E5DB', 0], [this.dark ? '#736381' : '#D6C3E5', .5], [this.dark ? '#343E45' : '#EDDED6', 1]] })
       Text(this.t(this.mode === '磨砂' ? '柔化背景，让思绪安静地浮现。' : this.mode === '超透' ? '通透轻盈，让光与色彩穿过界面。' : '光沿着边缘流动，折射出轻盈层次。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).fontColor(this.muted()).margin({ top: 10 }).width('100%')
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+  private appearanceTone(): string { return this.themePalette() ? (this.dark ? '深色' : '白色') : this.theme; }
+  @Builder
+  private AppearanceTone(full: boolean) {
+    Column() {
       Column({ space: 12 }) {
         this.SettingLabel('主题色调')
         Row() {
-          ForEach(['白色', '自定义', '深色'], (theme: string) => {
-            Column({ space: 7 }) {
-              Text(this.theme === theme ? '✓' : '').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(15).fontColor(theme === '深色' ? '#FFFFFF' : '#746095').textAlign(TextAlign.Center)
-                .width(40).height(40).backgroundColor(theme === '白色' ? '#FAFAFC' : theme === '自定义' ? '#CFD1DA' : '#302E3E')
-                .borderRadius(20).border({ width: 1.5, color: this.theme === theme ? this.accent() : '#22888899' })
-              Text(this.t(theme)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.theme === theme ? this.accent() : this.muted())
-            }.layoutWeight(1).onClick(() => this.animateGlass((): void => { this.theme = theme; this.persistAppearance(); }))
-          })
+          ForEach(this.themePalette() ? ['白色', '深色'] : ['白色', '自定义', '深色'], (theme: string) => {
+            Button({ type: ButtonType.Normal }) {
+              Column({ space: 7 }) {
+                Text(this.appearanceTone() === theme ? '✓' : '').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(15).fontColor(theme === '深色' ? '#FFFFFF' : '#746095').textAlign(TextAlign.Center)
+                  .width(40).height(40).backgroundColor(theme === '白色' ? '#FAFAFC' : theme === '自定义' ? '#CFD1DA' : '#302E3E')
+                  .borderRadius(20).border({ width: 1.5, color: this.appearanceTone() === theme ? this.accent() : '#22888899' })
+                Text(this.t(theme)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10)
+                  .fontColor(this.appearanceTone() === theme ? this.accent() : this.muted())
+              }.width('100%')
+            }.layoutWeight(1).height(LayoutPolicy.wrapContent).padding({ top: 4, bottom: 4 }).borderRadius(this.round(10))
+              .backgroundColor(Color.Transparent).id((full ? 'appearance-tone:' : 'rail-tone:') + theme)
+              .accessibilityText(this.t(theme)).accessibilitySelected(this.appearanceTone() === theme).focusBox(this.appearanceFocusBox())
+              .onClick(() => this.animateGlass((): void => { this.showTone = false; this.theme = theme; this.persistAppearance(); }))
+          }, (theme: string): string => theme)
         }.width('100%')
-        Button(this.t('主题色彩色罗盘'), { type: ButtonType.Normal }).width('100%').height(38).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
-          .id('theme-color-compass').enabled(this.colorTargetAvailable('theme'))
-          .border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(11) })
-          .onClick(() => this.openColorCompass('theme', 'theme-color-compass'))
-        Row() {
-          Text(this.compassPreviewFor('theme') || this.themeColor ?
-            '全局颜色 · ' + (this.compassPreviewFor('theme') || this.themeColor) : '默认主题色 · 全局控件')
-            .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()).layoutWeight(1).id('theme-color-value')
-          Text(this.t('恢复默认')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent())
-            .onClick(() => this.animateGlass((): void => { this.themeColor = ''; this.persistAppearance(); }))
-        }.width('100%')
+        if (!this.themePalette()) {
+          Button(this.t('主题色彩色罗盘'), { type: ButtonType.Normal }).width('100%').height(38).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
+            .id('theme-color-compass').enabled(this.colorTargetAvailable('theme'))
+            .border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(11) })
+            .onClick(() => this.openColorCompass('theme', 'theme-color-compass'))
+          Row() {
+            Text(this.compassPreviewFor('theme') || this.themeColor ?
+              '全局颜色 · ' + (this.compassPreviewFor('theme') || this.themeColor) : '默认主题色 · 全局控件')
+              .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()).layoutWeight(1).id('theme-color-value')
+            Button(this.t('恢复默认'), { type: ButtonType.Normal }).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+              .fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent).padding({ left: 8, right: 8 })
+              .onClick(() => this.animateGlass((): void => { this.themeColor = ''; this.persistAppearance(); }))
+          }.width('100%')
+        }
       }.width('100%').margin({ top: 22 })
-      if (this.theme === '自定义') {
-        Text(this.showTone ? '收起自定义色调  ⌃' : '调整自定义色调  ⌄').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.accent()).padding({ top: 16, bottom: 12 }).width('100%').onClick(() => { this.showTone = !this.showTone; })
+      if (!this.themePalette() && this.theme === '自定义') {
+        Button(this.t(this.showTone ? '收起自定义色调' : '调整自定义色调'), { type: ButtonType.Normal })
+          .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
+          .padding({ top: 16, bottom: 12 }).width('100%').onClick(() => { this.showTone = !this.showTone; })
         if (this.showTone) {
           this.SettingLabel('主题灰度', () => `${Math.round(this.toneGray)}%`)
           this.SettingsSlider('theme-grayscale', '主题灰度', () => this.toneGray, 100,
@@ -6918,6 +7011,11 @@ struct Index {
             (v: number) => { this.lightness = v; }, { save: true })
         }
       }
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+  @Builder
+  private AppearanceCanvas(full: boolean) {
+    Column() {
       Divider().color(this.line()).margin({ top: 14, bottom: 14 })
       this.SettingLabel('圆角', () => `${Math.round(this.radius)} / 32`)
       this.SettingsSlider('corner-radius', '圆角', () => this.radius, 32, (v: number) => { this.radius = v; }, { save: true })
@@ -6925,12 +7023,19 @@ struct Index {
       Divider().color(this.line()).margin({ top: 12, bottom: 12 })
       this.SettingLabel('背景画布')
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
-        ForEach(['默认', '纯色', '纹理', '透明'], (bg: string) => {
-          Row({ space: 6 }) {
-            this.Glyph(() => bg === '默认' ? 0xf7ba : bg === '纹理' ? 0xf7bc : bg === '透明' ? 0xf156 : 0xe3fa,  15, () => this.canvasBackground === bg ? this.accent() : this.muted())
-            Text(this.t(bg)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.canvasBackground === bg ? this.accent() : this.muted())
-          }.justifyContent(FlexAlign.Center).width('48%').height(38).margin({ top: 8 }).borderRadius(this.round(10))
-            .backgroundColor(this.canvasBackground === bg ? alpha(this.accent(), .14) : Color.Transparent).border({ width: this.styleEdgeWidth(), color: this.line() })
+        ForEach(['默认', '纯色', '纹理', '透明'], (bg: string, index: number) => {
+          Button({ type: ButtonType.Normal }) {
+            Row({ space: 6 }) {
+              this.Glyph(() => bg === '默认' ? 0xf7ba : bg === '纹理' ? 0xf7bc : bg === '透明' ? 0xf156 : 0xe3fa, 15,
+                () => this.canvasBackground === bg ? this.accent() : this.muted())
+              Text(this.t(bg)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11)
+                .fontColor(this.canvasBackground === bg ? this.accent() : this.muted())
+            }.justifyContent(FlexAlign.Center).width('100%')
+          }.width('48%').height(38).padding(0).margin({ top: 8 }).borderRadius(this.round(10))
+            .id((full ? 'appearance-background-' : 'rail-background-') + index.toString())
+            .accessibilityText(this.t(bg)).accessibilitySelected(this.canvasBackground === bg).focusBox(this.appearanceFocusBox())
+            .backgroundColor(this.canvasBackground === bg ? alpha(this.accent(), .14) : Color.Transparent)
+            .border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(10) })
             .onClick(() => this.animateGlass((): void => { this.canvasBackground = bg; this.persistAppearance(); }))
         })
       }.width('100%').margin({ top: 2 })
@@ -6942,7 +7047,11 @@ struct Index {
       if (this.canvasBackground === '纯色') {
         Row() {
           ForEach(['#F9F8FC', '#E5DEF0', '#DDE9E2', '#F0E3D8'], (color: string) => {
-            Circle().width(28).height(28).fill(color).stroke(this.solid === color ? this.accent() : this.line()).strokeWidth(1.5).onClick(() => { this.solid = color; this.persistAppearance(); })
+            Button({ type: ButtonType.Circle }) {
+              Circle().width(28).height(28).fill(color).stroke(this.solid === color ? this.accent() : this.line()).strokeWidth(1.5)
+            }.width(38).height(38).padding(0).backgroundColor(Color.Transparent)
+              .accessibilityText(color).accessibilitySelected(this.solid === color).focusBox(this.appearanceFocusBox())
+              .onClick(() => this.animateGlass((): void => { this.solid = color; this.persistAppearance(); }))
           })
         }.justifyContent(FlexAlign.SpaceAround).width('100%')
         Button(this.t('自定义颜色'), { type: ButtonType.Normal }).id('solid-color-compass')
@@ -6977,12 +7086,7 @@ struct Index {
         Text(this.canvasBackground === '默认' ? '流动的光晕，为灵感留一点色彩。' : this.canvasBackground === '纯色' ? '一张安静的纯色画布。' : this.canvasBackground === '纹理' ? '细密的纸感网点，让空间多一点触感。' : '移动端使用主题底色；透明参数作用于应用画布。').fontFamily(this.fontFamily || 'HarmonyOS Sans')
           .fontSize(9).lineHeight(15).fontColor(this.muted()).margin({ top: 10 }).width('100%')
       }
-      this.AppearanceState()
-    }.alignItems(HorizontalAlign.Start).padding(19).width('100%').borderRadius(this.glassCorner(22, 'panel:appearance'))
-      .backdropBlur(this.glassPaint('panel:appearance').blur).linearGradient(this.glassPaint('panel:appearance').gradient)
-      .overlay(this.Rim('appearance', 22))
-      .onAreaChange((_, area: Area) => this.rememberSurface('appearance', 22, area))
-      .border(this.glassBorder('appearance'))
+    }.alignItems(HorizontalAlign.Start).width('100%')
   }
   @Builder
   AppearanceState() {
@@ -7697,7 +7801,7 @@ struct Index {
         Scroll(this.settingsScroller) {
           Column({ space: 20 }) {
             if (this.settingsPage === '设置') {
-              this.Appearance()
+              this.Appearance(true)
               this.DailyPanel(true)
               if (!this.textureVideoView.audible) { this.MusicPanel(true) }
               this.Quote()
