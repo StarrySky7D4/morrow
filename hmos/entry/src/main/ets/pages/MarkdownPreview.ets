@@ -1,7 +1,7 @@
 import { SelectionContainer, SelectionContainerAttribute, SelectionContainerController,
   SelectionContainerTextJoinStyle } from '@kit.ArkUI';
-import { MarkdownDoc, MarkdownBlock, MarkdownRun, MarkdownRow, MarkdownAttachment,
-  markdownRunGroups, markdownTableColumns, resolveMarkdownImage } from '../model/Markdown';
+import { MarkdownDoc, MarkdownBlock, MarkdownQuote, MarkdownSection, MarkdownRun, MarkdownRow, MarkdownAttachment,
+  markdownRunGroups, markdownSections, markdownTableColumns, resolveMarkdownImage } from '../model/Markdown';
 import { VerifiedImageView } from '../model/VerifiedImages';
 import { alpha } from '../model/Appearance';
 import { uiText } from '../model/UiStrings';
@@ -25,16 +25,21 @@ export struct MarkdownPreview {
   @State requestedImages: string[] = [];
   @State failedImages: string[] = [];
   @State tableWidths: number[] = [];
+  @State private sections: MarkdownSection[] = [];
   private imageEpoch: number = 0;
   private selection: SelectionContainerController = new SelectionContainerController();
+
+  aboutToAppear(): void { this.sections = markdownSections(this.document); }
 
   aboutToDisappear(): void { this.selection.clearTextSelection(); }
 
   private documentChanged(): void {
     this.selection.clearTextSelection();
     this.imageEpoch++;
+    this.sections = markdownSections(this.document);
     this.requestedImages = [];
     this.failedImages = [];
+    this.tableWidths = [];
   }
 
   private selectionVisibilityChanged(): void {
@@ -138,40 +143,68 @@ export struct MarkdownPreview {
   }
   private t(text: string): string { return uiText(text, this.locale); }
   @Builder
-  private DocumentBody() {
-    Column({ space: 12 }) {
-      ForEach(this.document.blocks, (block: MarkdownBlock, index: number) => {
-        Row({ space: 8 }) {
-          if (block.marker.length > 0) {
-            Text(block.marker).fontSize(13).fontColor(this.ink).width(30).padding({ top: 2 }).copyOption(CopyOptions.None)
-          }
-          else if (block.indent > 0) { Blank().width(30) }
-          Column({ space: 8 }) {
-            if (block.kind === 'rule') { Divider().color(this.line).margin({ top: 6, bottom: 6 }) }
-            else if (block.kind === 'table') { this.Table(block, index, markdownTableColumns(block)) }
-            else if (block.kind === 'code') {
-              if (block.language) { Text(block.language).fontSize(10).fontColor(this.muted).copyOption(CopyOptions.None) }
-              Scroll() {
-                Text(block.runs.map((run: MarkdownRun) => run.text).join('')).fontFamily('monospace').fontSize(12)
-                  .fontColor(this.accent).lineHeight(20).width(LayoutPolicy.wrapContent)
-                  .id('markdown-code-text:' + index.toString())
-              }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).scrollBarColor(this.line)
-                .width('100%').height(LayoutPolicy.wrapContent).id('markdown-code-scroll:' + index.toString())
-            } else { this.Content(block.runs, this.blockFontSize(block), block.kind === 'heading') }
-          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-            .padding(block.kind === 'code' || block.quote > 0 ? 12 : 0)
-            .backgroundColor(block.kind === 'code' ? alpha(this.ink, .045) : block.quote > 0 ? alpha(this.accent, .065) : Color.Transparent)
-            .borderRadius(block.kind === 'code' ? 12 : 0)
-            .border({ width: { left: block.quote > 0 ? 3 : 0 }, color: this.accent })
-        }.width('100%').alignItems(VerticalAlign.Top).padding({ left: block.indent * 16 + Math.max(0, block.quote - 1) * 12 })
-          .id('markdown-block:' + index.toString() + ':' + block.kind)
-      })
-    }.alignItems(HorizontalAlign.Start).width('100%')
+  private ListMarker(marker: string, indent: number) {
+    if (marker.length > 0) {
+      Text(marker).fontSize(13).fontColor(this.ink).width(30).padding({ top: 2 }).copyOption(CopyOptions.None)
+    } else if (indent > 0) {
+      Blank().width(30)
+    }
+  }
+  @Builder
+  private Block(block: MarkdownBlock, index: number, indent: number, legacyQuote: number) {
+    Row({ space: 8 }) {
+      this.ListMarker(block.marker, indent)
+      Column({ space: 8 }) {
+        if (block.kind === 'rule') { Divider().color(this.line).margin({ top: 6, bottom: 6 }) }
+        else if (block.kind === 'table') { this.Table(block, index, markdownTableColumns(block)) }
+        else if (block.kind === 'code') {
+          if (block.language) { Text(block.language).fontSize(10).fontColor(this.muted).copyOption(CopyOptions.None) }
+          Scroll() {
+            Text(block.runs.map((run: MarkdownRun) => run.text).join('')).fontFamily('monospace').fontSize(12)
+              .fontColor(this.accent).lineHeight(20).width(LayoutPolicy.wrapContent)
+              .id('markdown-code-text:' + index.toString())
+          }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).scrollBarColor(this.line)
+            .width('100%').height(LayoutPolicy.wrapContent).id('markdown-code-scroll:' + index.toString())
+        } else { this.Content(block.runs, this.blockFontSize(block), block.kind === 'heading') }
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        .padding(block.kind === 'code' || legacyQuote > 0 ? 12 : 0)
+        .backgroundColor(block.kind === 'code' ? alpha(this.ink, .045) : legacyQuote > 0 ? alpha(this.accent, .065) : Color.Transparent)
+        .borderRadius(block.kind === 'code' ? 12 : 0)
+        .border({ width: { left: legacyQuote > 0 ? 3 : 0 }, color: this.accent })
+    }.width('100%').alignItems(VerticalAlign.Top).padding({ left: indent * 16 + Math.max(0, legacyQuote - 1) * 12 })
+      .id('markdown-block:' + index.toString() + ':' + block.kind)
+  }
+  @Builder
+  private Quote(section: MarkdownSection, quote: MarkdownQuote, indent: number, depth: number) {
+    Row({ space: 8 }) {
+      this.ListMarker(quote.marker, indent)
+      Column({ space: 12 }) {
+        ForEach(section.children, (child: MarkdownSection) => {
+          this.Section(child, quote.indent, depth + 1)
+        }, (child: MarkdownSection): string => (child.quote ? 'quote:' : 'block:') + child.index)
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        .padding({ left: depth < 4 ? 12 : 4, right: depth < 4 ? 12 : 0, top: 4, bottom: 4 })
+        .backgroundColor(alpha(this.accent, .065)).border({ width: { left: 3 }, color: this.accent })
+        .id('markdown-quote:' + section.index.toString())
+    }.width('100%').alignItems(VerticalAlign.Top).padding({ left: indent * 16 })
+  }
+  @Builder
+  private Section(section: MarkdownSection, inheritedIndent: number, depth: number) {
+    if (section.quote) {
+      this.Quote(section, section.quote, Math.max(0, section.quote.indent - inheritedIndent), depth)
+    } else if (section.block) {
+      this.Block(section.block, section.index,
+        Math.max(0, section.block.indent - inheritedIndent), Math.max(0, section.block.quote - depth))
+    }
   }
 
   build() {
     SelectionContainer({ controller: this.selection }) {
-      this.DocumentBody()
+      Column({ space: 12 }) {
+        ForEach(this.sections, (section: MarkdownSection) => {
+          this.Section(section, 0, 0)
+        }, (section: MarkdownSection): string => this.imageEpoch + ':' + (section.quote ? 'quote:' : 'block:') + section.index)
+      }.alignItems(HorizontalAlign.Start).width('100%')
     }.width('100%').id('markdown-selection')
       .copyOption(this.selectionEnabled ? CopyOptions.LocalDevice : CopyOptions.None)
       .textJoinStyle(SelectionContainerTextJoinStyle.NEWLINE)

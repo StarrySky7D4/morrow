@@ -20,7 +20,47 @@ export class MarkdownBlock {
   rows: MarkdownRow[] = [];
   alignments: string[] = [];
 }
-export class MarkdownDoc { blocks: MarkdownBlock[] = []; }
+export class MarkdownQuote {
+  start: number = 0;
+  end: number = 0;
+  indent: number = 0;
+  marker: string = '';
+}
+export class MarkdownDoc {
+  blocks: MarkdownBlock[] = [];
+  quotes?: MarkdownQuote[];
+}
+export class MarkdownSection {
+  index: number;
+  block?: MarkdownBlock;
+  quote?: MarkdownQuote;
+  children: MarkdownSection[] = [];
+  constructor(index: number, block?: MarkdownBlock, quote?: MarkdownQuote) {
+    this.index = index;
+    this.block = block;
+    this.quote = quote;
+  }
+}
+
+export function markdownSections(doc: MarkdownDoc): MarkdownSection[] {
+  const roots: MarkdownSection[] = [];
+  const open: MarkdownSection[] = [];
+  const quotes = doc.quotes ?? [];
+  let next = 0;
+  for (let index = 0; index < doc.blocks.length; index++) {
+    while (open.length > 0 && open[open.length - 1].quote!.end <= index) { open.pop(); }
+    let siblings = open.length > 0 ? open[open.length - 1].children : roots;
+    while (next < quotes.length && quotes[next].start === index) {
+      const section = new MarkdownSection(next, undefined, quotes[next]);
+      next++;
+      siblings.push(section);
+      open.push(section);
+      siblings = section.children;
+    }
+    siblings.push(new MarkdownSection(index, doc.blocks[index]));
+  }
+  return roots;
+}
 
 // Flutter IdeaMarkdown matches decoded attachment path segments against the
 // supplied image/GIF inventory in order. A location is only an alias here;
@@ -178,6 +218,12 @@ function copyRun(run: MarkdownRun): MarkdownRun {
 }
 export function copyMarkdownDoc(doc: MarkdownDoc): MarkdownDoc {
   const result = new MarkdownDoc();
+  result.quotes = doc.quotes?.map((quote: MarkdownQuote): MarkdownQuote => {
+    const value = new MarkdownQuote();
+    value.start = quote.start; value.end = quote.end;
+    value.indent = quote.indent; value.marker = quote.marker;
+    return value;
+  });
   result.blocks = doc.blocks.map((block: MarkdownBlock): MarkdownBlock => {
     const value = new MarkdownBlock(); value.kind = block.kind;
     value.runs = block.runs.map(copyRun); value.level = block.level;
@@ -209,6 +255,23 @@ function validRuns(runs: MarkdownRun[]): boolean {
 function natural(value: number): boolean {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 && Math.floor(value) === value;
 }
+function validQuoteRanges(quotes: MarkdownQuote[] | undefined, blocks: number): boolean {
+  if (quotes === undefined) { return true; }
+  if (!Array.isArray(quotes) || quotes.length > 4096) { return false; }
+  const open: MarkdownQuote[] = [];
+  let previousStart = 0;
+  for (const quote of quotes) {
+    if (!quote || !natural(quote.start) || !natural(quote.end) ||
+      quote.start < previousStart || quote.start >= quote.end || quote.end > blocks ||
+      !natural(quote.indent) || quote.indent > 32 || typeof quote.marker !== 'string') { return false; }
+    while (open.length > 0 && open[open.length - 1].end <= quote.start) { open.pop(); }
+    const parent = open[open.length - 1];
+    if (open.length >= 32 || (parent && (quote.end > parent.end || quote.indent < parent.indent))) { return false; }
+    open.push(quote);
+    previousStart = quote.start;
+  }
+  return true;
+}
 // The transport adapter must reject unsuccessful Replies. Check the complete
 // display DTO as well, so malformed JSON cannot become a successful preview.
 export function validMarkdownDoc(doc: MarkdownDoc): boolean {
@@ -228,7 +291,7 @@ export function validMarkdownDoc(doc: MarkdownDoc): boolean {
       for (const cell of row.cells) { if (!cell || !validRuns(cell.runs)) { return false; } }
     }
   }
-  return true;
+  return validQuoteRanges(doc.quotes, doc.blocks.length);
 }
 
 // Read-only, single-flight preview work. A disabled or replaced editor leaves

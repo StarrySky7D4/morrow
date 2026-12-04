@@ -314,3 +314,27 @@ test('table columns account for alignment metadata and every cell in ragged rows
   table.rows = [table.rows[0]];
   assert.deepEqual(plain(api.markdownTableColumns(table)), [0, 1, 2]);
 });
+
+test('quote sections keep nested children, separate adjacent quotes and preserve the reading order', () => {
+  const { api, doc } = harness();
+  const markdown = doc('first');
+  markdown.blocks = ['first', 'inside', 'third', 'adjacent', 'plain'].map(text => doc(text).blocks[0]);
+  markdown.quotes = [
+    { start: 0, end: 3, indent: 0, marker: '' },
+    { start: 1, end: 2, indent: 0, marker: '' },
+    { start: 3, end: 4, indent: 0, marker: '' }
+  ];
+  assert.ok(api.validMarkdownDoc(markdown));
+  const shape = sections => Array.from(sections, section => section.quote
+    ? shape(section.children) : section.block.runs[0].text);
+  assert.deepEqual(shape(api.markdownSections(markdown)), [['first', ['inside'], 'third'], ['adjacent'], 'plain']);
+  const copy = api.copyMarkdownDoc(markdown);
+  assert.deepEqual(plain(copy), plain(markdown));
+  copy.quotes[1].marker = '•';
+  assert.equal(markdown.quotes[1].marker, '');
+  markdown.quotes[1] = { start: 1, end: 4, indent: 0, marker: '' };
+  assert.equal(api.validMarkdownDoc(markdown), false);
+  delete markdown.quotes;
+  assert.ok(api.validMarkdownDoc(markdown));
+  assert.deepEqual(shape(api.markdownSections(markdown)), ['first', 'inside', 'third', 'adjacent', 'plain']);
+});

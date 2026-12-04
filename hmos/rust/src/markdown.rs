@@ -25,6 +25,17 @@ type Result<T> = std::result::Result<T, String>;
 #[derive(Debug, Default, Serialize)]
 pub struct MarkdownDoc {
     pub blocks: Vec<MarkdownBlock>,
+    /// In document order, with a containing quote listed before its children.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub quotes: Vec<MarkdownQuote>,
+}
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct MarkdownQuote {
+    /// Half-open range in blocks, including the blocks of nested quotes.
+    pub start: usize,
+    pub end: usize,
+    pub indent: usize,
+    pub marker: String,
 }
 #[derive(Debug, Default, Serialize)]
 pub struct MarkdownBlock {
@@ -247,7 +258,7 @@ struct Projector {
     stack: Vec<TagEnd>,
     lists: Vec<Option<u64>>,
     items: Vec<Item>,
-    quote: usize,
+    quotes: Vec<usize>,
     strong: usize,
     emphasis: usize,
     strike: usize,
@@ -278,21 +289,23 @@ impl Projector {
         }
         Ok(())
     }
-    fn begin(&mut self, kind: &str) -> Result<()> {
-        self.flush()?;
-        let marker = self
-            .items
+    fn take_item_marker(&mut self) -> String {
+        self.items
             .last_mut()
             .filter(|i| !i.used)
             .map(|i| {
                 i.used = true;
                 i.marker.clone()
             })
-            .unwrap_or_default();
+            .unwrap_or_default()
+    }
+    fn begin(&mut self, kind: &str) -> Result<()> {
+        self.flush()?;
+        let marker = self.take_item_marker();
         self.active = Some(MarkdownBlock {
             kind: kind.into(),
             indent: self.lists.len(),
-            quote: self.quote,
+            quote: self.quotes.len(),
             marker,
             ..Default::default()
         });
@@ -423,7 +436,15 @@ impl Projector {
             Tag::HtmlBlock => self.begin("paragraph")?,
             Tag::BlockQuote(_) => {
                 self.flush()?;
-                self.quote += 1;
+                let start = self.doc.blocks.len();
+                let marker = self.take_item_marker();
+                self.quotes.push(self.doc.quotes.len());
+                self.doc.quotes.push(MarkdownQuote {
+                    start,
+                    end: start,
+                    indent: self.lists.len(),
+                    marker,
+                });
             }
             Tag::List(first) => {
                 self.flush()?;
@@ -520,7 +541,15 @@ impl Projector {
             | TagEnd::Table => self.flush()?,
             TagEnd::BlockQuote(_) => {
                 self.flush()?;
-                self.quote -= 1;
+                let index = *self.quotes.last().ok_or("MarkdownStructure:Quote")?;
+                let quote = &self.doc.quotes[index];
+                // Keep the list item visible even when its quoted body is empty.
+                if quote.start == self.doc.blocks.len() && !quote.marker.is_empty() {
+                    self.begin("paragraph")?;
+                    self.flush()?;
+                }
+                self.doc.quotes[index].end = self.doc.blocks.len();
+                self.quotes.pop();
             }
             TagEnd::List(_) => {
                 self.flush()?;
@@ -620,6 +649,10 @@ fn project_document(input: &str, autolinks: bool) -> Result<MarkdownDoc> {
     if !out.stack.is_empty() {
         return Err("MarkdownStructure:Balance".into());
     }
+    out.doc.quotes.retain(|quote| quote.start < quote.end);
+    // Quote ranges are bounded by the parser's event limit. Keep the existing
+    // JSON budget for the body so layout metadata does not shrink it.
+    let quotes = std::mem::take(&mut out.doc.quotes);
     limit(
         serde_json::to_vec(&out.doc)
             .map_err(|_| "MarkdownSerialization")?
@@ -627,6 +660,7 @@ fn project_document(input: &str, autolinks: bool) -> Result<MarkdownDoc> {
             <= MAX_JSON_BYTES,
         "JSON",
     )?;
+    out.doc.quotes = quotes;
     Ok(out.doc)
 }
 
@@ -635,6 +669,61 @@ mod tests {
     use super::*;
     fn text(b: &MarkdownBlock) -> String {
         b.runs.iter().map(|r| r.text.as_str()).collect()
+    }
+
+    #[test]
+    fn quote_ranges_distinguish_nested_and_adjacent_quotes_without_splitting_blocks() {
+        let doc = project(
+            "> Outer A\n>\n> > Inner A\n> >\n> > Inner B\n>\n> ```text\n> code inside\n> ```\n>\n> 1. numbered\n>\n> Outer B\n\n> Second A\n>\n> Second B",
+        )
+        .unwrap();
+        assert_eq!(
+            doc.blocks.iter().map(text).collect::<Vec<_>>(),
+            [
+                "Outer A",
+                "Inner A",
+                "Inner B",
+                "code inside\n",
+                "numbered",
+                "Outer B",
+                "Second A",
+                "Second B",
+            ]
+        );
+        assert_eq!(
+            doc.quotes
+                .iter()
+                .map(|quote| (quote.start, quote.end, quote.indent))
+                .collect::<Vec<_>>(),
+            [(0, 6, 0), (1, 3, 0), (6, 8, 0)]
+        );
+        assert_eq!(doc.blocks[3].kind, "code");
+        assert_eq!(doc.blocks[4].marker, "1.");
+    }
+
+    #[test]
+    fn a_quote_at_the_start_of_a_list_item_carries_its_marker_outside_the_quote_body() {
+        let doc = project("- > Quote A\n  >\n  > Quote B\n\n- After\n\n>").unwrap();
+        assert_eq!(doc.quotes.len(), 1);
+        let quote = &doc.quotes[0];
+        assert_eq!((quote.start, quote.end, quote.indent), (0, 2, 1));
+        assert_eq!(quote.marker, "•");
+        assert!(doc.blocks[..2].iter().all(|block| block.marker.is_empty()));
+        assert_eq!(doc.blocks[2].marker, "•");
+        assert_eq!(text(&doc.blocks[2]), "After");
+    }
+
+    #[test]
+    fn quote_ranges_do_not_reduce_the_markdown_body_budget() {
+        let prefix = "> x\n\n".repeat(1_350);
+        let mut baseline = project(&format!("{prefix}> y")).unwrap();
+        baseline.quotes.clear();
+        let overhead = serde_json::to_vec(&baseline).unwrap().len() - 1;
+        let marks = "\u{0301}".repeat((MAX_JSON_BYTES - overhead - 1) / 2);
+        let doc = project(&format!("{prefix}> y{marks}")).unwrap();
+        assert_eq!(doc.blocks.last().unwrap().runs[0].text.len(), marks.len() + 1);
+        assert_eq!(doc.quotes.len(), 1_351);
+        assert!(serde_json::to_vec(&doc).unwrap().len() > MAX_JSON_BYTES);
     }
     #[test]
     fn bare_links_keep_prose_punctuation_styles_and_table_cells() {
