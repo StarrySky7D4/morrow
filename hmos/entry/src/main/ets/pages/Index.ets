@@ -5659,18 +5659,22 @@ struct Index {
   }
   // The layer belongs above the blurred fill so the blur never samples the rim itself.
   @Builder
-  Rim(id: string = '', base: number = 20, layoutId: string = id) {
+  Rim(id: string = '', base: number = 20, layoutId: string = id, visible: boolean = true) {
     Stack() {
-      GlassShadows({ panelWidth: this.surfaceAreas[layoutId + ':' + base]?.[0] ?? 0,
-        panelHeight: this.surfaceAreas[layoutId + ':' + base]?.[1] ?? 0, corner: this.glassCorner(base, 'panel:' + id),
-        shadows: this.glassPaint('panel:' + id).shadows })
-      // Only the search Glass has an inset. The material highlights use the outer cast above.
-      if (id === 'search') { RecessedGlassRelief({ frame: this.glassPaint('panel:' + id).relief, depthMultiplier: -1,
-        radius: this.glassCorner(base, 'panel:' + id) }) }
-      GlassMaterialRim({ dark: this.dark, radius: this.glassCorner(base, 'panel:' + id), intensity: this.glassPaint('panel:' + id).liquid,
-        motion: this.liquidMotionEnabled() })
-    }.width(this.surfaceAreas[layoutId + ':' + base]?.[0] ?? 0).height(this.surfaceAreas[layoutId + ':' + base]?.[1] ?? 0)
-      .clip(false).hitTestBehavior(this.rimHitTest('panel:' + id))
+      if (visible) {
+        GlassShadows({ panelWidth: this.surfaceAreas[layoutId + ':' + base]?.[0] ?? 0,
+          panelHeight: this.surfaceAreas[layoutId + ':' + base]?.[1] ?? 0, corner: this.glassCorner(base, 'panel:' + id),
+          shadows: this.glassPaint('panel:' + id).shadows })
+        // Only the search Glass has an inset. The material highlights use the outer cast above.
+        if (id === 'search') { RecessedGlassRelief({ frame: this.glassPaint('panel:' + id).relief, depthMultiplier: -1,
+          radius: this.glassCorner(base, 'panel:' + id) }) }
+        GlassMaterialRim({ dark: this.dark, radius: this.glassCorner(base, 'panel:' + id), intensity: this.glassPaint('panel:' + id).liquid,
+          motion: this.liquidMotionEnabled() })
+      }
+    }.width(visible ? this.surfaceAreas[layoutId + ':' + base]?.[0] ?? 0 : 0)
+      .height(visible ? this.surfaceAreas[layoutId + ':' + base]?.[1] ?? 0 : 0)
+      // ArkUI requires a transparent hit test on the outermost overlay node.
+      .clip(false).hitTestBehavior(HitTestMode.Transparent)
   }
   private hasLiquidRim(id: string, mode: string = this.modeFor(id)): boolean {
     return mode === '液体玻璃' && ((id !== 'footer' && id !== 'corner-tips') || !!this.material(id));
@@ -7887,14 +7891,9 @@ struct Index {
       .linearGradient(this.mediaFullscreen ? { colors: [[Color.Black, 0], [Color.Black, 1]] } : this.glassPaint('dialog').gradient)
       .borderRadius(this.mediaFullscreen ? 0 : this.glassCorner(28, 'dialog'))
       .border(this.mediaFullscreen ? { width: 0, color: Color.Transparent } : this.glassBorder())
-      .overlay(this.AttachmentPreviewRim())
+      .overlay(this.Rim('', 28, 'attachment-preview-panel', !this.mediaFullscreen))
       .onAreaChange((_, area: Area) => this.rememberSurface('attachment-preview-panel', 28, area))
       .onClick((): void => {}).id('attachment-preview-panel')
-  }
-
-  @Builder
-  private AttachmentPreviewRim() {
-    if (!this.mediaFullscreen) { this.Rim('', 28, 'attachment-preview-panel') }
   }
 
   private canUseAttachmentActions(card?: CardView, review?: DraftRecord): boolean {

@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-04 **v170 / dev160** 修正共用玻璃边光浮层的触摸传递，恢复图片附件的缩放操作。对照 Flutter 的 `InteractiveViewer` 补齐双指缩放惯性，沿用原图片边界、焦点定位和 Rust 附件校验。[v170 验证](../reports/ui-source/v170/validation.md)
+
 2026-12-04 **v169 / dev159** 随身听增加系统音频多选入口。两种选择来源共用原文件名匹配和 Rust 导入事务。空曲库首次批量关联时优先导入匹配的 Windows 上次选曲，由 Rust 恢复播放列表顺序。[v169 验证](../reports/ui-source/v169/validation.md)
 
 2026-12-04 **v168 / dev158** 对照 Flutter 的多文件选择，在随身听恢复面板批量关联 Windows 曲单中的原音频。Rust 标记原曲单中唯一的完整文件名，鸿蒙逐首复用原文件校验、导入回执与曲库事务。[v168 验证](../reports/ui-source/v168/validation.md)

@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-04 **v170 / dev160** 玻璃边光浮层允许操作下方控件，恢复图片预览的缩放按钮和双指手势。快速双指缩放松手时，画面围绕双指中心继续减速。[v170 验证](reports/ui-source/v170/validation.md)
+
 2026-12-04 **v169 / dev159** 批量关联可浏览文件或直接选择系统音频。空曲库的首批关联包含 Windows 上次选中的曲目时，随身听恢复该选曲。[v169 验证](reports/ui-source/v169/validation.md)
 
 2026-12-04 **v168 / dev158** 导入 Windows 曲单后，可以在随身听一次选择多份原音频，按完整文件名批量关联。重名曲目继续支持逐首关联。[v168 验证](reports/ui-source/v168/validation.md)

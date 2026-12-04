@@ -250,6 +250,75 @@ test('a fresh gesture, reset, wheel or preview invalidation supersedes a release
   }
 });
 
+test('pinch release derives the signed slope from the recent scale samples and drops a paused gesture', () => {
+  for (const sign of [-1, 1]) {
+    const f = fixture();
+    f.model.zoomBy(f.scope, .5);
+    const p = f.model.beginPinch(f.scope, 1.1, 450, 180, 1000);
+    for (const ms of [20, 40, 60]) {
+      const seconds = ms / 1000;
+      const factor = 1 + sign * (2 * seconds + 3 * seconds * seconds);
+      assert.ok(f.model.movePinch(p, 1.1 * factor, 450, 180, 1000 + ms));
+    }
+    assert.ok(Math.abs(f.model.pinchReleaseVelocity(p, 1068) - sign * 2.36) < 1e-9);
+    assert.equal(f.model.pinchReleaseVelocity(p, 1101), 0);
+    f.model.cancel(p);
+    assert.equal(f.model.pinchReleaseVelocity(p, 1068), 0);
+  }
+});
+
+test('released pinch follows the Flutter scale curve while keeping its focal point and viewport bounds', () => {
+  const f = fixture();
+  f.model.zoomBy(f.scope, .5);
+  assert.equal(f.model.startScaleInertia(f.scope, .05, 450, 180), undefined);
+  const velocity = 3.5;
+  const seconds = Math.log(.1 / velocity) / Math.log(.0000135 / 100);
+  const target = 1.5 + velocity * (Math.pow(.0000135 * 200, seconds) - 1) / (10 * Math.log(.0000135 * 200));
+  const duration = Math.round(seconds * 1000);
+  const ticket = f.model.startScaleInertia(f.scope, velocity, 450, 180);
+  assert.ok(f.model.advanceScaleInertia(ticket, duration / 2));
+  const mid = f.model.view();
+  assert.ok(Math.abs(mid.scale - (1.5 + .75 * (target - 1.5))) < 1e-9);
+  assert.ok(Math.abs((140 - mid.x) / mid.scale - 140 / 1.5) < 1e-9);
+  assert.ok(Math.abs((20 - mid.y) / mid.scale - 20 / 1.5) < 1e-9);
+  assert.equal(f.model.advanceScaleInertia(ticket, duration), false);
+  assert.ok(Math.abs(f.model.view().scale - target) < 1e-9);
+  const inward = f.model.startScaleInertia(f.scope, -50, 450, 180);
+  assert.equal(f.model.advanceScaleInertia(inward, 1000), false);
+  assert.deepEqual(plain(f.model.view()), expected());
+  const outward = f.model.startScaleInertia(f.scope, 160, 450, 180);
+  assert.equal(f.model.advanceScaleInertia(outward, 1000), false);
+  assert.equal(f.model.view().scale, 2.5);
+});
+
+test('pinch frames stop for reduced motion and cannot take back a reset or a new pan', () => {
+  for (const stop of [
+    f => { f.view.motionEnabled = false; f.view.motionChanged(); f.view.motionEnabled = true; },
+    f => f.view.resetFor(f.session),
+    f => f.view.panStart(f.session, 1, event({ timestamp: 1190000000 })),
+    f => { f.view.foreground = false; f.view.availabilityChanged(); }
+  ]) {
+    const f = componentFixture();
+    const pinch = (ms, scale) => event({ timestamp: ms * 1000000, scale, pinchCenterX: 450 });
+    f.view.pinchStart(f.session, pinch(1000, 1));
+    f.view.pinchUpdate(f.session, pinch(1020, 1.12));
+    f.view.pinchUpdate(f.session, pinch(1040, 1.24));
+    f.view.pinchUpdate(f.session, pinch(1060, 1.36));
+    f.view.pinchEnd(f.session, pinch(1068, 1.36));
+    assert.equal(f.view.zoom, 1.36);
+    assert.equal(f.frames.length, 1);
+    f.frames.shift().onFrame(1080000000);
+    f.frames.shift().onFrame(1130000000);
+    assert.ok(f.view.zoom > 1.36);
+    const remaining = f.frames.shift();
+    stop(f);
+    const stopped = transform(f.view);
+    remaining.onFrame(1210000000);
+    assert.deepEqual(transform(f.view), stopped);
+    assert.equal(f.frames.length, 0);
+  }
+});
+
 test('the image canvas applies mouse update events and advances a released pan only while its owner is foreground', () => {
   const f = componentFixture();
   const wheel = { action: 2, sourceTool: 7, x: 310, y: 160, hasAxis: axis => axis === 0,

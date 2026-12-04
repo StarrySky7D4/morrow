@@ -11,7 +11,7 @@ export struct AttachmentImagePreview {
   @Prop @Watch('availabilityChanged') loading: boolean = false;
   @Prop @Watch('availabilityChanged') failure: string = '';
   @Prop @Watch('availabilityChanged') foreground: boolean = true;
-  @Prop motionEnabled: boolean = true;
+  @Prop @Watch('motionChanged') motionEnabled: boolean = true;
   @Prop @Watch('geometryChanged') contentWidth: number = 620;
   @Prop @Watch('geometryChanged') contentHeight: number = 320;
   @Prop ink: string = '#302D43';
@@ -47,6 +47,9 @@ export struct AttachmentImagePreview {
   private availabilityChanged(): void {
     if (!this.canInteract()) { this.gestures.invalidate(); }
     this.gestures.setReady(this.preview?.token || '', this.canInteract()); this.refreshSession();
+  }
+  private motionChanged(): void {
+    if (!this.motionEnabled) { this.gestures.stopInertia(); }
   }
   private refreshSession(): void {
     const session = new ImagePreviewSession(); session.token = this.preview?.token || '';
@@ -126,15 +129,17 @@ export struct AttachmentImagePreview {
     this.syncView();
     if (!this.motionEnabled) { return; }
     const ticket = this.gestures.startPanInertia(session.scope, event.velocityX, event.velocityY);
-    if (ticket) { this.animatePan(session, ticket); }
+    if (ticket) { this.animateInertia(session, ticket); }
   }
-  private animatePan(session: ImagePreviewSession, ticket: ImageGestureTicket): void {
+  private animateInertia(session: ImagePreviewSession, ticket: ImageGestureTicket): void {
     const context = this.getUIContext();
     let firstFrame: number | undefined = undefined;
-    const callback = new ImagePanFrame((timestamp: number): void => {
+    const callback = new ImageInertiaFrame((timestamp: number): void => {
       if (!this.admitted(session) || !this.motionEnabled) { return; }
       if (firstFrame === undefined) { firstFrame = timestamp; }
-      const continuing = this.gestures.advancePanInertia(ticket, (timestamp - firstFrame) / 1000000);
+      const elapsed = (timestamp - firstFrame) / 1000000;
+      const continuing = ticket.kind === 'scale-inertia' ? this.gestures.advanceScaleInertia(ticket, elapsed) :
+        this.gestures.advancePanInertia(ticket, elapsed);
       this.syncView();
       if (continuing) { context.postFrameCallback(callback); }
     });
@@ -147,7 +152,8 @@ export struct AttachmentImagePreview {
   }
   private pinchStart(session: ImagePreviewSession, event: GestureEvent): void {
     if (this.admitted(session) && Number.isFinite(event.timestamp) && event.timestamp >= session.pinchTime) {
-      session.pinch = this.gestures.beginPinch(session.scope, event.scale, event.pinchCenterX, event.pinchCenterY);
+      session.pinch = this.gestures.beginPinch(session.scope, event.scale, event.pinchCenterX, event.pinchCenterY,
+        event.timestamp / 1000000);
       session.pinchTime = event.timestamp;
     }
   }
@@ -157,11 +163,15 @@ export struct AttachmentImagePreview {
   }
   private pinchUpdate(session: ImagePreviewSession, event: GestureEvent): void {
     if (this.acceptsPinchEvent(session, event) && this.gestures.movePinch(session.pinch, event.scale, event.pinchCenterX,
-      event.pinchCenterY)) { this.syncView(); }
+      event.pinchCenterY, event.timestamp / 1000000)) { this.syncView(); }
   }
   private pinchEnd(session: ImagePreviewSession, event: GestureEvent): void {
-    if (this.acceptsPinchEvent(session, event) && this.gestures.endPinch(session.pinch, event.scale, event.pinchCenterX,
-      event.pinchCenterY)) { this.syncView(); }
+    if (!this.acceptsPinchEvent(session, event)) { return; }
+    const velocity = this.motionEnabled ? this.gestures.pinchReleaseVelocity(session.pinch, event.timestamp / 1000000) : 0;
+    if (!this.gestures.endPinch(session.pinch, event.scale, event.pinchCenterX, event.pinchCenterY)) { return; }
+    this.syncView();
+    const ticket = this.gestures.startScaleInertia(session.scope, velocity, event.pinchCenterX, event.pinchCenterY);
+    if (ticket) { this.animateInertia(session, ticket); }
   }
   private pinchCancel(session: ImagePreviewSession, event: GestureEvent): void {
     if (event && this.acceptsPinchEvent(session, event)) { this.gestures.cancel(session.pinch); }
@@ -263,7 +273,7 @@ class ImagePreviewSession {
   key(): string { return this.token + ':' + this.epoch + ':' + this.scope.generation + ':' + this.identity; }
 }
 
-class ImagePanFrame extends FrameCallback {
+class ImageInertiaFrame extends FrameCallback {
   private callback: (timestamp: number) => void;
   constructor(callback: (timestamp: number) => void) {
     super(); this.callback = callback;

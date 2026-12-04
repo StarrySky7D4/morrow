@@ -24,7 +24,7 @@ function builder(name) {
   const start = found.index;
   const end = source.indexOf('\n  }', start); assert.ok(end > start);
   const actual = source.slice(start, end + '\n  }'.length);
-  if (name === 'MusicPanel' || name === 'AttachmentPreviewRim') return actual;
+  if (name === 'MusicPanel') return actual;
   const container = name === 'Editor' ? 'Column' : 'Stack';
   assert.equal(actual.split(container + '() {').length, 2, 'single actual outer container');
   // Retain every actual guard, child call and attribute. Only ArkUI's outer
@@ -48,7 +48,7 @@ const methods = ['themePalette', 'themeOverridesMaterials', 'surfaceShadow', 'su
   'liquidMotionEnabled', 'dialogGradient', 'canvasBackgroundColorValue', 'studioDialogHeight', 'studioDialogWidth',
   'studioBarrierColor', 'inputAppearanceTarget', 'inputAppearance', 'editorFieldFocused', 'leaseFocusChanged', 'glassPaintTarget',
   'captureGlassPaint', 'finishGlassPaint', 'animateGlass', 'glassPaint', 'glassCorner'];
-const builders = ['Rim', 'DraftRim', 'MusicPanel', 'CanvasGlass', 'Editor', 'AttachmentPreviewRim'];
+const builders = ['Rim', 'DraftRim', 'MusicPanel', 'CanvasGlass', 'Editor'];
 const code = compile('export class ActualGlass {\n' + methods.map(method).join('\n') + '\n' + builders.map(builder).join('\n') + '\n}', file);
 function page(density = 1) {
   const nodes = [], pxCalls = [], exports = {}, animations = [];
@@ -468,7 +468,7 @@ test('actual Liquid rim remains optical and Footer/preview keep their separate m
   h.p.mode = '磨砂'; h.nodes.length = 0; h.p.DraftRim(); assert.equal(h.nodes[2].props.intensity, 0);
 });
 
-test('liquid optics admit input without blocking siblings only while effects are enabled', () => {
+test('rim overlays pass through input with static and interactive optics', () => {
   const h = page();
   h.p.mode = '液体玻璃';
   h.p.Rim('hero', 23);
@@ -479,11 +479,11 @@ test('liquid optics admit input without blocking siblings only while effects are
     next.p.mode = '液体玻璃'; next.p[flag] = value;
     next.p.Rim('hero', 23);
     assert.equal(next.nodes[2].props.motion, false);
-    assert.deepEqual(plain(next.nodes[0].attributes.hitTestBehavior), ['none']);
+    assert.deepEqual(plain(next.nodes[0].attributes.hitTestBehavior), ['transparent']);
   }
   h.nodes.length = 0; h.p.Rim('corner-tips', 16);
   assert.equal(h.nodes[2].props.intensity, 0);
-  assert.deepEqual(plain(h.nodes[0].attributes.hitTestBehavior), ['none']);
+  assert.deepEqual(plain(h.nodes[0].attributes.hitTestBehavior), ['transparent']);
 });
 
 test('readable dialogs inherit the solid canvas color and preserve per-mode opacity', () => {
@@ -541,15 +541,19 @@ test('studio dialog rims are overlays of the measured surface and fullscreen med
     assert.ok(source.includes(`this.rememberSurface('${panel}', ${radius}, area)`), panel);
   }
   assert.ok(source.includes(".overlay(this.Rim('', 28, panelId)).onClick"));
-  assert.ok(source.includes('.overlay(this.AttachmentPreviewRim())'));
-  const { p } = page(), layers = [];
-  p.Rim = (...args) => layers.push(args);
-  p.mediaFullscreen = true;
-  p.AttachmentPreviewRim();
-  assert.deepEqual(layers, []);
-  p.mediaFullscreen = false;
-  p.AttachmentPreviewRim();
-  assert.deepEqual(layers, [['', 28, 'attachment-preview-panel']]);
+  assert.ok(source.includes(".overlay(this.Rim('', 28, 'attachment-preview-panel', !this.mediaFullscreen))"));
+  const { p, nodes } = page();
+  p.surfaceAreas['attachment-preview-panel:28'] = [460, 520];
+  p.Rim('', 28, 'attachment-preview-panel');
+  assert.deepEqual(plain(nodes[0].attributes.width), [460]);
+  assert.deepEqual(plain(nodes[0].attributes.height), [520]);
+  assert.equal(nodes[2].type, 'GlassMaterialRim');
+  nodes.length = 0;
+  p.Rim('', 28, 'attachment-preview-panel', false);
+  assert.equal(nodes.length, 1);
+  assert.deepEqual(plain(nodes[0].attributes.width), [0]);
+  assert.deepEqual(plain(nodes[0].attributes.height), [0]);
+  assert.deepEqual(plain(nodes[0].attributes.hitTestBehavior), ['transparent']);
 });
 
 test('only the focused field of the current editor gets the accented border', () => {

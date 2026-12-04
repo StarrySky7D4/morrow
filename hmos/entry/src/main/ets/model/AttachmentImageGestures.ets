@@ -14,6 +14,11 @@ export class ImageTransformView {
   y: number = 0;
 }
 
+interface ImageScaleSample {
+  timeMs: number;
+  scale: number;
+}
+
 class ImageGestureTrack {
   ticket: ImageGestureTicket = new ImageGestureTicket();
   offsetX: number = 0;
@@ -22,6 +27,7 @@ class ImageGestureTrack {
   eventScale: number = 1;
   sceneX: number = 0;
   sceneY: number = 0;
+  samples: ImageScaleSample[] = [];
 }
 
 class ImagePanInertia {
@@ -34,11 +40,30 @@ class ImagePanInertia {
   elapsedMs: number = 0;
 }
 
-// InteractiveViewer's default pointer scaling and pan inertia.
+class ImageScaleInertia {
+  ticket: ImageGestureTicket = new ImageGestureTicket();
+  from: number = 1;
+  to: number = 1;
+  focalX: number = 0;
+  focalY: number = 0;
+  durationMs: number = 0;
+  elapsedMs: number = 0;
+}
+
+// InteractiveViewer's default scaling and release physics.
 const MOUSE_SCROLL_SCALE_FACTOR: number = 200;
 const PAN_FRICTION: number = 0.0000135;
 const MIN_FLING_SPEED: number = 50;
 const MAX_FLING_SPEED: number = 8000;
+const MIN_SCALE_VELOCITY: number = 0.1;
+const SCALE_SAMPLE_COUNT: number = 20;
+const SCALE_SAMPLE_WINDOW_MS: number = 100;
+const SCALE_IDLE_MS: number = 40;
+
+function deceleratedProgress(elapsedMs: number, durationMs: number): number {
+  const remaining = 1 - Math.min(1, elapsedMs / durationMs);
+  return 1 - remaining * remaining;
+}
 
 // attachment_view.dart uses a constrained InteractiveViewer inside a tight
 // SizedBox. Its zero-margin boundary is the Image layout box, including contain
@@ -55,6 +80,7 @@ export class AttachmentImageGestures {
   private panTwo: ImageGestureTrack = new ImageGestureTrack();
   private pinch: ImageGestureTrack = new ImageGestureTrack();
   private inertia: ImagePanInertia | undefined = undefined;
+  private scaleInertia: ImageScaleInertia | undefined = undefined;
 
   bind(token: string, width: number, height: number): ImageGestureScope {
     this.token = token; this.width = width; this.height = height; this.ready = false;
@@ -89,8 +115,12 @@ export class AttachmentImageGestures {
   }
 
   private clearMotion(): void {
-    this.panOne = new ImageGestureTrack(); this.panTwo = new ImageGestureTrack();
-    this.pinch = new ImageGestureTrack(); this.inertia = undefined;
+    this.panOne = new ImageGestureTrack(); this.panTwo = new ImageGestureTrack(); this.pinch = new ImageGestureTrack();
+    this.stopInertia();
+  }
+
+  stopInertia(): void {
+    this.inertia = undefined; this.scaleInertia = undefined;
   }
 
   dispose(): void { this.ready = false; this.token = ''; this.invalidate(); this.current = new ImageTransformView(); }
@@ -117,14 +147,23 @@ export class AttachmentImageGestures {
     this.current.x = this.bounded(x, this.width); this.current.y = this.bounded(y, this.height);
   }
 
-  private scale(value: number): void { this.current.scale = Math.max(1, Math.min(2.5, value)); }
+  private boundedScale(value: number): number { return Math.max(1, Math.min(2.5, value)); }
+  private scale(value: number): void { this.current.scale = this.boundedScale(value); }
+
+  private scaleAround(value: number, x: number, y: number): void {
+    const previous = this.current.scale;
+    this.scale(value);
+    const ratio = this.current.scale / previous;
+    const focalX = x - this.width / 2, focalY = y - this.height / 2;
+    this.move(focalX - (focalX - this.current.x) * ratio, focalY - (focalY - this.current.y) * ratio);
+  }
 
   beginPan(scope: ImageGestureScope, fingers: number, x: number, y: number): ImageGestureTicket {
     if (!this.admits(scope) || !Number.isFinite(x) || !Number.isFinite(y) ||
       (fingers !== 1 && fingers !== 2) || this.pinch.ticket.id > 0 || (fingers === 1 && this.panTwo.ticket.id > 0)) {
       return new ImageGestureTicket();
     }
-    this.inertia = undefined;
+    this.stopInertia();
     const track = new ImageGestureTrack(); track.ticket = this.ticket(scope, fingers === 1 ? 'pan-one' : 'pan-two');
     track.offsetX = x; track.offsetY = y;
     if (fingers === 1) { this.panOne = track; }
@@ -160,6 +199,7 @@ export class AttachmentImageGestures {
     }
     motion.durationMs = Math.round(1000 * Math.log(10 / flingSpeed) / Math.log(PAN_FRICTION / 100));
     motion.ticket = this.ticket(scope, 'pan-inertia');
+    this.stopInertia();
     this.inertia = motion;
     return motion.ticket;
   }
@@ -171,15 +211,14 @@ export class AttachmentImageGestures {
     if (!motion || ticket.id !== motion.ticket.id || ticket.kind !== motion.ticket.kind || !this.admits(ticket)) { return false; }
     if (!Number.isFinite(elapsedMs) || elapsedMs < motion.elapsedMs) { this.inertia = undefined; return false; }
     motion.elapsedMs = elapsedMs;
-    const remaining = 1 - Math.min(1, elapsedMs / motion.durationMs);
-    const progress = 1 - remaining * remaining;
+    const progress = deceleratedProgress(elapsedMs, motion.durationMs);
     this.move(motion.fromX + (motion.toX - motion.fromX) * progress, motion.fromY + (motion.toY - motion.fromY) * progress);
     if (progress === 1 || (this.current.x === this.bounded(motion.toX, this.width) &&
       this.current.y === this.bounded(motion.toY, this.height))) { this.inertia = undefined; }
     return this.inertia !== undefined;
   }
 
-  beginPinch(scope: ImageGestureScope, scale: number, x: number, y: number): ImageGestureTicket {
+  beginPinch(scope: ImageGestureScope, scale: number, x: number, y: number, timeMs: number = -1): ImageGestureTicket {
     if (!this.admits(scope) || !Number.isFinite(scale) || scale <= 0 || !Number.isFinite(x) || !Number.isFinite(y)) {
       return new ImageGestureTicket();
     }
@@ -187,16 +226,19 @@ export class AttachmentImageGestures {
     track.scale = this.current.scale; track.eventScale = scale;
     track.sceneX = (x - this.width / 2 - this.current.x) / this.current.scale;
     track.sceneY = (y - this.height / 2 - this.current.y) / this.current.scale;
+    this.sampleScale(track, timeMs, 1);
     this.clearMotion(); this.pinch = track; return track.ticket;
   }
 
-  movePinch(ticket: ImageGestureTicket, scale: number, x: number, y: number): boolean {
+  movePinch(ticket: ImageGestureTicket, scale: number, x: number, y: number, timeMs: number = -1): boolean {
     const track = this.pinch;
     if (!this.owns(ticket, track) || !Number.isFinite(scale) || scale <= 0 || !Number.isFinite(x) || !Number.isFinite(y)) {
       return false;
     }
-    const desiredScale = track.scale * (scale / track.eventScale);
+    const normalizedScale = scale / track.eventScale;
+    const desiredScale = track.scale * normalizedScale;
     if (!Number.isFinite(desiredScale)) { return false; }
+    this.sampleScale(track, timeMs, normalizedScale);
     this.scale(desiredScale);
     const focalX = x - this.width / 2, focalY = y - this.height / 2;
     const desiredX = focalX - track.sceneX * this.current.scale;
@@ -209,8 +251,79 @@ export class AttachmentImageGestures {
     return true;
   }
 
+  private sampleScale(track: ImageGestureTrack, timeMs: number, scale: number): void {
+    if (!Number.isFinite(timeMs) || timeMs < 0) { return; }
+    const samples = track.samples;
+    const last = samples[samples.length - 1];
+    if (last && timeMs < last.timeMs) { return; }
+    if (last && timeMs === last.timeMs) { last.scale = scale; return; }
+    samples.push({ timeMs: timeMs, scale: scale });
+    if (samples.length > SCALE_SAMPLE_COUNT) { samples.shift(); }
+  }
+
+  pinchReleaseVelocity(ticket: ImageGestureTicket, releaseMs: number): number {
+    if (!this.owns(ticket, this.pinch) || !Number.isFinite(releaseMs)) { return 0; }
+    const samples = this.pinch.samples;
+    const last = samples[samples.length - 1];
+    if (!last || releaseMs < last.timeMs || releaseMs - last.timeMs > SCALE_IDLE_MS) { return 0; }
+    // Fit the recent scale factors to a quadratic, with time zero at the last sample.
+    // Centered sums remove the constant term. Time is normalized to the window for stability.
+    let count = 0, tSum = 0, t2Sum = 0, t3Sum = 0, t4Sum = 0, scaleSum = 0, tScaleSum = 0, t2ScaleSum = 0;
+    let newerMs = last.timeMs;
+    for (let index = samples.length - 1; index >= 0; index--) {
+      const sample = samples[index];
+      const age = last.timeMs - sample.timeMs;
+      if (age > SCALE_SAMPLE_WINDOW_MS || newerMs - sample.timeMs > SCALE_IDLE_MS) { break; }
+      const time = -age / SCALE_SAMPLE_WINDOW_MS, timeSquared = time * time;
+      const scale = sample.scale - last.scale;
+      count++; tSum += time; t2Sum += timeSquared; t3Sum += timeSquared * time; t4Sum += timeSquared * timeSquared;
+      scaleSum += scale; tScaleSum += time * scale; t2ScaleSum += timeSquared * scale;
+      newerMs = sample.timeMs;
+    }
+    if (count < 3) { return 0; }
+    const timeVariance = t2Sum - tSum * tSum / count;
+    const squaredTimeVariance = t4Sum - t2Sum * t2Sum / count;
+    const timeCovariance = t3Sum - tSum * t2Sum / count;
+    const scaleCovariance = tScaleSum - tSum * scaleSum / count;
+    const squaredScaleCovariance = t2ScaleSum - t2Sum * scaleSum / count;
+    const determinant = timeVariance * squaredTimeVariance - timeCovariance * timeCovariance;
+    if (determinant <= 0) { return 0; }
+    const velocity = (scaleCovariance * squaredTimeVariance - squaredScaleCovariance * timeCovariance) /
+      determinant * (1000 / SCALE_SAMPLE_WINDOW_MS);
+    return Number.isFinite(velocity) ? velocity : 0;
+  }
+
   endPinch(ticket: ImageGestureTicket, scale: number, x: number, y: number): boolean {
     const changed = this.movePinch(ticket, scale, x, y); this.cancel(ticket); return changed;
+  }
+
+  startScaleInertia(scope: ImageGestureScope, velocity: number, x: number, y: number): ImageGestureTicket | undefined {
+    const speed = Math.abs(velocity);
+    if (!this.admits(scope) || this.panOne.ticket.id || this.panTwo.ticket.id || this.pinch.ticket.id ||
+      !Number.isFinite(speed) || speed <= MIN_SCALE_VELOCITY || !Number.isFinite(x) || !Number.isFinite(y)) { return undefined; }
+    const seconds = Math.log(MIN_SCALE_VELOCITY / speed) / Math.log(PAN_FRICTION / 100);
+    const logDrag = Math.log(PAN_FRICTION * MOUSE_SCROLL_SCALE_FACTOR);
+    const motion = new ImageScaleInertia();
+    motion.from = this.current.scale;
+    motion.to = motion.from + velocity * Math.expm1(logDrag * seconds) / (10 * logDrag);
+    motion.durationMs = Math.round(seconds * 1000);
+    if (!motion.durationMs || this.boundedScale(motion.to) === motion.from) { return undefined; }
+    motion.focalX = x; motion.focalY = y;
+    motion.ticket = this.ticket(scope, 'scale-inertia');
+    this.stopInertia();
+    this.scaleInertia = motion;
+    return motion.ticket;
+  }
+
+  advanceScaleInertia(ticket: ImageGestureTicket, elapsedMs: number): boolean {
+    const motion = this.scaleInertia;
+    if (!motion || ticket.id !== motion.ticket.id || ticket.kind !== motion.ticket.kind || !this.admits(ticket)) { return false; }
+    if (!Number.isFinite(elapsedMs) || elapsedMs < motion.elapsedMs) { this.scaleInertia = undefined; return false; }
+    motion.elapsedMs = elapsedMs;
+    const progress = deceleratedProgress(elapsedMs, motion.durationMs);
+    this.scaleAround(motion.from + (motion.to - motion.from) * progress, motion.focalX, motion.focalY);
+    if (progress === 1 || this.current.scale === this.boundedScale(motion.to)) { this.scaleInertia = undefined; }
+    return this.scaleInertia !== undefined;
   }
 
   cancel(ticket: ImageGestureTicket): void {
@@ -235,11 +348,7 @@ export class AttachmentImageGestures {
     if (!this.admits(scope) || !Number.isFinite(delta) || delta === 0 || !Number.isFinite(x) || !Number.isFinite(y) ||
       x < 0 || x > this.width || y < 0 || y > this.height) { return false; }
     this.clearMotion();
-    const previous = this.current.scale;
-    this.scale(previous * Math.exp(-delta / MOUSE_SCROLL_SCALE_FACTOR));
-    const ratio = this.current.scale / previous;
-    const focalX = x - this.width / 2, focalY = y - this.height / 2;
-    this.move(focalX - (focalX - this.current.x) * ratio, focalY - (focalY - this.current.y) * ratio);
+    this.scaleAround(this.current.scale * Math.exp(-delta / MOUSE_SCROLL_SCALE_FACTOR), x, y);
     return true;
   }
 }
