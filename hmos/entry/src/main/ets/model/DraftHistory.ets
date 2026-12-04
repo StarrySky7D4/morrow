@@ -10,6 +10,7 @@ export interface DraftHistoryProof {
 export interface DraftHistoryRow extends DraftHistoryProof {
   title: string;
   preview: string;
+  windows_history?: boolean;
 }
 export interface DraftHistoryPage {
   rows: DraftHistoryRow[];
@@ -42,7 +43,8 @@ export function validDraftHistoryPage(page: DraftHistoryPage): boolean {
     Number.isSafeInteger(page.archived_count) && page.archived_count >= 0 && page.archived_count <= 4096 &&
     page.rows.every((row: DraftHistoryRow): boolean => !!row && typeof row.card_id === 'string' && row.card_id.length > 0 &&
       typeof row.draft_id === 'string' && row.draft_id.length > 0 && validGeneration(row.generation) &&
-      row.generation !== '0' && row.generation !== '1' && /^[0-9a-f]{64}$/.test(row.request_sha256) &&
+      row.generation !== '0' && (row.windows_history === undefined || typeof row.windows_history === 'boolean') &&
+      (row.generation === '1') === (row.windows_history === true) && /^[0-9a-f]{64}$/.test(row.request_sha256) &&
       typeof row.archive_operation === 'string' && typeof row.title === 'string' && typeof row.preview === 'string');
 }
 export function sameDraftHistoryProof(a: DraftHistoryProof, b: DraftHistoryProof): boolean {
@@ -53,5 +55,6 @@ export function matchesRetiredDraft(proof: DraftHistoryProof, record: DraftRecor
   return !!record?.scope && record.scope.card_id === proof.card_id && record.scope.draft_id === proof.draft_id &&
     record.active === false && record.current_active === false && record.repeated === false &&
     record.generation === proof.generation && record.current_generation === proof.generation &&
+    (proof.generation === '1') === !!record.windows_history &&
     record.request_sha256 === proof.request_sha256;
 }

@@ -27,6 +27,8 @@ pub(crate) struct TransferSummary {
     attachments: usize,
     drafts: usize,
     draft_copies: usize,
+    draft_history: usize,
+    archived_drafts: usize,
 }
 
 fn convert(card: CardRecord) -> morrow_core::Result<CardRecord> {
@@ -126,8 +128,10 @@ pub(crate) fn import_windows(
     let journals = drafts::import(&source, &mut host, scratch.path(), &audit)?;
     summary.drafts = journals.drafts;
     summary.draft_copies = journals.copies;
+    summary.draft_history = journals.retired;
+    summary.archived_drafts = journals.archived;
     summary.attachments += journals.attachments;
-    if summary.cards == 0 && summary.drafts == 0 {
+    if summary.cards == 0 && summary.drafts == 0 && summary.draft_history == 0 {
         return Err("LibraryMigrationNoCards".into());
     }
     audit.flush(host.store_local_mut(), 8)?;

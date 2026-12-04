@@ -24,7 +24,7 @@ use std::{
 };
 
 const PREFIX: &str = "morrow-host-editor-history-";
-const TYPE: &str = "org.morrow.host.editor-history";
+pub(crate) const TYPE: &str = "org.morrow.host.editor-history";
 const TITLE: &str = "Archived editor draft";
 pub(crate) const MAX_ARCHIVED: usize = 4096;
 pub(crate) const MAX_ARCHIVED_AUXILIARY: usize = 4096;
@@ -123,6 +123,8 @@ struct Row {
     proof: Proof,
     title: String,
     preview: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    windows_history: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -261,7 +263,7 @@ pub(crate) fn is_marker(card: &CardRecord) -> bool {
     summary.id.starts_with(PREFIX) || summary.type_id == TYPE
 }
 
-fn decode_marker(card: &CardRecord) -> Result<Marker> {
+fn decode_marker(card: &CardRecord, windows: bool) -> Result<Marker> {
     let body = card.body();
     if body.len() > 2048 {
         return Err("DraftHistoryMarkerBytesLimit".into());
@@ -269,12 +271,20 @@ fn decode_marker(card: &CardRecord) -> Result<Marker> {
     let marker = Marker::decode(body.as_slice()).map_err(err)?;
     draft::identity(&marker.card_id, &marker.draft_id, &marker.operation)?;
     let summary = card.summary();
-    if marker.version != 2
+    let auxiliary_shape = match marker.version {
+        1 if windows => marker.auxiliary_count == 0 && marker.auxiliary_sha256.is_empty(),
+        2 => {
+            marker.auxiliary_sha256.len() == 32
+                && marker.auxiliary_count as usize <= MAX_ARCHIVED_AUXILIARY
+        }
+        _ => false,
+    };
+    if !auxiliary_shape
         || marker.encode_to_vec() != body
-        || marker.generation < 2
+        || marker.generation == 0
+        || (windows && marker.generation < 2)
         || marker.request_sha256.len() != 32
         || marker.slot_sha256.len() != 32
-        || marker.auxiliary_sha256.len() != 32
         || summary.revision != 1
         || summary.id != archive_key(&marker.card_id, &marker.draft_id)
         || summary.type_id != TYPE
@@ -289,12 +299,53 @@ fn decode_marker(card: &CardRecord) -> Result<Marker> {
 }
 
 pub(crate) fn validate_marker(card: &CardRecord) -> Result<()> {
-    decode_marker(card).map(|_| ())
+    decode_marker(card, false).map(|_| ())
+}
+
+#[cfg(any(unix, test))]
+pub(crate) struct WindowsArchive {
+    marker: Marker,
+    digest: Vec<u8>,
+}
+
+#[cfg(any(unix, test))]
+impl WindowsArchive {
+    pub(crate) fn read(card: &CardRecord) -> Result<Self> {
+        Ok(Self {
+            marker: decode_marker(card, true)?,
+            digest: Sha256::digest(card.encode()).to_vec(),
+        })
+    }
+
+    pub(crate) fn journal_id(&self) -> String {
+        draft::key(&self.marker.card_id, &self.marker.draft_id)
+    }
+
+    pub(crate) fn verify(
+        self,
+        journal: &CardRecord,
+        generation: u64,
+        request: &[u8],
+    ) -> Result<Vec<u8>> {
+        let retained = journal.encode().len() as u64;
+        if self.journal_id() != journal.summary().id
+            || self.marker.generation != generation
+            || !journal.attachments().is_empty()
+            || self.marker.request_sha256 != Sha256::digest(request).as_slice()
+            || self.marker.slot_sha256 != Sha256::digest(journal.body()).as_slice()
+            || self.marker.retained_bytes < retained
+            || self.marker.retained_bytes > MAX_ARCHIVED_BYTES
+            || (self.marker.auxiliary_count == 0 && self.marker.retained_bytes != retained)
+        {
+            return Err("LibraryMigrationDraftArchiveChanged".into());
+        }
+        Ok(self.digest)
+    }
 }
 
 fn source(host: &HostRuntime, proof: &Proof) -> Result<(CardRecord, draft::DraftRecord)> {
     let generation = draft_bridge::number(&proof.generation)?;
-    if generation < 2 || unhex(&proof.request_sha256)?.len() != 32 {
+    if generation == 0 || unhex(&proof.request_sha256)?.len() != 32 {
         return Err("DraftHistoryProofInvalid".into());
     }
     let record =
@@ -302,6 +353,7 @@ fn source(host: &HostRuntime, proof: &Proof) -> Result<(CardRecord, draft::Draft
     let request = record.slot.request.as_ref().ok_or("DraftRequestMissing")?;
     if record.current_active
         || record.slot.active
+        || (generation == 1 && draft::windows_history_origin(&record.slot).is_none())
         || record.current_generation != generation
         || draft::request_sha256(request) != proof.request_sha256
     {
@@ -325,7 +377,7 @@ pub(crate) fn inventory(host: &HostRuntime) -> Result<Inventory> {
     let mut result = Inventory::default();
     let mut candidates = Vec::new();
     visit(host, PREFIX, MAX_ARCHIVED, |card| {
-        let marker = decode_marker(&card)?;
+        let marker = decode_marker(&card, false)?;
         candidates.push((card, marker));
         Ok(())
     })?;
@@ -470,6 +522,7 @@ fn list(host: &HostRuntime, archive: &Inventory, cursor: &str) -> Result<Page> {
                 .chars()
                 .take(256)
                 .collect(),
+            windows_history: draft::windows_history_origin(slot).map(|_| true),
         });
     }
     Ok(Page {
@@ -485,6 +538,79 @@ fn related(host: &HostRuntime, proof: &Proof) -> Result<Vec<Auxiliary>> {
     Ok(auxiliary_for(host, &BTreeSet::from([id.clone()]))?
         .remove(&id)
         .unwrap_or_default())
+}
+
+fn archive_card(
+    original: &CardRecord,
+    slot: &draft::proto::Slot,
+    operation: &str,
+    records: &[Auxiliary],
+) -> Result<(CardRecord, u64)> {
+    let request = slot.request.as_ref().ok_or("DraftRequestMissing")?;
+    let bound = binding(records)?;
+    let retained_bytes = (original.encode().len() as u64)
+        .checked_add(bound.bytes)
+        .ok_or("DraftHistoryArchiveBytesOverflow")?;
+    let marker = Marker {
+        version: 2,
+        card_id: request.card_id.clone(),
+        draft_id: request.draft_id.clone(),
+        generation: slot.generation,
+        request_sha256: Sha256::digest(request.encode_to_vec()).to_vec(),
+        slot_sha256: Sha256::digest(slot.encode_to_vec()).to_vec(),
+        operation: operation.into(),
+        retained_bytes,
+        auxiliary_count: records.len().try_into().map_err(err)?,
+        auxiliary_sha256: bound.digest,
+    };
+    let key = archive_key(&request.card_id, &request.draft_id);
+    let card = CardRecord::new(&key, TYPE, 1, TITLE, marker.encode_to_vec()).map_err(err)?;
+    let bytes = retained_bytes
+        .checked_add(card.encode().len() as u64)
+        .ok_or("DraftHistoryArchiveBytesOverflow")?;
+    Ok((card, bytes))
+}
+
+fn archive_usage(count: usize, bytes: u64, added: u64) -> Result<u64> {
+    if count >= MAX_ARCHIVED {
+        return Err("DraftHistoryArchiveCapacity".into());
+    }
+    bytes
+        .checked_add(added)
+        .filter(|total| *total <= MAX_ARCHIVED_BYTES)
+        .ok_or_else(|| "DraftHistoryArchiveCapacity".into())
+}
+
+/// Used only while populating a new unpublished library with verified snapshots.
+#[cfg(any(unix, test))]
+pub(crate) fn import_windows_archive(
+    host: &mut HostRuntime,
+    slot: &draft::proto::Slot,
+    archived_count: usize,
+    archived_bytes: u64,
+) -> Result<u64> {
+    if draft::windows_history_origin(slot).is_none_or(|origin| origin.archive_sha256.len() != 32) {
+        return Err("LibraryMigrationDraftArchiveChanged".into());
+    }
+    let request = slot.request.as_ref().ok_or("DraftRequestMissing")?;
+    let operation = format!("archive-{}", request.operation_id);
+    let proof = Proof {
+        card_id: request.card_id.clone(),
+        draft_id: request.draft_id.clone(),
+        generation: slot.generation.to_string(),
+        request_sha256: draft::request_sha256(request),
+        archive_operation: String::new(),
+    };
+    let (original, record) = source(host, &proof)?;
+    if &record.slot != slot {
+        return Err("LibraryMigrationDraftArchiveChanged".into());
+    }
+    let (archived, added_bytes) = archive_card(&original, slot, &operation, &[])?;
+    let total = archive_usage(archived_count, archived_bytes, added_bytes)?;
+    host.store_local_mut()
+        .create_local(&operation, &archived)
+        .map_err(err)?;
+    Ok(total)
 }
 
 fn archive(
@@ -512,34 +638,12 @@ fn archive(
     ) {
         return Err("DraftHistoryArchiveOperationUsed".into());
     }
-    let bound = binding(records)?;
-    let retained_bytes = (original.encode().len() as u64)
-        .checked_add(bound.bytes)
-        .ok_or("DraftHistoryArchiveBytesOverflow")?;
-    let marker = Marker {
-        version: 2,
-        card_id: proof.card_id.clone(),
-        draft_id: proof.draft_id.clone(),
-        generation: record.slot.generation,
-        request_sha256: unhex(&proof.request_sha256)?,
-        slot_sha256: Sha256::digest(record.slot.encode_to_vec()).to_vec(),
-        operation: operation.into(),
-        retained_bytes,
-        auxiliary_count: records.len().try_into().map_err(err)?,
-        auxiliary_sha256: bound.digest,
-    };
-    let key = archive_key(&proof.card_id, &proof.draft_id);
-    let archived = CardRecord::new(&key, TYPE, 1, TITLE, marker.encode_to_vec()).map_err(err)?;
-    if current.draft_count() >= MAX_ARCHIVED
-        || current.auxiliary.len() + records.len() > MAX_ARCHIVED_AUXILIARY
-        || current
-            .bytes
-            .checked_add(retained_bytes)
-            .and_then(|n| n.checked_add(archived.encode().len() as u64))
-            .is_none_or(|n| n > MAX_ARCHIVED_BYTES)
-    {
+    let (archived, added_bytes) = archive_card(original, &record.slot, operation, records)?;
+    archive_usage(current.draft_count(), current.bytes, added_bytes)?;
+    if current.auxiliary.len() + records.len() > MAX_ARCHIVED_AUXILIARY {
         return Err("DraftHistoryArchiveCapacity".into());
     }
+    let key = archived.summary().id;
     let start = engine.start;
     let clock = || {
         u64::try_from(start.elapsed().as_millis())
@@ -664,6 +768,8 @@ struct Export<'a> {
     proof: &'a Proof,
     active: bool,
     slot_sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    windows_history: Option<draft_bridge::WindowsHistoryOrigin>,
     values: draft_bridge::Values,
     attachments: Vec<serde_json::Value>,
     released_blobs_included: bool,
@@ -698,6 +804,7 @@ pub(crate) fn export_to(
     let document = Export {
         format: "morrow.hmos.retired-editor-draft.v1", proof: &proof, active: false,
         slot_sha256: hex(&Sha256::digest(&canonical)),
+        windows_history: draft_bridge::WindowsHistoryOrigin::from_slot(&slot),
         values: draft_bridge::Values::from(request.values.as_ref().ok_or("DraftValuesMissing")?),
         attachments: slot.assets.iter().map(|pin| json!({ "name": pin.display_name, "media_type": pin.media_type,
             "bytes": pin.byte_length.to_string(), "sha256": hex(&pin.sha256),

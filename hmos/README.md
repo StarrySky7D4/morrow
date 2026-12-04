@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-04 **v162 / dev152** 导入 Windows 备份后，可在「草稿历史」查看已停用和已归档的草稿。历史导出包含正文、原草稿身份和附件记录。[v162 验证](reports/ui-source/v162/validation.md)
+
 2026-12-04 **v161 / dev151** 卡片正文自动识别网址和邮箱链接。Markdown 长代码行保持原有换行，可左右滚动查看和完整复制。[v161 验证](reports/ui-source/v161/validation.md)
 
 2026-12-04 **v160 / dev150** M4V 和更多音频格式可进入附件预览，已保存的同类附件升级后也可直接预览。内置播放器解码失败时，可请求用系统默认应用打开。[v160 验证](reports/ui-source/v160/validation.md)

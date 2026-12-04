@@ -67,6 +67,16 @@ export class DraftRecord {
   business_link: DraftBusinessLink | null = null;
   business_retirement: DraftBusinessRetirement | null = null;
   windows_recovered_copy: boolean = false;
+  windows_history: WindowsHistoryOrigin | null = null;
+}
+
+export interface WindowsHistoryOrigin {
+  card_id: string;
+  draft_id: string;
+  draft_generation: string;
+  source_revision: string;
+  retired_slot_sha256: string;
+  archive_sha256: string;
 }
 
 // Separate development business lineage (native slots 15/16). These hashes
@@ -162,6 +172,11 @@ export function copyRecord(record: DraftRecord): DraftRecord {
   result.business_link = record.business_link ? copyBusinessLink(record.business_link) : null;
   result.business_retirement = record.business_retirement ? copyBusinessRetirement(record.business_retirement) : null;
   result.windows_recovered_copy = record.windows_recovered_copy === true;
+  const origin = record.windows_history;
+  if (origin) {
+    result.windows_history = { card_id: origin.card_id, draft_id: origin.draft_id, draft_generation: origin.draft_generation,
+      source_revision: origin.source_revision, retired_slot_sha256: origin.retired_slot_sha256, archive_sha256: origin.archive_sha256 };
+  }
   return result;
 }
 
@@ -372,6 +387,17 @@ export function validateRecord(record: DraftRecord, requireDigest: boolean = fal
   }
   if (typeof record.active !== 'boolean' || typeof record.current_active !== 'boolean') {
     throw new Error('Invalid draft receipt active state');
+  }
+  const history = record.windows_history;
+  if (history !== undefined && history !== null && (typeof history !== 'object' || record.active || record.current_active ||
+    record.repeated || record.generation !== '1' || record.current_generation !== '1' || record.scope.source_kind !== 1 ||
+    typeof history.card_id !== 'string' || !history.card_id || history.card_id === record.scope.card_id ||
+    typeof history.draft_id !== 'string' || !history.draft_id || history.draft_id === record.scope.draft_id ||
+    !validGeneration(history.draft_generation) || history.draft_generation === '0' || history.draft_generation === '1' ||
+    !validGeneration(history.source_revision) || typeof history.retired_slot_sha256 !== 'string' ||
+    !/^[0-9a-f]{64}$/.test(history.retired_slot_sha256) || typeof history.archive_sha256 !== 'string' ||
+    (history.archive_sha256 !== '' && !/^[0-9a-f]{64}$/.test(history.archive_sha256)))) {
+    throw new Error('Invalid retired Windows draft origin');
   }
   if (record.request_sha256 === null || typeof digest !== 'string' ||
     (requireDigest || !!link || !!marker || !!business || !!retirement || digest.length > 0) && !/^[0-9a-f]{64}$/.test(digest)) {

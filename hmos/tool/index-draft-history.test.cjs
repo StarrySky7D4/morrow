@@ -69,6 +69,33 @@ test('only a fresh retired snapshot can become the read-only selection', async (
   assert.equal(view.draftHistoryNotice, '草稿历史读取失败，请刷新。');
 });
 
+test('Windows history can be read and archived using its local generation one proof', async () => {
+  const imported = { ...row, generation: '1', windows_history: true };
+  const current = Object.assign(record(), {
+    generation: '1', current_generation: '1', windows_history: {
+      card_id: 'windows-card', draft_id: 'windows-draft', draft_generation: '7', source_revision: '4',
+      retired_slot_sha256: 'e'.repeat(64), archive_sha256: ''
+    }
+  });
+  current.scope.source_kind = 1;
+  const page = { rows: [imported], next_cursor: '', daily_count: 1, archived_count: 0 };
+  assert.equal(history.validDraftHistoryPage(page), true);
+  assert.equal(history.validDraftHistoryPage({ ...page, rows: [{ ...imported, windows_history: false }] }), false);
+  const { view, commands } = harness(command => command.action === 'draft_history_list'
+    ? { ok: true, draft_history: { page } }
+    : reply(current, command.draft_history.operation));
+  await view.selectDraftHistory(imported);
+  assert.equal(view.draftHistoryRecord.windows_history.draft_generation, '7');
+  assert.equal(commands[0].draft_history.proof.windows_history, undefined);
+  await view.archiveDraftHistory();
+  assert.equal(view.draftHistorySelected.windows_history, true);
+  assert.equal(view.draftHistorySelected.archive_operation, 'archive-operation-1');
+
+  current.windows_history = null;
+  await view.selectDraftHistory(imported);
+  assert.equal(view.draftHistorySelected, undefined);
+});
+
 test('an unconfirmed archive keeps its exact operation and a confirmed receipt survives a failed refresh', async () => {
   let attempt = 0;
   const { view, commands } = harness(command => {

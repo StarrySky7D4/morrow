@@ -16,7 +16,14 @@ interface ProtectionStatus {
 }
 interface LibraryEntry { id: string; name: string; file_present: boolean; kind?: string; }
 interface LibraryCatalog { current: string; active?: string; supported: boolean; entries: LibraryEntry[]; }
-interface LibraryTransfer { cards: number; attachments: number; drafts: number; draft_copies: number; }
+interface LibraryTransfer {
+  cards: number;
+  attachments: number;
+  drafts: number;
+  draft_copies: number;
+  draft_history: number;
+  archived_drafts: number;
+}
 interface ProtectionReply {
   ok: boolean;
   error: string;
@@ -57,7 +64,12 @@ export function libraryProtectionNotice(error: string, locale: string): string {
     case 'LibraryMigrationCopyFailed':
       return zh ? '无法完整导入 Windows 卡片或附件。' : 'Could not import all Windows cards and attachments.';
     case 'LibraryMigrationNoCards':
-      return zh ? '备份里没有可导入的卡片或保留的草稿。' : 'There are no saved cards or retained drafts to import.';
+      return zh ? '备份里没有可导入的卡片或草稿。' : 'There are no cards or drafts to import.';
+    case 'LibraryMigrationDraftHistoryLimit':
+    case 'DraftHistoryArchiveCapacity':
+      return zh ? '备份中的草稿记录超出资料库容量。' : 'The backup exceeds the library capacity for draft records.';
+    case 'LibraryMigrationDraftArchiveChanged':
+      return zh ? '备份中的草稿归档未通过完整性校验。' : 'An archived Windows draft failed its integrity check.';
     case 'LibraryMigrationDraftInvalid':
       return zh ? '备份中的草稿或附件未通过完整性校验。' : 'A Windows draft or attachment failed its integrity check.';
     case 'LibraryMigrationDraftIdentityConflict':
@@ -319,6 +331,12 @@ export struct LibraryProtection {
         }
         if (transfer.draft_copies > 0) {
           this.notice += this.t(' 其中 ', ' Separate copies ') + transfer.draft_copies + this.t(' 份为独立副本。', '.');
+        }
+        if (transfer.draft_history > 0) {
+          this.notice += this.t(' 已导入 ', ' Imported ') + transfer.draft_history + this.t(' 份历史草稿。', ' draft history records.');
+          if (transfer.archived_drafts > 0) {
+            this.notice += this.t(' 其中 ', ' Archived ') + transfer.archived_drafts + this.t(' 份已归档。', '.');
+          }
         }
       }
       if (selection && this.startup) { this.onRetry(); }

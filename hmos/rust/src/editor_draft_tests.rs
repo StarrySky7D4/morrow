@@ -78,6 +78,71 @@ fn private_journal(host: &HostRuntime, request: &proto::WriteRequest) -> CardRec
 }
 
 #[test]
+fn imported_windows_history_stays_read_only_after_reopen_and_export() {
+    let (_directory, path, mut host) = fixture();
+    let mut saved = request("windows-history-test-import", 0);
+    saved.values.as_mut().unwrap().title = Some(value("Retired Windows text"));
+    let selection = proto::AssetSelection { asset_id: "original-asset".into(), origin: 2, ..Default::default() };
+    saved.assets.push(selection.clone());
+    let slot = proto::Slot {
+        schema_version: 1,
+        generation: 1,
+        request: Some(saved.clone()),
+        assets: vec![proto::StoredAsset {
+            selection: Some(selection),
+            pin_id: asset_pin(0),
+            display_name: "released.txt".into(),
+            media_type: "text/plain".into(),
+            byte_length: 17,
+            sha256: vec![7; 32],
+        }],
+        windows_import: Some(proto::WindowsImportOrigin {
+            schema_version: 1, card_id: "windows-card".into(), draft_id: "windows-draft".into(),
+            draft_generation: 7, source_revision: 4, retired_slot_sha256: vec![8; 32],
+            archive_sha256: vec![9; 32], ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut active = slot.clone();
+    active.active = true;
+    assert!(import_windows_slot(&mut host, active).is_err());
+    import_windows_slot(&mut host, slot.clone()).unwrap();
+    assert!(private_journal(&host, &saved).attachments().is_empty());
+    assert!(list(&host).unwrap().is_empty());
+    crate::editor_draft_history::import_windows_archive(&mut host, &slot, 0, 0).unwrap();
+    let mut edited = saved.clone();
+    edited.operation_id = "windows-history-test-edit".into();
+    edited.expected_generation = 1;
+    assert!(save(&mut host, &edited, || 1).is_err());
+    drop(host);
+
+    let mut engine = crate::Engine::open(&path).unwrap();
+    let reply = engine.execute(serde_json::from_value(serde_json::json!({
+        "action": "draft_history_list", "draft_history": {}
+    })).unwrap()).unwrap();
+    let page = serde_json::to_value(reply).unwrap()["draft_history"]["page"].clone();
+    assert_eq!(page["daily_count"], 0);
+    assert_eq!(page["archived_count"], 1);
+    assert_eq!(page["rows"][0]["windows_history"], true);
+    assert_eq!(page["rows"][0]["title"], "Retired Windows text");
+    let proof = serde_json::json!({
+        "card_id": saved.card_id, "draft_id": saved.draft_id, "generation": "1",
+        "request_sha256": request_sha256(&saved), "archive_operation": page["rows"][0]["archive_operation"]
+    });
+    let mut output = Vec::new();
+    engine.export_to(serde_json::from_value(serde_json::json!({
+        "action": "draft_history_export", "draft_history": { "proof": proof }
+    })).unwrap(), &mut output).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(json["windows_history"]["draft_id"], "windows-draft");
+    assert_eq!(json["windows_history"]["draft_generation"], "7");
+    assert_eq!(json["windows_history"]["archive_sha256"], "09".repeat(32));
+    assert_eq!(json["attachments"][0]["name"], "released.txt");
+    assert_eq!(json["released_blobs_included"], false);
+    assert_eq!(json["business_replay_authority"], false);
+}
+
+#[test]
 fn raw_empty_values_utf16_selection_and_composing_survive_restart_without_business_card() {
     let (_directory, path, mut host) = fixture();
     let mut original = request("raw-first", 0);

@@ -302,6 +302,29 @@ pub struct Scope {
     source: String,
 }
 #[derive(Debug, Serialize)]
+pub(crate) struct WindowsHistoryOrigin {
+    card_id: String,
+    draft_id: String,
+    draft_generation: String,
+    source_revision: String,
+    retired_slot_sha256: String,
+    archive_sha256: String,
+}
+
+impl WindowsHistoryOrigin {
+    pub(crate) fn from_slot(slot: &proto::Slot) -> Option<Self> {
+        crate::editor_draft::windows_history_origin(slot).map(|origin| Self {
+            card_id: origin.card_id.clone(),
+            draft_id: origin.draft_id.clone(),
+            draft_generation: origin.draft_generation.to_string(),
+            source_revision: origin.source_revision.to_string(),
+            retired_slot_sha256: hex(&origin.retired_slot_sha256),
+            archive_sha256: hex(&origin.archive_sha256),
+        })
+    }
+}
+
+#[derive(Debug, Serialize)]
 pub struct View {
     scope: Scope,
     values: ViewValues,
@@ -320,6 +343,8 @@ pub struct View {
     business_retirement: Option<crate::editor_handoff::RetirementView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     windows_recovered_copy: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    windows_history: Option<WindowsHistoryOrigin>,
 }
 impl View {
     pub fn from_record(record: crate::editor_draft::DraftRecord) -> Result<Self> {
@@ -356,6 +381,7 @@ impl View {
             business_retirement: record.slot.development_business_retirement.as_ref().map(crate::editor_handoff::RetirementView::from_proto).transpose()?,
             windows_recovered_copy: record.slot.windows_import.as_ref()
                 .filter(|origin| origin.independent_copy).map(|_| true),
+            windows_history: WindowsHistoryOrigin::from_slot(&record.slot),
             fork_retirement: record
                 .slot
                 .development_fork_retirement

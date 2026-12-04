@@ -134,6 +134,10 @@ message WindowsImportOrigin {
   uint64 draft_generation = 4;
   uint64 source_revision = 5;
   bool independent_copy = 6;
+  // Digests of the Windows retired journal and, if present, its archive marker.
+  // A retired origin is read-only and carries no foreign operation authority.
+  bytes retired_slot_sha256 = 7;
+  bytes archive_sha256 = 8;
 }
 message Slot {
   uint32 schema_version = 1;

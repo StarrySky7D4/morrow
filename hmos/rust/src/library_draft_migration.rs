@@ -1,18 +1,14 @@
-//! Translate verified Windows draft journals into fresh local editing sessions.
+//! Import active Windows drafts and read-only copies of retired journals.
 use super::convert;
 use crate::editor_draft;
+use crate::editor_draft_history::{self, WindowsArchive};
 use crate::library_protection::LibraryAudit;
 use crate::{CardView, Result, err, hex};
-use morrow_core::{
-    Error,
-    content::{Attachment, CardRecord},
-    dispatch::HostRuntime,
-    store::DesktopSnapshotCards,
-};
+use morrow_core::{Error, content::CardRecord, dispatch::HostRuntime, store::DesktopSnapshotCards};
 use morrow_editor_draft_model::{MAX_BODY_BYTES, proto, windows_snapshot as windows};
 use prost::Message;
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 const DRAFT_TYPE: &str = "org.morrow.host.editor-draft";
 
@@ -21,6 +17,18 @@ pub(super) struct DraftTransfer {
     pub drafts: usize,
     pub attachments: usize,
     pub copies: usize,
+    pub retired: usize,
+    pub archived: usize,
+    archived_bytes: u64,
+}
+
+impl DraftTransfer {
+    fn require_daily_capacity(&self) -> Result<()> {
+        if self.drafts + self.retired - self.archived >= editor_draft::MAX_JOURNALS {
+            return Err("LibraryMigrationDraftHistoryLimit".into());
+        }
+        Ok(())
+    }
 }
 
 fn decode(journal: &CardRecord) -> Result<windows::Slot> {
@@ -109,40 +117,109 @@ fn selected_pins(
     journal: &CardRecord,
     old: &windows::Slot,
     request: &windows::WriteRequest,
-) -> Result<Vec<(proto::AssetSelection, Attachment)>> {
+) -> Result<Vec<proto::StoredAsset>> {
     if old.assets.len() != request.assets.len() || old.assets.len() > 20 {
         return Err("LibraryMigrationDraftInvalid".into());
     }
     let pins = journal.attachments();
+    if !old.active && !pins.is_empty() {
+        return Err("LibraryMigrationDraftInvalid".into());
+    }
     let mut selected = Vec::with_capacity(old.assets.len());
     for (index, (asset, input)) in old.assets.iter().zip(&request.assets).enumerate() {
-        let pin = Attachment {
-            id: editor_draft::asset_pin(index),
-            display_name: asset.display_name.clone(),
-            media_type: asset.media_type.clone(),
-            byte_length: asset.byte_length,
-            sha256: asset
-                .sha256
-                .as_slice()
-                .try_into()
-                .map_err(|_| "LibraryMigrationDraftInvalid")?,
-        };
-        if pins.get(index) != Some(&pin)
-            || asset.pin_id != pin.id
+        if asset.pin_id != editor_draft::asset_pin(index)
             || asset.selection.as_ref() != Some(input)
             || input.origin > 4
         {
             return Err("LibraryMigrationDraftInvalid".into());
         }
-        let selection = proto::AssetSelection {
-            // Each original is staged and pinned under the new local ownership.
-            origin: 2,
-            asset_id: input.asset_id.clone(),
-            aliases: input.aliases.clone(),
+        let stored = proto::StoredAsset {
+            selection: Some(proto::AssetSelection {
+                origin: 2,
+                asset_id: input.asset_id.clone(),
+                aliases: input.aliases.clone(),
+            }),
+            pin_id: asset.pin_id.clone(),
+            display_name: asset.display_name.clone(),
+            media_type: asset.media_type.clone(),
+            byte_length: asset.byte_length,
+            sha256: asset.sha256.clone(),
         };
-        selected.push((selection, pin));
+        let pin = editor_draft::attachment(&stored).map_err(|_| "LibraryMigrationDraftInvalid")?;
+        if old.active && pins.get(index) != Some(&pin) {
+            return Err("LibraryMigrationDraftInvalid".into());
+        }
+        selected.push(stored);
     }
     Ok(selected)
+}
+
+fn import_retired(
+    host: &mut HostRuntime,
+    journal: &CardRecord,
+    old: &windows::Slot,
+    archive: Option<WindowsArchive>,
+    tally: &mut DraftTransfer,
+) -> Result<()> {
+    let request = old.request.as_ref().ok_or("LibraryMigrationDraftInvalid")?;
+    source_card(old, request)?;
+    let archive_sha256 = match archive {
+        Some(archive) => archive.verify(journal, old.generation, &request.encode_to_vec())?,
+        None => {
+            tally.require_daily_capacity()?;
+            Vec::new()
+        }
+    };
+    let already_archived = !archive_sha256.is_empty();
+    let values = request
+        .values
+        .as_ref()
+        .ok_or("LibraryMigrationDraftInvalid")?;
+    let values = proto::Values::decode(values.encode_to_vec().as_slice())
+        .map_err(|_| "LibraryMigrationDraftInvalid")?;
+    let pins = selected_pins(journal, old, request)?;
+    let identity = hex(&Sha256::digest(journal.summary().id.as_bytes()));
+    let local = proto::Slot {
+        schema_version: 1,
+        generation: 1,
+        request: Some(proto::WriteRequest {
+            schema_version: 1,
+            card_id: format!("windows-history-card-{identity}"),
+            draft_id: format!("windows-history-draft-{identity}"),
+            operation_id: format!("windows-history-import-{identity}"),
+            source_kind: 1,
+            values: Some(values),
+            assets: pins
+                .iter()
+                .filter_map(|pin| pin.selection.clone())
+                .collect(),
+            ..Default::default()
+        }),
+        assets: pins,
+        windows_import: Some(proto::WindowsImportOrigin {
+            schema_version: 1,
+            card_id: request.card_id.clone(),
+            draft_id: request.draft_id.clone(),
+            draft_generation: old.generation,
+            source_revision: request.source_revision,
+            retired_slot_sha256: Sha256::digest(journal.body()).to_vec(),
+            archive_sha256,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    editor_draft::import_windows_slot(host, local.clone())?;
+    if already_archived {
+        tally.archived_bytes = editor_draft_history::import_windows_archive(
+            host,
+            &local,
+            tally.archived,
+            tally.archived_bytes,
+        )?;
+        tally.archived += 1;
+    }
+    tally.retired += 1;
+    Ok(())
 }
 
 fn import_one(
@@ -150,12 +227,17 @@ fn import_one(
     host: &mut HostRuntime,
     journal: CardRecord,
     scratch: &Path,
+    archive: Option<WindowsArchive>,
     tally: &mut DraftTransfer,
 ) -> Result<()> {
     let old = decode(&journal)?;
     if !old.active {
-        return Ok(());
+        return import_retired(host, &journal, &old, archive, tally);
     }
+    if archive.is_some() {
+        return Err("LibraryMigrationDraftArchiveChanged".into());
+    }
+    tally.require_daily_capacity()?;
     let request = old.request.as_ref().ok_or("LibraryMigrationDraftInvalid")?;
     let archived = source_card(&old, request)?;
     let raw_values = request
@@ -194,7 +276,10 @@ fn import_one(
         source_kind: if local.is_some() { 0 } else { 1 },
         source_revision: local.as_ref().map_or(0, |value| value.summary().revision),
         values: Some(values),
-        assets: selected.iter().map(|(asset, _)| asset.clone()).collect(),
+        assets: selected
+            .iter()
+            .filter_map(|pin| pin.selection.clone())
+            .collect(),
         ..Default::default()
     };
     if local.is_none()
@@ -208,21 +293,17 @@ fn import_one(
     }
     morrow_editor_draft_model::validate_request(&local_request)
         .map_err(|_| "LibraryMigrationDraftInvalid")?;
-    let mut pins = Vec::with_capacity(selected.len());
-    for (selection, pin) in selected {
+    for pin in &selected {
         source
-            .stage_attachment(&journal_id, &pin, host.store_local_mut(), scratch)
+            .stage_attachment(
+                &journal_id,
+                &editor_draft::attachment(pin)?,
+                host.store_local_mut(),
+                scratch,
+            )
             .map_err(err)?;
-        pins.push(proto::StoredAsset {
-            selection: Some(selection),
-            pin_id: pin.id,
-            display_name: pin.display_name,
-            media_type: pin.media_type,
-            byte_length: pin.byte_length,
-            sha256: pin.sha256.to_vec(),
-        });
     }
-    let attachments = pins.len();
+    let attachments = selected.len();
     editor_draft::import_windows_slot(
         host,
         proto::Slot {
@@ -231,7 +312,7 @@ fn import_one(
             generation: 1,
             active: true,
             source_card: local.map_or_else(Vec::new, |card| card.encode()),
-            assets: pins,
+            assets: selected,
             windows_import: Some(proto::WindowsImportOrigin {
                 schema_version: 1,
                 card_id: request.card_id.clone(),
@@ -239,6 +320,7 @@ fn import_one(
                 draft_generation: old.generation,
                 source_revision: request.source_revision,
                 independent_copy,
+                ..Default::default()
             }),
             ..Default::default()
         },
@@ -256,10 +338,30 @@ pub(super) fn import(
     audit: &LibraryAudit,
 ) -> Result<DraftTransfer> {
     let mut tally = DraftTransfer::default();
+    let mut archives = BTreeMap::new();
     let mut failure = None;
     source
+        .visit_cards(editor_draft_history::TYPE, |card| {
+            if archives.len() >= editor_draft_history::MAX_ARCHIVED {
+                return Err(Error::Limit);
+            }
+            let marker = WindowsArchive::read(&card).map_err(|_| Error::Integrity)?;
+            if archives.insert(marker.journal_id(), marker).is_some() {
+                return Err(Error::Integrity);
+            }
+            Ok(())
+        })
+        .map_err(|error| {
+            if error == Error::Limit {
+                "LibraryMigrationDraftHistoryLimit"
+            } else {
+                "LibraryMigrationDraftArchiveChanged"
+            }
+        })?;
+    source
         .visit_cards(DRAFT_TYPE, |journal| {
-            import_one(source, host, journal, scratch, &mut tally)
+            let archive = archives.remove(&journal.summary().id);
+            import_one(source, host, journal, scratch, archive, &mut tally)
                 .and_then(|_| super::seal_if_needed(host.store_local_mut(), audit).map_err(err))
                 .map_err(|error| {
                     failure = Some(error);
@@ -267,5 +369,10 @@ pub(super) fn import(
                 })
         })
         .map_err(|error| failure.unwrap_or_else(|| err(error)))?;
+    if !archives.is_empty()
+        || editor_draft_history::inventory(host)?.draft_count() != tally.archived
+    {
+        return Err("LibraryMigrationDraftArchiveChanged".into());
+    }
     Ok(tally)
 }

@@ -1291,7 +1291,7 @@ struct Index {
       validateRecord(record, true);
       const updated: DraftHistoryRow = {
         card_id: row.card_id, draft_id: row.draft_id, generation: row.generation, request_sha256: row.request_sha256,
-        title: row.title, preview: row.preview, archive_operation: archive.archive_operation
+        title: row.title, preview: row.preview, archive_operation: archive.archive_operation, windows_history: row.windows_history
       };
       this.draftHistorySelected = updated; this.draftHistoryRecord = record; this.draftHistoryBlocked = false;
       this.draftHistoryArchiveCommand = undefined;
@@ -8295,7 +8295,8 @@ struct Index {
               Text(row.title || this.t('还没起名字的想法')).fontFamily(this.fontFamily || 'HarmonyOS Sans')
                 .fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.ink())
                 .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-              Text(this.t(row.archive_operation ? '已归档' : '已停用')).fontSize(11).fontColor(this.accent()).width('100%')
+              Text((row.windows_history ? 'Windows · ' : '') + this.t(row.archive_operation ? '已归档' : '已停用'))
+                .fontSize(11).fontColor(this.accent()).width('100%')
                 .id('draft-history-row-status:' + row.draft_id)
               if (row.preview) {
                 Text(row.preview).fontSize(11).fontColor(this.muted()).maxLines(2)
@@ -8317,7 +8318,7 @@ struct Index {
         Text(record.values.title.text || this.t('还没起名字的想法')).fontFamily(this.fontFamily || 'HarmonyOS Sans')
           .fontSize(20).fontWeight(FontWeight.Medium).fontColor(this.ink()).copyOption(CopyOptions.LocalDevice)
           .width('100%').id('draft-history-name')
-        Text(this.t(this.draftHistorySelected?.archive_operation ? '已归档' : '已停用') + ' · ' +
+        Text((record.windows_history ? 'Windows · ' : '') + this.t(this.draftHistorySelected?.archive_operation ? '已归档' : '已停用') + ' · ' +
           this.t(record.values.category) + ' · ' + this.t(record.values.stage))
           .fontSize(12).fontColor(this.accent()).width('100%').id('draft-history-detail-status')
         this.DraftReviewField('正文 · Markdown', record.values.description.text, 'draft-history-description')

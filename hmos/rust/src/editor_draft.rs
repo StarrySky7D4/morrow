@@ -151,6 +151,10 @@ pub(crate) fn charge(slot: &proto::Slot) -> Result<u64> {
     }
     Err("draft byte accounting did not converge".into())
 }
+pub(crate) fn windows_history_origin(slot: &proto::Slot) -> Option<&proto::WindowsImportOrigin> {
+    slot.windows_import.as_ref().filter(|origin| !origin.retired_slot_sha256.is_empty())
+}
+
 pub(crate) fn decode_body(raw: &[u8]) -> Result<proto::Slot> {
     if raw.len() > MAX_BODY_BYTES {
         return Err("draft body limit".into());
@@ -162,7 +166,22 @@ pub(crate) fn decode_body(raw: &[u8]) -> Result<proto::Slot> {
     let request = slot.request.as_ref().ok_or("draft request missing")?;
     if let Some(origin) = &slot.windows_import {
         identity(&origin.card_id, &origin.draft_id, &request.operation_id)?;
-        if origin.schema_version != 1 || origin.draft_generation == 0
+        if origin.schema_version != 1 || origin.draft_generation == 0 {
+            return Err("invalid Windows draft import origin".into());
+        }
+        if windows_history_origin(&slot).is_some() {
+            if slot.active || slot.generation != 1 || request.expected_generation != 0
+                || request.source_kind != 1 || request.card_id == origin.card_id
+                || request.draft_id == origin.draft_id || origin.independent_copy
+                || origin.draft_generation < 2 || origin.retired_slot_sha256.len() != 32
+                || !matches!(origin.archive_sha256.len(), 0 | 32)
+                || !slot.consumed_imports.is_empty()
+                || slot.development_fork_link.is_some() || slot.development_fork_retirement.is_some()
+                || slot.development_business_link.is_some() || slot.development_business_retirement.is_some()
+            {
+                return Err("invalid retired Windows draft import".into());
+            }
+        } else if !origin.archive_sha256.is_empty()
             || (origin.independent_copy && (request.source_kind != 1 || request.card_id == origin.card_id))
             || (!origin.independent_copy && (request.card_id != origin.card_id
                 || (request.source_kind == 0) != (origin.source_revision != 0)))
@@ -467,18 +486,20 @@ fn check_active_capacity(host: &HostRuntime, id: &str, active_bytes: u64, is_new
     crate::editor_intent::check_capacity(host, id, active_bytes, is_new)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, test))]
 pub(crate) fn import_windows_slot(host: &mut HostRuntime, mut slot: proto::Slot) -> Result<()> {
     let request = slot.request.as_ref().ok_or("draft request missing")?;
-    if slot.windows_import.is_none() || !slot.active || slot.generation != 1
+    if slot.windows_import.is_none() || slot.active == windows_history_origin(&slot).is_some() || slot.generation != 1
         || request.expected_generation != 0 || !slot.consumed_imports.is_empty()
     {
         return Err("expected a new Windows draft import".into());
     }
     let id = key(&request.card_id, &request.draft_id);
     let operation = request.operation_id.clone();
-    slot.active_bytes = charge(&slot)?;
-    check_active_capacity(host, &id, slot.active_bytes, true)?;
+    if slot.active {
+        slot.active_bytes = charge(&slot)?;
+        check_active_capacity(host, &id, slot.active_bytes, true)?;
+    }
     let start = std::time::Instant::now();
     write_draft_journal(host, &id, &operation, 0, &slot,
         || u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX), &mut "not_committed")
