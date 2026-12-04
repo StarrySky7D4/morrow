@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-04 **v161 / dev151** 对照 Flutter 的 GFM 链接和代码阅读，鸿蒙沿用 Rust Markdown 投影与链接校验，为正文、列表和表格中的裸网址及邮箱生成链接。代码块可横向滚动，继续纳入原生正文选区。[v161 验证](../reports/ui-source/v161/validation.md)
+
 2026-12-04 **v160 / dev150** 对照 Flutter 补齐视频和音频附件后缀，旧附件在预览时按文件名识别。沿用 Rust 草稿暂存和文件导出，预览核对附件长度和 SHA-256。解码失败关闭原播放器后可调用系统打开。[v160 验证](../reports/ui-source/v160/validation.md)
 
 2026-12-04 **v159 / dev149** 卡片详情和编辑器预览将 Rust 的 Markdown 渲染结果接入鸿蒙原生连续选区，支持跨段拖选、全选和系统复制。[v159 验证](../reports/ui-source/v159/validation.md)

@@ -23,6 +23,7 @@ morrow-network-listener = { path = "../shared/network-listener" }
 prost = "=0.14.4"
 lz4_flex = { version = "=0.14.0", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
 pulldown-cmark = { version = "=0.13.4", default-features = false }
+regex = "=1.13.1"
 sha2 = "=0.10.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }

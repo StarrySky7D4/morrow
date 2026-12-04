@@ -1504,6 +1504,7 @@ dependencies = [
  "morrow-workbench-plugin",
  "prost",
  "pulldown-cmark",
+ "regex",
  "reqwest",
  "ring",
  "roxmltree",

@@ -2,7 +2,9 @@
 //! Flutter reference: lib/content/idea_markdown.dart and rich_content.dart.
 use morrow_workbench_plugin::capture;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use regex::Regex;
 use serde::Serialize;
+use std::sync::LazyLock;
 
 pub const MAX_GRAPHEMES: usize = 20_000;
 const MAX_INPUT_BYTES: usize = 512 * 1024;
@@ -77,7 +79,10 @@ fn limit(ok: bool, name: &str) -> Result<()> {
 }
 fn text_limit(input: &str) -> Result<()> {
     limit(input.len() <= MAX_INPUT_BYTES, "InputBytes")?;
-    limit(crate::editor_field::grapheme_count(input) <= MAX_GRAPHEMES, "Grapheme")
+    limit(
+        crate::editor_field::grapheme_count(input) <= MAX_GRAPHEMES,
+        "Grapheme",
+    )
 }
 
 /// Reuse the original protocol's URL policy, then reject control-character
@@ -153,6 +158,54 @@ fn safe_href(value: &str, image: bool) -> String {
         return String::new();
     }
     safe
+}
+
+static BARE_LINKS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?P<prefix>(?i:https?://|ftp://|www\.))[^\s<>]+|",
+        r"[-_.+A-Za-z0-9]+@(?:[-_A-Za-z0-9]+\.)+[-_A-Za-z0-9]*[A-Za-z0-9]",
+    ))
+    .expect("valid bare-link syntax")
+});
+
+// GFM keeps prose punctuation outside a link and retains balanced path parentheses.
+fn bare_web_label(candidate: &str, prefix_len: usize) -> Option<&str> {
+    let mut label = candidate.trim_end_matches(['?', '!', '.', ',', ':', '*', '_', '~']);
+    if label.ends_with(')') {
+        let trailing = label.bytes().rev().take_while(|&byte| byte == b')').count();
+        let opens = label.bytes().filter(|&byte| byte == b'(').count();
+        let closes = label.bytes().filter(|&byte| byte == b')').count();
+        label = &label[..label.len() - trailing.min(closes.saturating_sub(opens))];
+    } else if let Some((before, entity)) = label.rsplit_once('&')
+        && let Some(name) = entity.strip_suffix(';')
+        && !name.is_empty()
+        && name.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    {
+        label = before;
+    }
+
+    let host = label
+        .get(prefix_len..)?
+        .split(['/', '?', '#', ':'])
+        .next()?;
+    let mut labels = host.rsplit('.');
+    for part in [labels.next()?, labels.next()?] {
+        if part.is_empty()
+            || !part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        {
+            return None;
+        }
+    }
+    labels
+        .all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        })
+        .then_some(label)
 }
 
 /// Only the description uses the original TSV conversion. Preflight all rows
@@ -299,6 +352,56 @@ impl Projector {
         let mut run = self.style(code);
         run.text = text.into();
         self.push_run(run)
+    }
+    fn inline_text(&mut self, text: &str) -> Result<()> {
+        if !text.contains('.')
+            || !self.links.is_empty()
+            || !self.images.is_empty()
+            || self
+                .active
+                .as_ref()
+                .is_some_and(|block| block.kind == "code")
+        {
+            return self.text(text, false);
+        }
+        let mut end = 0;
+        for found in BARE_LINKS.captures_iter(text) {
+            let candidate = found.get(0).expect("whole match");
+            let start = candidate.start();
+            let (label, destination) = if let Some(prefix) = found.name("prefix") {
+                let previous = text[..start].chars().next_back();
+                if previous.is_some_and(|ch| !ch.is_whitespace() && !"*_~(>".contains(ch)) {
+                    continue;
+                }
+                let Some(label) = bare_web_label(candidate.as_str(), prefix.as_str().len()) else {
+                    continue;
+                };
+                let destination = if prefix.as_str().eq_ignore_ascii_case("www.") {
+                    format!("http://{label}")
+                } else {
+                    label.to_owned()
+                };
+                (label, destination)
+            } else {
+                if text[candidate.end()..].starts_with(['_', '-']) {
+                    continue;
+                }
+                let label = candidate.as_str();
+                (label, format!("mailto:{label}"))
+            };
+            let href = safe_href(&destination, false);
+            if href.is_empty() {
+                continue;
+            }
+            self.link_budget(&href, "")?;
+            self.text(&text[end..start], false)?;
+            let mut run = self.style(false);
+            run.text = label.into();
+            run.href = href;
+            self.push_run(run)?;
+            end = start + label.len();
+        }
+        self.text(&text[end..], false)
     }
     fn start(&mut self, tag: Tag<'_>) -> Result<()> {
         limit(self.stack.len() < MAX_DEPTH, "Depth")?;
@@ -462,11 +565,38 @@ impl Projector {
 
 pub fn project(input: &str) -> Result<MarkdownDoc> {
     text_limit(input)?;
+    match project_document(input, true) {
+        // Optional link metadata must not hide an otherwise readable body.
+        Err(reason)
+            if matches!(
+                reason.as_str(),
+                "MarkdownLimit:Links"
+                    | "MarkdownLimit:Strings"
+                    | "MarkdownLimit:Runs"
+                    | "MarkdownLimit:JSON"
+            ) =>
+        {
+            project_document(input, false)
+        }
+        result => result,
+    }
+}
+
+fn project_document(input: &str, autolinks: bool) -> Result<MarkdownDoc> {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut out = Projector::default();
+    let mut plain = String::new();
     for (i, event) in Parser::new_ext(input, options).enumerate() {
         limit(i < MAX_EVENTS, "Events")?;
+        if autolinks && let Event::Text(text) = event {
+            plain.push_str(&text);
+            continue;
+        }
+        if !plain.is_empty() {
+            out.inline_text(&plain)?;
+            plain.clear();
+        }
         match event {
             Event::Start(tag) => out.start(tag)?,
             Event::End(end) => out.end(end)?,
@@ -482,6 +612,9 @@ pub fn project(input: &str) -> Result<MarkdownDoc> {
             Event::TaskListMarker(checked) => out.task(checked)?,
             _ => return Err("UnsupportedMarkdownNode".into()),
         }
+    }
+    if !plain.is_empty() {
+        out.inline_text(&plain)?;
     }
     out.flush()?;
     if !out.stack.is_empty() {
@@ -503,6 +636,88 @@ mod tests {
     fn text(b: &MarkdownBlock) -> String {
         b.runs.iter().map(|r| r.text.as_str()).collect()
     }
+    #[test]
+    fn bare_links_keep_prose_punctuation_styles_and_table_cells() {
+        let paragraph = "Visit https://example.test/path?q=one&mode=read, www.example.test \
+            and reader+tag@example.test.";
+        let doc = project(&format!(
+            "{paragraph}\n\n**https://example.test/emphasis** (https://example.test/path(one)).\n\n\
+             | Link | Code |\n| --- | --- |\n| https://example.test/table | `https://example.test/literal` |"
+        ))
+        .unwrap();
+        assert_eq!(text(&doc.blocks[0]), paragraph);
+        let links: Vec<_> = doc.blocks[0]
+            .runs
+            .iter()
+            .filter(|run| !run.href.is_empty())
+            .map(|run| (run.text.as_str(), run.href.as_str()))
+            .collect();
+        assert_eq!(
+            links,
+            [
+                (
+                    "https://example.test/path?q=one&mode=read",
+                    "https://example.test/path?q=one&mode=read"
+                ),
+                ("www.example.test", "http://www.example.test"),
+                ("reader+tag@example.test", "mailto:reader+tag@example.test"),
+            ]
+        );
+        let styled = &doc.blocks[1].runs;
+        assert!(styled[0].bold && styled[0].href == "https://example.test/emphasis");
+        assert!(
+            styled
+                .iter()
+                .any(|run| run.href == "https://example.test/path(one)")
+        );
+        assert_eq!(
+            text(&doc.blocks[1]),
+            "https://example.test/emphasis (https://example.test/path(one))."
+        );
+        let cells = &doc.blocks[2].rows[1].cells;
+        assert_eq!(cells[0].runs[0].href, "https://example.test/table");
+        assert!(cells[1].runs[0].code && cells[1].runs[0].href.is_empty());
+    }
+
+    #[test]
+    fn bare_links_respect_explicit_markup_and_the_shared_url_policy() {
+        let input = "`https://example.test/code` [https://example.test/label](javascript:alert) \
+            ![https://example.test/alt](attachment:image.png) \
+            http://account@example.test https://example.test/%0a ftp://example.test/ \
+            ahttps://example.test/prefix reader@example.test- [explicit](https://example.test/chosen)\n\n\
+            ```text\nhttps://example.test/fence\n```";
+        let doc = project(input).unwrap();
+        let urls: Vec<_> = doc.blocks[0]
+            .runs
+            .iter()
+            .filter(|run| !run.image && !run.href.is_empty())
+            .map(|run| run.href.as_str())
+            .collect();
+        assert_eq!(urls, ["https://example.test/chosen"]);
+        let image = doc.blocks[0].runs.iter().find(|run| run.image).unwrap();
+        assert_eq!(image.href, "attachment:image.png");
+        assert_eq!(image.text, "https://example.test/alt");
+        assert_eq!(text(&doc.blocks[1]), "https://example.test/fence\n");
+        assert!(
+            doc.blocks[1]
+                .runs
+                .iter()
+                .all(|run| run.code && run.href.is_empty())
+        );
+    }
+
+    #[test]
+    fn bare_link_metadata_can_exhaust_its_budget_without_losing_body_text() {
+        let input = format!("https://example.test/{}", "😀".repeat(17_000));
+        assert_eq!(
+            project_document(&input, true).unwrap_err(),
+            "MarkdownLimit:Links"
+        );
+        let doc = project(&input).unwrap();
+        assert_eq!(text(&doc.blocks[0]), input);
+        assert!(doc.blocks[0].runs.iter().all(|run| run.href.is_empty()));
+    }
+
     #[test]
     fn headings_inline_styles_soft_breaks_and_code_are_preserved() {
         let doc = project("# 标题😀\n\nplain **bold *nested*** ~~gone~~ `a<b>`\nnext\n\n```rust extra\nlet x = 1;\n\nlet y = 2;\n```\n\n---").unwrap();

@@ -151,8 +151,12 @@ export struct MarkdownPreview {
             else if (block.kind === 'table') { this.Table(block, index, markdownTableColumns(block)) }
             else if (block.kind === 'code') {
               if (block.language) { Text(block.language).fontSize(10).fontColor(this.muted).copyOption(CopyOptions.None) }
-              Text(block.runs.map((run: MarkdownRun) => run.text).join('')).fontFamily('monospace').fontSize(12)
-                .fontColor(this.accent).lineHeight(20).width('100%')
+              Scroll() {
+                Text(block.runs.map((run: MarkdownRun) => run.text).join('')).fontFamily('monospace').fontSize(12)
+                  .fontColor(this.accent).lineHeight(20).width(LayoutPolicy.wrapContent)
+                  .id('markdown-code-text:' + index.toString())
+              }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).scrollBarColor(this.line)
+                .width('100%').height(LayoutPolicy.wrapContent).id('markdown-code-scroll:' + index.toString())
             } else { this.Content(block.runs, this.blockFontSize(block), block.kind === 'heading') }
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
             .padding(block.kind === 'code' || block.quote > 0 ? 12 : 0)

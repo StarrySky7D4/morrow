@@ -69,7 +69,7 @@ import { GlassBorderPaint, GlassMaterialRim, GlassMaterialAnimator, GlassPaint, 
   blendGlassPaint, blendInputAppearance, glassShadowOptions } from './GlassMaterialMotion';
 import { RecessedGlassRelief } from './RecessedGlassRelief';
 import { AmbientBackdrop, IdeaOrb, GlassRim, PaperBackdrop } from './StudioArtwork';
-import { common } from '@kit.AbilityKit';
+import { common, wantConstant } from '@kit.AbilityKit';
 import { NodeContent, LazyVWaterFlowLayout, LazyVWaterFlowLayoutAttribute, LengthMetrics, KeyboardAvoidMode, window } from '@kit.ArkUI';
 import { KeyCode } from '@kit.InputKit';
 import { util } from '@kit.ArkTS';
@@ -2069,7 +2069,11 @@ struct Index {
       (!value.startsWith('https://') && !value.startsWith('http://') && !value.startsWith('mailto:'))) { return; }
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      await context.openLink(href, { appLinkingOnly: false, hideFailureTipDialog: true });
+      if (value.startsWith('mailto:')) {
+        await context.startAbility({ action: wantConstant.Action.ACTION_SEND_TO_DATA, uri: href });
+      } else {
+        await context.openLink(href, { appLinkingOnly: false, hideFailureTipDialog: true });
+      }
     } catch (_) { if (this.pageAlive) { this.message = '链接无法打开，请检查可用的浏览器或邮件应用。'; } }
   }
   private draftTextChanged(name: string, value: string, preview?: PreviewText): void {
