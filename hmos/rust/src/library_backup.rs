@@ -218,7 +218,10 @@ pub(crate) fn restore_snapshot(
     if Store::audit_workspace_identity_at(&database).map_err(err)? != identity {
         return Err(INVALID_ARCHIVE.into());
     }
-    require_sealed(&Store::open_read_only_audited(&database, trust.clone()).map_err(err)?)?;
+    let restored = Store::open_read_only_audited(&database, trust.clone()).map_err(err)?;
+    require_sealed(&restored)?;
+    crate::library_appearance_backup::read(&restored, "")?;
+    drop(restored);
     publish_key(&staging.path().join(KEY_FILE), &manifest.protected_key)?;
     selection.register(root, staging, LibraryKind::Recovered, String::new(), trust)
 }

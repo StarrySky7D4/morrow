@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { AttachmentFiles } from '../model/AttachmentFiles';
+import { LibraryBackupAppearance } from '../model/LibraryAppearance';
 import { libraryPresentation } from '../model/LibraryPresentation';
 import { workbench } from '../model/Workbench';
 import { uiText } from '../model/UiStrings';
@@ -52,6 +53,10 @@ export function libraryProtectionNotice(error: string, locale: string): string {
       return zh ? '保护文件状态待核对。请重新打开资料库核对结果。' : 'Reopen the library to confirm the protection file status.';
     case 'LibraryBackupInvalid':
       return zh ? '备份文件格式或完整性校验不通过。' : 'The backup failed its format or integrity check.';
+    case 'LibraryBackupAppearanceInvalid':
+      return zh ? '备份中的工作台外观未通过校验。' : 'The workbench appearance in the backup could not be verified.';
+    case 'LibraryBackupAppearanceChanged':
+      return zh ? '资料库或前台状态已变化，请重新开始备份。' : 'The library or active window changed. Start the backup again.';
     case 'LibraryBackupDifferentPlatform':
       return zh ? '请选择在本应用中保存的鸿蒙备份。' : 'Choose a HarmonyOS backup saved by this app.';
     case 'LibraryMigrationWindowsBackupRequired':
@@ -124,6 +129,7 @@ export struct LibraryProtection {
   @Prop startup: boolean = false;
   @Prop startupMessage: string = '';
   onRetry: () => void = (): void => {};
+  appearanceForBackup: () => Promise<LibraryBackupAppearance | undefined> = async (): Promise<undefined> => undefined;
   @State private status: ProtectionStatus | undefined = undefined;
   @State private busy: boolean = false;
   @State private reviewing: boolean = false;
@@ -232,12 +238,23 @@ export struct LibraryProtection {
       const stamp = Date.now();
       const name = snapshot ? `morrow-library-${stamp}.morrowbackup` : `morrow-protection-${stamp}.backup`;
       const command: ProtectionCommand = { action: snapshot ? 'library_backup_snapshot' : 'library_backup_key' };
+      let captured: boolean = false;
       const saved = await new AttachmentFiles(this.context()).exportToPicker(JSON.stringify(command), name,
-        (request: string, fd: number): Promise<string> => workbench.exportFd(request, fd), true,
+        async (request: string, fd: number): Promise<string> => {
+          if (!snapshot) { return workbench.exportFd(request, fd); }
+          const appearance = await this.appearanceForBackup();
+          if (!appearance) { return workbench.exportFd(request, fd); }
+          captured = true;
+          return workbench.exportLibrarySnapshot(appearance, fd);
+        }, true,
         snapshot ? SNAPSHOT_LIMIT : KEY_LIMIT);
       if (this.alive && saved) {
         this.notice = snapshot ? this.t('内容库备份已保存。', 'Library backup saved.') :
           this.t('保护文件已保存。', 'Protection file saved.');
+        if (snapshot) {
+          this.notice += captured ? this.t(' 已包含确认的工作台外观。', ' Includes the confirmed workbench appearance.') :
+            this.t(' 当前外观尚未核对。', ' The current appearance could not be confirmed.');
+        }
       }
     } catch (error) {
       if (this.alive) { this.notice = libraryProtectionNotice((error as Error).message, this.locale); }

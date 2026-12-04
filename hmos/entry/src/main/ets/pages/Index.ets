@@ -46,7 +46,7 @@ import { AppearanceSnapshot, InputAppearance, MaterialChoice, TipItem, TipTexts,
 import { workspaceTipItems, replaceWorkspaceTips, moveTipItem } from '../model/WorkspaceTips';
 import { RotatingTip } from './RotatingTip';
 import { AppearancePreferences, AppearancePreferenceView, appearancePreferenceStatus, appearancePreferenceName,
-  appearancePreferenceKey, validateAppearanceCandidate } from '../model/AppearancePreferences';
+  appearancePreferenceKey, decodeAppearancePreferences, encodeAppearancePreferences, validateAppearanceCandidate } from '../model/AppearancePreferences';
 import { FontChoice, FontView } from '../model/FontWorkbench';
 import { FontFiles, applicationFontFiles } from '../model/FontFiles';
 import { ThemeEntry, ThemePresentation, ThemeTokens, ThemeView, ThemeWorkbench } from '../model/ThemeWorkbench';
@@ -75,7 +75,7 @@ import { KeyCode } from '@kit.InputKit';
 import { util } from '@kit.ArkTS';
 import native from 'libmorrow.so';
 import { CardView, Command, Reply, TaskView, workbench } from '../model/Workbench';
-import { windowsAppearanceSeed } from '../model/LibraryAppearance';
+import { LibraryBackupAppearance, windowsAppearanceSeed } from '../model/LibraryAppearance';
 import { CardDeletion, confirmedCardDeletion, deletionUndoRemaining } from '../model/CardDeletion';
 import { CodexLink, CodexLinkRequest, CodexProposal, CodexReferenceChoice, CodexTurn, canReviewCodexOriginal } from '../model/CodexAssist';
 import { CodexAttachmentPage, readCodexAttachment } from '../model/CodexAttachment';
@@ -4071,17 +4071,27 @@ struct Index {
   private async prepareLibraryAppearance(): Promise<void> {
     const scope = this.libraryScope;
     let seed: string | undefined;
+    let scoped: boolean = false;
     let failed: boolean = false;
-    if (scope) {
-      try {
-        const command = new Command(); command.action = 'library_windows_appearance';
-        const reply = await workbench.send(JSON.stringify(command));
-        if (!reply.ok || reply.library_scope !== scope) { throw new Error('Windows appearance unavailable'); }
-        if (reply.library_appearance) { seed = windowsAppearanceSeed(reply.library_appearance); }
-      } catch (_) { failed = true; }
-    }
+    try {
+      const command = new Command(); command.action = 'library_appearance_read';
+      const reply = await workbench.send(JSON.stringify(command));
+      if (!reply.ok || (reply.library_scope ?? '') !== scope) { throw new Error('Library appearance unavailable'); }
+      const snapshot = reply.appearance_snapshot;
+      if (snapshot) {
+        if (typeof snapshot.raw !== 'string' || typeof snapshot.scoped !== 'boolean') {
+          throw new Error('Invalid appearance snapshot');
+        }
+        decodeAppearancePreferences(snapshot.raw);
+        seed = snapshot.raw;
+        scoped = snapshot.scoped;
+      } else if (reply.library_appearance) {
+        seed = windowsAppearanceSeed(reply.library_appearance);
+        scoped = true;
+      }
+    } catch (_) { failed = true; }
     if (!this.pageAlive || this.libraryScope !== scope) { return; }
-    const namespace = seed !== undefined || failed ? appearancePreferenceName + '-' + scope : appearancePreferenceName;
+    const namespace = scope && (scoped || failed) ? appearancePreferenceName + '-' + scope : appearancePreferenceName;
     if (namespace !== this.appearanceNamespace || seed !== this.appearanceSeed || failed !== this.appearanceSeedFailed) {
       this.appearanceEpoch++;
       this.appearancePreferences?.dispose();
@@ -4108,7 +4118,7 @@ struct Index {
         read: async (): Promise<string | undefined> => {
           const saved = open();
           if (!saved.hasSync(appearancePreferenceKey)) {
-            if (failed) { throw new Error('Windows appearance unavailable'); }
+            if (failed) { throw new Error('Library appearance unavailable'); }
             return seed;
           }
           const raw = saved.getSync(appearancePreferenceKey, '');
@@ -4124,6 +4134,14 @@ struct Index {
       });
     }
     return this.appearancePreferences;
+  }
+  private async appearanceForBackup(): Promise<LibraryBackupAppearance | undefined> {
+    const scope = this.libraryScope, owner = this.appearanceOwner();
+    await this.appearanceOperation;
+    if (!this.appearanceOwned(owner) || this.libraryScope !== scope) { throw new Error('LibraryBackupAppearanceChanged'); }
+    const view = this.appearancePreferences?.view();
+    if (!view?.current) { return undefined; }
+    return { scope, raw: view.originalRaw ?? encodeAppearancePreferences(view.current, undefined) };
   }
   private refreshAppearanceState(): void {
     if (!this.pageAlive || !this.foreground || !this.appearancePreferences) { return; }
@@ -7655,7 +7673,8 @@ struct Index {
               Column() {
                 LibraryProtection({ foreground: this.foreground, locale: this.locale, ink: this.ink(), muted: this.muted(),
                   accent: this.accent(), line: this.line(), edgeWidth: this.styleEdgeWidth(), controlRadius: this.round(12),
-                  fontFamily: this.fontFamily || 'HarmonyOS Sans' })
+                  fontFamily: this.fontFamily || 'HarmonyOS Sans',
+                  appearanceForBackup: (): Promise<LibraryBackupAppearance | undefined> => this.appearanceForBackup() })
               }.width('100%').padding(19).borderRadius(this.glassCorner(22, 'panel:appearance'))
                 .backdropBlur(this.glassPaint('panel:appearance').blur).linearGradient(this.glassPaint('panel:appearance').gradient)
                 .border(this.glassBorder('appearance'))

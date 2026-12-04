@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-04 **v164 / dev154** 内容库备份会带上备份时已确认的工作台外观。恢复副本后，可继续独立调整主题、组件材质和布局。[v164 验证](reports/ui-source/v164/validation.md)
+
 2026-12-04 **v163 / dev153** Windows 备份中的工作台外观可随资料库迁入，包括主题、组件材质、两侧面板布局、语言和系统字体名称。迁入后在该资料库内调整的外观会独立保存。[v163 验证](reports/ui-source/v163/validation.md)
 
 2026-12-04 **v162 / dev152** 导入 Windows 备份后，可在「草稿历史」查看已停用和已归档的草稿。历史导出包含正文、原草稿身份和附件记录。[v162 验证](reports/ui-source/v162/validation.md)

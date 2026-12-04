@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-04 **v164 / dev154** 对齐 Windows 内容库快照的外观恢复。鸿蒙沿用现有外观写入与确认逻辑，在导出前将最后一次确认的完整外观纳入 Rust 审计快照，并在恢复副本时读回。[v164 验证](../reports/ui-source/v164/validation.md)
+
 2026-12-04 **v163 / dev153** 导入 Windows 备份时恢复工作台主题、组件材质与跟随关系、两侧面板布局、语言和系统字体名称。复用 Rust 审计快照和 Windows 工作台设置解码，鸿蒙沿用现有外观设置与保存逻辑。[v163 验证](../reports/ui-source/v163/validation.md)
 
 2026-12-04 **v162 / dev152** 对照 Windows 草稿历史，导入备份时保留停用记录、归档状态和已释放附件的名称、长度及摘要。复用 Rust 备份校验、资料库选择、草稿历史和 JSON 导出。[v162 验证](../reports/ui-source/v162/validation.md)

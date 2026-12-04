@@ -22,6 +22,7 @@ extern "C" char *morrow_hmos_editor_input(const char *);
 // fails. Caller FDs are synchronously duplicated before NAPI returns.
 extern "C" char *morrow_hmos_import(const char *, int owned_fd);
 extern "C" char *morrow_hmos_export(const char *, int owned_fd);
+extern "C" char *morrow_hmos_library_snapshot(const char *, int owned_fd, const char *appearance);
 extern "C" char *morrow_hmos_prepare(int source_owned_fd, int destination_owned_fd, uint64_t max_bytes);
 extern "C" char *morrow_hmos_music_prepare(int source_owned_fd, int destination_owned_fd, uint64_t max_bytes, int container_format);
 extern "C" char *morrow_hmos_font_inspect(int owned_fd);
@@ -32,10 +33,11 @@ extern "C" void morrow_hmos_free(char *);
 
 namespace {
 constexpr size_t MAX_REQUEST = 512 * 1024;
+constexpr size_t MAX_APPEARANCE = 4 * 1024 * 1024;
 constexpr uint64_t MAX_FILE_BYTES = 200ULL * 1024 * 1024;
-bool Read(napi_env env, napi_value value, std::string &result) {
+bool Read(napi_env env, napi_value value, std::string &result, size_t limit = MAX_REQUEST) {
     size_t length = 0;
-    if (napi_get_value_string_utf8(env, value, nullptr, 0, &length) != napi_ok || length > MAX_REQUEST) return false;
+    if (napi_get_value_string_utf8(env, value, nullptr, 0, &length) != napi_ok || length > limit) return false;
     std::vector<char> bytes(length + 1);
     if (napi_get_value_string_utf8(env, value, bytes.data(), bytes.size(), &length) != napi_ok) return false;
     result.assign(bytes.data(), length);
@@ -59,11 +61,11 @@ bool ReadField(napi_env env, napi_value value, std::string &result) {
     return Read(env, value, result);
 }
 napi_value Undefined(napi_env env) { napi_value v; napi_get_undefined(env, &v); return v; }
-enum class Operation { Request, EditorField, EditorInput, Import, Export, Prepare, MusicPrepare, FontInspect, CodexPdf, ClipboardConvert, ClipboardImage };
+enum class Operation { Request, EditorField, EditorInput, Import, Export, LibrarySnapshot, Prepare, MusicPrepare, FontInspect, CodexPdf, ClipboardConvert, ClipboardImage };
 struct Work {
     napi_async_work work{};
     napi_deferred deferred{};
-    std::string request, reply;
+    std::string request, reply, appearance;
     Operation operation = Operation::Request;
     int source_fd = -1, destination_fd = -1;
     int music_container_format = -1;
@@ -113,6 +115,8 @@ void Execute(napi_env, void *data) {
         case Operation::EditorInput: reply = morrow_hmos_editor_input(w->request.c_str()); break;
         case Operation::Import: reply = morrow_hmos_import(w->request.c_str(), std::exchange(w->source_fd, -1)); break;
         case Operation::Export: reply = morrow_hmos_export(w->request.c_str(), std::exchange(w->source_fd, -1)); break;
+        case Operation::LibrarySnapshot:
+            reply = morrow_hmos_library_snapshot(w->request.c_str(), std::exchange(w->source_fd, -1), w->appearance.c_str()); break;
         case Operation::FontInspect: reply = morrow_hmos_font_inspect(std::exchange(w->source_fd, -1)); break;
         case Operation::CodexPdf: reply = morrow_hmos_codex_pdf(w->request.c_str(), std::exchange(w->source_fd, -1)); break;
         case Operation::ClipboardConvert: reply = morrow_hmos_clipboard_convert(w->request.c_str(), std::exchange(w->source_fd, -1)); break;
@@ -195,12 +199,14 @@ napi_value EditorInput(napi_env env, napi_callback_info info) {
     return Queue(env, std::move(work));
 }
 napi_value Transfer(napi_env env, napi_callback_info info, Operation operation) {
-    size_t argc = 3; napi_value argv[3]; int fd;
+    size_t argc = 4; napi_value argv[4]; int fd;
     if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok) {
         napi_throw_type_error(env, "NATIVE_NOT_STARTED", "Cannot read file transfer arguments"); return nullptr;
     }
     auto work = std::make_unique<Work>(); work->operation = operation;
-    if (argc != 2 || !Read(env, argv[0], work->request) || !ReadFd(env, argv[1], fd)) {
+    const bool snapshot = operation == Operation::LibrarySnapshot;
+    if (argc != (snapshot ? 3 : 2) || !Read(env, argv[0], work->request) || !ReadFd(env, argv[1], fd) ||
+        (snapshot && !Read(env, argv[2], work->appearance, MAX_APPEARANCE))) {
         napi_throw_type_error(env, "NATIVE_NOT_STARTED", "Expected bounded request and authorized file descriptor"); return nullptr;
     }
     work->source_fd = Duplicate(fd);
@@ -211,6 +217,7 @@ napi_value Transfer(napi_env env, napi_callback_info info, Operation operation) 
 }
 napi_value ImportFile(napi_env env, napi_callback_info info) { return Transfer(env, info, Operation::Import); }
 napi_value ExportFile(napi_env env, napi_callback_info info) { return Transfer(env, info, Operation::Export); }
+napi_value LibrarySnapshot(napi_env env, napi_callback_info info) { return Transfer(env, info, Operation::LibrarySnapshot); }
 napi_value CodexPdf(napi_env env, napi_callback_info info) { return Transfer(env, info, Operation::CodexPdf); }
 napi_value ClipboardConvert(napi_env env, napi_callback_info info) { return Transfer(env, info, Operation::ClipboardConvert); }
 napi_value ClipboardImage(napi_env env, napi_callback_info info) {
@@ -344,6 +351,7 @@ napi_value Init(napi_env env, napi_value exports) {
         {"editorInput",nullptr,EditorInput,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"importFile",nullptr,ImportFile,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"exportFile",nullptr,ExportFile,nullptr,nullptr,nullptr,napi_default,nullptr},
+        {"librarySnapshot",nullptr,LibrarySnapshot,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"codexPdf",nullptr,CodexPdf,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"prepareFile",nullptr,PrepareFile,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"prepareMusicFile",nullptr,PrepareMusicFile,nullptr,nullptr,nullptr,napi_default,nullptr},

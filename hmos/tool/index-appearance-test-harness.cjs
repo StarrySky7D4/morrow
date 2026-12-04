@@ -36,7 +36,7 @@ const fieldNames=['appearanceStatus','appearanceView','appearanceNamespace','app
   'locale','daily','materials','visualStyle','styleDepth','tipTexts','tipDraft','tipCaption','tipEpoch','tipSaveError','tipFocused','materialSaving',
   'tipChanged','useDefaultTips','useDefaultCaption','materialDraft','materialReturnPage','tipRowAreas','draggedTip'];
 const methodNames=['start','appearanceOwner','appearanceOwned','prepareLibraryAppearance','appearanceModel','refreshAppearanceState','waitAppearanceForeground','applyAppearance','restoreAppearance',
-  'appearanceUiValue','previewAppearanceInput','persistAppearance','recoverAppearance','saveAppearancePreview','revokeFontRoute',
+  'appearanceUiValue','previewAppearanceInput','persistAppearance','recoverAppearance','saveAppearancePreview','revokeFontRoute','appearanceForBackup',
   'revokeTextureRoute','backgroundModeChanged','themeOverridesMaterials','textureShouldPlay','textureRouteOpen','canEditTexture','openTextureLink','applyTextureLink',
   'closeTextureLink','studioDialogsAnimate','beginStudioExit','finishStudioExit','releaseStudioInput',
   'importTexture','syncTextureCanvas','texturePlaybackFailed',
@@ -89,8 +89,9 @@ function harness(options={}) {
     const { action } = JSON.parse(wire);
     const library_scope = options.libraryScope ?? '';
     if (action === 'open') { return {ok:true, cards:[], library_scope}; }
-    assert.equal(action,'library_windows_appearance');
-    return {ok:true, library_scope, library_appearance:options.readWindowsAppearance?.()};
+    assert.equal(action,'library_appearance_read');
+    return {ok:true, library_scope, library_appearance:options.readWindowsAppearance?.(),
+      appearance_snapshot:options.appearanceSnapshot};
   }};
   const globals={exports:{},...actual,preferences,accessibility,util:{generateRandomUUID(){return'appearance-page-'+(++uuid);}},MusicWorkbench,ThemeWorkbench,AttachmentFiles,AttachmentOpen,TextureFiles,
     Command,workbench,libraryProtectionNotice:error=>error,

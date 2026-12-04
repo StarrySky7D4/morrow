@@ -113,6 +113,35 @@ test('a missing Windows profile reply cannot fall through to global writes and c
   assert.equal(h.page.radius, 20);
 });
 
+test('restored library appearance comes from the backup, then yields to newer confirmed local settings', async () => {
+  const libraryScope = 'library-Bak123';
+  const namespace = 'studio-appearance-' + libraryScope;
+  const backedUp = raw({ visualStyle: 'clay', styleDepth: 1.42, locale: 'fr' });
+  const h = harness({ libraryScope, namespace, appearanceSnapshot: { raw: backedUp, scoped: true } });
+  await h.boot();
+  assert.equal(h.page.visualStyle, 'clay');
+  assert.equal(h.page.styleDepth, 1.42);
+  assert.equal(h.page.locale, 'fr');
+  assert.equal(h.counts().puts, 0);
+  assert.deepEqual(plain(await h.page.appearanceForBackup()), { scope: libraryScope, raw: backedUp });
+  preview(h, { styleDepth: 1 });
+  await settle();
+  const reopened = harness({ libraryScope, namespace, raw: h.backend.disk, appearanceSnapshot: { raw: backedUp, scoped: true } });
+  await reopened.boot();
+  assert.equal(reopened.page.styleDepth, 1);
+});
+
+test('backup takes the acknowledged appearance bytes even when its replacement is unknown', async () => {
+  const previous = raw({ opacity: 67 }).replace(/}$/, ',"future":{"decimal":1e-3}}');
+  const h = harness({ raw: previous, flush() { throw new Error('lost acknowledgement'); } });
+  await h.boot();
+  preview(h, { glassOpacity: 72 });
+  const result = await h.page.appearanceForBackup();
+  assert.equal(h.page.appearanceView.state, 'write-unknown');
+  assert.deepEqual(plain(result), { scope: '', raw: previous });
+  assert.equal(JSON.parse(h.backend.cache).opacity, 72);
+});
+
 test('workbench follows the device language until a manual choice and restores the choice on restart', async () => {
   const h = harness({ systemLanguage: 'ja-JP' });
   await h.boot();

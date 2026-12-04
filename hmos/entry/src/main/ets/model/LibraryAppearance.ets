@@ -32,6 +32,16 @@ export interface WindowsAppearanceProfile {
   font: string | null;
 }
 
+export interface SavedAppearanceSnapshot {
+  raw: string;
+  scoped: boolean;
+}
+
+export interface LibraryBackupAppearance {
+  scope: string;
+  raw: string;
+}
+
 // Use the same complete candidate and validation as a change made in settings.
 export function windowsAppearanceSeed(profile: WindowsAppearanceProfile): string {
   if (profile.version !== 1 || (profile.locale !== null && !uiLanguageChoices.includes(profile.locale)) ||

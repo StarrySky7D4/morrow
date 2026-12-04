@@ -7,7 +7,7 @@ import { SaveRecoveryReply } from './EditorSaveRecovery';
 import { MarkdownDoc } from './Markdown';
 import { AssetView, ImportRequest, ImportRecord, ImportDecision } from './Attachments';
 import { readWorkspace, WorkspaceProjection } from './WorkspaceCatalog';
-import { WindowsAppearanceProfile } from './LibraryAppearance';
+import { LibraryBackupAppearance, SavedAppearanceSnapshot, WindowsAppearanceProfile } from './LibraryAppearance';
 export interface TaskView { id: string; text: string; completion: number; }
 export interface CardView {
   id: string; revision: string; source: string; title: string; description: string;
@@ -39,6 +39,7 @@ export interface Reply {
   workspace?: WorkspaceProjection;
   library_scope?: string;
   library_appearance?: WindowsAppearanceProfile;
+  appearance_snapshot?: SavedAppearanceSnapshot;
 }
 interface WorkspaceOpenCommand { action: string; path: string; }
 interface WorkspaceCardCommand { action: string; id: string; }
@@ -80,5 +81,11 @@ class Workbench {
   sendRaw(serialized: string): Promise<string> { return this.queue((): Promise<string> => native.request(serialized)); }
   importFd(serialized: string, fd: number): Promise<string> { return this.queue((): Promise<string> => native.importFile(serialized, fd)); }
   exportFd(serialized: string, fd: number): Promise<string> { return this.queue((): Promise<string> => native.exportFile(serialized, fd)); }
+  exportLibrarySnapshot(appearance: LibraryBackupAppearance, fd: number): Promise<string> {
+    const request = new Command();
+    request.action = 'library_backup_snapshot'; request.id = appearance.scope;
+    const serialized = JSON.stringify(request);
+    return this.queue((): Promise<string> => native.librarySnapshot(serialized, fd, appearance.raw));
+  }
 }
 export const workbench: Workbench = new Workbench();

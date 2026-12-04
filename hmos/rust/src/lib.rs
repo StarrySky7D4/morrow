@@ -26,6 +26,7 @@ mod codex_attachment;
 mod library_protection;
 mod library_catalog;
 mod library_appearance;
+mod library_appearance_backup;
 #[cfg(any(unix, test))]
 mod library_backup;
 #[cfg(unix)]
@@ -242,6 +243,8 @@ pub struct Reply {
     library_catalog: Option<library_catalog::CatalogView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     library_appearance: Option<library_appearance::Profile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    appearance_snapshot: Option<library_appearance_backup::View>,
     #[cfg(unix)]
     #[serde(skip_serializing_if = "Option::is_none")]
     library_transfer: Option<library_migration::TransferSummary>,
@@ -275,7 +278,8 @@ impl Reply {
             imports: vec![], import_decisions: None, import_decision_next_after: None, draft_history: None,
             handoff_recovery: None, editor_commit: None, editor_recovery: None, editor_intents: None,
             intent_next_after: None, music: None, theme: None, plugin: None, font: None, workspace: None, codex_attachment: None,
-            library_protection: None, library_catalog: None, library_appearance: None, library_scope: String::new(),
+            library_protection: None, library_catalog: None, library_appearance: None, appearance_snapshot: None,
+            library_scope: String::new(),
             #[cfg(unix)]
             library_transfer: None,
         }
@@ -579,9 +583,10 @@ impl Engine {
         editor_business::reject_other_envelope(&r)?;
         editor_intent::reject_other_envelope(&r)?;
         editor_handoff::reject_other_envelope(&r)?;
-        if r.action == "library_windows_appearance" {
+        if matches!(r.action.as_str(), "library_appearance_read" | "library_windows_appearance") {
             return Ok(Reply {
                 library_appearance: library_appearance::read(self.host.store_local())?,
+                appearance_snapshot: library_appearance_backup::read(self.host.store_local(), &self.library_scope)?,
                 library_scope: self.library_scope.clone(),
                 ..Reply::empty(self.effect)
             });
@@ -1380,6 +1385,17 @@ pub unsafe extern "C" fn morrow_hmos_import(input: *const c_char, owned_fd: i32)
 #[cfg(unix)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn morrow_hmos_export(input: *const c_char, owned_fd: i32) -> *mut c_char {
+    unsafe { export_with_appearance(input, owned_fd, None) }
+}
+
+#[cfg(unix)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn morrow_hmos_library_snapshot(input: *const c_char, owned_fd: i32, appearance: *const c_char) -> *mut c_char {
+    unsafe { export_with_appearance(input, owned_fd, Some(appearance)) }
+}
+
+#[cfg(unix)]
+unsafe fn export_with_appearance(input: *const c_char, owned_fd: i32, appearance: Option<*const c_char>) -> *mut c_char {
     let file = unsafe { take_file(owned_fd) };
     let result = (|| -> Result<file_stream::FileMetadata> {
         let mut file = file?;
@@ -1392,6 +1408,15 @@ pub unsafe extern "C" fn morrow_hmos_export(input: *const c_char, owned_fd: i32)
         let request: Request = serde_json::from_str(input).map_err(|_| "InvalidRequest")?;
         let mut slot = SESSION.lock().map_err(|_| "SessionUnavailable")?;
         let engine = slot.as_mut().ok_or("NotOpen")?;
+        if let Some(appearance) = appearance {
+            if request.action != "library_backup_snapshot" || request.id != engine.library_scope || appearance.is_null() {
+                return Err("LibraryBackupAppearanceChanged".into());
+            }
+            if engine.audit.is_none() { return Err("LibraryBackupProtectionRequired".into()); }
+            let raw = unsafe { CStr::from_ptr(appearance) }.to_str().map_err(|_| "LibraryBackupAppearanceInvalid")?;
+            library_appearance_backup::capture(engine, raw)?;
+            engine.maintain_audit(4);
+        }
         if matches!(request.action.as_str(), "library_backup_snapshot" | "library_backup_key") {
             let audit = engine.audit.as_ref().ok_or("LibraryBackupProtectionRequired")?;
             return library_backup::export(engine.host.store_local(), &engine.owner, audit, &mut file,

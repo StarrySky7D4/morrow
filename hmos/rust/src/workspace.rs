@@ -1,6 +1,6 @@
 use crate::{
     CardView, Engine, Reply, Result, editor_draft, editor_draft_staging, editor_intent, err, font,
-    library_appearance, music_bridge, plugin_content_task, query_plan_v2, query_v2,
+    library_appearance, library_appearance_backup, music_bridge, plugin_content_task, query_plan_v2, query_v2,
 };
 use morrow_core::{
     content::{CardRecord, MAX_RECORD_BYTES},
@@ -30,6 +30,8 @@ pub(crate) fn skip_in_idea_workspace(card: &CardRecord) -> Result<bool> {
         music_bridge::validate_library(card)?;
     } else if library_appearance::is_profile(card) {
         library_appearance::decode(card)?;
+    } else if library_appearance_backup::is_snapshot(card) {
+        library_appearance_backup::validate_snapshot(card)?;
     } else if !font::is_preference(card) {
         return Ok(plugin_content_task::is_external_card(card));
     }
