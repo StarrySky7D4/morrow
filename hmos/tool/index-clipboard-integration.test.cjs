@@ -414,6 +414,45 @@ test('rich source and exact image pins precede portable body save', async () => 
     assert.ok(textSave > h.events.findLastIndex(item => item.kind === 'native-import'));
   } finally { h.close(); }
 });
+test('pasting a picture alone appends its confirmed reference without replacing selected body text', async () => {
+  const h = harness([{ 'image/png': imageBytes.buffer }]);
+  try {
+    const result = await h.paste();
+    const [asset] = result.values.assets;
+    assert.equal(result.values.assets.length, 1);
+    assert.match(asset.asset_id, /^asset-draft-import-[a-f0-9]{64}$/);
+    const body = 'before after\n\n![图片](attachment:' + asset.asset_id + ')';
+    assert.equal(result.values.description.text, body);
+    assert.equal(result.values.description.selection_base, body.length);
+    assert.equal(result.values.description.selection_extent, body.length);
+    assert.equal(h.draft.confirmed.values.description.text, body);
+    assert.equal(h.page.previewBody, true);
+  } finally { h.close(); }
+});
+test('a full body retains picture attachments and only appends references that fit', async () => {
+  const nextImage = Uint8Array.from([...imageBytes, 1]);
+  const referenceLength = ('\n\n![图片](attachment:asset-draft-import-' + '0'.repeat(64) + ')').length;
+  for (const room of [0, referenceLength]) {
+    const h = harness([{ 'image/png': imageBytes.buffer }, { 'image/png': nextImage.buffer }]);
+    try {
+      const values = h.draft.current;
+      values.description.text = 'A'.repeat(20000 - room);
+      h.page.editorValues = h.models.draft.copyValues(values);
+      h.page.description = values.description.text;
+      h.draft.update(values);
+      await h.draft.flush();
+      const result = await h.paste();
+      assert.equal(result.values.assets.length, 2);
+      assert.match(result.message, /未能内嵌的图片已保留为附件/);
+      const firstId = result.values.assets[0].asset_id;
+      const expected = room ? values.description.text + '\n\n![图片](attachment:' + firstId + ')' : values.description.text;
+      assert.equal(result.values.description.text, expected);
+      assert.equal(h.draft.confirmed.values.description.text, expected);
+      assert.equal(result.values.description.selection_base, room ? expected.length : values.description.selection_base);
+      assert.equal(result.values.description.selection_extent, room ? expected.length : values.description.selection_extent);
+    } finally { h.close(); }
+  }
+});
 test('image extraction failure preserves source and uses plain fallback without dangling refs', async () => {
   const h = harness([rich], { convert: files => imageConversion(files), image: () => async () => { throw Error('synthetic image extraction failed'); } });
   try { const result = await h.paste(); assert.equal(result.values.description.text, 'before plain fallback');

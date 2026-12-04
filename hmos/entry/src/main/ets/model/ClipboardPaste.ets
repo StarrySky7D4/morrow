@@ -12,6 +12,7 @@ export interface ClipboardPasteAttachment {
 
 export interface ClipboardPastePlan {
   text: string;
+  append_images?: boolean;
   attachments: ClipboardPasteAttachment[];
   warnings: string[];
 }
@@ -53,6 +54,7 @@ export interface ClipboardPasteResult {
 export interface ClipboardPasteHooks {
   read: () => ClipboardPasteBoundary;
   checkText: (value: TextValue, boundary: ClipboardPasteBoundary) => Promise<void>;
+  fitsImageReferences: (text: string) => Promise<boolean>;
   confirm: (boundary: ClipboardPasteBoundary) => Promise<ClipboardPasteBoundary>;
   importOne: (attachment: ClipboardPasteAttachment, identity: ClipboardPasteIdentity,
     boundary: ClipboardPasteBoundary) => Promise<ClipboardPasteReceipt>;
@@ -111,13 +113,32 @@ export class ClipboardPaste {
     const epoch: number = ++this.epoch;
     // Copy public plan metadata before any await; the actual capabilities stay
     // in the caller's private key -> PreparedAttachment inventory.
-    const frozen: ClipboardPastePlan = { text: plan.text, warnings: plan.warnings.slice(),
+    const frozen: ClipboardPastePlan = { text: plan.text, append_images: plan.append_images, warnings: plan.warnings.slice(),
       attachments: Array.from(plan.attachments).map((item: ClipboardPasteAttachment): ClipboardPasteAttachment =>
         ({ key: item.key, name: item.name, byte_length: item.byte_length, sha256: item.sha256,
           references: Array.from(item.references), image: item.image })) };
     this.inFlight = Promise.resolve().then((): Promise<ClipboardPasteResult> => this.perform(frozen, epoch))
       .finally(() => { this.inFlight = undefined; });
     return this.inFlight;
+  }
+
+  private async appendImages(target: TextValue, attachments: ClipboardPasteAttachment[], ids: Map<string, string>,
+    warnings: string[]): Promise<TextValue | undefined> {
+    let suffix = '';
+    for (const item of attachments) {
+      if (!item.image) { continue; }
+      const separator = target.text || suffix ? '\n\n' : '';
+      const link = separator + '![图片](attachment:' + ids.get(item.key)! + ')';
+      if (!await this.hooks.fitsImageReferences(target.text + suffix + link)) {
+        warnings.push('正文剩余空间不足，未能内嵌的图片已保留为附件。');
+        break;
+      }
+      suffix += link;
+    }
+    if (!suffix) { return undefined; }
+    const end = copyText(target);
+    end.selection_base = end.text.length; end.selection_extent = end.text.length;
+    return insertPaste(end, suffix);
   }
 
   private async perform(plan: ClipboardPastePlan, epoch: number): Promise<ClipboardPasteResult> {
@@ -129,6 +150,9 @@ export class ClipboardPaste {
       let boundary: ClipboardPasteBoundary = copyBoundary(this.hooks.read());
       if (!validBoundary(boundary) || boundary.blocked || epoch !== this.epoch) {
         throw new Error('粘贴目标已变化，尚未开始导入。');
+      }
+      if (boundary.target.composing_start !== -1 || boundary.target.composing_end !== -1) {
+        throw new Error('请先完成输入法候选，再粘贴内容。');
       }
       if (plan.attachments.length > Math.min(20 - boundary.selected_count, 20 - boundary.import_count)) {
         throw new Error('附件剩余位置不足，文字和附件均未开始加入。');
@@ -147,8 +171,11 @@ export class ClipboardPaste {
       }
       // Imported IDs have a fixed validated size. Preflight the complete final
       // insertion before the first native request, without persisting a token.
-      const prepared: TextValue = insertPaste(boundary.target, referenceText(plan, ids)); ids.clear();
-      await this.hooks.checkText(copyText(prepared), copyBoundary(boundary));
+      if (plan.text) {
+        const prepared = insertPaste(boundary.target, referenceText(plan, ids));
+        await this.hooks.checkText(copyText(prepared), copyBoundary(boundary));
+      }
+      ids.clear();
       const checked: ClipboardPasteBoundary = copyBoundary(this.hooks.read());
       if (!validBoundary(checked) || !sameOwner(boundary, checked) || epoch !== this.epoch ||
         checked.generation !== boundary.generation || checked.selected_count !== boundary.selected_count ||
@@ -192,16 +219,20 @@ export class ClipboardPaste {
         live.selected_count !== boundary.selected_count || live.import_count !== boundary.import_count) {
         throw new Error('插入位置发生变化，已保存附件保留，正文未插入。');
       }
-      const text: string = referenceText(plan, ids);
-      if (text.length > 0) {
-        const inserted: TextValue = insertPaste(boundary.target, text);
+      let inserted: TextValue | undefined;
+      if (plan.append_images) {
+        inserted = await this.appendImages(boundary.target, plan.attachments, ids, result.warnings);
+      } else if (plan.text) {
+        inserted = insertPaste(boundary.target, referenceText(plan, ids));
         await this.hooks.checkText(copyText(inserted), copyBoundary(boundary));
-        const checked: ClipboardPasteBoundary = copyBoundary(this.hooks.read());
-        if (!validBoundary(checked) || !sameOwner(boundary, checked) || epoch !== this.epoch ||
-          checked.generation !== boundary.generation || checked.selected_count !== boundary.selected_count ||
-          checked.import_count !== boundary.import_count) {
-          throw new Error('文字检查期间插入目标发生变化，已确认附件保留，正文未插入。');
-        }
+      }
+      const afterCheck = this.hooks.read();
+      if (!validBoundary(afterCheck) || !sameOwner(boundary, afterCheck) || epoch !== this.epoch ||
+        afterCheck.generation !== boundary.generation || afterCheck.selected_count !== boundary.selected_count ||
+        afterCheck.import_count !== boundary.import_count) {
+        throw new Error('文字检查期间插入目标发生变化，已确认附件保留，正文未插入。');
+      }
+      if (inserted) {
         result.phase = 'saving';
         const after: ClipboardPasteBoundary = await this.hooks.commitText(inserted, copyBoundary(boundary));
         if (epoch !== this.epoch || !validBoundary(after) || after.blocked || after.editor_id !== boundary.editor_id ||

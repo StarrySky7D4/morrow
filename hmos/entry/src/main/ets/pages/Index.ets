@@ -1887,6 +1887,13 @@ struct Index {
         checkText: async (value: DraftTextValue, _boundary: ClipboardPasteBoundary): Promise<void> => {
           await this.fieldPolicy.requireTextValue(name, value, owner);
         },
+        fitsImageReferences: async (text: string): Promise<boolean> => {
+          const checked = await this.fieldPolicy.checkField(name, text, owner);
+          if (!checked.ok && checked.error !== 'EditorFieldGraphemeLimit' && checked.error !== 'EditorFieldTextBytesLimit') {
+            throw new Error('文字规则未确认，图片已保留为附件：' + checked.error);
+          }
+          return checked.ok;
+        },
         confirm: async (_boundary: ClipboardPasteBoundary): Promise<ClipboardPasteBoundary> => {
           await draft.ensureConfirmed(); return this.clipboardBoundary(draft, editor, name, owner);
         },
@@ -2062,13 +2069,8 @@ struct Index {
       }
     }
     plan.text = parts.join('\n\n');
-    if (name === 'description' && !plan.text) {
-      plan.text = plan.attachments.filter((item: ClipboardPasteAttachment): boolean => item.image)
-        .map((item: ClipboardPasteAttachment): string => {
-          if (item.references.length === 0) { item.references.push('clipboard-image-' + item.sha256); }
-          return '![图片](attachment:' + encodeURIComponent(item.references[0]) + ')';
-        }).join('\n\n');
-    }
+    plan.append_images = name === 'description' && !plan.text &&
+      plan.attachments.some((item: ClipboardPasteAttachment): boolean => item.image);
     check(); return plan;
   }
   private async openMarkdownLink(href: string, fromCodex: boolean = false): Promise<void> {
