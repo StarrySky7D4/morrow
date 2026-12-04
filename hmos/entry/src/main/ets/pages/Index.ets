@@ -5657,6 +5657,7 @@ struct Index {
         .enabled(!this.busy && this.workbenchShortcutAvailable()).onClick(() => this.undoDeletion(deletion))
     }
   }
+  // The layer belongs above the blurred fill so the blur never samples the rim itself.
   @Builder
   Rim(id: string = '', base: number = 20, layoutId: string = id) {
     Stack() {
@@ -7629,15 +7630,9 @@ struct Index {
     }.height(LayoutPolicy.wrapContent).padding(24).width(this.studioDialogWidth(460))
       .constraintSize({ maxHeight: this.studioDialogHeight() }).backdropBlur(this.glassPaint('dialog').blur)
       .linearGradient(this.glassPaint('dialog').gradient).borderRadius(this.glassCorner(28, 'dialog')).border(this.glassBorder())
+      .overlay(this.Rim('', 28, 'color-compass-panel'))
       .onAreaChange((_, area: Area) => this.rememberSurface('color-compass-panel', 28, area))
       .onClick((): void => {}).id('color-compass-panel')
-  }
-  @Builder
-  private ColorCompassSurface() {
-    Column() {
-      this.PositionedDialogRim('color-compass-panel')
-      this.ColorCompassPanel()
-    }
   }
   @Builder
   Settings() {
@@ -7892,16 +7887,14 @@ struct Index {
       .linearGradient(this.mediaFullscreen ? { colors: [[Color.Black, 0], [Color.Black, 1]] } : this.glassPaint('dialog').gradient)
       .borderRadius(this.mediaFullscreen ? 0 : this.glassCorner(28, 'dialog'))
       .border(this.mediaFullscreen ? { width: 0, color: Color.Transparent } : this.glassBorder())
+      .overlay(this.AttachmentPreviewRim())
       .onAreaChange((_, area: Area) => this.rememberSurface('attachment-preview-panel', 28, area))
       .onClick((): void => {}).id('attachment-preview-panel')
   }
 
   @Builder
-  AttachmentPreviewSurface() {
-    Column() {
-      if (!this.mediaFullscreen) { this.PositionedDialogRim('attachment-preview-panel') }
-      this.AttachmentPreviewPanel()
-    }
+  private AttachmentPreviewRim() {
+    if (!this.mediaFullscreen) { this.Rim('', 28, 'attachment-preview-panel') }
   }
 
   private canUseAttachmentActions(card?: CardView, review?: DraftRecord): boolean {
@@ -8313,28 +8306,22 @@ struct Index {
         .enabled(!this.draftActionBusy && !this.studioClosing).id('draft-list-scroll')
     }.padding(24).width(Math.min(620, this.viewportWidth - 40)).height(Math.min(560, this.viewportHeight - 48))
       .backdropBlur(this.glassPaint('dialog').blur).linearGradient(this.glassPaint('dialog').gradient).borderRadius(this.glassCorner(24, 'dialog'))
+      .overlay(this.Rim('', 24, 'draft-list-panel'))
       .onAreaChange((_, area: Area) => this.rememberSurface('draft-list-panel', 24, area))
       .border(this.glassBorder()).onClick((): void => {}).id('draft-list-panel')
   }
   @Builder
   DraftsSurface() {
-    Stack() {
-      if (this.handoffRecoveryOpen) {
-        this.Rim('', 28, 'draft-handoff-panel')
-        this.HandoffRecoveryPanel()
-      } else if (this.saveRecoveryOpen) {
-        this.Rim('', 28, 'editor-save-recovery-panel')
-        this.SaveRecoveryPanel()
-      } else if (this.draftHistoryOpen) {
-        this.Rim('', 28, 'draft-history-panel')
-        this.DraftHistoryPanel()
-      } else if (this.draftReview) {
-        this.Rim('', 28, 'draft-review-panel')
-        this.DraftReviewPanel(this.draftReview)
-      } else {
-        this.Rim('', 24, 'draft-list-panel')
-        this.Drafts()
-      }
+    if (this.handoffRecoveryOpen) {
+      this.HandoffRecoveryPanel()
+    } else if (this.saveRecoveryOpen) {
+      this.SaveRecoveryPanel()
+    } else if (this.draftHistoryOpen) {
+      this.DraftHistoryPanel()
+    } else if (this.draftReview) {
+      this.DraftReviewPanel(this.draftReview)
+    } else {
+      this.Drafts()
     }
   }
   @Builder
@@ -8458,7 +8445,8 @@ struct Index {
         }.width('100%').justifyContent(FlexAlign.End)
       }
     }.padding(24).width(this.studioDialogWidth(760)).height(Math.min(620, this.studioDialogHeight()))
-      .studioSurface().onAreaChange((_, area: Area) => this.rememberSurface('draft-history-panel', 28, area))
+      .studioSurface().overlay(this.Rim('', 28, 'draft-history-panel'))
+      .onAreaChange((_, area: Area) => this.rememberSurface('draft-history-panel', 28, area))
       .onClick((): void => {}).id('draft-history-panel')
   }
   @Builder
@@ -8562,7 +8550,8 @@ struct Index {
         }.width('100%')
       }
     }.padding(24).width(this.studioDialogWidth(668)).height(Math.min(620, this.studioDialogHeight()))
-      .studioSurface().onAreaChange((_, area: Area) => this.rememberSurface('draft-handoff-panel', 28, area))
+      .studioSurface().overlay(this.Rim('', 28, 'draft-handoff-panel'))
+      .onAreaChange((_, area: Area) => this.rememberSurface('draft-handoff-panel', 28, area))
       .onClick((): void => {}).id('draft-handoff-panel')
   }
   @Builder
@@ -8661,7 +8650,8 @@ struct Index {
         }
       }.width('100%')
     }.padding(24).width(this.studioDialogWidth(488)).height(Math.min(560, this.studioDialogHeight()))
-      .studioSurface().onAreaChange((_, area: Area) => this.rememberSurface('editor-save-recovery-panel', 28, area))
+      .studioSurface().overlay(this.Rim('', 28, 'editor-save-recovery-panel'))
+      .onAreaChange((_, area: Area) => this.rememberSurface('editor-save-recovery-panel', 28, area))
       .onClick((): void => {}).id('editor-save-recovery-panel')
   }
   @Builder
@@ -8699,6 +8689,7 @@ struct Index {
       this.DraftReviewFooter(record)
     }.height(LayoutPolicy.wrapContent).padding(24).width(this.studioDialogWidth(820)).constraintSize({ maxHeight: this.studioDialogHeight() })
       .backdropBlur(this.glassPaint('dialog').blur).linearGradient(this.glassPaint('dialog').gradient).borderRadius(this.glassCorner(28, 'dialog'))
+      .overlay(this.Rim('', 28, 'draft-review-panel'))
       .border(this.glassBorder()).onAreaChange((_, area: Area) => this.rememberSurface('draft-review-panel', 28, area))
       .onClick((): void => {}).id('draft-review-panel')
   }
@@ -8777,15 +8768,9 @@ struct Index {
           .enabled(!this.importDecisionBusy).onClick(() => this.refreshImportDecisions()).id('import-decisions-refresh')
       }.width('100%').justifyContent(FlexAlign.End)
     }.padding(24).width(this.studioDialogWidth(420)).constraintSize({ maxHeight: this.studioDialogHeight() })
-      .studioSurface().onAreaChange((_, area: Area) => this.rememberSurface('import-decisions-panel', 28, area))
+      .studioSurface().overlay(this.Rim('', 28, 'import-decisions-panel'))
+      .onAreaChange((_, area: Area) => this.rememberSurface('import-decisions-panel', 28, area))
       .onClick((): void => {}).id('import-decisions-panel')
-  }
-  @Builder
-  ImportDecisionSurface() {
-    Stack() {
-      this.Rim('', 28, 'import-decisions-panel')
-      this.ImportDecisionPanel()
-    }
   }
   @Builder
   EditorAttachmentNotices() {
@@ -8850,17 +8835,10 @@ struct Index {
   @Builder
   Editor(owner: string) {
     Column() {
-      this.PositionedDialogRim('studio-editor')
       this.EditorContents(owner)
     }.width(this.studioDialogWidth(820)).constraintSize({ maxHeight: this.studioDialogHeight() })
-      .studioSurface()
+      .studioSurface().overlay(this.Rim('', 28, 'studio-editor'))
       .onAreaChange((_, area: Area) => this.rememberSurface('studio-editor', 28, area)).id('studio-editor')
-  }
-
-  @Builder
-  private PositionedDialogRim(id: string) {
-    Stack() { this.Rim('', 28, id) }
-      .position({ x: 0, y: 0 }).hitTestBehavior(HitTestMode.None)
   }
   @Builder
   private ExperimentInput(owner: string, name: string, label: string, maxLines: number) {
@@ -9368,14 +9346,14 @@ struct Index {
           closing: this.attachmentPreviewExiting(),
           focusEnabled: this.topStudioDialog() === 'attachment',
           dimColor: this.mediaFullscreen ? '#FF000000' : this.studioBarrierColor(),
-          content: (): void => { this.AttachmentPreviewSurface(); },
+          content: (): void => { this.AttachmentPreviewPanel(); },
           onDismiss: (): void => { this.requestAttachmentPreviewClose(); },
           onExitComplete: (): void => { this.finishStudioExit('attachment'); } }).id('attachment-preview-dialog')
       }
       if (this.importDecisionOpen) {
         StudioDialogLayer({ animate: this.studioDialogsAnimate(), closing: this.studioClosing === 'import-decisions',
           focusEnabled: this.topStudioDialog() === 'import-decisions',
-          dimColor: this.studioBarrierColor(), content: (): void => { this.ImportDecisionSurface(); },
+          dimColor: this.studioBarrierColor(), content: (): void => { this.ImportDecisionPanel(); },
           onDismiss: (): void => { this.closeImportDecisions(); },
           onExitComplete: (): void => { this.finishStudioExit('import-decisions'); } }).id('import-decisions-dialog')
       }
@@ -9403,7 +9381,7 @@ struct Index {
       if (this.colorCompass) {
         StudioDialogLayer({ animate: this.studioDialogsAnimate(), closing: this.studioClosing === 'color-compass',
           focusEnabled: this.topStudioDialog() === 'color-compass', dimColor: this.studioBarrierColor(),
-          content: (): void => { this.ColorCompassSurface(); }, onDismiss: (): void => { this.closeColorCompass(); },
+          content: (): void => { this.ColorCompassPanel(); }, onDismiss: (): void => { this.closeColorCompass(); },
           onExitComplete: (): void => { this.finishStudioExit('color-compass'); } }).id('color-compass-dialog')
       }
     }.width('100%').height('100%').backgroundColor(this.canvasBackgroundColorValue())
@@ -9425,7 +9403,6 @@ struct Index {
   @Builder
   MusicLyricsPanel(panelId: string) {
     Stack() {
-      this.Rim('', 28, panelId)
       Column() {
         if (panelId === 'music-lyrics-search-panel') {
           this.MusicLyricsHeader(this.t('查找歌词'), '按歌名和歌手查询 LRCLIB，选择对应版本。', true)
@@ -9445,7 +9422,7 @@ struct Index {
             onClose: (): void => { this.requestMusicLyricsClose(); } })
         }
       }.padding(24).width(this.studioDialogWidth(460)).constraintSize({ maxHeight: this.studioDialogHeight() })
-        .studioSurface().onClick((): void => {})
+        .studioSurface().overlay(this.Rim('', 28, panelId)).onClick((): void => {})
         .onAreaChange((_, area: Area) => this.rememberSurface(panelId, 28, area)).id(panelId)
     }
   }

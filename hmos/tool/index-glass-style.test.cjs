@@ -19,10 +19,12 @@ function method(name) {
   return source.slice(found.index, found.index + node.end - prefix.length);
 }
 function builder(name) {
-  const start = source.indexOf('  ' + name + '('); assert.ok(start >= 0);
+  const found = new RegExp('^  (?:private )?' + name + '\\(', 'm').exec(source);
+  assert.ok(found, 'actual Index builder: ' + name);
+  const start = found.index;
   const end = source.indexOf('\n  }', start); assert.ok(end > start);
   const actual = source.slice(start, end + '\n  }'.length);
-  if (name === 'MusicPanel') return actual;
+  if (name === 'MusicPanel' || name === 'AttachmentPreviewRim') return actual;
   const container = name === 'Editor' ? 'Column' : 'Stack';
   assert.equal(actual.split(container + '() {').length, 2, 'single actual outer container');
   // Retain every actual guard, child call and attribute. Only ArkUI's outer
@@ -46,7 +48,7 @@ const methods = ['themePalette', 'themeOverridesMaterials', 'surfaceShadow', 'su
   'liquidMotionEnabled', 'dialogGradient', 'canvasBackgroundColorValue', 'studioDialogHeight', 'studioDialogWidth',
   'studioBarrierColor', 'inputAppearanceTarget', 'inputAppearance', 'editorFieldFocused', 'leaseFocusChanged', 'glassPaintTarget',
   'captureGlassPaint', 'finishGlassPaint', 'animateGlass', 'glassPaint', 'glassCorner'];
-const builders = ['Rim', 'DraftRim', 'MusicPanel', 'CanvasGlass', 'Editor'];
+const builders = ['Rim', 'DraftRim', 'MusicPanel', 'CanvasGlass', 'Editor', 'AttachmentPreviewRim'];
 const code = compile('export class ActualGlass {\n' + methods.map(method).join('\n') + '\n' + builders.map(builder).join('\n') + '\n}', file);
 function page(density = 1) {
   const nodes = [], pxCalls = [], exports = {}, animations = [];
@@ -518,15 +520,36 @@ test('studio dialogs use the reference viewport insets and dim texture backgroun
     assert.ok(source.includes(`.studioSurface().overlay(this.Rim('', 28, '${id}'))`));
   }
   const layers = [];
-  p.PositionedDialogRim = id => layers.push(['rim', id]);
+  p.Rim = (material, radius, panel) => { layers.push(['rim', material, radius, panel]); return panel; };
   p.EditorContents = owner => layers.push(['inputs', owner]);
   p.Editor('test-editor');
-  assert.deepEqual(layers, [['rim', 'studio-editor'], ['inputs', 'test-editor']]);
+  assert.deepEqual(layers, [['inputs', 'test-editor'], ['rim', '', 28, 'studio-editor']]);
   assert.deepEqual(plain(nodes[0].attributes.width), [820]);
   assert.deepEqual(plain(nodes[0].attributes.constraintSize), [{ maxHeight: 760 }]);
   assert.equal(nodes[0].attributes.height, undefined);
   assert.deepEqual(plain(nodes[0].attributes.studioSurface), []);
-  assert.equal(nodes[0].attributes.overlay, undefined);
+  assert.deepEqual(plain(nodes[0].attributes.overlay), ['studio-editor']);
+});
+
+test('studio dialog rims are overlays of the measured surface and fullscreen media omits its rim', () => {
+  for (const [panel, radius] of [
+    ['color-compass-panel', 28], ['draft-list-panel', 24], ['draft-review-panel', 28],
+    ['draft-history-panel', 28], ['draft-handoff-panel', 28], ['editor-save-recovery-panel', 28],
+    ['import-decisions-panel', 28], ['studio-editor', 28]
+  ]) {
+    assert.ok(source.includes(`.overlay(this.Rim('', ${radius}, '${panel}'))`), panel);
+    assert.ok(source.includes(`this.rememberSurface('${panel}', ${radius}, area)`), panel);
+  }
+  assert.ok(source.includes(".overlay(this.Rim('', 28, panelId)).onClick"));
+  assert.ok(source.includes('.overlay(this.AttachmentPreviewRim())'));
+  const { p } = page(), layers = [];
+  p.Rim = (...args) => layers.push(args);
+  p.mediaFullscreen = true;
+  p.AttachmentPreviewRim();
+  assert.deepEqual(layers, []);
+  p.mediaFullscreen = false;
+  p.AttachmentPreviewRim();
+  assert.deepEqual(layers, [['', 28, 'attachment-preview-panel']]);
 });
 
 test('only the focused field of the current editor gets the accented border', () => {
