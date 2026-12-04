@@ -33,6 +33,8 @@ pub(crate) struct TransferSummary {
     appearance: bool,
     texture_needs_selection: bool,
     font_needs_selection: bool,
+    music_preferences: bool,
+    music_tracks: usize,
 }
 
 fn convert(card: CardRecord) -> morrow_core::Result<CardRecord> {
@@ -137,6 +139,10 @@ pub(crate) fn import_windows(
     summary.attachments += journals.attachments;
     (summary.appearance, summary.texture_needs_selection, summary.font_needs_selection) =
         library_appearance::import(&source, host.store_local_mut())?;
+    if let Some(count) = crate::music_windows::import(&source, host.store_local_mut())? {
+        summary.music_preferences = true;
+        summary.music_tracks = count;
+    }
     if summary.cards == 0 && summary.drafts == 0 && summary.draft_history == 0 && !summary.appearance {
         return Err("LibraryMigrationNoCards".into());
     }

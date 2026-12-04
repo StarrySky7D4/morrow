@@ -2,6 +2,7 @@
 //! are separate durable transactions; neither proves AVPlayer or protected IO.
 use crate::{Engine, Reply, Request, Result, err, hex, unhex};
 use crate::music_metadata::{AudioMetadata, Capture, TaggedReader};
+use crate::music_windows;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use morrow_core::{content::{Attachment, CardRecord}, content_change::ContentChange,
     lifecycle::GrantKind, transaction::{self, Lookup}};
@@ -47,6 +48,7 @@ pub struct CoverAsset {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     Read { after: String, limit: u32 },
+    WindowsTracks { library_revision: String },
     TrackRead { library_revision: String, track_id: String },
     ImportBegin { request: ImportRequest },
     ImportBeginWithSidecar { request: ImportRequest, lyrics: String },
@@ -99,6 +101,8 @@ pub struct View {
     #[serde(skip_serializing_if = "Option::is_none")] pub lyrics: Option<LyricsView>,
     #[serde(skip_serializing_if = "Option::is_none")] pub playback: Option<PlaybackView>,
     #[serde(skip_serializing_if = "Option::is_none")] pub match_index: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub windows_playlist: Option<bool>,
+    #[serde(skip_serializing_if = "Vec::is_empty")] pub windows_tracks: Vec<music_windows::TrackHint>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -230,6 +234,24 @@ fn prefs(l: &Library) -> Result<(Vec<u8>, preferences::Preferences)> {
 fn set_prefs(l: &mut Library, p: &preferences::Preferences) -> Result<()> {
     let (old, _) = prefs(l)?;
     l.preferences = STANDARD.encode(preferences::encode_persistent(p, Some(&old)).map_err(err)?);
+    Ok(())
+}
+
+#[cfg(any(unix, test))]
+pub(super) fn install_windows_settings(store: &mut morrow_core::store::Store, show: bool, online: bool) -> Result<()> {
+    const OPERATION: &str = "morrow-host-import-windows-music-settings";
+    let mut library = defaults()?;
+    let (_, mut values) = prefs(&library)?;
+    values.show_lyrics = show;
+    values.online_lyrics = online;
+    set_prefs(&mut library, &values)?;
+    library.generation = 1;
+    library.last_operation = OPERATION.into();
+    library.last_request_json = serde_json::to_string(&(show, online)).map_err(err)?;
+    let bytes = serde_json::to_vec(&library).map_err(err)?;
+    let card = CardRecord::new(ID, TYPE, 1, TITLE, bytes).map_err(err)?;
+    validate_card(&card)?;
+    store.create_local(OPERATION, &card).map_err(err)?;
     Ok(())
 }
 fn parsed_lyrics(input: &str) -> Result<Vec<services::LyricLine>> {
@@ -369,7 +391,8 @@ fn summary(l: &Library, kind: &str) -> Result<View> {
     let selected_track_id = order.get(p.index as usize).cloned().unwrap_or_default();
     Ok(View { schema_version: 1, kind: kind.into(), library_revision: l.generation.to_string(), order,
         selected_track_id, show_lyrics: p.show_lyrics, online_lyrics: p.online_lyrics, tracks: vec![], next_after: String::new(),
-        repeated: false, operation_id: String::new(), operation_revision: String::new(), lyrics: None, playback: None, match_index: None })
+        repeated: false, operation_id: String::new(), operation_revision: String::new(), lyrics: None, playback: None,
+        match_index: None, windows_playlist: None, windows_tracks: vec![] })
 }
 fn reply(e: &Engine, view: View) -> Result<Reply> {
     let mut r = Reply::failure(String::new()); r.ok = true; r.effect = e.effect;
@@ -430,6 +453,11 @@ fn begin(e: &mut Engine, request: &ImportRequest, lyrics: Option<&str>) -> Resul
     }
     let mut l = current(e)?;
     if l.generation != number(&request.expected_revision)? { return Err("MusicRevisionConflict".into()); }
+    if let Some(index) = music_windows::slot(&request.track_id) {
+        if music_windows::read(e.host.store_local())?.is_none_or(|seed| index >= seed.tracks.len()) {
+            return Err("MusicWindowsTrackMissing".into());
+        }
+    }
     if l.entries.len() >= MAX_ENTRIES || l.entries.iter().any(|x| x.request.track_id == request.track_id || x.request.operation_id == request.operation_id) {
         return Err("MusicTrackIdentityUsed".into());
     }
@@ -484,9 +512,24 @@ fn ready(e: &mut Engine, request: &ImportRequest, imported_metadata: Option<Audi
         track.lyrics = metadata.lyrics;
         track.lyric_source = "音频内嵌".into();
     }
+    let mut new_track = p.tracks.len();
+    if let Some(index) = music_windows::slot(&request.track_id) {
+        let seed = music_windows::read(e.host.store_local())?.ok_or("MusicWindowsTrackMissing")?;
+        let saved = seed.tracks.get(index).ok_or("MusicWindowsTrackMissing")?;
+        if !saved.title.is_empty() { track.title.clone_from(&saved.title); }
+        if !saved.artist.is_empty() { track.artist.clone_from(&saved.artist); }
+        if !saved.lyrics.is_empty() && parsed_lyrics(&saved.lyrics).is_ok() {
+            track.lyrics.clone_from(&saved.lyrics);
+            track.lyric_source.clone_from(&saved.lyric_source);
+        }
+        new_track = p.tracks.iter().position(|item| {
+            item.source.as_ref().and_then(|value| id_for_source(&value.location).ok())
+                .and_then(|id| music_windows::slot(&id)).is_some_and(|slot| slot > index)
+        }).unwrap_or(new_track);
+    }
     let optional_tags = track != fallback;
-    let new_track = p.tracks.len();
-    p.tracks.push(track);
+    if !p.tracks.is_empty() && new_track <= p.index as usize { p.index += 1; }
+    p.tracks.insert(new_track, track);
     let previous = l.generation; l.generation = previous.checked_add(1).ok_or("MusicRevisionLimit")?;
     l.last_operation = op.clone(); l.last_request_json = literal;
     let attempt = set_prefs(&mut l, &p).and_then(|()| write(e, &l, previous));
@@ -634,11 +677,21 @@ pub(crate) fn execute(e: &mut Engine, command: Command) -> Result<Reply> {
         Command::Read { after, limit } => {
             if !(1..=16).contains(&limit) { return Err("MusicPageLimit".into()); }
             if !after.is_empty() { identity(&after, 64)?; }
+            if after.is_empty() && music_windows::exists(e.host.store_local())? { v.windows_playlist = Some(true); }
             let mut entries: Vec<_> = l.entries.iter().filter(|x| x.request.track_id > after).collect();
             entries.sort_by(|a,b| a.request.track_id.cmp(&b.request.track_id));
             let more = entries.len() > limit as usize;
             for entry in entries.into_iter().take(limit as usize) { v.tracks.push(entry_view(e, &l, entry)?); }
             if more { v.next_after = v.tracks.last().ok_or("MusicPageEmpty")?.track_id.clone(); }
+        },
+        Command::WindowsTracks { library_revision } => {
+            require_revision(&l, &library_revision)?;
+            v.kind = "windows_tracks".into();
+            if let Some(seed) = music_windows::read(e.host.store_local())? {
+                let used = l.entries.iter().map(|entry| entry.request.track_id.as_str()).collect::<BTreeSet<_>>();
+                v.windows_tracks = music_windows::hints(&seed);
+                v.windows_tracks.retain(|track| !used.contains(track.track_id.as_str()));
+            }
         },
         Command::TrackRead { library_revision, track_id } => {
             require_revision(&l, &library_revision)?; identity(&track_id, 64)?; v.kind = "track".into();

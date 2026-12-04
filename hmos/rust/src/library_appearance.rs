@@ -271,7 +271,7 @@ fn decode_locale(body: &[u8]) -> Result<String> {
 }
 
 #[cfg(unix)]
-fn source_body(source: &DesktopSnapshotCards, id: &str, kind: &str) -> Result<Option<Vec<u8>>> {
+pub(super) fn source_body(source: &DesktopSnapshotCards, id: &str, kind: &str) -> Result<Option<Vec<u8>>> {
     let Some(card) = source.verified_card(id).map_err(|_| INVALID)? else {
         return Ok(None);
     };

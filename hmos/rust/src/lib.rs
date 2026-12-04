@@ -44,6 +44,7 @@ mod editor_business;
 mod editor_intent;
 mod editor_handoff;
 mod music_bridge;
+mod music_windows;
 #[cfg(any(unix, test))]
 mod music_container;
 mod music_metadata;

@@ -25,6 +25,9 @@ export interface NativeMusicTrack {
   cover?: TextureSource;
   request: MusicImportRequest; request_json: string; request_sha256: string;
 }
+export interface WindowsMusicTrack {
+  track_id: string; name: string; title: string; previous_selection: boolean;
+}
 export interface NativeMusicLyricLine { time_ms: string; text: string; }
 export interface NativeMusicLyrics {
   track_id: string; text: string; source: string; lines: NativeMusicLyricLine[]; active_index: number; untimed: boolean;
@@ -53,6 +56,8 @@ export interface NativeMusicSummary {
   lyrics?: NativeMusicLyrics;
   playback?: NativeMusicPlayback;
   match_index?: number;
+  windows_playlist?: boolean;
+  windows_tracks?: WindowsMusicTrack[];
 }
 interface NativeMusicReply { ok: boolean; error: string; effect: string; receipt_revision: string; music?: NativeMusicSummary; }
 interface MusicReadCommand { action: string; music: MusicReadRequest; }
@@ -87,6 +92,7 @@ export class MusicLibraryView {
   order: string[] = [];
   tracks: NativeMusicTrack[] = [];
   records: NativeMusicTrack[] = [];
+  windows_tracks: WindowsMusicTrack[] = [];
   selected_track_id: string = '';
   show_lyrics: boolean = false;
   online_lyrics: boolean = false;
@@ -270,6 +276,20 @@ function validMusicLyrics(value: NativeMusicLyrics): boolean {
   }
   return true;
 }
+function validWindowsMusicTracks(values: WindowsMusicTrack[]): boolean {
+  if (!Array.isArray(values) || values.length > MUSIC_TRACK_LIMIT) { return false; }
+  let previous = -1, selected = false;
+  for (const track of values) {
+    if (!musicKeys(track, ['track_id', 'name', 'title', 'previous_selection']) || typeof track.track_id !== 'string' ||
+      !/^windows-audio-[0-9]{3}$/.test(track.track_id) || !musicText(track.name, 127) || !track.name ||
+      !musicText(track.title, 127) || typeof track.previous_selection !== 'boolean' || selected && track.previous_selection) { return false; }
+    const index = Number(track.track_id.slice(-3));
+    if (index <= previous || index >= MUSIC_TRACK_LIMIT) { return false; }
+    previous = index;
+    selected = selected || track.previous_selection;
+  }
+  return true;
+}
 export function parseNativeMusicReply(serialized: string): NativeMusicSummary {
   if (!musicText(serialized, MUSIC_REPLY_LIMIT)) { throw new Error('音乐完整回执超出预算，原状态仍保留。'); }
   const reply: NativeMusicReply = JSON.parse(serialized) as NativeMusicReply;
@@ -278,8 +298,9 @@ export function parseNativeMusicReply(serialized: string): NativeMusicSummary {
   if (!reply.ok || reply.error || reply.effect === 'unknown') { throw new Error('音乐操作未确认：' + (reply.error || reply.effect)); }
   const value = reply.music;
   if (!value || !musicKeys(value, ['schema_version', 'kind', 'library_revision', 'order', 'selected_track_id', 'show_lyrics', 'online_lyrics',
-    'tracks', 'next_after', 'repeated', 'operation_id', 'operation_revision'], ['lyrics', 'playback', 'match_index']) || value.schema_version !== 1 ||
-    !['library', 'track', 'lyrics', 'playback', 'match', 'import_policy'].includes(value.kind) || !musicDecimal(value.library_revision) || !Array.isArray(value.order) || value.order.length > MUSIC_TRACK_LIMIT ||
+    'tracks', 'next_after', 'repeated', 'operation_id', 'operation_revision'], ['lyrics', 'playback', 'match_index', 'windows_playlist', 'windows_tracks']) || value.schema_version !== 1 ||
+    !['library', 'track', 'lyrics', 'playback', 'match', 'import_policy', 'windows_tracks'].includes(value.kind) ||
+    !musicDecimal(value.library_revision) || !Array.isArray(value.order) || value.order.length > MUSIC_TRACK_LIMIT ||
     !value.order.every((id: string): boolean => musicId(id)) || new Set(value.order).size !== value.order.length ||
     typeof value.selected_track_id !== 'string' || (value.order.length === 0 ? value.selected_track_id !== '' : !value.order.includes(value.selected_track_id)) ||
     typeof value.show_lyrics !== 'boolean' || typeof value.online_lyrics !== 'boolean' || !Array.isArray(value.tracks) || value.tracks.length > MUSIC_PAGE_LIMIT ||
@@ -291,7 +312,11 @@ export function parseNativeMusicReply(serialized: string): NativeMusicSummary {
     (value.operation_id === '') !== (value.operation_revision === '') ||
     (value.kind === 'lyrics' ? !value.lyrics || !validMusicLyrics(value.lyrics) : value.lyrics !== undefined) ||
     (value.kind === 'playback' ? !value.playback || !validMusicPlayback(value.playback) : value.playback !== undefined) ||
-    (value.kind === 'match' ? !Number.isInteger(value.match_index) || value.match_index! < -1 || value.match_index! >= 30 : value.match_index !== undefined)) {
+    (value.kind === 'match' ? !Number.isInteger(value.match_index) || value.match_index! < -1 || value.match_index! >= 30 : value.match_index !== undefined) ||
+    (value.windows_playlist !== undefined && (value.windows_playlist !== true || value.kind !== 'library' ||
+      value.library_revision === '0' || !!value.operation_id)) ||
+    (value.windows_tracks !== undefined && (value.kind !== 'windows_tracks' || value.library_revision === '0' ||
+      !validWindowsMusicTracks(value.windows_tracks)))) {
     throw new Error('音乐完整列表或曲目身份无法确认。');
   }
   if (reply.effect === 'committed' && (!value.operation_id || value.operation_revision === '' || value.operation_revision === '0' || reply.receipt_revision !== value.operation_revision) ||
@@ -321,6 +346,7 @@ function copyMusicPlan(plan: MusicImportPlan): MusicImportPlan {
 export class MusicLibrary {
   private hooks: MusicLibraryHooks;
   private snapshot: NativeMusicSummary | undefined = undefined;
+  private windowsTracks: WindowsMusicTrack[] = [];
   private tracks: NativeMusicTrack[] = [];
   private page: MusicPageRead | undefined = undefined;
   private detail: MusicDetailRead | undefined = undefined;
@@ -341,6 +367,10 @@ export class MusicLibrary {
       result.library_revision = this.snapshot.library_revision; result.order = this.snapshot.order.slice();
       result.selected_track_id = this.snapshot.selected_track_id; result.show_lyrics = this.snapshot.show_lyrics;
       result.online_lyrics = this.snapshot.online_lyrics;
+      const used = new Set(this.tracks.map((track: NativeMusicTrack): string => track.track_id));
+      result.windows_tracks = this.windowsTracks.filter((track: WindowsMusicTrack): boolean => !used.has(track.track_id))
+        .map((track: WindowsMusicTrack): WindowsMusicTrack => ({ track_id: track.track_id, name: track.name,
+          title: track.title, previous_selection: track.previous_selection }));
       result.records = this.tracks.map((track: NativeMusicTrack): NativeMusicTrack => copyMusicTrack(track));
       result.tracks = this.snapshot.order.map((id: string): NativeMusicTrack => copyMusicTrack(this.tracks.find((track: NativeMusicTrack): boolean => track.track_id === id)!)); result.loaded = true;
     }
@@ -396,6 +426,7 @@ export class MusicLibrary {
       while (true) {
         const value: NativeMusicSummary = await this.checked(await this.hooks.send(page.original), true);
         if (!this.guard(version) || this.page !== page) { throw new Error('音乐列表晚到，原页面状态未替换。'); }
+        if (page.after && value.windows_playlist) { throw new Error('Windows 曲单入口应随首批曲库一起读取。'); }
         if (value.kind !== 'library' || value.operation_id || value.operation_revision !== '' || value.repeated || value.lyrics) { throw new Error('音乐分页回执不是只读列表。'); }
         if (page.header && !sameMusicHeader(page.header, value)) { throw new Error('音乐分页版本已变化，请重新读取完整列表。'); }
         const header: NativeMusicSummary = page.header || value;
@@ -411,7 +442,18 @@ export class MusicLibrary {
         if (!next) {
           const ready: string[] = candidate.filter((track: NativeMusicTrack): boolean => track.phase === 'ready').map((track: NativeMusicTrack): string => track.track_id);
           if (ready.length !== header.order.length || ready.some((id: string): boolean => !header.order.includes(id))) { throw new Error('音乐完整分页缺少播放列表的实际就绪记录。'); }
+          let windowsTracks: WindowsMusicTrack[] = [];
+          if (header.windows_playlist) {
+            const wire: MusicReadCommand = { action: 'music', music: { action: 'windows_tracks', library_revision: header.library_revision } };
+            const windows = await this.checked(await this.hooks.send(JSON.stringify(wire)), true);
+            if (!this.guard(version) || this.page !== page || windows.kind !== 'windows_tracks' || !sameMusicHeader(header, windows) ||
+              windows.tracks.length || windows.next_after || windows.operation_id || windows.repeated) {
+              throw new Error('Windows 曲单版本已变化，请重新读取完整曲库。');
+            }
+            windowsTracks = windows.windows_tracks ?? [];
+          }
           this.snapshot = header; this.tracks = candidate.map((track: NativeMusicTrack): NativeMusicTrack => copyMusicTrack(track));
+          this.windowsTracks = windowsTracks;
           this.page = undefined; this.lyrics = undefined; this.unknown = false; this.error = ''; this.notify(); return;
         }
         page.header = header; page.tracks = candidate;

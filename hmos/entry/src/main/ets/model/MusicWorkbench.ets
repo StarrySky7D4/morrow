@@ -2,7 +2,8 @@ import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { MusicFiles, PreparedMusicFile, SelectedMusicLyrics, musicSidecarIdentity } from './MusicFiles';
 import { MusicLibrary, MusicImportRequest, MusicLibraryTrackIdentity, MusicLibraryView, NativeMusicTrack,
-  NativeMusicLyrics, NativeMusicPlayback, MusicPlaybackPolicyRequest, MusicMatchCandidate, sameMusicCover, sameMusicSidecar } from './MusicLibrary';
+  NativeMusicLyrics, NativeMusicPlayback, MusicPlaybackPolicyRequest, MusicMatchCandidate, WindowsMusicTrack,
+  sameMusicCover, sameMusicSidecar } from './MusicLibrary';
 import { MusicPlayback, MusicPlaybackIdentity, MusicPlaybackSource, MusicPlayer, musicPlaybackSameTrack } from './MusicPlayback';
 import { MusicUiView, MusicSpoolView, MusicRecoveryChoice, MusicLyricsSearchView } from './MusicUi';
 import { MusicLyricsSearch, MusicLyricMatch, MusicLyricOption } from './MusicLyricsSearch';
@@ -501,9 +502,9 @@ export class MusicWorkbench {
     this.spools = this.spools.filter((item: PreparedMusicFile): boolean => item.spoolId !== file.spoolId);
     await this.library.load(); this.guard(owner); this.notice = '已保存完整音乐文件。'; this.notify();
   }
-  private async startImport(file: PreparedMusicFile, owner: string): Promise<void> {
+  private async startImport(file: PreparedMusicFile, owner: string, windowsTrack: string = ''): Promise<void> {
     this.requireWrite(); this.activeSpool = file;
-    const request = new MusicImportRequest(); request.track_id = 'track-' + util.generateRandomUUID(true);
+    const request = new MusicImportRequest(); request.track_id = windowsTrack || 'track-' + util.generateRandomUUID(true);
     request.operation_id = this.operation(); request.expected_revision = this.library.view().library_revision;
     request.name = file.name; request.byte_length = file.byteLength; request.sha256 = file.sha256;
     request.sidecar = musicSidecarIdentity(file.sidecar);
@@ -512,11 +513,15 @@ export class MusicWorkbench {
     await this.library.commitImport(); this.guard(owner);
     if (this.library.view().import_plan?.qualified_ready && !this.library.view().import_plan?.unknown) { await this.finishImport(owner); }
   }
-  private async add(owner: string, action: string): Promise<string> {
-    this.requireWrite(); const ticket = this.beginPicker();
+  private async add(owner: string, action: string, windowsTrack: string = ''): Promise<string> {
+    this.requireWrite();
+    if (action === 'relink_windows' && !this.library.view().windows_tracks.some((track: WindowsMusicTrack): boolean => track.track_id === windowsTrack)) {
+      throw new Error('待关联的 Windows 曲目已变化。');
+    }
+    const ticket = this.beginPicker();
     const folder = action === 'add_folder', withLyrics = action === 'add_with_lyrics';
     try {
-      const uris = folder ? [] : await this.files.selectUris(withLyrics ? 1 : undefined);
+      const uris = folder ? [] : await this.files.selectUris(withLyrics || windowsTrack ? 1 : undefined);
       const selected = folder ? await this.files.selectFolder() : uris.length > 0;
       owner = await this.returnPicker(ticket);
       if (!selected) { return owner; }
@@ -532,9 +537,12 @@ export class MusicWorkbench {
         if (!selections[0].sidecar) { return owner; }
       }
       await this.library.load(); this.guard(owner); this.requireWrite();
+      if (windowsTrack && !this.library.view().windows_tracks.some((track: WindowsMusicTrack): boolean => track.track_id === windowsTrack)) {
+        throw new Error('待关联的 Windows 曲目已变化。');
+      }
       for (const selection of selections) {
         const file = await this.files.prepareUri(selection.uri, selection.sidecar, selection.name); this.spools.push(file); this.guard(owner);
-        await this.startImport(file, owner); this.guard(owner);
+        await this.startImport(file, owner, windowsTrack); this.guard(owner);
         if (this.library.view().import_plan || this.library.view().unknown) { break; }
       }
       return owner;
@@ -582,6 +590,7 @@ export class MusicWorkbench {
     }
     return this.run(async (owner: string): Promise<void> => {
       if (action === 'add' || action === 'add_with_lyrics' || action === 'add_folder') { owner = await this.add(owner, action); }
+      else if (action === 'relink_windows') { owner = await this.add(owner, action, trackId); }
       else if (action === 'cover_choose') { await this.chooseCover(owner); return; }
       else if (action === 'select' || action === 'next' || action === 'previous') {
         const order = this.library.view().order;

@@ -19,6 +19,59 @@ fn import(e: &mut Engine, r: &ImportRequest, mut data: &[u8]) -> Value {
 fn revision(v: &Value) -> String { v["music"]["library_revision"].as_str().unwrap().into() }
 
 #[test]
+fn windows_tracks_link_to_explicit_audio_and_keep_playlist_order_and_lyrics() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = engine(&dir);
+    let (_, mut windows) = prefs(&defaults().unwrap()).unwrap();
+    windows.online_lyrics = true;
+    windows.show_lyrics = true;
+    windows.index = 1;
+    for name in ["First", "Second"] {
+        windows.tracks.push(preferences::Track {
+            source: Some(preferences::Source { location: format!("file:///C:/private/Audio/{name}.wav"),
+                name: format!("{name}.wav"), kind: "audio".into(), local: true }),
+            title: name.into(), artist: "Windows artist".into(), lyrics: format!("[00:01.00]{name} line"),
+            lyric_source: "Windows LRC".into(), ..Default::default()
+        });
+    }
+    assert_eq!(music_windows::install(e.host.store_local_mut(), windows).unwrap(), 2);
+    let initial = read(&mut e);
+    assert_eq!(initial["music"]["windows_playlist"], true);
+    assert_eq!(initial["music"]["show_lyrics"], true);
+    assert_eq!(initial["music"]["online_lyrics"], true);
+    assert_eq!(initial["music"]["order"], json!([]));
+    let list = call(&mut e, Command::WindowsTracks { library_revision: "1".into() }).unwrap();
+    assert_eq!(list["music"]["windows_tracks"][1]["previous_selection"], true);
+    assert_eq!(list["music"]["windows_tracks"][0]["name"], "First.wav");
+    assert!(!list.to_string().contains("file://"));
+    let seed = music_windows::read(e.host.store_local()).unwrap().unwrap();
+    assert_eq!(seed.tracks[0].source.as_ref().unwrap().location, "file:///morrow-music/windows-audio-000");
+    let unknown = request("windows-audio-219", "unknown-windows-track", 1, b"audio");
+    assert!(call(&mut e, Command::ImportBegin { request: unknown }).is_err());
+
+    let audio = id3_fixture();
+    let second = request("windows-audio-001", "restore-second", 1, &audio);
+    let imported = import(&mut e, &second, &audio);
+    assert_eq!(imported["music"]["selected_track_id"], second.track_id);
+    assert_eq!(imported["music"]["tracks"][0]["title"], "Second");
+    let first = request("windows-audio-000", "restore-first", 3, &audio);
+    import(&mut e, &first, &audio);
+    drop(e);
+
+    let mut e = engine(&dir);
+    let restored = read(&mut e);
+    assert_eq!(restored["music"]["order"], json!([first.track_id, second.track_id]));
+    assert_eq!(restored["music"]["selected_track_id"], second.track_id);
+    assert_eq!(restored["music"]["tracks"][0]["artist"], "Windows artist");
+    let lyrics = call(&mut e, Command::LyricsRead { library_revision: revision(&restored),
+        track_id: first.track_id, position_ms: "1500".into() }).unwrap();
+    assert_eq!(lyrics["music"]["lyrics"]["text"], "[00:01.00]First line");
+    assert_eq!(lyrics["music"]["lyrics"]["source"], "Windows LRC");
+    let list = call(&mut e, Command::WindowsTracks { library_revision: "5".into() }).unwrap();
+    assert!(list["music"].get("windows_tracks").is_none());
+}
+
+#[test]
 fn cover_reference_is_bound_to_its_track_and_survives_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let mut e = engine(&dir);

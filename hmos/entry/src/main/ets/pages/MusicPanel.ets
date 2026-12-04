@@ -1,6 +1,6 @@
 import { ReliefFrame, alpha } from '../model/Appearance';
 import { RecessedGlassRelief } from './RecessedGlassRelief';
-import { NativeMusicTrack } from '../model/MusicLibrary';
+import { NativeMusicTrack, WindowsMusicTrack } from '../model/MusicLibrary';
 import { MusicRecoveryChoice, MusicSpoolView, MusicUiCallbacks, MusicUiView } from '../model/MusicUi';
 import { uiText } from '../model/UiStrings';
 import { KeyCode } from '@kit.InputKit';
@@ -116,6 +116,9 @@ export struct MusicPanelContent {
     if (!this.alive) { return false; }
     if (action === 'add' || action === 'add_with_lyrics') { return this.canChange() && this.view.library.records.length < 512; }
     if (action === 'add_folder') { return this.view.supportsFolderSelection && this.allowed('add'); }
+    if (action === 'relink_windows') {
+      return this.allowed('add') && this.view.library.windows_tracks.some((track: WindowsMusicTrack): boolean => track.track_id === trackId);
+    }
     if (['select', 'remove', 'move'].includes(action)) {
       const index: number = this.view.library.order.indexOf(trackId);
       return this.canChange() && index >= 0 && !!this.view.library.tracks.find((track: NativeMusicTrack): boolean => track.track_id === trackId) &&
@@ -341,16 +344,47 @@ export struct MusicPanelContent {
     }.width('100%').height(40).onAreaChange((_old: Area, next: Area): void => this.rowArea(track.track_id, next))
   }
   @Builder
+  private windowsPlaylist() {
+    Column({ space: 6 }) {
+      Text(this.t('待关联的 Windows 曲目')).fontFamily(this.family()).fontSize(10).fontColor(this.ink).width('100%')
+      List() {
+        ForEach(this.view.library.windows_tracks, (track: WindowsMusicTrack) => {
+          ListItem() {
+            Row({ space: 4 }) {
+              Column({ space: 3 }) {
+                Text(track.title || track.name).fontFamily(this.family()).fontSize(10).fontColor(this.ink)
+                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+                if (track.title && track.title !== track.name || track.previous_selection) {
+                  Text(track.name + (track.previous_selection ? ' · ' + this.t('Windows 上次选中') : ''))
+                    .fontFamily(this.family()).fontSize(9).fontColor(this.muted)
+                    .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+                }
+              }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+              Button(this.t('关联音频'), { type: ButtonType.Normal }).fontFamily(this.family()).fontSize(10)
+                .fontColor(this.accent).backgroundColor(Color.Transparent).height(40).padding({ left: 8, right: 8 })
+                .id('music-relink:' + track.track_id).accessibilityText(this.t('关联音频') + ' · ' + (track.title || track.name))
+                .enabled(this.allowed('relink_windows', track.track_id)).onClick((): void => this.issue('relink_windows', track.track_id))
+            }.height(44).width('100%')
+          }
+        }, (track: WindowsMusicTrack): string => track.track_id)
+      }.width('100%').height(Math.min(220, this.view.library.windows_tracks.length * 44)).scrollBar(BarState.Off)
+        .id('music-windows-playlist')
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+  @Builder
   private playlist() {
     Column({ space: 4 }) {
       Divider().color(this.line).margin({ top: 12, bottom: 12 })
-      if (!this.view.library.tracks.length) { Text(this.t('播放列表还是空的')).fontFamily(this.family()).fontSize(10).fontColor(this.muted).padding({ bottom: 8 }) }
+      if (!this.view.library.tracks.length && !this.view.library.windows_tracks.length) {
+        Text(this.t('播放列表还是空的')).fontFamily(this.family()).fontSize(10).fontColor(this.muted).padding({ bottom: 8 })
+      }
       List({ scroller: this.playlistScroller }) {
         ForEach(this.view.library.tracks, (track: NativeMusicTrack): void => {
           ListItem() { this.trackRow(track) }
         }, (track: NativeMusicTrack): string => track.track_id + ':' + track.import_operation)
       }.width('100%').height(Math.min(240, this.view.library.tracks.length * 40)).onAreaChange((_old: Area, next: Area): void => this.listArea(next))
         .onScroll((): void => this.findTarget()).scrollBar(BarState.Off).enableScrollInteraction(!this.drag)
+      if (this.view.library.windows_tracks.length > 0) { this.windowsPlaylist() }
       Row({ space: 6 }) {
         Column({ space: 2 }) {
           Text(this.t('自动联网补全歌词')).fontFamily(this.family()).fontSize(10).fontColor(this.ink).width('100%')
@@ -424,7 +458,8 @@ export struct MusicPanelContent {
         Row({ space: 10 }) {
           this.trackCover()
           Column({ space: 4 }) {
-            Text(this.current()?.title || this.t('留一点空间给音乐')).fontFamily(this.family()).fontSize(11).lineHeight(15.4).fontColor(this.ink)
+            Text(this.current()?.title || this.t(this.view.library.windows_tracks.length > 0 ? '待关联的 Windows 曲目' : '留一点空间给音乐'))
+              .fontFamily(this.family()).fontSize(11).lineHeight(15.4).fontColor(this.ink)
               .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
             Text(this.status()).fontFamily(this.family()).fontSize(9).fontColor(this.muted).width('100%')
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })

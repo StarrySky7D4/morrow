@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-04 **v167 / dev157** 从 Windows 备份恢复随身听的曲单和歌词设置。在播放列表为曲目关联原音频后，可以按原曲单顺序播放并查看已保存的歌词。[v167 验证](reports/ui-source/v167/validation.md)
+
 2026-12-04 **v166 / dev156** 修正液体玻璃编辑器外侧的亮线。草稿、色彩罗盘和其他共用弹窗的边光随面板边缘绘制。[v166 验证](reports/ui-source/v166/validation.md)
 
 2026-12-04 **v165 / dev155** 只粘贴图片时保留正文选区中的文字，图片附在正文末尾。正文空间不足时，图片仍保留在附件中。[v165 验证](reports/ui-source/v165/validation.md)

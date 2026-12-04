@@ -28,6 +28,8 @@ pub(crate) fn skip_in_idea_workspace(card: &CardRecord) -> Result<bool> {
         editor_intent::validate_journal(card)?;
     } else if music_bridge::is_library(card) {
         music_bridge::validate_library(card)?;
+    } else if crate::music_windows::is_seed(card) {
+        crate::music_windows::decode(card)?;
     } else if library_appearance::is_profile(card) {
         library_appearance::decode(card)?;
     } else if library_appearance_backup::is_snapshot(card) {

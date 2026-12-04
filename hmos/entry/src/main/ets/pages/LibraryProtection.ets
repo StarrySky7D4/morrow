@@ -27,6 +27,8 @@ interface LibraryTransfer {
   appearance: boolean;
   texture_needs_selection: boolean;
   font_needs_selection: boolean;
+  music_preferences: boolean;
+  music_tracks: number;
 }
 interface ProtectionReply {
   ok: boolean;
@@ -368,6 +370,13 @@ export struct LibraryProtection {
           if (transfer.font_needs_selection) {
             this.notice += this.t(' 请在新资料库中重新导入字体文件。', ' Import the font file again in the new library.');
           }
+        }
+        if (transfer.music_preferences) {
+          this.notice += this.t(' 已恢复随身听的歌词设置。', ' Music lyric settings restored.');
+        }
+        if (transfer.music_tracks > 0) {
+          this.notice += this.t(' 可在随身听为 ', ' In Music, link audio for ') + transfer.music_tracks +
+            this.t(' 首 Windows 曲目关联原音频。', ' Windows tracks.');
         }
       }
       if (selection && this.startup) { this.onRetry(); }
