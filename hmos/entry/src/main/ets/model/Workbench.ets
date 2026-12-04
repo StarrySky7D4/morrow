@@ -7,6 +7,7 @@ import { SaveRecoveryReply } from './EditorSaveRecovery';
 import { MarkdownDoc } from './Markdown';
 import { AssetView, ImportRequest, ImportRecord, ImportDecision } from './Attachments';
 import { readWorkspace, WorkspaceProjection } from './WorkspaceCatalog';
+import { WindowsAppearanceProfile } from './LibraryAppearance';
 export interface TaskView { id: string; text: string; completion: number; }
 export interface CardView {
   id: string; revision: string; source: string; title: string; description: string;
@@ -37,6 +38,7 @@ export interface Reply {
   import_decision_next_after?: string;
   workspace?: WorkspaceProjection;
   library_scope?: string;
+  library_appearance?: WindowsAppearanceProfile;
 }
 interface WorkspaceOpenCommand { action: string; path: string; }
 interface WorkspaceCardCommand { action: string; id: string; }

@@ -27,6 +27,13 @@ function page(f) {
   const p = new exports.ActualIndexMusic();
   Object.assign(p, { pageAlive: true, foreground: true, music: f.controller, musicView: f.controller.view(), musicEpoch: 0,
     finishGlassPaint() {},
+    appearanceView: { state: 'ready', busy: false },
+    async prepareLibraryAppearance() { events.push(['prepare-appearance']); },
+    async restoreAppearance() {
+      this.appearancePreferences = { view: () => this.appearanceView };
+      events.push(['restore-appearance']);
+    },
+    refreshAppearanceState() {},
     mediaToggleWorking: false, attachmentPreviewOpen: false, attachmentPreviewClosing: false, attachmentPreviewKind: 'audio',
     attachmentPreviewEpoch: 1, mediaView: { token: 'attachment-1' }, attachmentPreviewFailure: '', editorOpen: false,
     editorInputEpoch: 0, directInput: { stop() {} }, inputPolicy: { stop() {} }, fieldPolicy: { stop() {} },
@@ -46,7 +53,9 @@ test('Index startup reads music after business recovery without opening a player
   const f = fixture({ initial: [ready()], selected: 'A' }), { p, events } = page(f);
   await p.start(); await settle();
   assert.equal(p.ready, true); assert.equal(p.busy, false); assert.equal(p.cards[0].id, 'ordinary-card');
-  assert.deepEqual(events.slice(0, 4), [['store', 'open'], ['workspace'], ['drafts'], ['business']]);
+  assert.deepEqual(events.slice(0, 6), [
+    ['store', 'open'], ['prepare-appearance'], ['restore-appearance'], ['workspace'], ['drafts'], ['business']
+  ]);
   assert.equal(f.players.length, 0); assert.equal(f.fds.size, 0);
   assert.ok(f.wires.length > 0); assert.ok(f.wires.every(w => JSON.parse(w).music.action === 'read'));
 });

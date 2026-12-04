@@ -23,6 +23,9 @@ interface LibraryTransfer {
   draft_copies: number;
   draft_history: number;
   archived_drafts: number;
+  appearance: boolean;
+  texture_needs_selection: boolean;
+  font_needs_selection: boolean;
 }
 interface ProtectionReply {
   ok: boolean;
@@ -63,8 +66,10 @@ export function libraryProtectionNotice(error: string, locale: string): string {
       return zh ? '备份超出鸿蒙资料库的容量上限。' : 'The backup exceeds the HarmonyOS library capacity.';
     case 'LibraryMigrationCopyFailed':
       return zh ? '无法完整导入 Windows 卡片或附件。' : 'Could not import all Windows cards and attachments.';
+    case 'LibraryMigrationAppearanceInvalid':
+      return zh ? '备份中的工作台外观未通过校验。' : 'The Windows workbench appearance could not be verified.';
     case 'LibraryMigrationNoCards':
-      return zh ? '备份里没有可导入的卡片或草稿。' : 'There are no cards or drafts to import.';
+      return zh ? '备份里没有可导入的卡片、草稿或外观设置。' : 'There are no cards, drafts or appearance settings to import.';
     case 'LibraryMigrationDraftHistoryLimit':
     case 'DraftHistoryArchiveCapacity':
       return zh ? '备份中的草稿记录超出资料库容量。' : 'The backup exceeds the library capacity for draft records.';
@@ -259,8 +264,8 @@ export struct LibraryProtection {
       this.t('重新打开应用后会使用上一个资料库。', 'Reopen the app to use the previous library.') : key ?
       this.t('请选择和原资料库配对的保护文件。需要保存备份时使用的系统密钥。',
         'Choose the protection file paired with the original library. The original system key is required.') : windows ?
-      this.t('选择一个 .morrowbackup 文件。已保存卡片、保留的草稿和附件会进入新的鸿蒙资料库。原卡片有变化的草稿将作为独立副本恢复。',
-        'Choose a .morrowbackup file. Saved cards, retained drafts and attachments go into a new HarmonyOS library. Drafts whose source card has changed open as separate copies.') :
+      this.t('选择一个 .morrowbackup 文件。卡片、草稿、附件和已保存的工作台外观会进入新的鸿蒙资料库。原卡片有变化的草稿将作为独立副本恢复。',
+        'Choose a .morrowbackup file. Cards, drafts, attachments and saved workbench appearance go into a new HarmonyOS library. Drafts whose source card has changed open as separate copies.') :
       this.t('备份会恢复为独立副本，当前资料库可以切回。恢复需要保存备份时使用的系统密钥。',
         'The backup opens as a separate copy. You can switch back to the current library. The original system key is required.');
     this.reviewing = true;
@@ -336,6 +341,15 @@ export struct LibraryProtection {
           this.notice += this.t(' 已导入 ', ' Imported ') + transfer.draft_history + this.t(' 份历史草稿。', ' draft history records.');
           if (transfer.archived_drafts > 0) {
             this.notice += this.t(' 其中 ', ' Archived ') + transfer.archived_drafts + this.t(' 份已归档。', '.');
+          }
+        }
+        if (transfer.appearance) {
+          this.notice += this.t(' 已导入工作台外观。', ' Imported workbench appearance.');
+          if (transfer.texture_needs_selection) {
+            this.notice += this.t(' 请在新资料库中重新选择背景素材。', ' Choose the background media again in the new library.');
+          }
+          if (transfer.font_needs_selection) {
+            this.notice += this.t(' 请在新资料库中重新导入字体文件。', ' Import the font file again in the new library.');
           }
         }
       }

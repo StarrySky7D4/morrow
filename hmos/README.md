@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-04 **v163 / dev153** Windows 备份中的工作台外观可随资料库迁入，包括主题、组件材质、两侧面板布局、语言和系统字体名称。迁入后在该资料库内调整的外观会独立保存。[v163 验证](reports/ui-source/v163/validation.md)
+
 2026-12-04 **v162 / dev152** 导入 Windows 备份后，可在「草稿历史」查看已停用和已归档的草稿。历史导出包含正文、原草稿身份和附件记录。[v162 验证](reports/ui-source/v162/validation.md)
 
 2026-12-04 **v161 / dev151** 卡片正文自动识别网址和邮箱链接。Markdown 长代码行保持原有换行，可左右滚动查看和完整复制。[v161 验证](reports/ui-source/v161/validation.md)

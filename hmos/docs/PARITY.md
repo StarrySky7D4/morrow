@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-04 **v163 / dev153** 导入 Windows 备份时恢复工作台主题、组件材质与跟随关系、两侧面板布局、语言和系统字体名称。复用 Rust 审计快照和 Windows 工作台设置解码，鸿蒙沿用现有外观设置与保存逻辑。[v163 验证](../reports/ui-source/v163/validation.md)
+
 2026-12-04 **v162 / dev152** 对照 Windows 草稿历史，导入备份时保留停用记录、归档状态和已释放附件的名称、长度及摘要。复用 Rust 备份校验、资料库选择、草稿历史和 JSON 导出。[v162 验证](../reports/ui-source/v162/validation.md)
 
 2026-12-04 **v161 / dev151** 对照 Flutter 的 GFM 链接和代码阅读，鸿蒙沿用 Rust Markdown 投影与链接校验，为正文、列表和表格中的裸网址及邮箱生成链接。代码块可横向滚动，继续纳入原生正文选区。[v161 验证](../reports/ui-source/v161/validation.md)

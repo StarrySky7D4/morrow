@@ -5,7 +5,7 @@ const fs = require('node:fs'), path = require('node:path'), vm = require('node:v
 const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
 const sourcePath = path.resolve(__dirname,'../entry/src/main/ets/pages/Index.ets'), source = fs.readFileSync(sourcePath,'utf8');
 const modelRoot = path.resolve(__dirname,'../entry/src/main/ets/model');
-const modelSources = new Map(['Appearance','AppearancePreferences','TextureSource','TextureVideo','UiStrings','UiLocale','WorkspaceTips'].map(name=>[name,fs.readFileSync(path.join(modelRoot,name+'.ets'),'utf8')]));
+const modelSources = new Map(['Appearance','AppearancePreferences','LibraryAppearance','TextureSource','TextureVideo','UiStrings','UiLocale','WorkspaceTips'].map(name=>[name,fs.readFileSync(path.join(modelRoot,name+'.ets'),'utf8')]));
 function member(name, property=false) {
   const pattern=new RegExp('^  (?:@State\\s+|@Watch\\([^)]*\\)\\s+)*(?:private\\s+)?(?:async\\s+)?'+name+'(?=\\(|\\s*:)','m'),match=pattern.exec(source);
   assert.ok(match,'actual Index member exists: '+name);const prefix='class Actual {\n';
@@ -25,7 +25,8 @@ function builder(name) {
   // component, attribute, enabled predicate and click handler verbatim.
   return actual.replace('Column({ space: 8 }) {','const actualColumn = Column({ space: 8 }); {').replace('}.alignItems(','}\n    actualColumn.alignItems(');
 }
-const fieldNames=['appearanceStatus','appearanceView','preferenceStore','appearancePreferences','appearancePage','appearanceEpoch',
+const fieldNames=['appearanceStatus','appearanceView','appearanceNamespace','appearanceSeed','appearanceSeedFailed','appearancePreferences','appearancePage','appearanceEpoch',
+  'busy','ready','libraryScope','message',
   'appearanceInputRevision','appearanceInputError','appearanceOperation','pageAlive','dark','theme','mode','glassOpacity','radius','themeColor','toneGray','lightness',
   'canvasBackground','solid','canvasLiquid','canvasBlur','canvasOpacity','canvasColor','fontFamily','legacyFontFamily','fontRouteEpoch','fontPickerReturn',
   'texture','mediaPlaying','textureCanvas','textureImporting','textureImportFailed','textureUnavailable','textureFiles','textureKey','textureLoad','textureVideo','textureVideoView',
@@ -34,7 +35,7 @@ const fieldNames=['appearanceStatus','appearanceView','preferenceStore','appeara
   'hoveredSection','settingsTransitionBusy','deleteNotice','deleteNoticeTimer','codexFace','codexDropHovered',
   'locale','daily','materials','visualStyle','styleDepth','tipTexts','tipDraft','tipCaption','tipEpoch','tipSaveError','tipFocused','materialSaving',
   'tipChanged','useDefaultTips','useDefaultCaption','materialDraft','materialReturnPage','tipRowAreas','draggedTip'];
-const methodNames=['appearanceOwner','appearanceOwned','appearanceStore','appearanceModel','refreshAppearanceState','waitAppearanceForeground','applyAppearance','restoreAppearance',
+const methodNames=['start','appearanceOwner','appearanceOwned','prepareLibraryAppearance','appearanceModel','refreshAppearanceState','waitAppearanceForeground','applyAppearance','restoreAppearance',
   'appearanceUiValue','previewAppearanceInput','persistAppearance','recoverAppearance','saveAppearancePreview','revokeFontRoute',
   'revokeTextureRoute','backgroundModeChanged','themeOverridesMaterials','textureShouldPlay','textureRouteOpen','canEditTexture','openTextureLink','applyTextureLink',
   'closeTextureLink','studioDialogsAnimate','beginStudioExit','finishStudioExit','releaseStudioInput',
@@ -55,7 +56,7 @@ function harness(options={}) {
     name=name.replace(/^\.\//,'');if(modules.has(name))return modules.get(name);assert.ok(modelSources.has(name));
     const exports={};modules.set(name,exports);vm.runInNewContext(compile(modelSources.get(name),path.join(modelRoot,name+'.ets')),
       {exports,require:load});return exports;}
-  const actual={...load('Appearance'),...load('AppearancePreferences'),...load('TextureSource'),...load('TextureVideo'),...load('UiStrings'),...load('UiLocale'),...load('WorkspaceTips')};
+  const actual={...load('Appearance'),...load('AppearancePreferences'),...load('LibraryAppearance'),...load('TextureSource'),...load('TextureVideo'),...load('UiStrings'),...load('UiLocale'),...load('WorkspaceTips')};
   const store={
     hasSync(key){const n=++has;events.push({kind:'has',key,n});assert.equal(key,actual.appearancePreferenceKey);return options.has?options.has(n,backend):backend.cache!==undefined;},
     getSync(key,fallback){const n=++gets;events.push({kind:'get',key,fallback,n});assert.equal(key,actual.appearancePreferenceKey);return options.get?options.get(n,backend):backend.cache;},
@@ -64,7 +65,7 @@ function harness(options={}) {
     async flush(){const n=++flushes;events.push({kind:'flush',n});if(options.flush)await options.flush(n,backend);else backend.disk=backend.cache;}
   };
   const preferences={getPreferencesSync(context,{name}){const n=++opens;events.push({kind:'open',context,name,n});
-    assert.equal(context,host);assert.equal(name,actual.appearancePreferenceName);if(options.open)options.open(n,backend);return store;}};
+    assert.equal(context,host);assert.equal(name,options.namespace ?? actual.appearancePreferenceName);if(options.open)options.open(n,backend);return store;}};
   function component(type,...args){const node={type,args,attributes:{}};nodes.push(node);let proxy;
     proxy=new Proxy({},{get(_,key){return(...values)=>{node.attributes[key]=values;return proxy;};}});return proxy;}
   const stop=()=>events.push({kind:'sibling-stop'}),controller={stop,dispose:stop};
@@ -83,7 +84,16 @@ function harness(options={}) {
     async pick(context,wait,owns) { return options.pickTexture?.(context,wait,owns); }
     async resolve(source,owns) { return options.resolveTexture?.(source,owns) ?? 'file://test/' + source.asset; }
   }
+  class Command { action = 'list'; path = ''; }
+  const workbench = { async send(wire) {
+    const { action } = JSON.parse(wire);
+    const library_scope = options.libraryScope ?? '';
+    if (action === 'open') { return {ok:true, cards:[], library_scope}; }
+    assert.equal(action,'library_windows_appearance');
+    return {ok:true, library_scope, library_appearance:options.readWindowsAppearance?.()};
+  }};
   const globals={exports:{},...actual,preferences,accessibility,util:{generateRandomUUID(){return'appearance-page-'+(++uuid);}},MusicWorkbench,ThemeWorkbench,AttachmentFiles,AttachmentOpen,TextureFiles,
+    Command,workbench,libraryProtectionNotice:error=>error,
     applicationFontFiles:()=>({settings:{subscribe:()=>()=>{}}}),
     $rawfile:value=>value,native:{releasePreview(){events.push({kind:'sibling-preview-release'});}},clearTimeout(){},
     Color:{Transparent:'transparent'},ButtonType:{Normal:'normal'},HorizontalAlign:{Start:'start'},
@@ -96,7 +106,8 @@ function harness(options={}) {
     musicEpoch:0,editorInputEpoch:0,editorOpen:false,workspaceRestoreTimer:-1,
     getUIContext:()=>({getHostContext:()=>host,getFont:()=>({registerFont(){events.push({kind:'font-register'});}}),
       setKeyboardAvoidMode(mode){events.push({kind:'keyboard-avoid-mode',mode});}}),
-    refreshPreview(){events.push({kind:'preview'});},refreshFont(){},restoreCardOrder(){},start(){},
+    refreshPreview(){events.push({kind:'preview'});},refreshFont(){},restoreCardOrder(){},
+    initializeLibrary(){},workspaceConditionsChanged(){},async loadDrafts(){},async loadBusinessIntents(){},
     finishGlassPaint(){},animateGlass(update){update();},
     directInput:controller,inputPolicy:controller,fieldPolicy:controller,todoDragPosition(){},closeAttachmentPreview(){},
     mediaPlayback:{pauseForBackground(){}},exitMediaFullscreen(){},bindInputRules(){},refreshFieldCounts(){},

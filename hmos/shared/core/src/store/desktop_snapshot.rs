@@ -93,6 +93,15 @@ impl DesktopSnapshotCards {
         Ok(())
     }
 
+    /// Read a known card identity and bind its materialized bytes to history.
+    pub fn verified_card(&self, id: &str) -> Result<Option<CardRecord>> {
+        let Some(card) = read_card(&self.connection, id)? else {
+            return Ok(None);
+        };
+        verify_materialized_card(&self.connection, id, &card)?;
+        Ok(Some(card))
+    }
+
     /// Compare an archived draft's exact source against this pinned snapshot.
     pub fn current_card_matches(&self, card: &CardRecord) -> Result<bool> {
         Ok(read_card(&self.connection, &card.summary().id)?

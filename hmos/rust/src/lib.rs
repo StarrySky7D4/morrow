@@ -25,6 +25,7 @@ mod attachment_bridge;
 mod codex_attachment;
 mod library_protection;
 mod library_catalog;
+mod library_appearance;
 #[cfg(any(unix, test))]
 mod library_backup;
 #[cfg(unix)]
@@ -239,6 +240,8 @@ pub struct Reply {
     library_protection: Option<LibraryProtectionView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     library_catalog: Option<library_catalog::CatalogView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    library_appearance: Option<library_appearance::Profile>,
     #[cfg(unix)]
     #[serde(skip_serializing_if = "Option::is_none")]
     library_transfer: Option<library_migration::TransferSummary>,
@@ -272,7 +275,7 @@ impl Reply {
             imports: vec![], import_decisions: None, import_decision_next_after: None, draft_history: None,
             handoff_recovery: None, editor_commit: None, editor_recovery: None, editor_intents: None,
             intent_next_after: None, music: None, theme: None, plugin: None, font: None, workspace: None, codex_attachment: None,
-            library_protection: None, library_catalog: None, library_scope: String::new(),
+            library_protection: None, library_catalog: None, library_appearance: None, library_scope: String::new(),
             #[cfg(unix)]
             library_transfer: None,
         }
@@ -576,6 +579,13 @@ impl Engine {
         editor_business::reject_other_envelope(&r)?;
         editor_intent::reject_other_envelope(&r)?;
         editor_handoff::reject_other_envelope(&r)?;
+        if r.action == "library_windows_appearance" {
+            return Ok(Reply {
+                library_appearance: library_appearance::read(self.host.store_local())?,
+                library_scope: self.library_scope.clone(),
+                ..Reply::empty(self.effect)
+            });
+        }
         if matches!(r.action.as_str(), "library_protection_status" | "library_protection_stage" | "library_switch_previous") {
             if r.plugin.is_some() || r.theme.is_some() || r.workspace.is_some() { return Err("LibraryProtectionRequestInvalid".into()); }
             if r.action == "library_switch_previous" {

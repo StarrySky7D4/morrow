@@ -64,6 +64,55 @@ test('actual missing key defaults are positively observed and never call get or 
   const h=harness();await h.boot();assert.equal(h.page.appearanceView.state,'ready');assert.equal(h.page.glassOpacity,76);
   assert.deepEqual(h.counts(),{opens:1,has:1,gets:0,puts:0,flushes:0});assert.deepEqual(buttons(h),[]);
 });
+test('an imported appearance seeds a private library and a later local edit wins after reopening', async () => {
+  const libraryScope = 'library-Ab12cD';
+  const namespace = 'studio-appearance-' + libraryScope;
+  const profile = { version: 1, locale: 'ja', font: 'Imported family',
+    appearance: JSON.parse(raw({ theme: '自定义', lightness: 34, radius: 23,
+      visualStyle: 'clay', styleDepth: 0, sidebarExpanded: false })) };
+  const options = { libraryScope, namespace, readWindowsAppearance: () => profile };
+  const initial = harness(options);
+  await initial.boot();
+  assert.equal(initial.page.ready, true);
+  assert.equal(initial.page.appearanceView.state, 'ready');
+  assert.equal(initial.page.visualStyle, 'clay');
+  assert.equal(initial.page.styleDepth, 0);
+  assert.equal(initial.page.sidebarExpanded, false);
+  assert.equal(initial.page.locale, 'ja');
+  assert.equal(initial.page.fontFamily, 'Imported family');
+  assert.equal(initial.counts().puts, 0);
+  assert.equal(initial.events.find(event => event.kind === 'open').name, namespace);
+  preview(initial, { radius: 28 });
+  await settle();
+  const reopened = harness({ ...options, raw: initial.backend.disk });
+  await reopened.boot();
+  assert.equal(reopened.page.radius, 28);
+  assert.equal(reopened.page.visualStyle, 'clay');
+  const olderLibrary = harness({ libraryScope });
+  await olderLibrary.boot();
+  assert.equal(olderLibrary.events.find(event => event.kind === 'open').name, 'studio-appearance');
+});
+
+test('a missing Windows profile reply cannot fall through to global writes and can be retried', async () => {
+  const libraryScope = 'library-St8bR2';
+  let fail = true;
+  const h = harness({ libraryScope, namespace: 'studio-appearance-' + libraryScope, readWindowsAppearance() {
+    if (fail) { throw new Error('transport closed'); }
+    return { version: 1, locale: 'en', font: null, appearance: null };
+  }});
+  await h.boot();
+  assert.equal(h.page.ready, true);
+  assert.equal(h.page.appearanceView.state, 'read-failed');
+  preview(h, { radius: 19 });
+  await settle();
+  assert.equal(h.counts().puts, 0);
+  fail = false;
+  await h.page.recoverAppearance();
+  assert.equal(h.page.appearanceView.state, 'ready');
+  assert.equal(h.page.locale, 'en');
+  assert.equal(h.page.radius, 20);
+});
+
 test('workbench follows the device language until a manual choice and restores the choice on restart', async () => {
   const h = harness({ systemLanguage: 'ja-JP' });
   await h.boot();
@@ -246,8 +295,19 @@ test('initial restore result does not override newer input produced before its a
   assert.match(h.page.appearanceStatus,/尚未保存/);assert.equal(h.counts().puts,0);
 });
 test('initial restore response loses owner on actual background event and cannot apply UI',async()=>{
-  const h=harness({raw:raw({opacity:62})});h.page.aboutToAppear();h.foreground(false);await settle();assert.equal(h.page.glassOpacity,76);
+  const h=harness({raw:raw({opacity:62}),get(n,backend){if(n===1)h.foreground(false);return backend.cache;}});
+  h.page.aboutToAppear();await settle();assert.equal(h.page.glassOpacity,76);
   assert.equal(h.page.appearancePreferences.view().state,'not-loaded');h.foreground(true);await settle();assert.equal(h.page.glassOpacity,62);
+});
+test('returning during the initial read restores the still-unloaded appearance after startup', async () => {
+  const h = harness({ raw: raw({ opacity: 62 }), get(n, backend) {
+    if (n === 1) { h.foreground(false); h.foreground(true); }
+    return backend.cache;
+  }});
+  await h.boot();
+  assert.equal(h.page.appearanceView.state, 'ready');
+  assert.equal(h.page.glassOpacity, 62);
+  assert.equal(h.counts().puts, 0);
 });
 test('actual background/foreground events do not replay unknown write or recover automatically',async()=>{
   const h=harness({raw:raw(),flush(){throw new Error('unknown');}});await h.boot();preview(h,{glassOpacity:22});await settle();

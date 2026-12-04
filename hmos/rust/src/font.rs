@@ -100,13 +100,27 @@ fn read(engine: &Engine) -> Result<View> {
     {
         return Err("InvalidFontPreferenceRecord".into());
     }
-    let value = WirePreference::decode(body.as_slice()).map_err(err)?;
+    let choice = decode_preference(&body)?;
+    Ok(View { choice, revision: summary.revision.to_string() })
+}
+
+fn decode_preference(body: &[u8]) -> Result<FontPreference> {
+    if body.len() > 1024 {
+        return Err("InvalidFontPreferenceRecord".into());
+    }
+    let value = WirePreference::decode(body).map_err(err)?;
     if value.schema_version != 1 || value.encode_to_vec() != body {
         return Err("UnsupportedFontPreferenceVersion".into());
     }
     let choice = FontPreference { family: value.family, asset: value.asset, name: value.name };
     choice.validate()?;
-    Ok(View { choice, revision: summary.revision.to_string() })
+    Ok(choice)
+}
+
+#[cfg(any(unix, test))]
+pub(super) fn windows_font(body: &[u8]) -> Result<(String, bool)> {
+    let choice = decode_preference(body)?;
+    Ok((choice.family, !choice.asset.is_empty()))
 }
 
 pub(super) fn execute(engine: &mut Engine, request: Request) -> Result<Reply> {

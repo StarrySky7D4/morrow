@@ -117,6 +117,7 @@ function harness(records, options = {}) {
   });
   Object.assign(page, { ready: true, pageAlive: true, foreground: true, editorOpen: true, editorDraft: draft, editorValues: api.copyValues(values),
     finishGlassPaint() {},
+    appearanceView: { state: 'ready', busy: false },
     editorViewOwner: 'editor-clipboard', editorViewVisible: true, editorViewRevoked: false, editorBoundary: '',
     fieldPolicy, editorInputEpoch: 0, fieldCountEpochs: new Map(), fieldCountLabels: [], fieldValidationWorking: false,
     // Preserve existing paste assertions; only the new direct-input platform

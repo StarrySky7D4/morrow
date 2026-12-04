@@ -1,4 +1,5 @@
-//! Import application card content from a desktop snapshot under a new local identity.
+//! Import application content and preferences under a new local identity.
+use crate::library_appearance;
 use crate::library_backup::{extract_database, read_manifest};
 use crate::library_catalog::{LibraryKind, Selection, directory};
 use crate::library_protection::{
@@ -29,6 +30,9 @@ pub(crate) struct TransferSummary {
     draft_copies: usize,
     draft_history: usize,
     archived_drafts: usize,
+    appearance: bool,
+    texture_needs_selection: bool,
+    font_needs_selection: bool,
 }
 
 fn convert(card: CardRecord) -> morrow_core::Result<CardRecord> {
@@ -131,7 +135,9 @@ pub(crate) fn import_windows(
     summary.draft_history = journals.retired;
     summary.archived_drafts = journals.archived;
     summary.attachments += journals.attachments;
-    if summary.cards == 0 && summary.drafts == 0 && summary.draft_history == 0 {
+    (summary.appearance, summary.texture_needs_selection, summary.font_needs_selection) =
+        library_appearance::import(&source, host.store_local_mut())?;
+    if summary.cards == 0 && summary.drafts == 0 && summary.draft_history == 0 && !summary.appearance {
         return Err("LibraryMigrationNoCards".into());
     }
     audit.flush(host.store_local_mut(), 8)?;

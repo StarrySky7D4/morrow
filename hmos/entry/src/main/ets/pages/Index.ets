@@ -75,6 +75,7 @@ import { KeyCode } from '@kit.InputKit';
 import { util } from '@kit.ArkTS';
 import native from 'libmorrow.so';
 import { CardView, Command, Reply, TaskView, workbench } from '../model/Workbench';
+import { windowsAppearanceSeed } from '../model/LibraryAppearance';
 import { CardDeletion, confirmedCardDeletion, deletionUndoRemaining } from '../model/CardDeletion';
 import { CodexLink, CodexLinkRequest, CodexProposal, CodexReferenceChoice, CodexTurn, canReviewCodexOriginal } from '../model/CodexAssist';
 import { CodexAttachmentPage, readCodexAttachment } from '../model/CodexAttachment';
@@ -562,7 +563,9 @@ struct Index {
     });
   @State appearanceStatus: string = '外观设置尚未读取，当前改动未保存。';
   @State appearanceView: AppearancePreferenceView = new AppearancePreferenceView();
-  private preferenceStore: preferences.Preferences | undefined = undefined;
+  private appearanceNamespace: string = appearancePreferenceName;
+  private appearanceSeed: string | undefined = undefined;
+  private appearanceSeedFailed: boolean = false;
   private appearancePreferences: AppearancePreferences | undefined = undefined;
   private appearancePage: string = util.generateRandomUUID(true);
   private appearanceEpoch: number = 0;
@@ -734,7 +737,6 @@ struct Index {
     this.unsubscribeFont = this.fontFiles.settings.subscribe((): void => this.refreshFont());
     this.themeWorkbench = new ThemeWorkbench(context, (view: ThemeView): void => this.applyThemeView(view));
     uiContext.getFont().registerFont({ familyName: 'MorrowIcons', familySrc: $rawfile('materialicons.otf') });
-    this.restoreAppearance();
     this.start();
   }
   private initializeLibrary(context: common.UIAbilityContext): void {
@@ -955,9 +957,9 @@ struct Index {
       this.refreshFont();
       if (this.ready) { this.themeWorkbench?.refresh(); }
     }
-    if (this.appearancePreferences && this.pageAlive && this.foreground) {
-      this.refreshAppearanceState();
-      if (this.appearanceView.state === 'not-loaded') { this.restoreAppearance(); }
+    if (this.pageAlive && this.foreground) {
+      if (this.appearancePreferences) { this.refreshAppearanceState(); }
+      if (!this.busy && this.appearanceView.state === 'not-loaded') { this.restoreAppearance(); }
       if (this.appearanceView.busy) { this.waitAppearanceForeground(); }
     }
     this.musicEpoch++;
@@ -1083,6 +1085,9 @@ struct Index {
         return;
       }
       this.libraryScope = scope;
+      await this.prepareLibraryAppearance();
+      if (!this.pageAlive) { return; }
+      await this.restoreAppearance();
       if (!this.music) { this.initializeLibrary(context); }
       this.cards = result.cards; this.ready = true; this.message = ''; this.workspaceConditionsChanged();
       this.refreshFont();
@@ -1091,7 +1096,12 @@ struct Index {
       await this.loadBusinessIntents();
       await this.music?.load();
     } catch (_) { this.message = '打开失败，请重试'; }
-    finally { this.busy = false; }
+    finally {
+      if (this.pageAlive && (!this.appearancePreferences || this.appearancePreferences.view().state === 'not-loaded')) {
+        await this.restoreAppearance();
+      }
+      this.busy = false;
+    }
   }
   private async loadDrafts(): Promise<void> {
     const cmd = new Command(); cmd.action = 'draft_list';
@@ -4058,26 +4068,55 @@ struct Index {
 
   private appearanceOwner(): string { return this.appearancePage + ':' + this.appearanceEpoch.toString(); }
   private appearanceOwned(owner: string): boolean { return this.pageAlive && this.foreground && this.appearanceOwner() === owner; }
-  private appearanceStore(): preferences.Preferences {
-    if (!this.preferenceStore) {
-      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      this.preferenceStore = preferences.getPreferencesSync(context, { name: appearancePreferenceName });
+  private async prepareLibraryAppearance(): Promise<void> {
+    const scope = this.libraryScope;
+    let seed: string | undefined;
+    let failed: boolean = false;
+    if (scope) {
+      try {
+        const command = new Command(); command.action = 'library_windows_appearance';
+        const reply = await workbench.send(JSON.stringify(command));
+        if (!reply.ok || reply.library_scope !== scope) { throw new Error('Windows appearance unavailable'); }
+        if (reply.library_appearance) { seed = windowsAppearanceSeed(reply.library_appearance); }
+      } catch (_) { failed = true; }
     }
-    return this.preferenceStore;
+    if (!this.pageAlive || this.libraryScope !== scope) { return; }
+    const namespace = seed !== undefined || failed ? appearancePreferenceName + '-' + scope : appearancePreferenceName;
+    if (namespace !== this.appearanceNamespace || seed !== this.appearanceSeed || failed !== this.appearanceSeedFailed) {
+      this.appearanceEpoch++;
+      this.appearancePreferences?.dispose();
+      this.appearancePreferences = undefined;
+      this.appearanceView = new AppearancePreferenceView();
+    }
+    this.appearanceNamespace = namespace;
+    this.appearanceSeed = seed;
+    this.appearanceSeedFailed = failed;
   }
   private appearanceModel(): AppearancePreferences {
     if (!this.appearancePreferences) {
+      const namespace = this.appearanceNamespace, seed = this.appearanceSeed, failed = this.appearanceSeedFailed;
+      let store: preferences.Preferences | undefined;
+      const open = (): preferences.Preferences => {
+        if (!store) {
+          const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+          store = preferences.getPreferencesSync(context, { name: namespace });
+        }
+        return store;
+      };
       this.appearancePreferences = new AppearancePreferences({
-        namespace: appearancePreferenceName,
+        namespace,
         read: async (): Promise<string | undefined> => {
-          const store = this.appearanceStore();
-          if (!store.hasSync(appearancePreferenceKey)) { return undefined; }
-          const raw = store.getSync(appearancePreferenceKey, '');
+          const saved = open();
+          if (!saved.hasSync(appearancePreferenceKey)) {
+            if (failed) { throw new Error('Windows appearance unavailable'); }
+            return seed;
+          }
+          const raw = saved.getSync(appearancePreferenceKey, '');
           if (typeof raw !== 'string') { throw new Error('Stored appearance is not text'); }
           return raw;
         },
-        put: async (raw: string): Promise<void> => { await this.appearanceStore().put(appearancePreferenceKey, raw); },
-        flush: async (): Promise<void> => { await this.appearanceStore().flush(); }
+        put: async (raw: string): Promise<void> => { await open().put(appearancePreferenceKey, raw); },
+        flush: async (): Promise<void> => { await open().flush(); }
       }, {
         owned: (): boolean => this.pageAlive && this.foreground,
         owner: (): string => this.appearanceOwner(),
@@ -4180,6 +4219,11 @@ struct Index {
   }
   private async recoverAppearance(): Promise<void> {
     if (!this.pageAlive || !this.foreground || !this.appearancePreferences || this.appearanceView.busy) { return; }
+    if (this.appearanceSeedFailed) {
+      await this.prepareLibraryAppearance();
+      if (!this.appearanceSeedFailed) { await this.restoreAppearance(); }
+      return;
+    }
     const owner = this.appearanceOwner(), input = this.appearanceInputRevision, model = this.appearancePreferences;
     const operation = model.recover(); this.appearanceOperation = operation.then((): void => {}, (): void => {});
     const recovered = await operation;
