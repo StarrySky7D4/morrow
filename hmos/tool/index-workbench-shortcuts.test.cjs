@@ -288,7 +288,7 @@ test('system Back closes the draft selector and keeps the editor open', () => {
   assert.deepEqual(actions, [['close-editor']]);
 });
 
-test('the workspace recovery menu opens each existing route directly', () => {
+test('the workspace recovery menu opens each route and Escape restores its launcher', async () => {
   const routes = [
     ['保留的草稿', ['read-editor-intents', 'read-drafts']],
     ['待核对编辑', ['read-pending-edits']],
@@ -296,7 +296,7 @@ test('the workspace recovery menu opens each existing route directly', () => {
     ['草稿交接恢复', ['read-handoffs']]
   ];
   for (const [index, [label, reads]] of routes.entries()) {
-    const { view, actions } = page({ keyboardMenuAnchor: 'editor-recovery' });
+    const { view, actions } = page({ keyboardMenuAnchor: 'editor-recovery', libraryScope: 'one', section: '概览' });
     const menu = view.editorRecoveryMenu();
     assert.deepEqual(Array.from(menu, item => item.value), routes.map(([title]) => title));
     assert.equal(menu[index].value, label);
@@ -307,8 +307,11 @@ test('the workspace recovery menu opens each existing route directly', () => {
     assert.equal(Boolean(view.saveRecoveryOpen), index === 1);
     assert.equal(Boolean(view.importDecisionOpen), index === 2);
     assert.equal(Boolean(view.handoffRecoveryOpen), index === 3);
-    view.onBackPress();
+    view.escapeForegroundFromShortcut();
     assert.equal(view.topStudioDialog(), '');
+    view.restorePaneFocus();
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.deepEqual(actions.slice(reads.length), [['focus', 'workspace-drafts'], ['activate-focus', true]]);
   }
 });
 

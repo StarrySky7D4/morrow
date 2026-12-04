@@ -1,4 +1,5 @@
 import { LengthMetrics } from '@kit.ArkUI';
+import { alpha } from '../model/Appearance';
 
 @Component
 export struct EditorTextField {
@@ -6,6 +7,7 @@ export struct EditorTextField {
   @Prop fontFamily: ResourceStr = 'HarmonyOS Sans';
   @Prop ink: ResourceColor = Color.Black;
   @Prop muted: ResourceColor = Color.Gray;
+  @Prop accent: string = '#7662BA';
   @Prop placeholder: ResourceStr = '';
   @Prop fieldId: string = 'draft-title';
   @Prop label: string = '';
@@ -14,6 +16,7 @@ export struct EditorTextField {
   @Prop maxLines: number = 5;
   @Prop horizontalInset: number = 12;
   @Prop editingEnabled: boolean = true;
+  @Prop focusInFrame: boolean = false;
   controller: RichEditorStyledStringController = new RichEditorStyledStringController();
   onReady: () => void = (): void => {};
   onText: (value: string, preview?: PreviewText) => void = (_value: string, _preview?: PreviewText): void => {};
@@ -153,6 +156,8 @@ export struct EditorTextField {
       .enterKeyType(this.singleLine ? EnterKeyType.Done : EnterKeyType.NEW_LINE)
       .placeholder(this.placeholder, { font: { size: this.fontSize(), family: this.fontFamily }, fontColor: this.muted })
       .backgroundColor(Color.Transparent).barState(BarState.Off)
+      .caretColor(this.accent).selectedBackgroundColor(alpha(this.accent, .22))
+      .focusBox(this.focusInFrame ? { strokeWidth: LengthMetrics.vp(0) } : {})
       .padding(this.singleLine ? 16 : { left: this.horizontalInset, right: this.horizontalInset, top: 12, bottom: 12 })
       .constraintSize({ minHeight: this.fieldHeight(this.minLines), maxHeight: this.fieldHeight(this.maxLines) }).width('100%')
       .enableKeyboardOnFocus(false).enabled(this.editingEnabled).accessibilityText(this.label).id(this.fieldId)

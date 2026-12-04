@@ -5904,11 +5904,15 @@ struct Index {
   }
   private editorRecoveryMenu(): MenuElement[] {
     const allowed = (): boolean => this.editorRecoveryAvailable();
+    const open = (action: () => void): (() => void) => (): void => {
+      action();
+      if (this.draftsOpen || this.importDecisionOpen) { this.rememberPaneFocus('workspace-drafts'); }
+    };
     return [
-      this.menuItem('保留的草稿', allowed, () => this.openDrafts()),
-      this.menuItem('待核对编辑', allowed, () => this.openDrafts('edits')),
-      this.menuItem('核对附件放弃决定', allowed, () => this.openImportDecisions()),
-      this.menuItem('草稿交接恢复', allowed, () => this.openDrafts('handoffs'))
+      this.menuItem('保留的草稿', allowed, open(() => this.openDrafts())),
+      this.menuItem('待核对编辑', allowed, open(() => this.openDrafts('edits'))),
+      this.menuItem('核对附件放弃决定', allowed, open(() => this.openImportDecisions())),
+      this.menuItem('草稿交接恢复', allowed, open(() => this.openDrafts('handoffs')))
     ];
   }
   private workbenchNavigationItems(): MenuElement[] {
@@ -5938,7 +5942,7 @@ struct Index {
           .contentFont({ size: 14, family: this.fontFamily || 'HarmonyOS Sans' })
           .contentFontColor(this.ink()).onClick((): void => { item.action(); })
       }, (item: MenuElement): string => String(item.value))
-    }.radius(this.round(12))
+    }.radius(this.round(12)).backgroundColor(this.surface())
   }
   private canUseSurfaceAction(settingsHome: boolean): boolean {
     return this.contextMenuAvailable(settingsHome) && !this.busy && !this.pending && !this.businessWorking && !this.businessPending();
@@ -6122,6 +6126,7 @@ struct Index {
         this.Glyph(() => 0xe567,  17, () => this.muted())
         TextInput({ controller: this.workspaceSearchController, text: this.search, placeholder: this.t('搜索你的奇思妙想…') })
           .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).placeholderFont({ size: 11 }).fontColor(this.ink())
+          .caretColor(this.accent()).selectedBackgroundColor(alpha(this.accent(), .22))
           .placeholderColor(this.muted()).backgroundColor(Color.Transparent).padding(0).height(38).layoutWeight(1)
           .id('workbench-search').enableKeyboardOnFocus(false)
           .onFocus(() => this.trackWorkbenchFocus('workbench-search', true))
@@ -8330,7 +8335,7 @@ struct Index {
     EditorTextField({ value: this.description, placeholder: this.t('写下思路，或粘贴一段内容…\n\n支持 # 标题、列表、表格和代码块'),
       controller: this.descriptionController, fieldId: 'draft-description', singleLine: false,
       minLines: 4, maxLines: 8, horizontalInset: 0,
-      fontFamily: this.fontFamily || 'HarmonyOS Sans', ink: this.ink(), muted: this.muted(),
+      fontFamily: this.fontFamily || 'HarmonyOS Sans', ink: this.ink(), muted: this.muted(), accent: this.accent(),
       editingEnabled: this.editorTextEnabled('description'),
       onNativeInteraction: (): void => this.interruptFocusedBodyPaste(owner),
       onKeyDown: (event: KeyEvent): boolean => this.pasteFromKeyboard(owner, 'description', event),
@@ -9010,7 +9015,8 @@ struct Index {
     EditorTextField({ value: name === 'hypothesis' ? this.hypothesis : this.conclusion,
       controller: name === 'hypothesis' ? this.hypothesisController : this.conclusionController,
       fieldId: 'draft-' + name, label: this.t(label), singleLine: false, maxLines,
-      fontFamily: this.fontFamily || 'HarmonyOS Sans', ink: this.ink(), muted: this.muted(), editingEnabled: this.editorTextEnabled(name),
+      fontFamily: this.fontFamily || 'HarmonyOS Sans', ink: this.ink(), muted: this.muted(), accent: this.accent(),
+      focusInFrame: true, editingEnabled: this.editorTextEnabled(name),
       onKeyDown: (event: KeyEvent): boolean => this.pasteFromKeyboard(owner, name, event),
       onText: (value: string, preview?: PreviewText): void => this.leaseTextChanged(owner, name, value, preview),
       onRange: (start: number, end: number): void => this.leaseSelectionChanged(owner, name, start, end),
@@ -9029,8 +9035,8 @@ struct Index {
   @Builder
   private EditorTitleInput(owner: string) {
     EditorTextField({ value: this.title, placeholder: this.t('给它起个名字'), controller: this.titleController,
-      fontFamily: this.fontFamily || 'HarmonyOS Sans', ink: this.ink(), muted: this.muted(),
-      editingEnabled: this.editorTextEnabled('title'),
+      fontFamily: this.fontFamily || 'HarmonyOS Sans', ink: this.ink(), muted: this.muted(), accent: this.accent(),
+      focusInFrame: true, editingEnabled: this.editorTextEnabled('title'),
       onKeyDown: (event: KeyEvent): boolean => this.pasteFromKeyboard(owner, 'title', event),
       onReady: (): void => this.focusFreshEditorTitle(owner),
       onText: (value: string, preview?: PreviewText): void => this.leaseTextChanged(owner, 'title', value, preview),
@@ -9413,6 +9419,13 @@ struct Index {
   }
 
   build() {
+    WithTheme({ theme: { colors: { interactiveFocus: this.accent() } } }) {
+      this.StudioRoot()
+    }
+  }
+
+  @Builder
+  private StudioRoot() {
     Stack() {
       if (this.themePalette() && (this.canvasBackground === '默认' || this.themeOverridesMaterials())) {
         Rect().width('100%').height('100%').fill(Color.Transparent).linearGradient({ direction: GradientDirection.RightBottom,

@@ -1,4 +1,5 @@
 import { util } from '@kit.ArkTS';
+import { alpha } from '../model/Appearance';
 import { TextValue, copyText } from '../model/EditorDraft';
 import { samePasteTarget } from '../model/EditorPaste';
 import { EditorTodosDraft, EditorTodoRow, EditorTodoTicket, EditorTodoDrag, EditorTodosView, EditorTodosStatus, EditorTodoFormatResult } from '../model/EditorTodos';
@@ -542,6 +543,7 @@ struct EditorTodoRowInput {
       .barState(BarState.Off)
       .focusable(!this.reordering).enableKeyboardOnFocus(!this.reordering)
       .id(this.elementId).enabled(this.editingEnabled).fontFamily(this.family).fontSize(14).fontColor(this.ink).placeholderColor(this.muted)
+      .caretColor(this.accent).selectedBackgroundColor(alpha(this.accent, .22))
       .backgroundColor(Color.Transparent).borderRadius(0).borderWidth({ bottom: this.focused ? 1 : 0 }).borderColor(this.accent)
       .padding({ top: 8, bottom: 8 }).width('100%').lineHeight('23.1fp')
       .minLines(1).maxLines(3, { overflowMode: MaxLinesMode.SCROLL }).textOverflow(TextOverflow.None)
