@@ -46,7 +46,36 @@ test('audio prepares paused with time controls and never starts automatically',a
   const f=fixture();await f.model.open(f.source());await settle();
   assert.deepEqual(f.players[0].calls,['load','prepare']);assert.equal(f.model.view().phase,'prepared');
   assert.equal(f.model.view().durationMs,9000);assert.equal(api.playbackCanControl(f.model.view()),true);
-  await f.model.toggle();assert.equal(f.model.view().phase,'playing');await f.model.toggle();assert.equal(f.model.view().phase,'paused');
+  await f.model.toggle();assert.equal(f.model.view().phase,'playing');assert.equal(f.model.view().keepScreenOn,false);
+  await f.model.toggle();assert.equal(f.model.view().phase,'paused');
+});
+
+test('video keeps the screen awake only while its live surface is playing', async () => {
+  const f = fixture();
+  await f.model.open(f.source('video', 'video'));
+  f.model.setSurface('video', 'surface-1');
+  await settle();
+  assert.equal(f.model.view().keepScreenOn, false);
+  await f.model.toggle('video');
+  assert.equal(f.model.view().keepScreenOn, true);
+
+  const player = f.players[0];
+  player.listeners.state('completed');
+  assert.equal(f.model.view().keepScreenOn, false);
+  await f.model.toggle('video');
+  assert.equal(f.model.view().keepScreenOn, true);
+  await f.model.toggle('video');
+  assert.equal(f.model.view().keepScreenOn, false);
+  await f.model.toggle('video');
+  const pausing = f.model.pauseForBackground('video');
+  assert.equal(f.model.view().keepScreenOn, false);
+  await pausing;
+  await f.model.toggle('video');
+  f.model.clearSurface('video', 'surface-1');
+  assert.equal(f.model.view().keepScreenOn, false);
+  await settle();
+  await f.model.dispose();
+  assert.equal(f.model.view().keepScreenOn, false);
 });
 
 test('video waits for its exact token surface and prepares once irrespective of callback order',async()=>{

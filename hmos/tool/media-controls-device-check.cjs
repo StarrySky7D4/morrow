@@ -99,14 +99,23 @@ function modalOwnership(tree,kind){
 }
 function modal(tree,kind){
  const asset=assets[kind];assert.ok(asset,'explicit audio/video kind');const ownership=modalOwnership(tree,kind);observedNode(tree,'attachment-preview-dialog');
- assert.ok(flat(tree).some(x=>x.n.text===asset.name&&x.parents.some(p=>p.id==='attachment-preview-dialog')),'exact selected modal filename');
+ const fullscreenLabel=observedNode(tree,'attachment-media-fullscreen').text;
+ const chromeHidden=fullscreenLabel==='退出全屏'&&!find(tree,'attachment-preview-title');
+ if(chromeHidden){
+  assert.ok(!find(tree,'attachment-preview-close'),'fullscreen omits the dialog footer');
+  observedNode(tree,kind==='video'?'attachment-video-surface':'attachment-audio-canvas');
+  const content=observedNode(tree,'attachment-preview-content').bounds;
+  assert.ok(content.every((edge,index)=>Math.abs(edge-tree[0].bounds[index])<=2),'fullscreen content covers the app window');
+ }else{
+  assert.ok(flat(tree).some(x=>x.n.text===asset.name&&x.parents.some(p=>p.id==='attachment-preview-dialog')),'exact selected modal filename');
+ }
  for(const id of ['attachment-media-read-failure','attachment-media-playback-failure','attachment-fullscreen-failure','attachment-media-loading'])assert.ok(!find(tree,id),'no '+id);
  const time=observedNode(tree,'attachment-media-time').text.match(/^(\d+):(\d+) \/ (\d+):(\d+)$/);assert.ok(time,'actual current/total time');
  const position=Number(time[1])*60+Number(time[2]),duration=Number(time[3])*60+Number(time[4]);assert.equal(duration,12,'known own 12-second fixture');
  const button=observedNode(tree,'attachment-media-toggle'),label=[button.text,button.accessibilityText,...flat(button.children||[]).map(x=>x.n.text)].filter(Boolean).join(' ');
  const playing=/Ⅱ|暂停|Pause/i.test(label),paused=/▷|播放|Play/i.test(label);assert.notEqual(playing,paused,'observed known playing/paused glyph or accessibility label '+label);
  return {kind,name:asset.name,assetId:asset.id,ownership,position,duration,toggleLabel:label,playing,controls:controlEvidence(tree),
-  zone:observedNode(tree,'attachment-media-gesture-zone').bounds,fullscreenLabel:observedNode(tree,'attachment-media-fullscreen').text};
+  zone:observedNode(tree,'attachment-media-gesture-zone').bounds,fullscreenLabel};
 }
 function quickControl(tree,id,point){
  const state=controlEvidence(tree);assert.ok(Number.isFinite(state.opacity),'fresh numeric control opacity is required; presence and hitTestBehavior are insufficient');

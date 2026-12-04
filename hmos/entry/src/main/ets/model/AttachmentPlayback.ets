@@ -17,6 +17,7 @@ export class PlaybackView {
   durationMs: number = 0;
   busy: boolean = false;
   surfaceReady: boolean = true;
+  keepScreenOn: boolean = false;
 }
 
 export interface AttachmentPlayer {
@@ -72,11 +73,13 @@ export class AttachmentPlayback {
 
   view(): PlaybackView {
     const result = new PlaybackView();
-    const value = this.current?.view;
-    if (value) {
+    const session = this.current;
+    if (session) {
+      const value = session.view;
       result.token = value.token; result.kind = value.kind; result.phase = value.phase; result.error = value.error;
       result.positionMs = value.positionMs; result.durationMs = value.durationMs; result.busy = value.busy;
       result.surfaceReady = value.surfaceReady;
+      result.keepScreenOn = value.kind === 'video' && value.phase === 'playing' && value.surfaceReady && !session.background;
     }
     return result;
   }

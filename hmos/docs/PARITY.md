@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-04 **v171 / dev161** 对齐 Flutter 附件的全屏播放器布局，沿用原视频画面、播放进度和进出全屏的窗口恢复。视频在前台播放且画面可用时保持屏幕唤醒。继续使用 Rust 附件原件校验。[v171 验证](../reports/ui-source/v171/validation.md)
+
 2026-12-04 **v170 / dev160** 修正共用玻璃边光浮层的触摸传递，恢复图片附件的缩放操作。对照 Flutter 的 `InteractiveViewer` 补齐双指缩放惯性，沿用原图片边界、焦点定位和 Rust 附件校验。[v170 验证](../reports/ui-source/v170/validation.md)
 
 2026-12-04 **v169 / dev159** 随身听增加系统音频多选入口。两种选择来源共用原文件名匹配和 Rust 导入事务。空曲库首次批量关联时优先导入匹配的 Windows 上次选曲，由 Rust 恢复播放列表顺序。[v169 验证](../reports/ui-source/v169/validation.md)

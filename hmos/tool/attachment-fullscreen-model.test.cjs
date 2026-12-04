@@ -6,6 +6,72 @@ const compiled=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.
 function load(mocks={}){const api={};vm.runInNewContext(compiled,{exports:api,Error,AppStorage:mocks.storage||{get:()=>undefined},require:key=>key==='@kit.ArkUI'?{window:mocks.window||{}}:{}});return api;}
 const api=load(),settle=async()=>{for(let i=0;i<40;i++)await Promise.resolve();};
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
+
+test('a late window lookup after pause never asserts keep-screen-on', async () => {
+  const lookup = deferred();
+  const writes = [];
+  const awake = new api.AttachmentScreenAwake(() => lookup.promise, assert.fail);
+  const enabling = awake.set(true);
+  await awake.set(false);
+  lookup.resolve(async enabled => { writes.push(enabled); });
+  await enabling;
+  assert.deepEqual(writes, []);
+});
+
+test('an in-flight native enable is restored on the same window when playback stops', async () => {
+  const nativeEnable = deferred();
+  const writes = [];
+  let lookups = 0;
+  const awake = new api.AttachmentScreenAwake(async () => {
+    lookups++;
+    return async enabled => {
+      writes.push(enabled);
+      if (enabled) await nativeEnable.promise;
+    };
+  }, assert.fail);
+  const enabling = awake.set(true);
+  await settle();
+  await awake.set(false);
+  assert.deepEqual(writes, [true]);
+  nativeEnable.resolve();
+  await enabling;
+  await awake.set(false);
+  assert.deepEqual(writes, [true, false]);
+  assert.equal(lookups, 1);
+});
+
+test('a rejected native release is retried on the existing window after a possibly applied change', async () => {
+  const writes = [];
+  const failures = [];
+  const awake = new api.AttachmentScreenAwake(async () => async enabled => {
+    writes.push(enabled);
+    if (writes.length < 3) throw new Error('uncertain native result');
+  }, error => failures.push(error));
+  await awake.set(true);
+  await awake.set(false);
+  assert.deepEqual(writes, [true, false, false]);
+  assert.equal(failures.length, 1);
+});
+
+test('the screen writer restores the prior setting and verifies the application window', async () => {
+  const writes = [];
+  let windowId = 8;
+  const main = {
+    getWindowProperties: () => ({ id: windowId, isKeepScreenOn: true }),
+    setWindowKeepScreenOn: async enabled => { writes.push(enabled); },
+  };
+  const ports = load({
+    storage: { get: key => key === 'hmos-fullscreen-policy-ready' ? true : 8 },
+    window: { getLastWindow: async () => main },
+  });
+  const write = await ports.createAttachmentScreenWriter({});
+  await write(true);
+  await write(false);
+  assert.deepEqual(writes, [true, true]);
+  windowId = 9;
+  await assert.rejects(ports.createAttachmentScreenWriter({}), /窗口已变化/);
+});
+
 function fixture(options={}){
   const baseline={windowId:8,layoutFullscreen:false,immersive:false,orientation:9,statusBar:true,navigationBar:true,...options.baseline};
   const state={...baseline},calls=[],failures=new Map(),pauses=new Map(),views=[];let factories=0,captures=0;

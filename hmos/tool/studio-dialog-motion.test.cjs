@@ -90,6 +90,7 @@ const pageMethods = [
   'studioDialogWidth', 'studioDialogHeight', 'attachmentPreviewIsMedia', 'attachmentPreviewContentWidth',
   'attachmentPreviewCanvasHeight', 'attachmentImageControlHeight', 'attachmentPreviewPreferredHeight', 'resizeAttachmentPreview',
   'attachmentPreviewExiting', 'requestAttachmentPreviewClose', 'closeAttachmentPreview', 'attachmentPreviewCloseLabel',
+  'updateAttachmentScreen',
   'canOpenFailedAttachment', 'requestAttachmentFallback', 'openAttachmentAfterPreview',
 ];
 const pageExports = {};
@@ -140,6 +141,7 @@ test('a replaced editor lease is never detached by an older exit callback', asyn
 
 function attachment() {
   const events = [];
+  const screen = [];
   const preview = { token: 'verified-file' };
   const page = Object.assign(new pageExports.ActualPage(), {
     pageAlive: true, foreground: true, textureMotionReduced: false, studioClosing: '',
@@ -147,13 +149,14 @@ function attachment() {
     attachmentPreviewClosing: false, attachmentPreviewFailure: '', attachmentPreviewKind: 'video',
     attachmentPreviewFrameHeight: -1,
     attachmentPreview: preview, attachmentFiles: {}, mediaFullscreen: false,
-    mediaView: { phase: 'paused' }, fullscreenState: { phase: 'idle' },
+    mediaView: { phase: 'paused', keepScreenOn: false }, fullscreenState: { phase: 'idle' },
+    attachmentScreen: { set: enabled => screen.push(enabled) },
     glassBorder: () => ({ width: 1 }),
     fullscreen: { async exit() { events.push('restore-window'); } },
     mediaPlayback: { async dispose() { events.push('dispose-player'); } },
     async releaseImageToken(token) { events.push('release-' + token); },
   });
-  return { page, events, preview };
+  return { page, events, preview, screen };
 }
 
 test('attachment preview uses the measured frame to size its interactive canvas', () => {
@@ -177,21 +180,26 @@ test('attachment preview uses the measured frame to size its interactive canvas'
   page.attachmentPreviewKind = 'video';
   page.mediaFullscreen = true;
   page.viewportWidth = 760;
-  assert.equal(page.attachmentPreviewContentWidth(), 724);
+  assert.equal(page.attachmentPreviewContentWidth(), 760);
   assert.equal(page.attachmentPreviewPreferredHeight(), 430);
   page.resizeAttachmentPreview(315);
+  assert.equal(page.attachmentPreviewCanvasHeight(), 430);
+  page.mediaFullscreen = false;
   assert.equal(page.attachmentPreviewCanvasHeight(), 315);
 });
 
 test('the attachment layer stops input on exit and retains its verified source until player release settles', async () => {
-  const { page, events, preview } = attachment();
+  const { page, events, preview, screen } = attachment();
   let allowDispose;
   const wait = new Promise(resolve => { allowDispose = resolve; });
   let allowFileRelease;
   const fileRelease = new Promise(resolve => { allowFileRelease = resolve; });
   page.mediaPlayback.dispose = async () => { events.push('dispose-player'); await wait; };
   page.releaseImageToken = async token => { events.push('release-' + token); await fileRelease; };
+  page.mediaView.keepScreenOn = true;
+  page.updateAttachmentScreen();
   page.requestAttachmentPreviewClose();
+  assert.deepEqual(screen, [true, false]);
   assert.equal(page.studioClosing, 'attachment');
   assert.equal(page.attachmentPreviewExiting(), true);
   assert.equal(page.attachmentPreviewEpoch, 52);

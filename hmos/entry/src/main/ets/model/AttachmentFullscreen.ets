@@ -48,14 +48,72 @@ class PlatformFullscreenWindow implements FullscreenWindow {
   async setOrientation(value: number): Promise<void> { await this.main.setPreferredOrientation(value as window.Orientation); }
 }
 
-export async function createFullscreenWindow(context: common.UIAbilityContext): Promise<FullscreenWindow> {
+async function attachmentWindow(context: common.UIAbilityContext): Promise<window.Window> {
   if (AppStorage.get<boolean>('hmos-fullscreen-policy-ready') !== true) { throw new Error('窗口尚未准备好，请稍后重试。'); }
   const id = AppStorage.get<number>('hmos-fullscreen-window-id');
   const main = await window.getLastWindow(context);
   if (main.getWindowProperties().id !== id || AppStorage.get<boolean>('hmos-fullscreen-policy-ready') !== true) {
     throw new Error('应用窗口已变化，请重新打开预览。');
   }
-  return new PlatformFullscreenWindow(main);
+  return main;
+}
+
+export async function createFullscreenWindow(context: common.UIAbilityContext): Promise<FullscreenWindow> {
+  return new PlatformFullscreenWindow(await attachmentWindow(context));
+}
+
+export type AttachmentScreenWriter = (keepScreenOn: boolean) => Promise<void>;
+
+export async function createAttachmentScreenWriter(context: common.UIAbilityContext): Promise<AttachmentScreenWriter> {
+  const main = await attachmentWindow(context);
+  const original = main.getWindowProperties().isKeepScreenOn;
+  return (keepScreenOn: boolean): Promise<void> => main.setWindowKeepScreenOn(keepScreenOn || original);
+}
+
+export class AttachmentScreenAwake {
+  private desired: boolean = false;
+  private applied: boolean | undefined = false;
+  private settling: boolean = false;
+  private writer: AttachmentScreenWriter | undefined = undefined;
+  private createWriter: () => Promise<AttachmentScreenWriter>;
+  private failed: (message: string) => void;
+
+  constructor(createWriter: () => Promise<AttachmentScreenWriter>, failed: (message: string) => void) {
+    this.createWriter = createWriter;
+    this.failed = failed;
+  }
+
+  async set(keepScreenOn: boolean): Promise<void> {
+    this.desired = keepScreenOn;
+    if (this.settling || this.applied === keepScreenOn) { return; }
+    this.settling = true;
+    try {
+      while (this.applied !== this.desired) {
+        if (!this.writer) {
+          const writer = await this.createWriter();
+          if (!this.desired) { return; }
+          this.writer = writer;
+        }
+        const enabled = this.desired;
+        // An API rejection can leave the window changed. Preserve this writer
+        // until the original setting has been restored on the same window.
+        this.applied = undefined;
+        try {
+          await this.writer(enabled);
+        } catch (error) {
+          if (enabled !== this.desired) { continue; }
+          if (enabled) { throw new Error(String(error)); }
+          await this.writer(false);
+        }
+        this.applied = enabled;
+        if (!enabled) { this.writer = undefined; }
+      }
+    } catch (error) {
+      this.failed(String(error));
+    } finally {
+      this.settling = false;
+    }
+  }
 }
 
 export class AttachmentFullscreen {
