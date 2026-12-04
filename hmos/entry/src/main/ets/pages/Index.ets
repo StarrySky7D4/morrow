@@ -2035,9 +2035,14 @@ struct Index {
     for (const record of snapshot.records) {
       check();
       if (record.file) {
-        const spool = await prepare(record.file);
-        if (['image', 'gif'].includes(attachmentKind(spool.name))) { await appendImage(spool, 'clipboard-image-' + spool.sha256); }
-        else { append(spool); }
+        try {
+          // An explicit file keeps its own attachment identity and name.
+          append(await prepare(record.file));
+        } catch (_) {
+          check();
+          const warning = this.t('有一项剪贴板内容无法读取，其余可读内容已保留。');
+          if (!plan.warnings.includes(warning)) { plan.warnings.push(warning); }
+        }
         continue;
       }
       const converted = new Map<ClipboardFormat, string>();
@@ -8924,7 +8929,7 @@ struct Index {
               .enabled(this.canImportAttachment()).id('editor-import').onClick(() => this.importAttachment())
           }.justifyContent(FlexAlign.Center).width('100%')
           Text(this.attachmentWorking ? this.t('正在处理附件…') : this.pasteWorking ? this.t('正在读取粘贴内容…') :
-            this.t('粘贴至{target} · 附件从文件选择器导入。').replace('{target}', (): string => this.t(this.pasteTargetName())))
+            this.t('粘贴至{target}').replace('{target}', (): string => this.t(this.pasteTargetName())))
             .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).lineHeight(18).fontColor(this.muted()).width('100%')
           this.EditorAttachmentNotices()
           Column({ space: 10 }) {

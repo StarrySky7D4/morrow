@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-04 **v172 / dev162** 对齐 Flutter 剪贴板文件逐项读取，保留同内容不同文件名的附件及顺序。单个原文件读取失败时继续读取其余记录。沿用系统粘贴授权、粘贴目标校验与 Rust 草稿附件回执。[v172 验证](../reports/ui-source/v172/validation.md)
+
 2026-12-04 **v171 / dev161** 对齐 Flutter 附件的全屏播放器布局，沿用原视频画面、播放进度和进出全屏的窗口恢复。视频在前台播放且画面可用时保持屏幕唤醒。继续使用 Rust 附件原件校验。[v171 验证](../reports/ui-source/v171/validation.md)
 
 2026-12-04 **v170 / dev160** 修正共用玻璃边光浮层的触摸传递，恢复图片附件的缩放操作。对照 Flutter 的 `InteractiveViewer` 补齐双指缩放惯性，沿用原图片边界、焦点定位和 Rust 附件校验。[v170 验证](../reports/ui-source/v170/validation.md)

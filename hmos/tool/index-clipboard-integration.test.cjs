@@ -132,6 +132,7 @@ function harness(records, options = {}) {
     attachmentPending: '', pending: '', importRecords: [], cards: [], selected: '', lastDraftField: options.target || 'description',
     title: values.title.text, description: values.description.text, hypothesis: values.hypothesis.text, conclusion: values.conclusion.text,
     category: values.category, taskText: values.todos.text, viewportWidth: 1000, previewBody: false, message: '',
+    t: text => text,
     draftCaptureBlocked: new Set(), draftSelectionPending: new Set(),
     draftChanged: () => {}, refreshEditorAssets: () => {}, updateMarkdown: () => {}, restoreSelection: () => {},
     mediaPlayback: { pauseForBackground: () => events.push({ kind: 'background-media-pause' }) }, exitMediaFullscreen: () => {}, fileOpen: undefined });
@@ -427,6 +428,60 @@ test('pasting a picture alone appends its confirmed reference without replacing 
     assert.equal(result.values.description.selection_extent, body.length);
     assert.equal(h.draft.confirmed.values.description.text, body);
     assert.equal(h.page.previewBody, true);
+  } finally { h.close(); }
+});
+
+test('each copied picture keeps its filename, attachment identity and body reference even if bytes match', async () => {
+  const early = 'file://docs/first.png';
+  const late = 'file://docs/second.png';
+  const h = harness([{ 'text/uri': early }, { 'text/uri': late }]);
+  h.files.putFile(early, Buffer.from(imageBytes), { name: 'first.png' });
+  h.files.putFile(late, Buffer.from(imageBytes), { name: 'second.png' });
+  try {
+    const result = await h.paste();
+    const requests = h.events.filter(event => event.kind === 'native-import').map(event => event.request);
+    assert.deepEqual(requests.map(request => [request.name, request.sha256]),
+      [['first.png', sha(imageBytes)], ['second.png', sha(imageBytes)]]);
+    const assets = result.values.assets.map(asset => asset.asset_id);
+    assert.equal(new Set(assets).size, 2);
+    assert.equal(result.values.description.text, 'before after' +
+      assets.map(id => '\n\n![图片](attachment:' + id + ')').join(''));
+  } finally { h.close(); }
+});
+
+test('an unreadable copied file leaves the readable originals and separate clipboard text usable', async () => {
+  const early = 'file://docs/first.txt';
+  const missing = 'file://docs/unavailable.pdf';
+  const late = 'file://docs/second.txt';
+  const h = harness([{ 'text/uri': early }, { 'text/uri': missing, 'text/plain': 'duplicate file flavor' },
+    { 'text/uri': late }, { 'text/plain': 'separate note' }]);
+  h.files.putFile(early, 'one', { name: 'first.txt' });
+  h.files.putFile(late, 'two', { name: 'second.txt' });
+  try {
+    const result = await h.paste();
+    assert.equal(result.values.assets.length, 2);
+    assert.equal(result.values.description.text, 'before separate note');
+    assert.deepEqual(h.events.filter(event => event.kind === 'native-import').map(event => event.request.name),
+      ['first.txt', 'second.txt']);
+    assert.match(result.message, /附件 2\/2[\s\S]*无法读取/);
+    assert.doesNotMatch(result.message, /file:\/\/|unavailable\.pdf/);
+  } finally { h.close(); }
+});
+
+test('a clipboard change during a failed file read still stops the original paste', async () => {
+  const uri = 'file://docs/first.txt';
+  const h = harness([{ 'text/uri': uri }, { 'text/plain': 'old note' }]);
+  h.files.putFile(uri, 'one', { name: 'first.txt' });
+  h.files.setPrepare(async () => {
+    h.clipboard.state.count++;
+    throw new Error('fixture read failure');
+  });
+  try {
+    const result = await h.paste();
+    assert.equal(result.values.assets.length, 0);
+    assert.equal(result.values.description.text, 'before after');
+    assert.equal(h.events.some(event => event.kind === 'native-import'), false);
+    assert.match(result.message, /已变化/);
   } finally { h.close(); }
 });
 test('a full body retains picture attachments and only appends references that fit', async () => {
