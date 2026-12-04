@@ -1,8 +1,55 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const {fixture,ready,settle,deferred,sha,request,track,plain}=require('./music-workbench-test-harness.cjs');
+const {reply}=require('./music-library-test-harness.cjs');
 const actions=f=>f.wires.map(w=>JSON.parse(w).music.action);
 const audioUri=(f,id,bytes=Buffer.alloc(64,7))=>{const uri='content://music/'+id;f.put(uri,bytes,id+'.wav');return uri;};
+
+test('Windows batch linking admits unique complete names and keeps ambiguous files available for manual linking', async () => {
+  const windows = [
+    ['windows-audio-000', '旋律.wav', sha('旋律.wav')],
+    ['windows-audio-001', 'Second.wav', sha('second.wav')],
+    ['windows-audio-002', 'Shared.flac'],
+    ['windows-audio-003', 'SHARED.FLAC']
+  ].map(([track_id, name, filename_sha256]) => ({ track_id, name, title: '', previous_selection: false, filename_sha256 }));
+  let f;
+  f = fixture({ initial: [ready('retained')], send(wire, receive) {
+    const command = JSON.parse(wire).music;
+    if (command.action === 'read' && !command.after) {
+      const result = JSON.parse(receive(wire));
+      result.music.windows_playlist = true;
+      return JSON.stringify(result);
+    }
+    if (command.action === 'windows_tracks') {
+      assert.equal(command.library_revision, f.revision);
+      return reply({ ...f.current('windows_tracks'), windows_tracks: windows.filter(item =>
+        !f.records.some(record => record.track_id === item.track_id)) });
+    }
+    return receive(wire);
+  } });
+  const selections = [
+    ['candidate-one', 'SECOND.WAV'], ['different-album', 'second.wav'], ['same-album-name', 'Shared.flac'],
+    ['different-extension', '旋律.flac'], ['matching', '旋律.WAV'], ['unrelated', 'Other.wav']
+  ].map(([id, name]) => {
+    const uri = 'content://music/' + id;
+    f.put(uri, Buffer.from(id), name);
+    return uri;
+  });
+  f.select(selections);
+  await f.controller.load();
+  await f.controller.action('relink_windows_batch');
+  assert.deepEqual(f.imports.map(wire => JSON.parse(wire).music.request.track_id), ['windows-audio-000']);
+  assert.equal(f.audio.get('windows-audio-000').toString(), 'matching');
+  assert.equal(f.trace.filter(entry => entry[0] === 'prepare').length, 1);
+  assert.deepEqual(plain(f.controller.view().library.windows_tracks).map(track => track.track_id),
+    ['windows-audio-001', 'windows-audio-002', 'windows-audio-003']);
+  assert.match(f.controller.view().notice, /其余文件已跳过/);
+
+  f.select([selections[1]]);
+  await f.controller.action('relink_windows_batch');
+  assert.deepEqual(f.imports.map(wire => JSON.parse(wire).music.request.track_id), ['windows-audio-000', 'windows-audio-001']);
+  assert.equal(f.audio.get('windows-audio-001').toString(), 'different-album');
+});
 
 test('one selection binds the same-name LRC to the original audio and stores it before Begin', async () => {
   let f;

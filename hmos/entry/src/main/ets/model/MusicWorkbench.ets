@@ -1,6 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
-import { MusicFiles, PreparedMusicFile, SelectedMusicLyrics, musicSidecarIdentity } from './MusicFiles';
+import { MusicFiles, MusicSelection, PreparedMusicFile, SelectedMusicLyrics, musicSidecarIdentity } from './MusicFiles';
 import { MusicLibrary, MusicImportRequest, MusicLibraryTrackIdentity, MusicLibraryView, NativeMusicTrack,
   NativeMusicLyrics, NativeMusicPlayback, MusicPlaybackPolicyRequest, MusicMatchCandidate, WindowsMusicTrack,
   sameMusicCover, sameMusicSidecar } from './MusicLibrary';
@@ -513,6 +513,32 @@ export class MusicWorkbench {
     await this.library.commitImport(); this.guard(owner);
     if (this.library.view().import_plan?.qualified_ready && !this.library.view().import_plan?.unknown) { await this.finishImport(owner); }
   }
+  private async importSelection(selection: MusicSelection, owner: string, windowsTrack: string = ''): Promise<boolean> {
+    const file = await this.files.prepareUri(selection.uri, selection.sidecar, selection.name);
+    this.spools.push(file); this.guard(owner);
+    await this.startImport(file, owner, windowsTrack); this.guard(owner);
+    const state = this.library.view();
+    return !state.import_plan && !state.unknown;
+  }
+  private async relinkWindowsSelection(selections: MusicSelection[], owner: string): Promise<void> {
+    const files = new Map<string, MusicSelection | undefined>();
+    for (const selection of selections) {
+      // Match complete basenames using the same ASCII case folding as Rust.
+      const filename = selection.name.replace(/[A-Z]/g, (letter: string): string => letter.toLowerCase());
+      const key = await editorInputHash(filename);
+      this.guard(owner);
+      files.set(key, files.has(key) ? undefined : selection);
+    }
+    let linked = 0;
+    for (const track of this.library.view().windows_tracks) {
+      const selection = track.filename_sha256 ? files.get(track.filename_sha256) : undefined;
+      if (!selection) { continue; }
+      if (!await this.importSelection(selection, owner, track.track_id)) { return; }
+      linked++;
+    }
+    if (linked === 0) { this.notice = '没有文件能按原文件名唯一匹配。可逐首关联。'; }
+    else if (linked < selections.length) { this.notice = '已关联匹配的音频，其余文件已跳过。'; }
+  }
   private async add(owner: string, action: string, windowsTrack: string = ''): Promise<string> {
     this.requireWrite();
     if (action === 'relink_windows' && !this.library.view().windows_tracks.some((track: WindowsMusicTrack): boolean => track.track_id === windowsTrack)) {
@@ -540,10 +566,12 @@ export class MusicWorkbench {
       if (windowsTrack && !this.library.view().windows_tracks.some((track: WindowsMusicTrack): boolean => track.track_id === windowsTrack)) {
         throw new Error('待关联的 Windows 曲目已变化。');
       }
-      for (const selection of selections) {
-        const file = await this.files.prepareUri(selection.uri, selection.sidecar, selection.name); this.spools.push(file); this.guard(owner);
-        await this.startImport(file, owner, windowsTrack); this.guard(owner);
-        if (this.library.view().import_plan || this.library.view().unknown) { break; }
+      if (action === 'relink_windows_batch') {
+        await this.relinkWindowsSelection(selections, owner);
+      } else {
+        for (const selection of selections) {
+          if (!await this.importSelection(selection, owner, windowsTrack)) { break; }
+        }
       }
       return owner;
     } finally { this.endPicker(ticket); this.files.discardSelection(); }
@@ -589,7 +617,7 @@ export class MusicWorkbench {
       return Promise.resolve();
     }
     return this.run(async (owner: string): Promise<void> => {
-      if (action === 'add' || action === 'add_with_lyrics' || action === 'add_folder') { owner = await this.add(owner, action); }
+      if (action === 'add' || action === 'add_with_lyrics' || action === 'add_folder' || action === 'relink_windows_batch') { owner = await this.add(owner, action); }
       else if (action === 'relink_windows') { owner = await this.add(owner, action, trackId); }
       else if (action === 'cover_choose') { await this.chooseCover(owner); return; }
       else if (action === 'select' || action === 'next' || action === 'previous') {

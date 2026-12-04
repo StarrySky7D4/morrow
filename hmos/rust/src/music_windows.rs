@@ -1,8 +1,10 @@
 //! Portable parts of the Windows playlist, without desktop file locations.
-use crate::{Result, err};
+use crate::{Result, err, hex};
 use morrow_core::{content::CardRecord, store::Store};
 use morrow_workbench_plugin::preferences::{self, Preferences};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 
 const ID: &str = "morrow-host-windows-music-v1";
 const TYPE: &str = "org.morrow.host.windows-music";
@@ -16,6 +18,8 @@ pub struct TrackHint {
     name: String,
     title: String,
     previous_selection: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    filename_sha256: Option<String>,
 }
 
 fn slot_id(index: usize) -> String {
@@ -74,14 +78,22 @@ fn label(text: &str) -> String {
 }
 
 pub(super) fn hints(values: &Preferences) -> Vec<TrackHint> {
-    values.tracks.iter().enumerate().filter_map(|(index, track)| {
+    // Count every original slot, including ones already linked or removed.
+    // Linking one of two same-name tracks never makes the other unambiguous.
+    let sources = values.tracks.iter().enumerate().filter_map(|(index, track)| {
         let source = track.source.as_ref()?;
-        Some(TrackHint {
-            track_id: slot_id(index),
+        Some((index, track, source, source.name.to_ascii_lowercase()))
+    }).collect::<Vec<_>>();
+    let mut names = BTreeMap::new();
+    for (_, _, _, filename) in &sources { *names.entry(filename.as_str()).or_insert(0_usize) += 1; }
+    sources.iter().map(|(index, track, source, filename)| {
+        TrackHint {
+            track_id: slot_id(*index),
             name: label(&source.name),
             title: label(&track.title),
-            previous_selection: index as i32 == values.index,
-        })
+            previous_selection: *index as i32 == values.index,
+            filename_sha256: (names[filename.as_str()] == 1).then(|| hex(&Sha256::digest(filename.as_bytes()))),
+        }
     }).collect()
 }
 
@@ -119,4 +131,26 @@ pub(super) fn import(source: &morrow_core::store::DesktopSnapshotCards, store: &
         let values = preferences::decode_persistent(&bytes).map_err(|_| INVALID)?;
         install(store, values)
     }).transpose()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matching_uses_complete_names_and_excludes_every_duplicate_slot() {
+        let long = format!("{}.WAV", "旋律".repeat(30));
+        let tracks = [long.as_str(), "Shared.flac", "SHARED.FLAC", "Shared.wav"].into_iter().map(|name| {
+            preferences::Track {
+                source: Some(preferences::Source { name: name.into(), ..Default::default() }),
+                ..Default::default()
+            }
+        }).collect();
+        let hints = hints(&Preferences { tracks, ..Default::default() });
+        assert!(hints[0].name.ends_with('…'));
+        assert_eq!(hints[0].filename_sha256, Some(hex(&Sha256::digest(long.to_ascii_lowercase()))));
+        assert!(hints[1].filename_sha256.is_none());
+        assert!(hints[2].filename_sha256.is_none());
+        assert_eq!(hints[3].filename_sha256, Some(hex(&Sha256::digest(b"shared.wav"))));
+    }
 }

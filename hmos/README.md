@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-04 **v168 / dev158** 导入 Windows 曲单后，可以在随身听一次选择多份原音频，按完整文件名批量关联。重名曲目继续支持逐首关联。[v168 验证](reports/ui-source/v168/validation.md)
+
 2026-12-04 **v167 / dev157** 从 Windows 备份恢复随身听的曲单和歌词设置。在播放列表为曲目关联原音频后，可以按原曲单顺序播放并查看已保存的歌词。[v167 验证](reports/ui-source/v167/validation.md)
 
 2026-12-04 **v166 / dev156** 修正液体玻璃编辑器外侧的亮线。草稿、色彩罗盘和其他共用弹窗的边光随面板边缘绘制。[v166 验证](reports/ui-source/v166/validation.md)

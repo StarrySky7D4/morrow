@@ -27,6 +27,7 @@ export interface NativeMusicTrack {
 }
 export interface WindowsMusicTrack {
   track_id: string; name: string; title: string; previous_selection: boolean;
+  filename_sha256?: string;
 }
 export interface NativeMusicLyricLine { time_ms: string; text: string; }
 export interface NativeMusicLyrics {
@@ -279,10 +280,16 @@ function validMusicLyrics(value: NativeMusicLyrics): boolean {
 function validWindowsMusicTracks(values: WindowsMusicTrack[]): boolean {
   if (!Array.isArray(values) || values.length > MUSIC_TRACK_LIMIT) { return false; }
   let previous = -1, selected = false;
+  const filenames = new Set<string>();
   for (const track of values) {
-    if (!musicKeys(track, ['track_id', 'name', 'title', 'previous_selection']) || typeof track.track_id !== 'string' ||
+    if (!musicKeys(track, ['track_id', 'name', 'title', 'previous_selection'], ['filename_sha256']) || typeof track.track_id !== 'string' ||
       !/^windows-audio-[0-9]{3}$/.test(track.track_id) || !musicText(track.name, 127) || !track.name ||
       !musicText(track.title, 127) || typeof track.previous_selection !== 'boolean' || selected && track.previous_selection) { return false; }
+    const key = track.filename_sha256;
+    if (key !== undefined) {
+      if (typeof key !== 'string' || !/^[a-f0-9]{64}$/.test(key) || filenames.has(key)) { return false; }
+      filenames.add(key);
+    }
     const index = Number(track.track_id.slice(-3));
     if (index <= previous || index >= MUSIC_TRACK_LIMIT) { return false; }
     previous = index;
@@ -370,7 +377,7 @@ export class MusicLibrary {
       const used = new Set(this.tracks.map((track: NativeMusicTrack): string => track.track_id));
       result.windows_tracks = this.windowsTracks.filter((track: WindowsMusicTrack): boolean => !used.has(track.track_id))
         .map((track: WindowsMusicTrack): WindowsMusicTrack => ({ track_id: track.track_id, name: track.name,
-          title: track.title, previous_selection: track.previous_selection }));
+          title: track.title, previous_selection: track.previous_selection, filename_sha256: track.filename_sha256 }));
       result.records = this.tracks.map((track: NativeMusicTrack): NativeMusicTrack => copyMusicTrack(track));
       result.tracks = this.snapshot.order.map((id: string): NativeMusicTrack => copyMusicTrack(this.tracks.find((track: NativeMusicTrack): boolean => track.track_id === id)!)); result.loaded = true;
     }

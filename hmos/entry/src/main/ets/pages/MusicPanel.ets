@@ -119,6 +119,9 @@ export struct MusicPanelContent {
     if (action === 'relink_windows') {
       return this.allowed('add') && this.view.library.windows_tracks.some((track: WindowsMusicTrack): boolean => track.track_id === trackId);
     }
+    if (action === 'relink_windows_batch') {
+      return this.allowed('add') && this.view.library.windows_tracks.some((track: WindowsMusicTrack): boolean => !!track.filename_sha256);
+    }
     if (['select', 'remove', 'move'].includes(action)) {
       const index: number = this.view.library.order.indexOf(trackId);
       return this.canChange() && index >= 0 && !!this.view.library.tracks.find((track: NativeMusicTrack): boolean => track.track_id === trackId) &&
@@ -346,7 +349,15 @@ export struct MusicPanelContent {
   @Builder
   private windowsPlaylist() {
     Column({ space: 6 }) {
-      Text(this.t('待关联的 Windows 曲目')).fontFamily(this.family()).fontSize(10).fontColor(this.ink).width('100%')
+      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, justifyContent: FlexAlign.SpaceBetween }) {
+        Text(this.t('待关联的 Windows 曲目')).fontFamily(this.family()).fontSize(10).fontColor(this.ink)
+        if (this.view.library.windows_tracks.some((track: WindowsMusicTrack): boolean => !!track.filename_sha256)) {
+          Button(this.t('按文件名批量关联'), { type: ButtonType.Normal }).fontFamily(this.family()).fontSize(10)
+            .fontColor(this.accent).backgroundColor(Color.Transparent).height(38).padding({ left: 8, right: 8 })
+            .id('music-relink-windows-batch').enabled(this.allowed('relink_windows_batch'))
+            .onClick((): void => this.issue('relink_windows_batch'))
+        }
+      }.width('100%')
       List() {
         ForEach(this.view.library.windows_tracks, (track: WindowsMusicTrack) => {
           ListItem() {
