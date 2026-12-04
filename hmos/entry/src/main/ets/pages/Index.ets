@@ -5933,11 +5933,17 @@ struct Index {
     options.onWillAppear = (): void => this.openWorkbenchMenu(anchor);
     return options;
   }
+  private initialWorkbenchMenuItem(items: MenuElement[], selected: string): number {
+    const current = items.findIndex((item: MenuElement): boolean => item.enabled !== false && item.value === selected);
+    return current >= 0 ? current : items.findIndex((item: MenuElement): boolean => item.enabled !== false);
+  }
   @Builder
-  private WorkbenchMenu(items: MenuElement[], selected: string = '') {
+  private WorkbenchMenu(anchor: string, items: MenuElement[], selected: string = '') {
     Menu() {
-      ForEach(items, (item: MenuElement) => {
+      ForEach(items, (item: MenuElement, index: number) => {
         MenuItem({ content: item.value }).height(48).enabled(item.enabled !== false)
+          .id('menu-option:' + anchor + ':' + index)
+          .defaultFocus(index === this.initialWorkbenchMenuItem(items, selected))
           .selectIcon(selected.length > 0).selected(item.value === selected)
           .contentFont({ size: 14, family: this.fontFamily || 'HarmonyOS Sans' })
           .contentFontColor(this.ink()).onClick((): void => { item.action(); })
@@ -6105,7 +6111,7 @@ struct Index {
           .focusOnTouch(true).enabled(this.workbenchShortcutAvailable())
           .onClick((): void => this.openWorkbenchMenu('workbench-menu:navigation'))
           .bindMenu(this.keyboardMenuAnchor === 'workbench-menu:navigation',
-            this.WorkbenchMenu(this.workbenchNavigationItems()),
+            this.WorkbenchMenu('workbench-menu:navigation', this.workbenchNavigationItems()),
             this.workbenchMenuOptions('workbench-menu:navigation', Placement.BottomLeft))
       } else {
         Button({ type: ButtonType.Normal }) {
@@ -6154,7 +6160,7 @@ struct Index {
         .accessibilityText(this.t('待核对编辑')).enabled(this.editorRecoveryAvailable())
         .onClick((): void => { if (this.editorRecoveryAvailable()) { this.openWorkbenchMenu('editor-recovery'); } })
         .bindMenu(this.keyboardMenuAnchor === 'editor-recovery',
-          this.WorkbenchMenu(this.editorRecoveryMenu()),
+          this.WorkbenchMenu('editor-recovery', this.editorRecoveryMenu()),
           this.workbenchMenuOptions('editor-recovery', Placement.BottomRight))
       Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf0258,  19, () => this.muted()) }
         .width(40).height(38).backgroundColor(Color.Transparent).id('appearance-toggle')
@@ -6308,7 +6314,7 @@ struct Index {
         .accessibilityText(this.t('排序') + ' · ' + this.localizedSort(this.sortLabel()))
         .onClick((): void => { if (this.canSelectSort()) { this.openWorkbenchMenu('workbench-menu:sort'); } })
         .bindMenu(this.keyboardMenuAnchor === 'workbench-menu:sort',
-          this.WorkbenchMenu(this.cardSortItems(), this.localizedSort(this.sortLabel())),
+          this.WorkbenchMenu('workbench-menu:sort', this.cardSortItems(), this.localizedSort(this.sortLabel())),
           this.workbenchMenuOptions('workbench-menu:sort', Placement.BottomRight))
     }.width('100%').justifyContent(FlexAlign.End)
     if (this.orderError) { Text(this.t('卡片顺序未能保存') + ' · ' + this.t(this.orderError)).fontSize(11).fontColor(this.muted()).width('100%') }
@@ -6384,9 +6390,9 @@ struct Index {
       .borderRadius(this.glassCorner(19, 'panel:card:' + c.id)).border(this.glassBorder('card:' + c.id))
       .id('card-context:' + c.id).focusable(true).onClick(() => this.openDetail(c))
       .onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'card:' + c.id))
-      .bindContextMenuByResponseType(this.WorkbenchMenu(this.cardMenu(c)),
+      .bindContextMenuByResponseType(this.WorkbenchMenu('card-context:' + c.id, this.cardMenu(c)),
         ResponseType.RightClick, this.cardContextMenuOptions(c))
-      .bindMenu(this.keyboardMenuAnchor === 'card:' + c.id, this.WorkbenchMenu(this.cardMenu(c)),
+      .bindMenu(this.keyboardMenuAnchor === 'card:' + c.id, this.WorkbenchMenu('card:' + c.id, this.cardMenu(c)),
         this.workbenchMenuOptions('card:' + c.id, Placement.BottomLeft))
   }
   @Builder
@@ -6520,7 +6526,7 @@ struct Index {
       .enabled(this.canChangeCard(c)).focusOnTouch(true)
       .onClick((): void => { if (this.canChangeCard(c)) { this.openWorkbenchMenu('workbench-menu:stage:' + c.id); } })
       .bindMenu(this.keyboardMenuAnchor === 'workbench-menu:stage:' + c.id,
-        this.WorkbenchMenu(this.cardStageItems(c), this.t(c.stage)),
+        this.WorkbenchMenu('workbench-menu:stage:' + c.id, this.cardStageItems(c), this.t(c.stage)),
         this.workbenchMenuOptions('workbench-menu:stage:' + c.id, Placement.BottomLeft))
   }
   @Builder
@@ -6530,7 +6536,7 @@ struct Index {
       .id('card-menu:' + c.id).accessibilityText(this.t('卡片操作') + ' · ' + c.title).focusOnTouch(true)
       .onClick((): void => this.openWorkbenchMenu('workbench-menu:card:' + c.id))
       .bindMenu(this.keyboardMenuAnchor === 'workbench-menu:card:' + c.id,
-        this.WorkbenchMenu(this.cardMenu(c)),
+        this.WorkbenchMenu('workbench-menu:card:' + c.id, this.cardMenu(c)),
         this.workbenchMenuOptions('workbench-menu:card:' + c.id, Placement.BottomRight))
   }
   @Builder
@@ -6679,9 +6685,9 @@ struct Index {
       .onAreaChange((_, area: Area) => this.rememberSurface('card:' + c.id, 20, area))
       .id('card-context:' + c.id).focusable(true).onClick(() => this.openDetail(c))
       .onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'card:' + c.id))
-      .bindContextMenuByResponseType(this.WorkbenchMenu(this.cardMenu(c)),
+      .bindContextMenuByResponseType(this.WorkbenchMenu('card-context:' + c.id, this.cardMenu(c)),
         ResponseType.RightClick, this.cardContextMenuOptions(c))
-      .bindMenu(this.keyboardMenuAnchor === 'card:' + c.id, this.WorkbenchMenu(this.cardMenu(c)),
+      .bindMenu(this.keyboardMenuAnchor === 'card:' + c.id, this.WorkbenchMenu('card:' + c.id, this.cardMenu(c)),
         this.workbenchMenuOptions('card:' + c.id, Placement.BottomLeft))
   }
   @Builder

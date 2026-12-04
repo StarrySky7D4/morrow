@@ -11,6 +11,7 @@ const methods = ['topStudioDialog', 'foregroundSurfaceAvailable', 'workbenchShor
   'beginStudioExit', 'finishStudioExit', 'requestMusicLyricsClose', 'requestMusicLyricsSearchClose', 'closeDrafts', 'closeImportDecisions',
   'draftHistorySplit', 'studioDialogWidth', 'clearDraftHistorySelection', 'cardSelectorMenuChanged',
   'keyboardMenuDismissed', 'workbenchMenuOpen', 'openWorkbenchMenu', 'workbenchMenuOptions', 'cardContextMenuOptions',
+  'initialWorkbenchMenuItem',
   'editorRecoveryAvailable', 'editorRecoveryMenu', 'menuItem', 'openDrafts', 'draftActionsAvailable',
   'openSaveRecovery', 'openHandoffRecovery', 'canOpenImportDecisions', 'openImportDecisions', 'draftRecoveryBackLabel'];
 const code = ts.transpileModule('export class ActualShortcuts {\n' + methods.map(name => member(name)).join('\n') + '\n}', {
@@ -373,6 +374,19 @@ test('workbench navigation, sort and card menus intercept shortcuts until dismis
     view.focusWorkbenchSearch();
     assert.deepEqual(actions, [['focus', 'workbench-search']]);
   }
+});
+
+test('workbench menus prefer their current enabled item and fall back to the first enabled action', () => {
+  const { view } = page();
+  const disabled = { value: 'Unavailable', enabled: false };
+  const first = { value: 'First action' };
+  const current = { value: 'Current order', enabled: true };
+  const items = [disabled, first, current];
+  assert.equal(view.initialWorkbenchMenuItem(items, current.value), 2);
+  assert.equal(view.initialWorkbenchMenuItem(items, disabled.value), 1);
+  assert.equal(view.initialWorkbenchMenuItem(items, ''), 1);
+  assert.equal(view.initialWorkbenchMenuItem([disabled], disabled.value), -1);
+  assert.equal(view.initialWorkbenchMenuItem([], ''), -1);
 });
 
 test('the native pointer menu blocks shortcuts until its own dismissal callback', () => {
