@@ -1,5 +1,22 @@
 # Android 构建
 
+## test.58 接手检查（2026-12-05 至 12-06）
+
+Android 接手分支 `codex/android-continuation` 以 Windows 测试预览提交 `fb901c5beeb2024ca0d0773667f943fe42e7c386` 为起点。这一提交要求 Flutter 3.50.0 和 Dart 3.14.0，Flutter 的 Android 默认配置为最低 API 24、编译与目标 API 36、NDK `28.2.13676358`。本机 SDK 已具备这些组件。公开 Android ARM64 APK 仍来自 [test.1 发布](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.1)。
+
+| 检查 | 结果 |
+| --- | --- |
+| 发布提交 `fb901c5b` 的 ARM64 APK | 已恢复锁定的 Flutter 框架源码。对应 Dart SDK 二进制下载超时，发布提交尚未完成编译。 |
+| 较早的 test.58 提交 `77246617` | 在独立检出使用 Flutter 3.44.0 / Dart 3.12.0，离线解析依赖，Android 布局及共享界面回归共 16 项通过。ARM64 Gradle 构建在 `default-arm64-v8a.jar` 下载阶段停滞，终止后保留日志，尚无 APK。 |
+| 设备 | `adb devices -l` 无在线 Android 设备，这次没有安装或启动验证。 |
+| Windows 对照 | [test.58 Windows x64 测试预览](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.58-windows-prebuild.1) 已发布，覆盖长输入、会话管理和卡片附件。完整 Windows P2/P3、SDK26、G04 和 SDK 冻结仍开放，SDK4700 的历史 ACK 仍为 `Unknown`。 |
+
+Windows 上恢复构建环境时，先检查 Flutter 保存的 `jdk-dir`。本次常规 Flutter 构建使用了归档前留下的失效路径，即使调用方设置了 `JAVA_HOME` 也会失败。使用下文已有的 Gradle 入口和有效的进程级 `JAVA_HOME` 可以继续构建。`--offline` 只作用于 Gradle 的依赖解析，`media_kit_libs_android_video` 仍会从 [上游 v1.1.7 发布](https://github.com/media-kit/libmpv-android-video-build/releases/tag/v1.1.7) 下载媒体库，并检查缓存文件的摘要。
+
+当前 Android 从 `lib/main.dart` 启动，卡库由 `SharedPreferences` 保存。Windows 的 Rust 宿主由 `lib/plugins/bootstrap_native.dart` 接入，Codex 卡片还依赖可写工作台、编辑器、插件包和受控 IO。追赶顺序沿用 [AND-01–06 路线](ANDROID_PLUGIN_RUNTIME.md)，先完成发布提交的 ARM64 构建和设备启动，再按 AND-01/02 验证 Android 随包 Rust 核心与唯一内容库，最后以 Windows 预览已验收的模型选择、长输入、流式回复、引用附件和会话恢复为功能对照。
+
+## 历史构建记录与操作方法
+
 2026-09-15 补充：本文保留旧 Android 构建与设备记录，不表示新 Rust 插件架构已经接入。新架构的隔离 Service、Cap’n Proto 传输、共享对象、后台恢复及 API 分级任务见 [Android 插件执行域方案](ANDROID_PLUGIN_RUNTIME.md)。实际最低系统版本须按构建配置和能力分别核对。
 
 已添加 Android 工程及移动端文件适配。最低 Android 7.0（API 24），编译／目标 API 36，Flutter 3.44.0。ARM64 调试 APK 已完成构建与包内容检查，已在 Android 16 真机安装启动并连接 Flutter 调试器，完整功能验证尚未完成。
