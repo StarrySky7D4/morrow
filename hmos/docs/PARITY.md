@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-09 **v178 / dev168** 对照 Flutter 的富文本粘贴，转换卡片正文时保留原始 HTML 附件。鸿蒙识别 ArkUI 选区导出的独立多行代码段，复用 Rust 代码块转换并保留换行、缩进和空行。[v178 验证](../reports/ui-source/v178/validation.md)
+
 2026-12-04 **v177 / dev167** 对照 Flutter Markdown 的引用容器，在现有 Rust 渲染结果中保留引用边界。ArkUI 按原始分组绘制外层和内层引用，相邻独立引用分开显示。编辑器和详情沿用同一渲染与文本选区组件。[v177 验证](../reports/ui-source/v177/validation.md)
 
 2026-12-04 **v176 / dev166** 对照 Flutter 工作台菜单，鸿蒙补齐菜单打开时的初始焦点。排序和阶段优先聚焦已选项，其余菜单聚焦首个可用条目。方向键和确认操作由 ArkUI 原生菜单处理，调用现有查询和 Rust 卡片更新。[v176 验证](../reports/ui-source/v176/validation.md)

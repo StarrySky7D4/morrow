@@ -300,6 +300,42 @@ fn safe_href(value: &str) -> String {
         .unwrap_or_default()
 }
 
+fn arkui_code_paragraph(paragraph: scraper::ElementRef<'_>) -> bool {
+    // SelectionContainer serializes a code Text as a standalone monospace
+    // span with a literal line break and ArkUI's font-superscript property.
+    let mut children = paragraph.children();
+    let Some(span) = children.next().and_then(scraper::ElementRef::wrap) else {
+        return false;
+    };
+    if span.value().name() != "span" || children.next().is_some() {
+        return false;
+    }
+    let mut contents = span.children();
+    let multiline = contents
+        .next()
+        .and_then(|node| node.value().as_text())
+        .is_some_and(|text| text.contains('\n'));
+    if !multiline || contents.next().is_some() {
+        return false;
+    }
+    let mut font_family = "";
+    let mut native_style = false;
+    for (name, value) in span
+        .value()
+        .attr("style")
+        .unwrap_or("")
+        .split(';')
+        .filter_map(|declaration| declaration.split_once(':'))
+    {
+        match name.trim() {
+            "font-family" => font_family = value.trim(),
+            "font-superscript" => native_style = true,
+            _ => {}
+        }
+    }
+    native_style && font_family.eq_ignore_ascii_case("monospace")
+}
+
 fn html(source: &str, hash: &str) -> Result<(Vec<Node>, Vec<Image>)> {
     // html5ever implements real HTML5 parsing, including entity decoding,
     // implied table nodes and malformed-tag recovery. The DOM is inert.
@@ -383,6 +419,13 @@ fn html(source: &str, hash: &str) -> Result<(Vec<Node>, Vec<Image>)> {
                 } else if tag == "img" {
                     src = safe_href(&src);
                 }
+                let tag = if tag == "p"
+                    && scraper::ElementRef::wrap(node).is_some_and(arkui_code_paragraph)
+                {
+                    "pre"
+                } else {
+                    tag
+                };
                 add(
                     &mut nodes,
                     Node {
@@ -1076,6 +1119,25 @@ mod tests {
         );
         assert!(reply.ok && reply.images.is_empty() && !reply.paste_text.contains("alert"));
         assert!(!serde_json::to_string(&reply).unwrap().contains("ticket"));
+    }
+    #[test]
+    fn arkui_selection_retains_code_whitespace_and_inline_prose() {
+        let reply = run(
+            "html",
+            concat!(
+                "<p><span style='font-weight: bold'>Reading quote sample</span></p>",
+                "<p style='text-align: start;word-break: break_word;text-overflow: clip;'>",
+                "<span style='font-family: monospace;font-superscript: normal;line-height: 20.00px;'>",
+                "if ready:\n    execute()  \n\n\n    ```</span></p>",
+                "<p>Keep <span style='font-family: monospace;font-superscript: normal;'>inline\n",
+                " text</span> here</p>",
+                "<p><span style='font-family: monospace'>ordinary\nHTML</span></p>",
+            ),
+        );
+        assert_eq!(
+            reply.paste_text,
+            "**Reading quote sample**\n\n````\nif ready:\n    execute()  \n\n\n    ```\n````\n\nKeep inline text here\n\nordinary HTML"
+        );
     }
     #[test]
     fn actual_dom_recovers_tags_entities_tables_and_foreign_active_nodes() {

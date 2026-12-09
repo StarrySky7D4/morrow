@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "dev.morrow.hmos",
     "vendor": "Morrow",
-    "versionCode": 1000167,
-    "versionName": "0.1.0-hmos-dev.167",
+    "versionCode": 1000168,
+    "versionName": "0.1.0-hmos-dev.168",
     "icon": "$media:layered_image",
     "label": "$string:app_name"
   }

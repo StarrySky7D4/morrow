@@ -105,6 +105,36 @@ fn plain_node(i: usize, nodes: &[Node], children: &[Vec<usize>], depth: usize) -
     }
     out
 }
+fn compact_html_markdown(text: &str) -> String {
+    let trailing_space = regex::Regex::new(r"[ \t]+\n").unwrap();
+    let blank_lines = regex::Regex::new(r"\n{3,}").unwrap();
+    let fences = regex::Regex::new(r"(?m)^(?:> )*(`{3,})$").unwrap();
+    let mut output = String::with_capacity(text.len());
+    let append_prose = |output: &mut String, prose: &str| {
+        let prose = trailing_space.replace_all(prose, "\n");
+        output.push_str(&blank_lines.replace_all(&prose, "\n\n"));
+    };
+    let mut prose_start = 0;
+    let mut opening = None;
+    for capture in fences.captures_iter(text) {
+        let line = capture.get(0).unwrap();
+        let fence = capture.get(1).unwrap();
+        let marker = (fence.start() - line.start(), fence.len());
+        match opening {
+            Some((start, open_marker)) if marker == open_marker => {
+                append_prose(&mut output, &text[prose_start..start]);
+                output.push_str(&text[start..line.end()]);
+                prose_start = line.end();
+                opening = None;
+            }
+            None => opening = Some((line.start(), marker)),
+            _ => {}
+        }
+    }
+    append_prose(&mut output, &text[prose_start..]);
+    output.trim().to_owned()
+}
+
 pub fn html(nodes: &[Node]) -> Result<(String, Vec<String>), &'static str> {
     let children = children(nodes)?;
     let mut warnings = std::collections::BTreeSet::new();
@@ -215,11 +245,14 @@ pub fn html(nodes: &[Node]) -> Result<(String, Vec<String>), &'static str> {
         }
         if tag == "pre" {
             let text = plain_node(i, n, c, 0);
-            let mut fence = "```".to_owned();
-            while text.contains(&fence) {
-                fence.push('`');
-            }
-            return format!("\n\n{fence}\n{text}\n{fence}\n\n");
+            let longest = text
+                .split(|ch| ch != '`')
+                .map(str::len)
+                .max()
+                .unwrap_or_default();
+            let fence = "`".repeat((longest + 1).max(3));
+            let line_end = if text.ends_with('\n') { "" } else { "\n" };
+            return format!("\n\n{fence}\n{text}{line_end}{fence}\n\n");
         }
         let text = c[i]
             .iter()
@@ -289,15 +322,7 @@ pub fn html(nodes: &[Node]) -> Result<(String, Vec<String>), &'static str> {
         }
     }
     let text = visit(0, nodes, &children, 0, &mut warnings);
-    let clean = regex::Regex::new(r"[ \t]+\n")
-        .unwrap()
-        .replace_all(&text, "\n");
-    let clean = regex::Regex::new(r"\n{3,}")
-        .unwrap()
-        .replace_all(&clean, "\n\n")
-        .trim()
-        .to_owned();
-    Ok((clean, warnings.into_iter().collect()))
+    Ok((compact_html_markdown(&text), warnings.into_iter().collect()))
 }
 pub fn spreadsheet(nodes: &[Node]) -> Result<(String, Vec<String>), &'static str> {
     let c = children(nodes)?;
