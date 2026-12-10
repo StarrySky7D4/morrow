@@ -1,4 +1,5 @@
 import 'package:file_selector/file_selector.dart';
+
 import '../media/texture_source.dart';
 import '../media/texture_storage_native.dart'
     if (dart.library.js_interop) '../media/texture_storage_web.dart'
@@ -113,12 +114,15 @@ class IdeaAttachment {
     return kind == TextureKind.image ? TextureKind.file : kind;
   }
 
-  static Future<IdeaAttachment> import(XFile file) async {
+  static Future<IdeaAttachment> import(
+    XFile file, {
+    Future<TextureSource> Function(XFile, TextureKind)? store,
+  }) async {
     final size = await file.length();
     if (size > maxSize) {
       throw FormatException('${file.name} 超过 200 MB，请选择较小的文件。');
     }
-    final source = await storage.store(file, kindFor(file.name));
+    final source = await (store ?? storage.store)(file, kindFor(file.name));
     return IdeaAttachment(source: source, size: size);
   }
 }

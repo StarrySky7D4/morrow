@@ -1,5 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
+import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
 
 import 'main.dart' show Idea, MorrowApp;
@@ -49,6 +53,7 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
       if (widget.qualify) {
         await _verifySettingsReadOnly(opened);
         await _verifyCardWrites(opened);
+        await _verifyAttachment(opened, channel);
         final lyrics = await opened.studio.parseLyrics('[00:01.25]Android');
         if (lyrics.length != 1 ||
             lyrics.single.time != const Duration(milliseconds: 1250) ||
@@ -148,6 +153,50 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
     }
   }
 
+  Future<void> _verifyAttachment(
+    RustWorkbench host,
+    AndroidWorkbenchChannel channel,
+  ) async {
+    const id = 'android-workbench-attachment-v2';
+    const name = 'android-attachment.txt';
+    final bytes = Uint8List.fromList(
+      utf8.encode('Morrow Android attachment fixture\n'),
+    );
+    var saved = (await host.loadWorkspaceContent())
+        .where((idea) => idea.id == id)
+        .firstOrNull;
+    if (saved == null) {
+      final selected = await channel.prepareAttachment(
+        XFile.fromData(bytes, path: name),
+      );
+      saved = await host.apply(
+        PluginAction.create,
+        Idea(
+          'Android 附件保存与重开',
+          '合成文本附件',
+          '灵感',
+          Idea.icons.first,
+          const Color(0xff2563eb),
+          id: id,
+          attachments: [selected],
+        ),
+        operation: '$id-create',
+      );
+    }
+    final attachment = saved.attachments.single;
+    if (attachment.source.name != name ||
+        attachment.size != bytes.length ||
+        !listEquals(
+          await XFile(attachment.source.location).readAsBytes(),
+          bytes,
+        )) {
+      throw StateError(
+        'Android attachment bytes did not survive audited storage',
+      );
+    }
+    debugPrint('Morrow Android audited attachment bytes verified.');
+  }
+
   Future<void> _close(RustWorkbench host) async {
     try {
       await host.close();
@@ -170,7 +219,9 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
         workbench: host,
         initialWarning: host.maintenanceWarning,
         pluginManagementAvailable: false,
-        textCardPreview: true,
+        simpleCardPreview: true,
+        cardAttachmentImport:
+            (host.channel as AndroidWorkbenchChannel).prepareAttachment,
       );
     }
     return MaterialApp(

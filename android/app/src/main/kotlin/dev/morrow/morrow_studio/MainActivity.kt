@@ -39,6 +39,18 @@ class MainActivity : FlutterActivity() {
                                     }
                                 }
                                 "exchange" -> workbench.exchange(call.arguments as ByteArray)
+                                "stageAttachment" -> workbench.stageAttachment(
+                                    requireNotNull(call.argument<String>("card")),
+                                    requireNotNull(call.argument<String>("name")),
+                                    requireNotNull(call.argument<String>("kind")),
+                                    requireNotNull(call.argument<String>("path")),
+                                    requireNotNull(call.argument<Number>("bytes")).toLong(),
+                                )
+                                "exportAttachment" -> workbench.exportAttachment(
+                                    requireNotNull(call.argument<String>("card")),
+                                    requireNotNull(call.argument<String>("asset")),
+                                    requireNotNull(call.argument<String>("name")),
+                                )
                                 "close" -> workbench.close().let { null }
                                 else -> {
                                     result.notImplemented()
@@ -91,7 +103,9 @@ class MainActivity : FlutterActivity() {
                 try {
                     val file = File(requireNotNull(call.argument<String>("path"))).canonicalFile
                     val root = File(filesDir, "textures").canonicalFile
-                    require(file.isFile && file.path.startsWith(root.path + File.separator)) {
+                    val previews = File(cacheDir, AndroidWorkbenchNative.PREVIEW_DIRECTORY).canonicalFile
+                    require(file.isFile && (file.path.startsWith(root.path + File.separator) ||
+                        (previews.parentFile == cacheDir.canonicalFile && file.parentFile == previews))) {
                         "已保存的附件不存在，请重新导入。"
                     }
                     val name = call.argument<String>("name")

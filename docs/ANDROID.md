@@ -41,16 +41,16 @@ adb -s emulator-5580 shell am start -S -W -n dev.starrysky7d4.daemon.preview/dev
 
 API 36 x86_64 AVD 已验证首次创建一张合成卡、提交一个操作、封存一个事件、冷启动后核对同一条记录，待封存队列为零。暂时移开加密密钥文件时拒绝打开，数据库摘要保持一致，恢复密钥后重开通过。独立 Android 进程持有锁时，应用拒绝第二个所有者，数据库摘要保持一致，释放后原库可重开。
 
-### Android 文本工作台预览
+### Android 卡片工作台预览
 
 ```powershell
 ./tool/build_android.ps1 -Architecture android-x64 -WithRustCore -AndroidWorkbench
 ./tool/build_android.ps1 -Architecture android-x64 -WithRustCore -AndroidWorkbench -AuditQualification
 ```
 
-第一个命令启用共享工作台界面。用户可在应用内创建 `no_backup/rust-workbench-audited`，之后启动时打开该库。第二个命令生成调试验证包，从独立的 `no_backup/rust-workbench-qualification-2` 和专用 Keystore 别名读取一张经过封存的合成卡片。
+第一个命令启用共享工作台界面。用户可在应用内创建 `no_backup/rust-workbench-audited`，之后启动时打开该库。第二个命令生成调试验证包，使用独立的 `no_backup/rust-workbench-qualification-3` 和专用 Keystore 别名验证合成卡片、附件和审计记录。
 
-Android 在单一宿主线程上复用工作台的 Cap’n Proto 消息、卡片读取和外观配置读取。Kotlin 在整个 Rust 会话期间持有资料库锁。API 29 及以上的工作台预览可以创建和编辑文本卡片，Android 界面负责本地筛选。日常调试包继续通过原入口读取旧卡库。附件、版本化编辑器和旧 SharedPreferences 卡库迁移属于后续工作。
+Android 在单一宿主线程上复用工作台的 Cap’n Proto 消息、卡片读取和外观配置读取。Kotlin 在整个 Rust 会话期间持有资料库锁。API 29 及以上的工作台预览可以创建和编辑配有附件的卡片，Android 界面负责本地筛选。日常调试包继续通过原入口读取旧卡库。版本化编辑器和旧 SharedPreferences 卡库迁移属于后续工作。
 
 2026-12-11 在 API 36、4 KiB、x86_64 模拟器上完成调试 APK 签名校验、首次创建及冷启动重开。共享界面在两次启动中都显示了同一张已封存的合成卡片，卡片详情可打开。宿主拒绝了更改界面语言的请求，语言设置保持原值。应用运行期间，独立 SQLite 进程无法取得排他锁。普通工作台预览也完成了手动创建空库和冷启动重开。前后核对旧 SharedPreferences 文件的 SHA-256 一致。
 
@@ -59,6 +59,8 @@ Android 在单一宿主线程上复用工作台的 Cap’n Proto 消息、卡片
 API 36 模拟器已验证歌词从 `[00:01.25]` 解析为 1250 毫秒、结果返回 Flutter、旧卡库摘要一致，以及已有审计卡片继续显示。应用 UID 10216 与执行器 UID 99002、99003、99004 不同。调试验证包确认宿主可读取自己的合成测试文件，隔离执行器无法打开该文件或连接宿主的环回测试端口。Android 在解绑后结束了对应的隔离进程。查阅 [隔离服务设计](ANDROID_PLUGIN_RUNTIME.md) 了解后续运行域及发布验收范围。
 
 文本写入使用工作台内置插件的 `workbench.command`，Android 宿主验证隔离回复、派生提交并封存审计事件。API 36 模拟器验证了创建后修订号为 1，编辑后为 2，原操作重试沿用回执，过期修订被拒绝。重开时验证持久化的执行证据和对应提交。模拟器上也通过新建和编辑对话框保存了独立的合成卡片。
+
+附件通过 Android 系统选档暂存到应用私有目录，经可信宿主流式写入审计卡库。读取时校验已提交的附件字节并生成临时预览，系统另存从该预览复制到用户选定的位置。通过 API 36 模拟器的系统选档和另存流程验证了 60 字节文本附件，原文件和导出副本的 SHA-256 一致。
 
 ## test.58 ARM64 调试预览（2026-12-10）
 

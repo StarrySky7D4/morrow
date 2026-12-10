@@ -5,15 +5,21 @@ import android.os.Build
 import android.util.Log
 import androidx.annotation.Keep
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.Locale
+import java.util.UUID
 
 /** Each instance is used only from the Activity's single owner worker. */
-internal class AndroidWorkbenchNative(context: Context) {
+internal class AndroidWorkbenchNative(private val context: Context) {
     private var lease: AndroidAuditKey.Lease? = null
     private val runner = AndroidIsolatedRunner(context)
     private var qualifyRunner = false
 
     private external fun startHost(directory: String, seed: ByteArray, create: Boolean, qualify: Boolean, canRunGuest: Boolean)
     private external fun exchangeHost(frame: ByteArray): ByteArray
+    private external fun stageFile(card: String, name: String, kind: String, path: String, bytes: Long): String
+    private external fun exportFile(card: String, attachment: String, path: String): ByteArray
     private external fun finishHost()
 
     // The native owner calls this only after validating the bounded invocation.
@@ -57,10 +63,42 @@ internal class AndroidWorkbenchNative(context: Context) {
         return exchangeHost(frame)
     }
 
+    fun stageAttachment(card: String, name: String, kind: String, path: String, bytes: Long): String {
+        check(lease != null) { "Android 内容库尚未打开。" }
+        require(name.isNotBlank()) { "附件文件名不可用，请重新选择。" }
+        val root = File(context.filesDir, "textures/workbench-selected").canonicalFile
+        val selected = File(path).canonicalFile
+        require(root.parentFile == File(context.filesDir, "textures").canonicalFile &&
+            selected.parentFile?.parentFile == root && selected.isFile) {
+            "附件来源无效，请重新选择。"
+        }
+        return stageFile(card, name, kind, selected.path, bytes)
+    }
+
+    fun exportAttachment(card: String, attachment: String, name: String): Map<String, Any> {
+        check(lease != null) { "Android 内容库尚未打开。" }
+        val root = File(context.cacheDir, PREVIEW_DIRECTORY).canonicalFile
+        require(root.parentFile == context.cacheDir.canonicalFile && (root.isDirectory || root.mkdirs()))
+        val extension = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+            .takeIf { it.matches(Regex("[a-z0-9]{1,16}")) } ?: "bin"
+        val file = File(root, "${UUID.randomUUID()}.$extension")
+        val receipt = exportFile(card, attachment, file.path)
+        check(receipt.size == 40)
+        return mapOf(
+            "path" to file.path,
+            "bytes" to ByteBuffer.wrap(receipt).order(ByteOrder.LITTLE_ENDIAN).long,
+            "sha256" to receipt.drop(8).joinToString("") { "%02x".format(it.toInt() and 0xff) },
+        )
+    }
+
     fun close() {
         val acquired = lease ?: return
         lease = null
         qualifyRunner = false
         acquired.use { finishHost() }
+    }
+
+    companion object {
+        const val PREVIEW_DIRECTORY = "workbench-previews"
     }
 }

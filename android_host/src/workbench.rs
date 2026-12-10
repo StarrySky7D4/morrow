@@ -7,7 +7,7 @@ use jni::{
 };
 use morrow_core::audit::{android::AndroidAuditSession, sealing};
 use morrow_workbench_host::{Workbench, protocol::respond_android_preview};
-use std::{cell::RefCell, path::Path};
+use std::{cell::RefCell, fs, path::Path};
 use zeroize::Zeroizing;
 
 thread_local! {
@@ -153,6 +153,99 @@ fn run_workbench_task(
         return Err("Android 独立插件服务未返回有效结果。".into());
     }
     Ok(env.convert_byte_array(&reply)?)
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_morrow_morrow_1studio_AndroidWorkbenchNative_stageFile<'local>(
+    mut env: EnvUnowned<'local>,
+    _receiver: JObject<'local>,
+    card: JString<'local>,
+    name: JString<'local>,
+    kind: JString<'local>,
+    path: JString<'local>,
+    size: i64,
+) -> JString<'local> {
+    env.with_env(|env| -> Result<JString<'local>, Error> {
+        let result = OWNER.with(|owner| -> sealing::Result<String> {
+            let mut owner = owner.borrow_mut();
+            let host = owner.as_mut().ok_or("Android workbench is closed")?;
+            let mut file = fs::File::open(path.to_string())?;
+            let meta = file.metadata()?;
+            let size = u64::try_from(size)?;
+            if !meta.is_file() || meta.len() != size {
+                return Err("Android selected attachment changed before staging".into());
+            }
+            let asset = host.import(
+                &card.to_string(),
+                &name.to_string(),
+                &kind.to_string(),
+                &mut file,
+                size,
+            )?;
+            Ok(asset.id)
+        });
+        match result {
+            Ok(id) => env.new_string(id),
+            Err(error) => {
+                env.throw_new(
+                    jni::jni_str!("java/lang/IllegalStateException"),
+                    JNIString::from(error.to_string()),
+                )?;
+                Ok(JString::null())
+            }
+        }
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_morrow_morrow_1studio_AndroidWorkbenchNative_exportFile<'local>(
+    mut env: EnvUnowned<'local>,
+    _receiver: JObject<'local>,
+    card: JString<'local>,
+    attachment: JString<'local>,
+    path: JString<'local>,
+) -> JByteArray<'local> {
+    env.with_env(|env| -> Result<JByteArray<'local>, Error> {
+        let result = OWNER.with(|owner| -> sealing::Result<_> {
+            let owner = owner.borrow();
+            let host = owner.as_ref().ok_or("Android workbench is closed")?;
+            let path = path.to_string();
+            let mut file = fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&path)?;
+            let result = host
+                .export_android_attachment(&card.to_string(), &attachment.to_string(), &mut file)
+                .and_then(|info| {
+                    file.sync_all()?;
+                    Ok(info)
+                });
+            drop(file);
+            if result.is_err() {
+                let _ = fs::remove_file(path);
+            }
+            result
+        });
+        match result {
+            Ok(info) => {
+                let mut receipt = [0u8; 40];
+                receipt[..8].copy_from_slice(&info.byte_length.to_le_bytes());
+                receipt[8..].copy_from_slice(&info.sha256);
+                env.byte_array_from_slice(&receipt)
+            }
+            Err(error) => {
+                env.throw_new(
+                    jni::jni_str!("java/lang/IllegalStateException"),
+                    JNIString::from(error.to_string()),
+                )?;
+                Ok(JByteArray::null())
+            }
+        }
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[allow(unsafe_code)]

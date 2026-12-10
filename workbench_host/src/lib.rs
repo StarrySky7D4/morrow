@@ -706,10 +706,15 @@ impl WorkbenchState {
         attachment: &str,
         writer: &mut impl std::io::Write,
     ) -> Result<()> {
-        self.host
-            .store_local()
-            .export_attachment_local(card, attachment, writer)?;
-        Ok(())
+        self.export_attachment(card, attachment, writer).map(|_| ())
+    }
+    fn export_attachment(
+        &self,
+        card: &str,
+        attachment: &str,
+        writer: &mut impl std::io::Write,
+    ) -> Result<morrow_core::attachment::BlobInfo> {
+        Ok(self.host.store_local().export_attachment_local(card, attachment, writer)?)
     }
     pub fn read_preferences(&self) -> Result<Option<Vec<u8>>> {
         let Some(card) = self.host.store_local().card("morrow-studio-preferences")? else {
@@ -994,6 +999,16 @@ impl Workbench {
         writer: &mut impl std::io::Write,
     ) -> Result<()> {
         self.local_state()?.export(card, attachment, writer)
+    }
+    /// Stream a committed attachment and return the verified length and digest.
+    #[cfg(target_os = "android")]
+    pub fn export_android_attachment(
+        &self,
+        card: &str,
+        attachment: &str,
+        writer: &mut impl std::io::Write,
+    ) -> Result<morrow_core::attachment::BlobInfo> {
+        self.local_state()?.export_attachment(card, attachment, writer)
     }
     pub fn read_preferences(&self) -> Result<Option<Vec<u8>>> {
         self.local_state()?.read_preferences()

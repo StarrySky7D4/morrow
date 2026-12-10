@@ -33,7 +33,7 @@ internal object AndroidAuditKey {
     enum class Library(val directory: String, val alias: String) {
         WORKBENCH("rust-workbench-audited", ALIAS),
         AUDIT_QUALIFICATION("rust-audit-qualification-2", "$ALIAS.qualification.2"),
-        WORKBENCH_QUALIFICATION("rust-workbench-qualification-2", "$ALIAS.workbench-qualification.2"),
+        WORKBENCH_QUALIFICATION("rust-workbench-qualification-3", "$ALIAS.workbench-qualification.3"),
     }
 
     class Lease(

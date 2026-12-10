@@ -1,16 +1,27 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
 
+import '../attachments/attachment.dart';
+import '../media/texture_source.dart';
 import 'workbench_channel.dart';
+import 'workbench_device_files.dart';
 
-final class AndroidWorkbenchChannel implements WorkbenchChannel {
+final class AndroidWorkbenchChannel
+    implements WorkbenchChannel, WorkbenchDeviceFiles {
   AndroidWorkbenchChannel._();
 
   static const _native = MethodChannel('dev.morrow/android-workbench');
   final _output = StreamController<List<int>>();
   final _exit = Completer<int>();
+  final _selectedFiles = <String>{};
+  final _previews = <String>{};
+  Future<Directory>? _selection;
+  int _fileSequence = 0;
   Future<void>? _closing;
 
   static Future<bool> exists({required bool qualify}) async =>
@@ -50,12 +61,154 @@ final class AndroidWorkbenchChannel implements WorkbenchChannel {
     _output.add(framed);
   }
 
+  Future<Directory> _openSelection() async {
+    final support = await getApplicationSupportDirectory();
+    final root = Directory('${support.path}/textures/workbench-selected');
+    await root.create(recursive: true);
+    return root.createTemp('selection-');
+  }
+
+  Future<Directory> _selectionDirectory() async {
+    final pending = _selection ??= _openSelection();
+    try {
+      return await pending;
+    } catch (_) {
+      if (identical(_selection, pending)) _selection = null;
+      rethrow;
+    }
+  }
+
+  Future<IdeaAttachment> prepareAttachment(XFile file) async {
+    if (_closing != null) throw StateError('Android workbench is closed');
+    return IdeaAttachment.import(
+      file,
+      store: (selected, kind) async {
+        final directory = await _selectionDirectory();
+        final name = selected.name.split(RegExp(r'[/\\]')).last;
+        if (name.trim().isEmpty) {
+          throw const FormatException('附件文件名不可用，请重新选择。');
+        }
+        final extension = name.split('.').last.toLowerCase();
+        final suffix = RegExp(r'^[a-z0-9]{1,16}$').hasMatch(extension)
+            ? extension
+            : 'bin';
+        final path = '${directory.path}/${_fileSequence++}.$suffix';
+        try {
+          await selected.saveTo(path);
+          if (_closing != null) throw StateError('Android workbench is closed');
+          _selectedFiles.add(path);
+          return TextureSource(
+            location: path,
+            name: name,
+            kind: kind,
+            local: true,
+          );
+        } catch (_) {
+          await _remove(path);
+          rethrow;
+        }
+      },
+    );
+  }
+
+  @override
+  Future<IdeaAttachment> importDeviceFile(
+    String card,
+    IdeaAttachment selected,
+  ) async {
+    if (!_selectedFiles.contains(selected.source.location)) {
+      throw const FormatException(
+        'Attachment is not selected in this workbench',
+      );
+    }
+    final asset = await _native.invokeMethod<String>('stageAttachment', {
+      'card': card,
+      'path': selected.source.location,
+      'name': selected.source.name,
+      'kind': selected.source.kind.name,
+      'bytes': selected.size,
+    });
+    if (asset == null || asset.isEmpty) {
+      throw const FormatException('Missing Android attachment receipt');
+    }
+    return IdeaAttachment(
+      source: selected.source,
+      size: selected.size,
+      pluginId: asset,
+    );
+  }
+
+  @override
+  Future<DeviceFilePreview> exportDeviceFile(
+    String card,
+    String asset,
+    String name,
+    TextureKind kind,
+  ) async {
+    final receipt = await _native.invokeMapMethod<String, Object>(
+      'exportAttachment',
+      {'card': card, 'asset': asset, 'name': name},
+    );
+    final path = receipt?['path'];
+    final bytes = receipt?['bytes'];
+    final digest = receipt?['sha256'];
+    if (path is! String ||
+        path.isEmpty ||
+        bytes is! int ||
+        bytes < 0 ||
+        bytes > IdeaAttachment.maxSize ||
+        digest is! String ||
+        !RegExp(r'^[0-9a-f]{64}$').hasMatch(digest)) {
+      throw const FormatException('Invalid Android attachment export receipt');
+    }
+    _previews.add(path);
+    return DeviceFilePreview(
+      TextureSource(location: path, name: name, kind: kind, local: true),
+      BigInt.from(bytes),
+      digest,
+    );
+  }
+
+  @override
+  bool hasDevicePreview(TextureSource source) =>
+      _previews.contains(source.location) && File(source.location).existsSync();
+
+  @override
+  void releaseDevicePreview(TextureSource source) {
+    if (_previews.remove(source.location)) unawaited(_remove(source.location));
+  }
+
+  @override
+  void releaseDevicePreviews() {
+    for (final path in _previews) {
+      unawaited(_remove(path));
+    }
+    _previews.clear();
+  }
+
+  static Future<void> _remove(String path) async {
+    try {
+      await File(path).delete();
+    } on FileSystemException {
+      // A released preview may already have disappeared from Android's cache.
+    }
+  }
+
   @override
   Future<void> closeInput() => _closing ??= _close();
 
   Future<void> _close() async {
     try {
       await _native.invokeMethod<void>('close');
+      for (final path in _selectedFiles) {
+        await _remove(path);
+      }
+      _selectedFiles.clear();
+      try {
+        await (await _selection)?.delete();
+      } on FileSystemException {
+        // The selection directory may already be gone.
+      }
       _exit.complete(0);
     } catch (_) {
       _exit.complete(1);

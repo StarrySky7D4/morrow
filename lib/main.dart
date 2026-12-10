@@ -139,7 +139,8 @@ class MorrowApp extends StatefulWidget {
     this.tipPreferences,
     this.cardOrderPreferences,
     this.pluginManagementAvailable = true,
-    this.textCardPreview = false,
+    this.simpleCardPreview = false,
+    this.cardAttachmentImport,
   });
   final CardOrderPreferences? cardOrderPreferences;
   final TipPreferences? tipPreferences;
@@ -147,7 +148,8 @@ class MorrowApp extends StatefulWidget {
   final Locale? initialLocale;
   final String? libraryDirectory;
   final bool pluginManagementAvailable;
-  final bool textCardPreview;
+  final bool simpleCardPreview;
+  final Future<IdeaAttachment> Function(XFile)? cardAttachmentImport;
 
   /// Signals the first laid-out workbench, after restoration and localization.
   final VoidCallback? onFirstFrame;
@@ -670,7 +672,8 @@ class _MorrowAppState extends State<MorrowApp> {
       home: Studio(
         libraryDirectory: widget.libraryDirectory,
         pluginManagementAvailable: widget.pluginManagementAvailable,
-        textCardPreview: widget.textCardPreview,
+        simpleCardPreview: widget.simpleCardPreview,
+        cardAttachmentImport: widget.cardAttachmentImport,
         desktopCaption: widget.nativeBackground != null && isWindowsDesktop,
         palette: palette,
         onTheme: (value) =>
@@ -719,6 +722,9 @@ class _MorrowAppState extends State<MorrowApp> {
         workbench: widget.workbench,
         restored: restored,
         onSave: saveContent,
+        onWorkspaceCardsChanged: widget.simpleCardPreview
+            ? (cards) => restored = {...?restored, 'workspaceIdeas': cards}
+            : null,
         onReady: (data) {
           restored = data;
           WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -898,20 +904,24 @@ class Studio extends StatefulWidget {
     required this.onPlaying,
     required this.onSave,
     required this.onReady,
+    this.onWorkspaceCardsChanged,
     this.restored,
     this.workbench,
     this.libraryDirectory,
     this.desktopCaption = false,
     this.onSurfaces,
     this.pluginManagementAvailable = true,
-    this.textCardPreview = false,
+    this.simpleCardPreview = false,
+    this.cardAttachmentImport,
   });
   final ValueChanged<SurfaceSettings>? onSurfaces;
   final WorkbenchBackend? workbench;
   final String? libraryDirectory;
   final bool desktopCaption;
   final bool pluginManagementAvailable;
-  final bool textCardPreview;
+  final bool simpleCardPreview;
+  final Future<IdeaAttachment> Function(XFile)? cardAttachmentImport;
+  final ValueChanged<List<Idea>>? onWorkspaceCardsChanged;
   final Palette palette;
   final ValueChanged<StudioTheme> onTheme;
   final ValueChanged<GlassMode> onMode;
@@ -1304,6 +1314,16 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     widget.onSave(snapshot());
   }
 
+  void _publishCardProjection() {
+    final publish = widget.onWorkspaceCardsChanged;
+    if (publish == null) {
+      persist();
+      return;
+    }
+    _localViews.clear();
+    publish(List<Idea>.unmodifiable(ideas));
+  }
+
   @override
   void didHaveMemoryPressure() {
     _localViews.clear();
@@ -1405,7 +1425,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       }
       _contentGeneration++;
     });
-    persist();
+    _publishCardProjection();
     return true;
   }
 
@@ -1649,6 +1669,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           ? action == PluginAction.delete
           : result.contentDeleted;
       if (_acceptContentResult(result, remove: remove, position: position)) {
+        if (widget.cardAttachmentImport != null) {
+          for (final attachment in idea.attachments.where((item) => item.pluginId == null)) {
+            unawaited(TextureRepository.remove(attachment.source).catchError((_) {}));
+          }
+        }
         return result;
       }
       if (backend is WorkbenchEditorSupport) {
@@ -1692,10 +1717,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   }
 
   bool get _usesHostQueries =>
-      !widget.textCardPreview && (widget.workbench?.writable ?? false);
+      !widget.simpleCardPreview && (widget.workbench?.writable ?? false);
 
   void pluginProjection() {
-    if (widget.textCardPreview) return;
+    if (widget.simpleCardPreview) return;
     _queries.select(widget.workbench, (
       contentGeneration: _contentGeneration,
       section: section,
@@ -2286,7 +2311,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       else
         Expanded(child: searchField()),
       const SizedBox(width: 8),
-      if (!widget.textCardPreview &&
+      if (!widget.simpleCardPreview &&
           (widget.workbench is WorkbenchEditorDraftRecovery ||
               widget.workbench is WorkbenchEditorDraftHandoffProposalSupport ||
               (widget.workbench is WorkbenchEditorRecovery &&
@@ -2333,14 +2358,14 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
               ),
           ],
         )
-      else if (!widget.textCardPreview && widget.workbench is WorkbenchEditorRecovery)
+      else if (!widget.simpleCardPreview && widget.workbench is WorkbenchEditorRecovery)
         IconButton(
           key: const ValueKey('editor-recovery-open'),
           tooltip: l.mainEditorRecoveryTitle,
           onPressed: reviewEditorRecovery,
           icon: Icon(Icons.history_rounded, size: 19, color: p.muted),
         )
-      else if (!widget.textCardPreview && widget.workbench is WorkbenchEditorDraftImportSupport)
+      else if (!widget.simpleCardPreview && widget.workbench is WorkbenchEditorDraftImportSupport)
         IconButton(
           key: const ValueKey('draft-import-recovery-open'),
           tooltip: l.mainDraftImportRecoveryTitle,
@@ -4483,7 +4508,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   }
 
   Future<WorkbenchEditorSession?> _openEditor(String id, bool create) async {
-    if (widget.textCardPreview) return null;
+    if (widget.simpleCardPreview) return null;
     final backend = widget.workbench;
     if (backend case WorkbenchEditorSupport editor) {
       return editor.openEditor(id, create: create);
@@ -4631,7 +4656,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             }
             _contentGeneration++;
           });
-          persist();
+          _publishCardProjection();
           return;
         }
         throw StateError('Current content changed during refresh');
@@ -4700,7 +4725,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       context: context,
       builder: (_) => NewIdeaDialog(
         targetId: target,
-        allowAttachments: !widget.textCardPreview,
+        importAttachment: widget.cardAttachmentImport,
         codexDraft: codexDraft,
         codexTitle: codexTitle,
         editor: editor,
@@ -5310,7 +5335,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         context: context,
         builder: (_) => NewIdeaDialog(
           initialIdea: idea,
-          allowAttachments: !widget.textCardPreview,
+          importAttachment: widget.cardAttachmentImport,
           editor: editor,
           draftOwner: draftOwner,
           autofocusTitle: autofocusTitle,
@@ -5472,14 +5497,12 @@ class NewIdeaDialog extends StatefulWidget {
     this.targetId,
     this.initialFavorite = false,
     this.isCurrent,
-    this.allowAttachments = true,
   });
   final Idea? initialIdea;
   final CodexProposal? codexDraft;
   final String? codexTitle;
   final String? targetId;
   final bool initialFavorite;
-  final bool allowAttachments;
   final bool Function()? isCurrent;
   final WorkbenchEditorSession? editor;
   final EditorDraftOwner? draftOwner;
@@ -6023,9 +6046,6 @@ class _NewIdeaDialogState extends State<NewIdeaDialog> {
 
   Future<void> importFiles(List<XFile> files) async {
     if (_readOnly) return;
-    if (!widget.allowAttachments && files.isNotEmpty) {
-      throw const FormatException('此工作台预览仅支持文本卡片。');
-    }
     for (final file in files) {
       if (attachments.length >= 20) {
         throw FormatException(l.mainAttachmentLimit);
@@ -6203,9 +6223,6 @@ class _NewIdeaDialogState extends State<NewIdeaDialog> {
         ? await widget.readClipboard!()
         : await readPaste(reader, _plugin, l);
     if (!mounted) return;
-    if (!widget.allowAttachments && content.files.isNotEmpty) {
-      throw const FormatException('此工作台预览仅支持文本卡片。');
-    }
     final inserted = target == description && content.markdown.isNotEmpty
         ? content.markdown
         : content.text;
@@ -6420,11 +6437,7 @@ class _NewIdeaDialogState extends State<NewIdeaDialog> {
             : _baseline == null
             ? l.mainNewIdeaTitle
             : l.mainEditIdeaTitle,
-        subtitle: _readOnly
-            ? l.mainDraftJournalReview
-            : widget.allowAttachments
-            ? l.mainEditorSubtitle
-            : null,
+        subtitle: _readOnly ? l.mainDraftJournalReview : l.mainEditorSubtitle,
         content: AbsorbPointer(
           absorbing: importing,
           child: SizedBox(
@@ -6464,23 +6477,21 @@ class _NewIdeaDialogState extends State<NewIdeaDialog> {
                         icon: const Icon(Icons.content_paste, size: 16),
                         label: Text(l.mainPasteContent),
                       ),
-                      if (widget.allowAttachments)
-                        OutlinedButton.icon(
-                          key: const ValueKey('idea-add-files'),
-                          onPressed:
-                              importing || saving || _submitFrozen || _readOnly
-                              ? null
-                              : () => safely(
-                                  () async => importFiles(await openFiles()),
-                                ),
-                          icon: const Icon(Icons.attach_file, size: 16),
-                          label: Text(l.mainImportFile),
-                        ),
+                      OutlinedButton.icon(
+                        key: const ValueKey('idea-add-files'),
+                        onPressed:
+                            importing || saving || _submitFrozen || _readOnly
+                            ? null
+                            : () => safely(
+                                () async => importFiles(await openFiles()),
+                              ),
+                        icon: const Icon(Icons.attach_file, size: 16),
+                        label: Text(l.mainImportFile),
+                      ),
                     ],
                   ),
                   const SizedBox(height: 6),
-                  if (widget.allowAttachments)
-                    Text(l.mainClipboardSupport, style: TextStyle(fontSize: 11)),
+                  Text(l.mainClipboardSupport, style: TextStyle(fontSize: 11)),
                   if (pasteNotice.isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.symmetric(vertical: 10),
