@@ -6629,25 +6629,35 @@ struct Index {
         () => { this.selectCardSort(value); }));
   }
   @Builder
+  private CollectionFilterRelief(filter: string) {
+    if (this.filter === filter) {
+      RecessedGlassRelief({ frame: this.glassPaint().relief, depthMultiplier: -.8, radius: this.glassCorner(8) })
+    }
+  }
+  @Builder
   CollectionHeader() {
-    Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
-      space: { main: LengthMetrics.vp(4), cross: LengthMetrics.vp(4) } }) {
+    Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center,
+      space: { main: LengthMetrics.vp(12), cross: LengthMetrics.vp(12) } }) {
       Row({ space: 8 }) {
         Text(this.section === '概览' ? this.t('最近的念头') : this.label(this.section)).fontFamily(this.fontFamily || 'HarmonyOS Sans')
           .fontSize(15).fontWeight(600).fontColor(this.ink())
         Text(this.section !== '回收站' && this.queryPhase !== 'ready' && !this.queryRefreshing ? '…' :
           this.visibleCards().length.toString().padStart(2, '0')).fontFamily(this.fontFamily || 'HarmonyOS Sans')
           .fontSize(10).fontColor(this.muted()).id('workspace-result-count')
-      }.margin({ right: 8 })
-      ForEach(this.pageFilters(), (f: string) => {
-        Button(this.t(f), { type: ButtonType.Normal }).fontFamily(this.fontFamily || 'HarmonyOS Sans')
-          .fontSize(10).fontWeight(FontWeight.Normal).fontColor(this.filter === f ? this.accent() : this.muted())
-          .height(30).padding({ left: 11, right: 11 }).borderRadius(this.round(8))
-          .backgroundColor(this.filter === f ? alpha(this.accent(), .13) : Color.Transparent)
-          .id('workspace-filter:' + f).accessibilitySelected(this.filter === f)
-          .onClick(() => { this.filter = f; })
-      }, (f: string) => f)
-    }.width('100%').margin({ bottom: 6 })
+      }
+      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
+        space: { main: LengthMetrics.vp(4), cross: LengthMetrics.vp(4) } }) {
+        ForEach(this.pageFilters(), (f: string) => {
+          Button(this.t(f), { type: ButtonType.Normal }).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+            .fontSize(10).fontWeight(FontWeight.Normal).fontColor(this.filter === f ? this.accent() : this.muted())
+            .height(28).padding({ left: 11, right: 11 }).margin({ left: 4 }).borderRadius(this.glassCorner(8))
+            .backgroundColor(this.filter === f ? alpha(this.accent(), .13) : Color.Transparent)
+            .overlay(this.CollectionFilterRelief(f)).focusBox(this.appearanceFocusBox())
+            .id('workspace-filter:' + f).accessibilitySelected(this.filter === f)
+            .onClick(() => { this.filter = f; })
+        }, (f: string) => f)
+      }.width(LayoutPolicy.wrapContent).id('workspace-filters')
+    }.width('100%').margin({ bottom: 6 }).id('workspace-collection-header')
     Row({ space: 8 }) {
       if (this.orderWorking) { Text(this.t('正在保存顺序…')).fontSize(10).fontColor(this.muted()) }
       Button({ type: ButtonType.Normal }) {
