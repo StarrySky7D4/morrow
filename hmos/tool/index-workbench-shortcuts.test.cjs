@@ -2,11 +2,11 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const vm = require('node:vm');
-const { member, source } = require('./index-appearance-test-harness.cjs');
+const { member, source, TestNavPathStack } = require('./index-appearance-test-harness.cjs');
 const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
 
 const methods = ['topStudioDialog', 'foregroundSurfaceAvailable', 'settingsSurfaceVisible', 'workbenchShortcutAvailable',
-  'openSettings', 'settingsPaneChanged', 'focusWorkbenchSearch', 'newCardFromShortcut',
+  'openSettings', 'popSettings', 'settingsPaneChanged', 'settingsDestinationShown', 'focusWorkbenchSearch', 'newCardFromShortcut',
   'trackWorkbenchFocus', 'rememberWorkbenchFocus', 'rememberPaneFocus', 'restorePaneFocus', 'paneRoute',
   'focusFreshEditorTitle', 'escapeForegroundFromShortcut', 'onBackPress', 'closeTextureLink', 'studioDialogsAnimate',
   'beginStudioExit', 'finishStudioExit', 'requestMusicLyricsClose', 'requestMusicLyricsSearchClose', 'closeDrafts', 'closeImportDecisions',
@@ -33,13 +33,15 @@ function page(patch = {}) {
     pageAlive: true, foreground: true, ready: true, settingsOpen: false, settingsPage: '设置', editorOpen: false, detailId: '',
     draftsOpen: false, draftsReturnToWorkbench: false, attachmentPreviewOpen: false, textureLinkOpen: false, musicView: { lyricsOpen: false },
     editorViewOwner: '', editorViewVisible: true, editorTitleFocusOwner: '', keyboardMenuAnchor: '', selectFieldMenu: '',
-    textureMotionReduced: true, studioClosing: '', textureRouteEpoch: 0,
+    textureMotionReduced: true, studioClosing: '', textureRouteEpoch: 0, settingsOpeners: [], settingsShown: '',
+    settingsRoutes: new TestNavPathStack(patch.settingsOpen ? [patch.settingsPage || '设置'] : []),
+    fontView: { revision: '0' }, legacyFontFamily: '',
     getUIContext: () => ({ postFrameCallback: frame => frames.push(frame), getFocusController: () => ({
       requestFocus: id => actions.push(['focus', id]),
       activate: current => actions.push(['activate-focus', current]),
       clearFocus: () => actions.push(['clear-focus'])
     }) }),
-    rememberWorkspace() {}, restoreSettingsScroll() {}, restoreWorkspace() {}, refreshWorkspaceCovers() {},
+    rememberWorkspace() {}, rememberSettingsScroll() {}, restoreSettingsScroll() {}, restoreWorkspace() {}, refreshWorkspaceCovers() {},
     newCard() {
       actions.push(['new-card']);
       this.editorOpen = true;
@@ -163,6 +165,7 @@ test('Esc still closes the top overlay first when settings is underneath', () =>
 test('only the visible pane owns commands and focus transfers at the rendered midpoint', () => {
   const { view, actions, layout } = page({ libraryScope: 'one', section: '概览', settingsPaneVisible: false });
   view.openSettings('设置', 'settings-expand');
+  view.settingsDestinationShown('设置');
   view.settingsTransitionBusy = true;
   assert.equal(view.workbenchShortcutAvailable(), true);
   layout();
@@ -182,12 +185,46 @@ test('only the visible pane owns commands and focus transfers at the rendered mi
 test('a rapid reversal supersedes settings focus before the next frame', () => {
   const { view, actions, layout } = page({ libraryScope: 'one', section: '概览', settingsPaneVisible: false });
   view.openSettings('设置', 'appearance-toggle');
+  view.settingsDestinationShown('设置');
   view.settingsTransitionBusy = true;
   view.settingsPaneChanged(true);
   view.backSettings();
   view.settingsPaneChanged(false);
   layout();
   assert.deepEqual(actions, [['focus', 'appearance-toggle']]);
+});
+
+test('Esc and Back pop a single settings route and return focus to its original opener', () => {
+  const { view, actions, layout } = page({ libraryScope: 'one', section: '概览', settingsPaneVisible: false });
+  view.openSettings('设置', 'settings-expand');
+  view.settingsPaneChanged(true);
+  view.settingsDestinationShown('设置');
+  layout();
+  view.openSettings('组件与卡片', 'component-settings');
+  view.settingsDestinationShown('组件与卡片');
+  layout();
+  view.openSettings('材质 / 搜索框', 'component-entry:search');
+  view.settingsDestinationShown('材质 / 搜索框');
+  layout();
+  view.escapeForegroundFromShortcut();
+  assert.equal(view.settingsOpen, true);
+  assert.equal(view.settingsPage, '组件与卡片');
+  view.settingsDestinationShown('材质 / 搜索框');
+  view.settingsDestinationShown('组件与卡片');
+  layout();
+  view.onBackPress();
+  assert.equal(view.settingsPage, '设置');
+  view.settingsDestinationShown('设置');
+  layout();
+  assert.deepEqual(actions.slice(-2), [['focus', 'component-entry:search'], ['focus', 'component-settings']]);
+  view.onBackPress();
+  view.settingsPaneChanged(false);
+  layout();
+  assert.deepEqual(actions.at(-1), ['focus', 'settings-expand']);
+  view.openSettings('字体设置', 'settings-link:字体设置');
+  assert.deepEqual(view.settingsRoutes.getAllPathName(), ['字体设置']);
+  view.backSettings();
+  assert.equal(view.settingsOpen, false);
 });
 
 test('Esc cancels an in-flight lyrics query at the start of the exit and retains the form until the animation finishes', () => {

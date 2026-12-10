@@ -37,14 +37,14 @@ const fieldNames=['appearanceStatus','appearanceView','appearanceNamespace','app
   'textureRouteEpoch','texturePickerReturn','textureLinkOpen','studioClosing','studioExitFinish','settingsOpen','settingsPage','viewportWidth','showAppearance','sidebarExpanded',
   'hoveredSection','settingsTransitionBusy','settingsPaneVisible','deleteNotice','deleteNoticeTimer','codexFace','codexDropHovered',
   'locale','daily','materials','visualStyle','styleDepth','tipTexts','tipDraft','tipCaption','tipEpoch','tipSaveError','tipFocused','materialSaving',
-  'tipChanged','useDefaultTips','useDefaultCaption','materialDraft','materialReturnPage','tipRowAreas','draggedTip'];
+  'tipChanged','useDefaultTips','useDefaultCaption','materialDraft','settingsRoutes','settingsOpeners','settingsShown','tipRowAreas','draggedTip'];
 const methodNames=['start','setWorkspaceCards','appearanceOwner','appearanceOwned','prepareLibraryAppearance','appearanceModel','refreshAppearanceState','waitAppearanceForeground','applyAppearance','restoreAppearance',
   'appearanceUiValue','previewAppearanceInput','persistAppearance','recoverAppearance','saveAppearancePreview','revokeFontRoute','appearanceForBackup',
   'revokeTextureRoute','backgroundModeChanged','themeOverridesMaterials','textureShouldPlay','textureRouteOpen','canEditTexture','openTextureLink','applyTextureLink',
   'closeTextureLink','studioDialogsAnimate','beginStudioExit','finishStudioExit','releaseStudioInput',
   'importTexture','syncTextureCanvas','texturePlaybackFailed',
   'aboutToAppear','aboutToDisappear','clearDeleteNotice','cancelWorkspaceRestore','foregroundChanged','t','tipSettingsRoute','canEditTipDraft','canApplyTipSettings','saveTipSettings',
-  'loadTipDraft','resetTipDraft','editTipText','tipRow','updateTipDraft','moveTip','removeTip','finishMaterial',
+  'loadTipDraft','resetTipDraft','editTipText','tipRow','updateTipDraft','moveTip','removeTip','popSettings',
   'animateWorkspacePanels','toggleSidebar','toggleAppearancePanel','liquidMotionEnabled','SettingsSlider',
   'appearancePaneActive','appearanceControlId',
   'languageChoice','languageName','systemLanguageChanged','selectLanguage'];
@@ -53,6 +53,13 @@ const pageCode=compile('export class ActualIndexAppearance {\n'+fieldNames.map(n
 const plain=value=>value===undefined?undefined:JSON.parse(JSON.stringify(value));
 function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return{promise,resolve,reject};}
 async function settle(){for(let i=0;i<80;i++)await Promise.resolve();}
+class TestNavPathStack {
+  constructor(pages = []) { this.pages = [...pages]; }
+  getAllPathName() { return [...this.pages]; }
+  pushPath({ name }) { this.pages.push(name); }
+  pop() { this.pages.pop(); }
+  clear() { this.pages.length = 0; }
+}
 function harness(options={}) {
   const modules=new Map(),events=[],nodes=[],host={page:'controlled-ui-context'},backend={cache:Object.hasOwn(options,'raw')?options.raw:undefined};
   backend.disk=backend.cache;let opens=0,has=0,gets=0,puts=0,flushes=0,uuid=0,page;
@@ -98,7 +105,7 @@ function harness(options={}) {
       appearance_snapshot:options.appearanceSnapshot};
   }};
   const globals={exports:{},...actual,preferences,accessibility,util:{generateRandomUUID(){return'appearance-page-'+(++uuid);}},MusicWorkbench,ThemeWorkbench,AttachmentFiles,AttachmentOpen,TextureFiles,
-    Command,workbench,libraryProtectionNotice:error=>error,
+    Command,workbench,NavPathStack:TestNavPathStack,libraryProtectionNotice:error=>error,
     applicationFontFiles:()=>({settings:{subscribe:()=>()=>{}}}),
     $rawfile:value=>value,clearTimeout(){},
     Color:{Transparent:'transparent'},ButtonType:{Normal:'normal'},HorizontalAlign:{Start:'start'},
@@ -132,4 +139,4 @@ function harness(options={}) {
     assertFrozen(){assert.equal(fs.readFileSync(sourcePath,'utf8'),source);for(const[name,text]of modelSources)
       assert.equal(fs.readFileSync(path.join(modelRoot,name+'.ets'),'utf8'),text);}};
 }
-module.exports={harness,member,source,sourcePath,modelSources,plain,deferred,settle,fieldNames,methodNames};
+module.exports={harness,member,source,sourcePath,modelSources,plain,deferred,settle,fieldNames,methodNames,TestNavPathStack};

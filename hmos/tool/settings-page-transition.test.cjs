@@ -266,30 +266,32 @@ test('settings root and material catalog restore their own positions across subp
   let materialIds = ['navigation', 'search', 'hero'];
   const context = { exports: {}, setTimeout(work) { jobs.set(++nextTimer, work); return nextTimer; },
     clearTimeout(timer) { jobs.delete(timer); }, ScrollAlign: { START: 'start' }, LengthMetrics: { vp: value => value } };
-  const boundary = ['settingsRouteChanged', 'rememberSettingsScroll', 'restoreSettingsScroll', 'materialListIndexChanged']
+  const boundary = ['settingsDestinationShown', 'rememberSettingsScroll', 'restoreSettingsScroll', 'materialListIndexChanged']
     .map(name => member(name)).join('\n');
   const { Page } = compile('export class Page {\n' + boundary + '\n}', context);
   const page = Object.assign(new Page(), { settingsOpen: true, pageAlive: true, settingsPage: '设置',
+    settingsShown: '设置', settingsPaneVisible: true, rememberPaneFocus() {}, restorePaneFocus() {},
     settingsScrollTimer: -1, settingsRootOffset: 0, materialListOffset: 0, settingsTransitionBusy: false,
     materialListTopIndex: 0, materialListTopId: '', materialListTopInset: 0,
-    revokeFontRoute() {}, revokeTextureRoute() {},
     materialCatalogIds: () => materialIds,
-    settingsScroller: { currentOffset: () => ({ yOffset: currentY }), scrollTo: target => changes.push(target.yOffset),
+    settingsRootScroller: { currentOffset: () => ({ yOffset: currentY }), scrollTo: target => changes.push(['home', target.yOffset]) },
+    materialListScroller: { currentOffset: () => ({ yOffset: currentY }), scrollTo: target => changes.push(['list', target.yOffset]),
       getItemRect: index => ({ index, y: -17, height: 72 }),
       scrollToIndex: (index, _, align, options) => changes.push([index, align, options.extraOffset]) }
   });
   function frame() { for (const [timer, job] of jobs) { jobs.delete(timer); job(); } }
   page.rememberSettingsScroll();
   page.settingsPage = '字体设置';
-  page.settingsRouteChanged();
+  page.settingsDestinationShown('设置');
+  page.settingsDestinationShown('字体设置');
   frame();
-  assert.deepEqual(changes, [0]);
+  assert.deepEqual(changes, []);
   page.settingsPage = '设置';
-  page.settingsRouteChanged();
+  page.settingsDestinationShown('设置');
   currentY = 0;
   page.rememberSettingsScroll();
   frame();
-  assert.deepEqual(changes, [0, 147]);
+  assert.deepEqual(changes, [['home', 147]]);
   page.settingsOpen = false;
   page.rememberSettingsScroll();
   page.settingsOpen = true;
@@ -298,29 +300,32 @@ test('settings root and material catalog restore their own positions across subp
   frame();
   page.rememberSettingsScroll();
   assert.equal(page.settingsRootOffset, 147);
-  assert.deepEqual(changes, [0, 147, 147]);
+  assert.deepEqual(changes, [['home', 147], ['home', 147]]);
   page.settingsTransitionBusy = false;
   page.settingsPage = '组件与卡片';
+  page.settingsDestinationShown('组件与卡片');
+  frame();
   currentY = 399;
   page.rememberSettingsScroll();
   for (const route of ['材质 / 首页引导', '组件与卡片', '设置']) {
     page.settingsPage = route;
-    page.settingsRouteChanged();
+    page.settingsDestinationShown(route);
     currentY = 0;
     page.rememberSettingsScroll();
     frame();
   }
-  assert.deepEqual(changes.slice(3), [0, 399, 147]);
+  assert.deepEqual(changes.slice(2), [['list', 0], ['list', 399], ['home', 147]]);
   page.settingsPage = '组件与卡片';
+  page.settingsShown = '组件与卡片';
   currentY = 199;
   page.materialListIndexChanged(2);
   assert.equal(page.materialListTopId, 'search');
   page.settingsPage = '材质 / 搜索框';
-  page.settingsRouteChanged();
+  page.settingsDestinationShown('材质 / 搜索框');
   frame();
   materialIds = ['hero', 'navigation', 'search'];
   page.settingsPage = '组件与卡片';
-  page.settingsRouteChanged();
+  page.settingsDestinationShown('组件与卡片');
   page.materialListIndexChanged(1);
   frame();
   assert.deepEqual(changes.at(-1), [3, 'start', 17]);

@@ -33,6 +33,7 @@ import { StyledSelectField, StyledSelectOption } from './StyledSelectField';
 import { componentDragBounds, ReorderLine, ReorderPreview } from './ReorderUi';
 import { EditorViewLease } from './EditorViewLease';
 import { SettingsPageTransition } from './SettingsPageTransition';
+import { SettingsDestination } from './SettingsDestination';
 import { SettingsGlassPanel } from './SettingsGlassPanel';
 import { AppearanceSlider } from './AppearanceSlider';
 import { AppearancePreview } from './AppearancePreview';
@@ -631,7 +632,6 @@ struct Index {
   private tipRowAreas: Map<string, number[]> = new Map<string, number[]>();
   @State materials: MaterialChoice[] = [];
   @State materialDraft: MaterialChoice = new MaterialChoice();
-  private materialReturnPage: string = '组件与卡片';
   @State @Watch('settingsRouteChanged') settingsPage: string = '设置';
   @State private colorCompass: ColorCompassSession | undefined = undefined;
   @State private compassColor: CompassColor = hsvFromHex('#7662BA');
@@ -702,7 +702,12 @@ struct Index {
       this.orderRevision = this.cardOrder.revision; this.orderWorking = this.cardOrder.busy || this.cardOrder.loading;
       this.orderError = this.cardOrder.error; this.updateWorkspaceCards();
     });
-  private settingsScroller: Scroller = new Scroller();
+  private settingsRoutes: NavPathStack = new NavPathStack();
+  private settingsOpeners: string[] = [];
+  private settingsShown: string = '';
+  private settingsFocus: string = 'settings-back';
+  private settingsRootScroller: Scroller = new Scroller();
+  private materialListScroller: Scroller = new Scroller();
   private settingsRootOffset: number = 0;
   private materialListOffset: number = 0;
   private materialListTopIndex: number = 0;
@@ -840,21 +845,22 @@ struct Index {
   private settingsRouteChanged(): void {
     this.revokeFontRoute();
     this.revokeTextureRoute();
-    this.restoreSettingsScroll();
   }
-  private rememberSettingsScroll(): void {
-    if (!this.settingsOpen || this.settingsTransitionBusy || this.settingsScrollTimer !== -1) { return; }
-    if (this.settingsPage === '设置') { this.settingsRootOffset = Math.max(0, this.settingsScroller.currentOffset().yOffset); }
-    else if (this.settingsPage === '组件与卡片') {
-      this.materialListOffset = Math.max(0, this.settingsScroller.currentOffset().yOffset);
+  private rememberSettingsScroll(page: string = this.settingsPage): void {
+    if (!this.settingsOpen || this.settingsTransitionBusy || this.settingsShown !== page ||
+      this.settingsPage !== page || this.settingsScrollTimer !== -1) { return; }
+    if (page === '设置') { this.settingsRootOffset = Math.max(0, this.settingsRootScroller.currentOffset().yOffset); }
+    else if (page === '组件与卡片') {
+      this.materialListOffset = Math.max(0, this.materialListScroller.currentOffset().yOffset);
       if (this.materialListTopId) {
-        const row = this.settingsScroller.getItemRect(this.materialListTopIndex);
+        const row = this.materialListScroller.getItemRect(this.materialListTopIndex);
         if (row.height > 0) { this.materialListTopInset = -row.y; }
       }
     }
   }
   private materialListIndexChanged(first: number): void {
-    if (!this.settingsOpen || this.settingsPage !== '组件与卡片' || this.settingsScrollTimer !== -1) { return; }
+    if (!this.settingsOpen || this.settingsPage !== '组件与卡片' || this.settingsShown !== '组件与卡片' ||
+      this.settingsScrollTimer !== -1) { return; }
     this.materialListTopIndex = first;
     this.materialListTopId = this.materialCatalogIds()[first - 1] ?? '';
     this.materialListTopInset = 0;
@@ -863,16 +869,21 @@ struct Index {
   private restoreSettingsScroll(): void {
     if (this.settingsScrollTimer !== -1) { clearTimeout(this.settingsScrollTimer); }
     const page = this.settingsPage;
+    if (page !== '设置' && page !== '组件与卡片') {
+      this.settingsScrollTimer = -1;
+      return;
+    }
+    const scroller = page === '设置' ? this.settingsRootScroller : this.materialListScroller;
     this.settingsScrollTimer = setTimeout(() => {
       if (this.pageAlive && this.settingsOpen && this.settingsPage === page) {
         const index = page === '组件与卡片' && this.materialListTopId ?
           this.materialCatalogIds().indexOf(this.materialListTopId) : -1;
         if (index >= 0) {
-          this.settingsScroller.scrollToIndex(index + 1, false, ScrollAlign.START,
+          scroller.scrollToIndex(index + 1, false, ScrollAlign.START,
             { extraOffset: LengthMetrics.vp(this.materialListTopInset) });
         } else {
-          const y = page === '设置' ? this.settingsRootOffset : page === '组件与卡片' ? this.materialListOffset : 0;
-          this.settingsScroller.scrollTo({ xOffset: 0, yOffset: y });
+          const y = page === '设置' ? this.settingsRootOffset : this.materialListOffset;
+          scroller.scrollTo({ xOffset: 0, yOffset: y });
         }
       }
       this.settingsScrollTimer = -1;
@@ -1058,14 +1069,23 @@ struct Index {
     this.selectFieldMenu = '';
     if (settingsVisible) {
       if (this.heldCard) { this.endCardDrag(); }
-      this.restoreSettingsScroll();
-      this.rememberPaneFocus('settings-back');
+      if (this.settingsShown === this.settingsPage) { this.settingsDestinationShown(this.settingsPage); }
     } else {
       this.restoreWorkspace();
       this.paneFocusOrigin = this.settingsReturnFocus;
       this.settingsReturnFocus = undefined;
     }
     this.refreshWorkspaceCovers();
+    this.restorePaneFocus();
+  }
+  private settingsDestinationShown(page: string): void {
+    if (!this.settingsOpen || this.settingsPage !== page) { return; }
+    this.settingsShown = page;
+    if (!this.settingsPaneVisible) { return; }
+    this.restoreSettingsScroll();
+    this.rememberPaneFocus(this.settingsFocus);
+    if (this.paneFocusOrigin) { this.paneFocusOrigin.fallback = 'settings-back'; }
+    this.settingsFocus = 'settings-back';
     this.restorePaneFocus();
   }
   private newCardFromShortcut(): void {
@@ -1102,12 +1122,7 @@ struct Index {
       this.onBackPress();
       return;
     }
-    if (!this.settingsOpen) { return; }
-    if (this.settingsPage.startsWith('材质 /')) {
-      this.backSettings();
-      return;
-    }
-    this.settingsOpen = false;
+    if (this.settingsOpen) { this.onBackPress(); }
   }
   aboutToDisappear(): void {
     this.clearDeleteNotice();
@@ -4668,25 +4683,56 @@ struct Index {
     this.persistAppearance();
   }
   private backSettings(): void {
-    if (this.materialSaving) { return; }
+    if (!this.materialSaving) { this.popSettings(); }
+  }
+  private popSettings(): void {
+    const pages = this.settingsRoutes.getAllPathName();
     this.selectFieldMenu = '';
-    if (this.settingsPage.startsWith('材质 /')) { this.finishMaterial(); }
-    else if (this.settingsPage !== '设置') { this.settingsPage = '设置'; }
-    else { this.settingsOpen = false; }
+    this.keyboardMenuAnchor = '';
+    if (pages.length <= 1) {
+      this.settingsOpen = false;
+      return;
+    }
+    this.settingsFocus = this.settingsOpeners.pop() || 'settings-back';
+    this.settingsShown = '';
+    this.settingsPage = pages[pages.length - 2];
+    this.settingsRoutes.pop(this.foreground && !this.textureMotionReduced);
   }
   private openSettings(page: string, opener?: string): void {
-    this.rememberWorkspace();
-    if (!this.settingsOpen && !this.settingsSurfaceVisible()) {
-      this.settingsReturnFocus = { id: opener || this.workbenchFocusedId || 'appearance-toggle',
-        library: this.libraryScope, route: this.paneRoute(), fallback: 'appearance-toggle' };
+    if (this.settingsOpen && page === this.settingsPage) { return; }
+    const nested = this.settingsOpen;
+    if (nested) {
+      this.rememberSettingsScroll();
+      this.settingsOpeners.push(opener || 'settings-back');
+    } else {
+      this.rememberWorkspace();
+      if (!this.settingsSurfaceVisible()) {
+        this.settingsReturnFocus = { id: opener || this.workbenchFocusedId || 'appearance-toggle',
+          library: this.libraryScope, route: this.paneRoute(), fallback: 'appearance-toggle' };
+      }
+      this.settingsOpeners = [];
     }
     this.selectFieldMenu = '';
-    this.settingsPage = page; this.settingsOpen = true;
+    this.keyboardMenuAnchor = '';
+    this.settingsFocus = 'settings-back';
     if (page === '字体设置') {
       this.fontDraft = this.fontView.revision === '0' ? this.legacyFontFamily : this.fontView.choice.family;
       this.fontDraftEdited = false;
       this.fontDraftComposing = false;
       this.fontFieldFocused = false;
+    }
+    this.settingsPage = page;
+    this.settingsOpen = true;
+    if (nested) {
+      this.settingsShown = '';
+      this.settingsRoutes.pushPath({ name: page }, this.foreground && !this.textureMotionReduced);
+    } else {
+      const pages = this.settingsRoutes.getAllPathName();
+      if (page !== '设置' || pages.length !== 1 || pages[0] !== page) {
+        this.settingsShown = '';
+        this.settingsRoutes.clear(false);
+        this.settingsRoutes.pushPath({ name: page }, false);
+      }
     }
   }
 
@@ -5165,7 +5211,7 @@ struct Index {
   private glassCorner(base: number, paintId: string = 'panel:'): number {
     return base * this.glassPaint(paintId).radius / 20;
   }
-  private beginMaterial(id: string, returnPage: string = '组件与卡片'): void {
+  private beginMaterial(id: string, opener?: string): void {
     if (this.themeOverridesMaterials() && !tipComponentIds.includes(id)) { return; }
     const existing = this.materials.find((m: MaterialChoice) => m.id === id);
     const v = existing ? JSON.parse(JSON.stringify(existing)) as MaterialChoice : new MaterialChoice();
@@ -5175,17 +5221,10 @@ struct Index {
       v.opacity = preset.opacity;
       v.follow = this.materialSource(id);
     }
-    v.id = id; this.materialDraft = v; this.materialReturnPage = returnPage;
+    v.id = id; this.materialDraft = v;
     this.materialBaseline = JSON.stringify(v);
     if (tipComponentIds.includes(id)) { this.loadTipDraft(this.tipTexts); }
-    const page = '材质 / ' + this.materialTitle(id);
-    if (this.settingsOpen) { this.settingsPage = page; }
-    else { this.openSettings(page); }
-  }
-  private finishMaterial(): void {
-    this.selectFieldMenu = '';
-    if (this.materialReturnPage) { this.settingsPage = this.materialReturnPage; }
-    else { this.settingsOpen = false; }
+    this.openSettings('材质 / ' + this.materialTitle(id), opener);
   }
   private materialTitle(id: string): string {
     if (id.startsWith('card:')) { return this.cards.find((c: CardView) => 'card:' + c.id === id)?.title ?? '卡片'; }
@@ -5210,11 +5249,11 @@ struct Index {
     catch (_) { this.message = '材质无效或形成循环跟随，未应用。'; return; }
     if (tipSettings) {
       if (this.tipChanged || materialChanged) { this.saveTipSettings(next); }
-      else { this.finishMaterial(); }
+      else { this.popSettings(); }
       return;
     }
     this.animateGlass((): void => { this.materials = next; this.persistAppearance(); });
-    this.finishMaterial();
+    this.popSettings();
   }
   private loadTipDraft(texts: TipTexts): void {
     this.tipEpoch++;
@@ -5228,8 +5267,8 @@ struct Index {
     this.loadTipDraft(new TipTexts());
     this.tipChanged = true; this.useDefaultTips = true;
   }
-  private tipSettingsRoute(): boolean {
-    return this.settingsPage.startsWith('材质 /') && tipComponentIds.includes(this.materialDraft.id);
+  private tipSettingsRoute(page: string = this.settingsPage): boolean {
+    return page.startsWith('材质 /') && tipComponentIds.includes(this.materialDraft.id);
   }
   private canEditTipDraft(epoch: number = this.tipEpoch): boolean {
     return this.pageAlive && this.foreground && this.settingsOpen && this.tipSettingsRoute() && epoch === this.tipEpoch && !this.materialSaving;
@@ -5314,7 +5353,7 @@ struct Index {
       if (!saved || !this.appearanceOwned(owner)) { throw new Error('Tip save was not confirmed'); }
       this.appearanceInputError = '';
       this.applyAppearance(candidate);
-      this.finishMaterial();
+      this.popSettings();
     } catch (_) {
       if (this.pageAlive) {
         this.tipSaveError = '保存未确认，编辑内容仍保留。每处最多 100 条、16000 字符。';
@@ -6816,7 +6855,7 @@ struct Index {
       items.push(this.menuItem('底部显示歌词', () => writable() && this.musicView.canWrite,
         () => { this.musicAction('lyrics_toggle', '', show ? 1 : 0); }));
     }
-    items.push(this.menuItem('组件与卡片 · 独立设置', writable, () => this.beginMaterial(id, settingsHome ? '设置' : '')));
+    items.push(this.menuItem('组件与卡片 · 独立设置', writable, () => this.beginMaterial(id)));
     return items;
   }
   @Builder
@@ -7174,7 +7213,7 @@ struct Index {
       items.push(this.menuItem(c.favorite ? '取消收藏' : '收藏', canChange, () => this.favoriteCard(c)),
         this.menuItem('移入回收站', canChange, () => this.deleteCard(c)),
         this.menuItem('组件与卡片 · 独立设置', () => current() && this.canUseSurfaceAction(false),
-          () => this.beginMaterial('card:' + c.id, '')));
+          () => this.beginMaterial('card:' + c.id)));
     } else {
       items.push(this.menuItem('撤销删除（8秒内）', () => current() && !this.busy && !this.pending, () => this.restoreDeleted(c)));
     }
@@ -7531,11 +7570,11 @@ struct Index {
   SettingLabel(text: string, value: () => string = () => '') {
     Row() { Text(this.t(text)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()); Blank(); Text(value()).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent()) }.width('100%')
   }
-  private appearancePaneActive(full: boolean): boolean {
-    return full ? this.settingsPaneVisible : !this.settingsPaneVisible;
+  private appearancePaneActive(full: boolean, page: string = '设置'): boolean {
+    return full ? this.settingsPaneVisible && this.settingsPage === page : !this.settingsPaneVisible;
   }
-  private appearanceControlId(id: string, full: boolean): string {
-    return this.appearancePaneActive(full) ? id : 'offstage:' + id;
+  private appearanceControlId(id: string, full: boolean, page: string = '设置'): string {
+    return this.appearancePaneActive(full, page) ? id : 'offstage:' + (full ? page : 'rail') + ':' + id;
   }
   private appearanceSurfaceId(id: string, full: boolean): string {
     return full ? id : 'rail-' + id;
@@ -7690,7 +7729,7 @@ struct Index {
     }.width('100%')
   }
   @Builder
-  ThemePluginRow(entry: ThemeEntry, full: boolean) {
+  ThemePluginRow(entry: ThemeEntry, full: boolean, page: string) {
     Row({ space: 8 }) {
       Button({ type: ButtonType.Normal }) {
         Row({ space: 8 }) {
@@ -7701,19 +7740,19 @@ struct Index {
       }.layoutWeight(1).constraintSize({ minHeight: 38 }).padding({ left: 10, right: 10, top: 6, bottom: 6 })
         .backgroundColor(this.themeView.active === entry.id ? alpha(this.accent(), .12) : Color.Transparent)
         .border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(10) })
-        .id(this.appearanceControlId('theme-plugin:' + entry.id, full)).accessibilityText(entry.name)
+        .id(this.appearanceControlId('theme-plugin:' + entry.id, full, page)).accessibilityText(entry.name)
         .enabled(this.themeControlsReady() && !this.themeView.preview && this.themeView.active !== entry.id)
         .onClick((): void => { this.themeWorkbench?.activate(entry); })
       Button(this.t('移除'), { type: ButtonType.Normal })
-        .id(this.appearanceControlId('theme-plugin-remove:' + entry.id, full)).height(36).fontSize(11).fontColor(this.muted()).backgroundColor(Color.Transparent)
+        .id(this.appearanceControlId('theme-plugin-remove:' + entry.id, full, page)).height(36).fontSize(11).fontColor(this.muted()).backgroundColor(Color.Transparent)
         .enabled(this.themeControlsReady() && !this.themeView.preview).onClick((): void => this.removeTheme(entry))
     }.width('100%')
     if (this.themeView.active === entry.id) {
-      StyledSwitch({ controlId: this.appearanceControlId('theme-plugin-full-override', full), checked: entry.overrideMaterials,
+      StyledSwitch({ controlId: this.appearanceControlId('theme-plugin-full-override', full, page), checked: entry.overrideMaterials,
         controlEnabled: this.themeControlsReady() && !this.themeView.preview,
         theme: this.inputAppearance(), ink: this.ink(), muted: this.muted(), paletteBackground: this.baseColor(),
         title: this.t('主题材质与背景'), detail: this.t('关闭时沿用自选材质和背景。'),
-        fontFamily: this.fontFamily, titleSize: 11, tile: true, motion: this.appearancePaneActive(full) && this.liquidMotionEnabled(),
+        fontFamily: this.fontFamily, titleSize: 11, tile: true, motion: this.appearancePaneActive(full, page) && this.liquidMotionEnabled(),
         onChange: (value: boolean): void => {
           if (this.themeControlsReady() && !this.themeView.preview &&
             this.themeView.active === entry.id && value !== entry.overrideMaterials) {
@@ -7721,45 +7760,45 @@ struct Index {
           }
         } })
       Button(this.t('停用主题'), { type: ButtonType.Normal })
-        .id(this.appearanceControlId('theme-plugin-deactivate', full)).width('100%').height(36)
+        .id(this.appearanceControlId('theme-plugin-deactivate', full, page)).width('100%').height(36)
         .fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
         .enabled(this.themeControlsReady() && !this.themeView.preview)
         .onClick((): void => { this.themeWorkbench?.change('theme_deactivate', entry); })
     }
   }
   @Builder
-  ThemeSettings(full: boolean = true) {
+  ThemeSettings(full: boolean, page: string = '设置') {
     Column({ space: 8 }) {
       Row({ space: 8 }) {
         Text(this.t('主题插件')).fontSize(11).fontWeight(FontWeight.Medium)
           .fontColor(this.ink()).layoutWeight(1)
-        Button(this.t('导入主题'), { type: ButtonType.Normal }).id(this.appearanceControlId('theme-import', full))
+        Button(this.t('导入主题'), { type: ButtonType.Normal }).id(this.appearanceControlId('theme-import', full, page))
           .height(36).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
           .border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(10) })
           .enabled(this.themeControlsReady() && !this.themeView.preview).onClick((): void => { this.themeWorkbench?.choose(); })
       }.width('100%')
       if (this.themeView.preview) {
         Column({ space: 6 }) {
-          Text(this.themeView.preview.name + ' · ' + this.themeView.preview.version).id(this.appearanceControlId('theme-import-preview', full))
+          Text(this.themeView.preview.name + ' · ' + this.themeView.preview.version).id(this.appearanceControlId('theme-import-preview', full, page))
             .fontSize(11).fontColor(this.ink()).width('100%')
           Row({ space: 8 }) {
-            Button(this.t('取消'), { type: ButtonType.Normal }).id(this.appearanceControlId('theme-import-cancel', full)).layoutWeight(1).height(36)
+            Button(this.t('取消'), { type: ButtonType.Normal }).id(this.appearanceControlId('theme-import-cancel', full, page)).layoutWeight(1).height(36)
               .fontSize(11).fontColor(this.muted()).backgroundColor(Color.Transparent)
               .enabled(this.themeControlsReady()).onClick((): void => { this.themeWorkbench?.cancel(); })
-            Button(this.t('确认导入'), { type: ButtonType.Normal }).id(this.appearanceControlId('theme-import-confirm', full))
+            Button(this.t('确认导入'), { type: ButtonType.Normal }).id(this.appearanceControlId('theme-import-confirm', full, page))
               .layoutWeight(1).height(36).fontSize(11).fontColor(this.accent()).backgroundColor(alpha(this.accent(), .12))
               .enabled(this.themeControlsReady()).onClick((): void => { this.themeWorkbench?.install(); })
           }.width('100%')
         }.width('100%').padding(8).border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(10) })
       }
-      ForEach(this.themeView.entries, (entry: ThemeEntry) => { this.ThemePluginRow(entry, full) },
+      ForEach(this.themeView.entries, (entry: ThemeEntry) => { this.ThemePluginRow(entry, full, page) },
         (entry: ThemeEntry): string => entry.id + ':' + entry.digest + ':' + entry.overrideMaterials.toString())
-      if (this.themeView.busy) { LoadingProgress().width(19).height(19).color(this.accent()).enableLoading(this.appearancePaneActive(full)) }
+      if (this.themeView.busy) { LoadingProgress().width(19).height(19).color(this.accent()).enableLoading(this.appearancePaneActive(full, page)) }
       if (this.themeView.error) {
         Row({ space: 8 }) {
           Text(this.t(this.themeView.error))
-            .id(this.appearanceControlId('theme-plugin-error', full)).fontSize(11).fontColor(this.muted()).layoutWeight(1)
-          Button(this.t('刷新'), { type: ButtonType.Normal }).id(this.appearanceControlId('theme-refresh', full))
+            .id(this.appearanceControlId('theme-plugin-error', full, page)).fontSize(11).fontColor(this.muted()).layoutWeight(1)
+          Button(this.t('刷新'), { type: ButtonType.Normal }).id(this.appearanceControlId('theme-refresh', full, page))
             .height(36).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
             .enabled(this.foreground && !this.themeView.busy).onClick((): void => { this.themeWorkbench?.refresh(); })
         }.width('100%')
@@ -7799,7 +7838,7 @@ struct Index {
         .margin({ top: 23 })
       this.SettingLink(0xf096, '字体', '字体设置', full)
       if (!this.themeOverridesMaterials()) { this.AppearanceGlass(full) }
-      else { this.ComponentSettingsLink() }
+      else { this.ComponentSettingsLink(full) }
       this.AppearanceTone(full)
       if (!this.themeOverridesMaterials()) { this.AppearanceCanvas(full) }
       this.AppearanceState(full)
@@ -7810,9 +7849,11 @@ struct Index {
       .border(this.glassBorder('appearance'))
   }
   @Builder
-  private ComponentSettingsLink() {
+  private ComponentSettingsLink(full: boolean) {
     Button(this.t('组件与卡片 · 独立设置'), { type: ButtonType.Normal }).width('100%').height(38).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
-      .border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(11) }).margin({ top: 16, bottom: 14 }).onClick(() => this.openSettings('组件与卡片'))
+      .border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(11) }).margin({ top: 16, bottom: 14 })
+      .id(this.appearanceControlId('component-settings', full)).focusBox(this.appearanceFocusBox())
+      .onClick(() => this.openSettings('组件与卡片', 'component-settings'))
   }
   @Builder
   private AppearanceGlass(full: boolean) {
@@ -7826,7 +7867,7 @@ struct Index {
           Row() { Text(this.t('20% · 轻盈')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).fontColor(this.muted()); Blank(); Text(this.t('100% · 纯粹')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).fontColor(this.muted()) }.width('100%')
         }.width('100%').margin({ top: 16 })
       }
-      this.ComponentSettingsLink()
+      this.ComponentSettingsLink(full)
       Stack() {
         Circle().width(58).height(58).fill('#C9B4E0').position({ x: 20, y: 13 })
         Circle().width(76).height(76).fill('#D7E5D9').position({ right: 12, bottom: -10 })
@@ -7988,21 +8029,21 @@ struct Index {
     }.alignItems(HorizontalAlign.Start).width('100%')
   }
   @Builder
-  AppearanceState(full: boolean = false) {
+  AppearanceState(full: boolean = false, page: string = '设置') {
     Column({ space: 8 }) {
       Text(this.appearanceStatus).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()).width('100%')
       if (this.appearanceView.state === 'read-failed' || this.appearanceView.state === 'write-unknown') {
         Button(this.t('重新读取并核对'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
-          .enabled(!this.appearanceView.busy).id(this.appearanceControlId('appearance-recover', full))
+          .enabled(!this.appearanceView.busy).id(this.appearanceControlId('appearance-recover', full, page))
           .onClick(() => this.recoverAppearance())
       }
-      if (!this.tipSettingsRoute() && this.appearanceView.state === 'ready' && (this.appearanceView.dirty || this.appearanceInputError.length > 0)) {
+      if (!this.tipSettingsRoute(page) && this.appearanceView.state === 'ready' && (this.appearanceView.dirty || this.appearanceInputError.length > 0)) {
         Button(this.t('保存当前外观'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
-          .enabled(!this.appearanceView.busy).id(this.appearanceControlId('appearance-save-preview', full))
+          .enabled(!this.appearanceView.busy).id(this.appearanceControlId('appearance-save-preview', full, page))
           .onClick(() => this.saveAppearancePreview())
       }
     }.alignItems(HorizontalAlign.Start).width('100%').margin({ top: 13 })
-      .id(this.appearanceControlId('appearance-state', full))
+      .id(this.appearanceControlId('appearance-state', full, page))
   }
   @Builder
   TextureSettings(full: boolean) {
@@ -8309,11 +8350,11 @@ struct Index {
     }.width('100%').height(LayoutPolicy.wrapContent).constraintSize({ minHeight: 72 })
       .padding({ left: 20, right: 20, top: 8, bottom: 8 }).backgroundColor(Color.Transparent)
       .borderRadius(this.glassCorner(16)).focusBox(this.appearanceFocusBox()).id('component-entry:' + id)
-      .onClick(() => { this.rememberSettingsScroll(); this.beginMaterial(id); })
+      .onClick(() => this.beginMaterial(id, 'component-entry:' + id))
   }
   @Builder
   private MaterialList() {
-    List({ space: 20, scroller: this.settingsScroller }) {
+    List({ space: 20, scroller: this.materialListScroller }) {
       ListItem() {
         Text(this.t('为组件或单张卡片设置独立材质；未开启自定义时跟随空间外观。'))
           .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).lineHeight(22.4).fontColor(this.muted()).width('100%')
@@ -8322,15 +8363,16 @@ struct Index {
         .each((entry: RepeatItem<string>) => {
           ListItem() {
             SettingsGlassPanel({ paint: this.glassPaint(), blurRadius: this.backdropRadius(this.glassPaint().blur),
-              corner: this.glassCorner(16), dark: this.dark, motion: this.liquidMotionEnabled(),
+              corner: this.glassCorner(16), dark: this.dark, motion: this.appearancePaneActive(true, '组件与卡片') && this.liquidMotionEnabled(),
               panelId: 'component-surface:' + entry.item, content: (): void => { this.MaterialListButton(entry.item) } })
           }
         })
         .key((id: string): string => id)
         .virtualScroll({ reusable: false })
-      ListItem() { this.AppearanceState(true) }
-    }.layoutWeight(1).width('100%').scrollBar(BarState.Off).contentEndOffset(20).cachedCount(2).id('settings-scroll')
-      .onAppear(() => this.restoreSettingsScroll()).onDidScroll(() => this.rememberSettingsScroll())
+      ListItem() { this.AppearanceState(true, '组件与卡片') }
+    }.layoutWeight(1).width('100%').scrollBar(BarState.Off).contentEndOffset(20).cachedCount(2)
+      .id(this.appearanceControlId('settings-scroll', true, '组件与卡片'))
+      .onDidScroll(() => this.rememberSettingsScroll('组件与卡片'))
       .onScrollIndex((first: number) => this.materialListIndexChanged(first))
   }
   @Builder
@@ -8418,10 +8460,10 @@ struct Index {
     }.width('100%').padding(24).alignItems(HorizontalAlign.Start).id('tip-editor')
   }
   @Builder
-  TipSettingsFooter() {
+  TipSettingsFooter(page: string) {
     Column({ space: 8 }) {
       if (this.tipSaveError) { Text(this.t(this.tipSaveError)).id('tip-save-error').fontSize(12).fontColor(this.ink()).width('100%') }
-      if (this.appearanceView.state !== 'ready' || this.appearanceView.busy) { this.AppearanceState(true) }
+      if (this.appearanceView.state !== 'ready' || this.appearanceView.busy) { this.AppearanceState(true, page) }
       Row({ space: 8 }) {
         Button(this.t('取消'), { type: ButtonType.Capsule }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
           .id('tip-cancel').enabled(!this.materialSaving).onClick(() => this.backSettings())
@@ -8478,7 +8520,7 @@ struct Index {
     }.width('100%')
   }
   @Builder
-  private MaterialPreviewSection() {
+  private MaterialPreviewSection(tipSettings: boolean) {
     Column({ space: 16 }) {
       this.MaterialPreview()
       this.MaterialSource(this.materialDraft.id)
@@ -8493,7 +8535,7 @@ struct Index {
           if (!this.materialSaving && this.materialDraft.follow.length === 0) { this.changeMaterial('enabled', value.toString()); }
         } })
       Column({ space: 8 }) {
-        if (!this.tipSettingsRoute()) {
+        if (!tipSettings) {
           Button(this.t('应用到此组件'), { type: ButtonType.Normal }).id('component-apply').width('100%').height(44)
             .fontSize(13).borderRadius(this.round(11)).backgroundColor(this.accent())
             .fontColor(this.dark ? '#302D43' : '#FFFFFF').onClick(() => this.applyMaterial())
@@ -8506,7 +8548,7 @@ struct Index {
             choice.id = this.materialDraft.id;
             this.materialDraft = choice;
           }))
-        if (!this.tipSettingsRoute()) {
+        if (!tipSettings) {
           Button(this.t('取消'), { type: ButtonType.Normal }).id('component-cancel').width('100%').height(44)
             .fontSize(13).borderRadius(this.round(11)).backgroundColor(Color.Transparent).fontColor(this.accent())
             .onClick(() => this.backSettings())
@@ -8573,11 +8615,11 @@ struct Index {
     }.alignItems(HorizontalAlign.Start).padding(24).width('100%')
   }
   @Builder
-  private MaterialEditor() {
+  private MaterialEditor(page: string) {
     Column({ space: 20 }) {
       SettingsGlassPanel({ paint: this.glassPaint(), blurRadius: this.backdropRadius(this.glassPaint().blur),
         corner: this.glassCorner(20), dark: this.dark, motion: this.liquidMotionEnabled(),
-        panelId: 'material-preview-settings', content: (): void => { this.MaterialPreviewSection() } })
+        panelId: 'material-preview-settings', content: (): void => { this.MaterialPreviewSection(this.tipSettingsRoute(page)) } })
       SettingsGlassPanel({ paint: this.glassPaint(), blurRadius: this.backdropRadius(this.glassPaint().blur),
         corner: this.glassCorner(20), dark: this.dark, motion: this.liquidMotionEnabled(),
         panelId: 'material-parameters-settings', content: (): void => { this.MaterialParameters() } })
@@ -8776,71 +8818,86 @@ struct Index {
       .onClick((): void => {}).id('color-compass-panel')
   }
   @Builder
-  Settings() {
+  private SettingsPage(page: string) {
+    SettingsDestination({ active: this.appearancePaneActive(true, page),
+      content: (): void => { this.Settings(page); },
+      onShown: (): void => { this.settingsDestinationShown(page); },
+      onBack: (): boolean => this.appearancePaneActive(true, page) ? this.onBackPress() : this.settingsOpen })
+  }
+  @Builder
+  private SettingsNavigation() {
+    Navigation(this.settingsRoutes) {}
+      .hideNavBar(true).mode(NavigationMode.Stack).backgroundColor(Color.Transparent)
+      .width('100%').height('100%').navDestination(this.SettingsPage)
+  }
+  @Builder
+  Settings(page: string) {
     Stack({ alignContent: Alignment.Top }) {
       Column() {
         Row({ space: 8 }) {
           Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf572, 24, () => this.ink()) }
             .width(48).height(48).backgroundColor(Color.Transparent).accessibilityText(this.t('返回'))
-            .id('settings-back').onClick(() => this.backSettings())
-          Text(this.settingsPage.startsWith('材质 /') ? this.materialTitle(this.materialDraft.id) : this.t(this.settingsPage))
+            .id(this.appearanceControlId('settings-back', true, page)).onClick(() => this.backSettings())
+          Text(page.startsWith('材质 /') ? this.materialTitle(this.materialDraft.id) : this.t(page))
             .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(18).fontColor(this.ink()).fontWeight(600)
             .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
         }.width('100%').padding({ top: 12, bottom: 12 })
-        if (this.settingsPage === '组件与卡片') {
+        if (page === '组件与卡片') {
           this.MaterialList()
         } else {
-          Scroll(this.settingsScroller) {
+          Scroll(page === '设置' ? this.settingsRootScroller : undefined) {
             Column({ space: 20 }) {
-              if (this.settingsPage === '设置') {
+              if (page === '设置') {
                 this.Appearance(true)
                 this.DailyPanel(true)
                 if (!this.textureVideoView.audible) { this.MusicPanel(true) }
                 this.Quote()
-              } else if (this.settingsPage === '插件管理' || this.settingsPage === '网络与文件访问') {
+              } else if (page === '插件管理' || page === '网络与文件访问') {
                 Column({ space: 12 }) {
-                  PluginLibrary({ ioMode: this.settingsPage === '网络与文件访问',
-                    foreground: this.foreground && this.settingsPaneVisible, locale: this.locale, ink: this.ink(), muted: this.muted(),
+                  PluginLibrary({ ioMode: page === '网络与文件访问',
+                    foreground: this.foreground && this.appearancePaneActive(true, page), locale: this.locale, ink: this.ink(), muted: this.muted(),
                     accent: this.accent(), line: this.line(), surface: this.surface(),
                     radius: this.round(11), fontFamily: this.fontFamily || 'HarmonyOS Sans' })
-                  if (this.settingsPage === '插件管理') {
+                  if (page === '插件管理') {
                     Divider().color(this.line())
-                    this.ThemeSettings()
+                    this.ThemeSettings(true, page)
                   }
                 }.width('100%').padding(19).borderRadius(this.glassCorner(22, 'panel:appearance'))
                   .backdropBlur(this.backdropRadius(this.glassPaint('panel:appearance').blur)).linearGradient(this.glassPaint('panel:appearance').gradient)
                   .border(this.glassBorder('appearance'))
-              } else if (this.settingsPage === '内容保护') {
+              } else if (page === '内容保护') {
                 Column() {
-                  LibraryProtection({ foreground: this.foreground && this.settingsPaneVisible, locale: this.locale, ink: this.ink(), muted: this.muted(),
+                  LibraryProtection({ foreground: this.foreground && this.appearancePaneActive(true, page),
+                    locale: this.locale, ink: this.ink(), muted: this.muted(),
                     accent: this.accent(), line: this.line(), edgeWidth: this.styleEdgeWidth(), controlRadius: this.round(12),
                     fontFamily: this.fontFamily || 'HarmonyOS Sans',
                     appearanceForBackup: (): Promise<LibraryBackupAppearance | undefined> => this.appearanceForBackup() })
                 }.width('100%').padding(19).borderRadius(this.glassCorner(22, 'panel:appearance'))
                   .backdropBlur(this.backdropRadius(this.glassPaint('panel:appearance').blur)).linearGradient(this.glassPaint('panel:appearance').gradient)
                   .border(this.glassBorder('appearance'))
-              } else if (this.settingsPage.startsWith('材质 /')) {
-                if (this.tipSettingsRoute()) {
+              } else if (page.startsWith('材质 /')) {
+                if (this.tipSettingsRoute(page)) {
                   SettingsGlassPanel({ paint: this.glassPaint(), blurRadius: this.backdropRadius(this.glassPaint().blur),
-                    corner: this.glassCorner(20), dark: this.dark, motion: this.liquidMotionEnabled(),
+                    corner: this.glassCorner(20), dark: this.dark,
+                    motion: this.appearancePaneActive(true, page) && this.liquidMotionEnabled(),
                     panelId: 'material-tips-settings', content: (): void => { this.TipSettings() } })
                 }
-                if (!this.themeOverridesMaterials()) { this.MaterialEditor() }
-                else if (!this.tipSettingsRoute()) {
+                if (!this.themeOverridesMaterials()) { this.MaterialEditor(page) }
+                else if (!this.tipSettingsRoute(page)) {
                   Text(this.t('当前主题接管材质。关闭「主题材质与背景」后可继续编辑，原设置和草稿已保留。'))
                     .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).lineHeight(22).fontColor(this.muted()).width('100%')
                 }
               }
-              else if (this.settingsPage === '字体设置') { this.FontSettings() }
-              if (this.settingsPage !== '内容保护') {
-                if (this.settingsPage !== '设置' && this.settingsPage !== '插件管理' && this.settingsPage !== '网络与文件访问' &&
-                  !this.tipSettingsRoute()) { this.AppearanceState(true) }
+              else if (page === '字体设置') { this.FontSettings() }
+              if (page !== '内容保护' && page !== '设置' && page !== '插件管理' && page !== '网络与文件访问' &&
+                !this.tipSettingsRoute(page)) {
+                this.AppearanceState(true, page)
               }
             }.padding({ bottom: 24 }).width('100%')
-          }.layoutWeight(1).scrollBar(BarState.Off).width('100%').align(Alignment.TopStart).id('settings-scroll')
-            .onAppear(() => this.restoreSettingsScroll()).onDidScroll(() => this.rememberSettingsScroll())
+          }.layoutWeight(1).scrollBar(BarState.Off).width('100%').align(Alignment.TopStart)
+            .id(this.appearanceControlId('settings-scroll', true, page)).onDidScroll(() => this.rememberSettingsScroll(page))
         }
-        if (this.tipSettingsRoute()) { this.TipSettingsFooter() }
+        if (this.tipSettingsRoute(page)) { this.TipSettingsFooter(page) }
       }.width('100%').constraintSize({ maxWidth: 920 }).height('100%')
     }.width('100%').height('100%')
       .padding({ left: this.viewportWidth >= 600 ? 24 : 12, right: this.viewportWidth >= 600 ? 24 : 12 })
@@ -10616,7 +10673,7 @@ struct Index {
         SettingsPageTransition({ showSettings: this.settingsOpen, animate: this.foreground && !this.textureMotionReduced,
           focusEnabled: this.topStudioDialog() === '',
           workspace: (): void => { this.WorkspacePane(); },
-          settings: (): void => { this.Settings(); },
+          settings: (): void => { this.SettingsNavigation(); },
           onPaneChanged: (settingsVisible: boolean): void => { this.settingsPaneChanged(settingsVisible); },
           onFocusAvailable: (): void => { this.restorePaneFocus(); },
           onSwitching: (busy: boolean): void => { this.settingsTransitionBusy = busy; } })

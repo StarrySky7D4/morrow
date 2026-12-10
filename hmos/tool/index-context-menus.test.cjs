@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const vm = require('node:vm');
-const { member, source } = require('./index-appearance-test-harness.cjs');
+const { member, source, TestNavPathStack } = require('./index-appearance-test-harness.cjs');
 const { MaterialChoice, TipTexts, canFollow, blockedMaterialSources, normalizeMaterials, resolveMaterial, materialModes, materialPreset, summaryMaterialId, summaryMaterialIds,
   defaultDailyTipIds: dailyTasks, tipCompletion, tipComponentIds, workspaceTipItems } = require('./appearance-preferences-test-harness.cjs');
 const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
@@ -11,8 +11,8 @@ const methods = [
   'topStudioDialog', 'foregroundSurfaceAvailable', 'settingsSurfaceVisible', 'workbenchShortcutAvailable', 'contextMenuAvailable', 'showKeyboardMenu',
   'keyboardMenuDismissed', 'workbenchMenuOpen', 'menuItem', 'canUseSurfaceAction', 'setDailyCompletion', 'dailyTaskMenu',
   'surfaceMenu', 'cardMenu', 'workspaceQueryPending', 'workspaceSearchChanged', 'clearWorkspaceSearch', 'canCaptureIdea',
-  'beginMaterial', 'finishMaterial', 'backSettings', 'materialTitle',
-  'escapeForegroundFromShortcut', 'themeOverridesMaterials', 'material', 'materialIds', 'materialSource', 'materialSourceOptions', 'previewMaterials',
+  'beginMaterial', 'popSettings', 'backSettings', 'materialTitle',
+  'escapeForegroundFromShortcut', 'onBackPress', 'themeOverridesMaterials', 'material', 'materialIds', 'materialSource', 'materialSourceOptions', 'previewMaterials',
   'previewMaterial', 'applyMaterial', 'changeMaterial', 'setMaterialValue', 'editingOwnMaterial', 'statLabel', 'statCount', 'loadTipDraft', 'dailyTipIds'
 ];
 const KeyCode = { KEYCODE_MENU: 2067, KEYCODE_F10: 2099 };
@@ -32,6 +32,7 @@ function page(patch = {}) {
     pageAlive: true, ready: true, foreground: true, busy: false, pending: '', settingsOpen: false, settingsPage: '设置',
     editorOpen: false, detailId: '', draftsOpen: false, attachmentPreviewOpen: false, textureLinkOpen: false,
     keyboardMenuAnchor: '', businessWorking: false, section: '概览', search: '', capture: '', daily: [],
+    settingsRoutes: new TestNavPathStack(), settingsOpeners: [],
     queryPhase: 'ready', queryRefreshing: false, workspaceCards: { indexOf: () => 0 },
     cards: [], materials: [], mode: '磨砂', glassOpacity: 76, locale: 'zh', tipTexts: new TipTexts(), tipRowAreas: new Map(), tipEpoch: 0,
     musicView: { lyricsOpen: false, canWrite: true, library: { show_lyrics: false } },
@@ -40,7 +41,13 @@ function page(patch = {}) {
     navigate(name) { this.section = name; actions.push(['navigate', name]); },
     newCard() { this.editorOpen = true; actions.push(['new']); return true; },
     captureIdea() { actions.push(['capture', this.capture]); },
-    openSettings(name) { this.settingsPage = name; this.settingsOpen = true; actions.push(['settings', name]); },
+    openSettings(name) {
+      if (!this.settingsOpen) { this.settingsRoutes.clear(); }
+      this.settingsRoutes.pushPath({ name });
+      this.settingsPage = name;
+      this.settingsOpen = true;
+      actions.push(['settings', name]);
+    },
     persistAppearance() { actions.push(['persist']); },
     animateGlass(update) { update(); },
     musicAction(action, track, value) { actions.push([action, track, value]); },
@@ -114,11 +121,11 @@ test('direct material settings return to the invoking surface and clone the reta
   assert.equal(choice.radius, 22);
   view.backSettings();
   assert.equal(view.settingsOpen, false);
-  view.settingsOpen = true;
-  view.settingsPage = '设置';
+  view.openSettings('设置');
   item(view.surfaceMenu('daily', true), '组件与卡片 · 独立设置').action();
   view.escapeForegroundFromShortcut();
   assert.equal(view.settingsPage, '设置');
+  view.openSettings('组件与卡片');
   view.beginMaterial('hero');
   view.backSettings();
   assert.equal(view.settingsPage, '组件与卡片');

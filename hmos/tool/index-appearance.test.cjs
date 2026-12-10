@@ -12,6 +12,8 @@ test('actual daily tips save waits for readback and preserves renamed or reorder
     async flush(_n, backend) { await gate.promise; backend.disk = backend.cache; } });
   await h.boot();
   h.page.settingsOpen = true; h.page.settingsPage = '材质 / 此刻的小事'; h.page.materialDraft.id = 'daily';
+  h.page.settingsRoutes.pushPath({ name: '组件与卡片' });
+  h.page.settingsRoutes.pushPath({ name: h.page.settingsPage });
   h.page.loadTipDraft(h.page.tipTexts);
   h.page.editTipText(key, 'unfocused widget echo', h.page.tipEpoch);
   assert.equal(h.page.tipDraft[0].text, key);
@@ -391,8 +393,8 @@ test('actual Index narrow edits preserve original top/material future values',as
 test('actual rendered status contains no unconditional saved fallback or technical raw data',async()=>{
   const h=harness({raw:'{'});await h.boot();const text=h.render().filter(n=>n.type==='Text').map(n=>n.args[0]).join(' ');
   assert.match(text,/不会覆盖/);assert.ok(!text.includes('自动保存在本机'));assert.ok(!text.includes('appearance-v1'));
-  assert.match(source,/if \(this\.settingsPage !== '设置' && this\.settingsPage !== '插件管理' && this\.settingsPage !== '网络与文件访问' &&\s+!this\.tipSettingsRoute\(\)\) \{ this\.AppearanceState\(true\) \}/);
-  assert.match(source,/if \(this\.appearanceView\.state !== 'ready' \|\| this\.appearanceView\.busy\) \{ this\.AppearanceState\(true\) \}/);
+  assert.match(source,/if \(page !== '内容保护' && page !== '设置' && page !== '插件管理' && page !== '网络与文件访问' &&\s+!this\.tipSettingsRoute\(page\)\) \{\s+this\.AppearanceState\(true, page\)\s+\}/);
+  assert.match(source,/if \(this\.appearanceView\.state !== 'ready' \|\| this\.appearanceView\.busy\) \{ this\.AppearanceState\(true, page\) \}/);
 });
 test('busy unknown recovery button is disabled and cannot start another service operation',async()=>{
   const gate=deferred(),h=harness({raw:raw(),flush(n,b){if(n===1)throw new Error('unknown');return gate.promise.then(()=>{b.disk=b.cache;});}});await h.boot();
