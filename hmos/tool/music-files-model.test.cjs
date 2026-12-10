@@ -95,6 +95,42 @@ test('decoded audio, confirmed extension and original matching LRC recover in th
  assert.equal(recovered.sidecar.text, lyrics);
  assert.equal(f.fds.size, 0);
 });
+test('the picker keeps the audio batch when auto-matched lyrics are empty or over the library limit', async () => {
+ const f = fixture();
+ const songs = ['River', 'Night', 'Sky', 'Dawn'];
+ const audio = songs.map(name => `content://test/audio/${name}`);
+ for (let i = 0; i < songs.length; i++) f.put(audio[i], f.bytes, songs[i] + '.wav');
+ const companion = (id, bytes, name) => {
+   const uri = 'content://test/lyrics/' + id;
+   f.put(uri, bytes, name);
+   return uri;
+ };
+ const good = '[00:01.00]同名歌词 🧪';
+ const original = companion('good', good, 'RIVER.LRC');
+ const oversized = companion('large', Buffer.alloc(49153, 0x61), 'Night.lrc');
+ const oversizedDuplicate = companion('large-duplicate', Buffer.alloc(49153, 0x61), 'River.lrc');
+ const blank = companion('blank', '\uFEFF \r\n\t', 'Sky.lrc');
+ const empty = companion('empty', '', 'Dawn.lrc');
+ f.select([original, ...audio, oversized, oversizedDuplicate, blank, empty]);
+ const tracks = await f.files.planSelection(await f.files.selectUris(), () => true);
+ assert.deepEqual(Array.from(tracks, track => track.name), songs.map(name => name + '.wav'));
+ assert.deepEqual(Array.from(tracks, track => track.sidecar?.text), [good, undefined, undefined, undefined]);
+ assert.equal(f.trace.filter(entry => entry[0] === 'open' && entry[1] === oversizedDuplicate).length, 1);
+ assert.equal(f.trace.filter(entry => entry[0] === 'open' && entry[1] === oversized).length, 1);
+ assert.equal(f.fds.size, 0);
+ assert.deepEqual([...f.nodes.keys()].filter(name => name.startsWith('/app/cache/')), []);
+});
+test('explicit lyric selection rejects empty text and auto-matching propagates a failed file read', async () => {
+ const f = fixture(), audio = 'content://test/audio', lyrics = 'content://test/lyrics';
+ f.put(lyrics, '', 'test.lrc');
+ f.select([lyrics]);
+ await assert.rejects(f.files.pickLyrics(), /歌词为空/);
+ f.put(lyrics, Buffer.from([0xff]), 'test.lrc');
+ f.select([audio, lyrics]);
+ await assert.rejects(f.files.planSelection(await f.files.selectUris(), () => true), TypeError);
+ assert.equal(f.fds.size, 0);
+ assert.deepEqual([...f.nodes.keys()].filter(name => name.startsWith('/app/cache/')), []);
+});
 test('key-required and invalid decoder replies release the captured files without admitting a spool', async () => {
  for (const [response, message] of [
    [{ error: 'MusicContainerKeyRequired' }, /额外密钥/],
