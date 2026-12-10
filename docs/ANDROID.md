@@ -1,5 +1,13 @@
 # Android 构建
 
+## test.58 ARM64 调试预览（2026-12-10）
+
+`codex/android-continuation` 提交 `887832aaac5c6c9e471f7708c6cc579781cfcb3b` 使用 Flutter 3.50.0、Dart 3.14.0、Gradle 9.3.1、AGP 9.1.1 和 Kotlin Gradle Plugin 2.4.10 完成 `:app:assembleDebug`。本次使用 Android Studio 的 JBR 25 和 NDK `28.2.13676358`。项目位于 C 盘、Pub 缓存位于 D 盘时，Kotlin 增量缓存报 `this and base files have different roots`。本次 Gradle 组装加入 `-Pkotlin.incremental=false` 后成功打包。
+
+- 产物位于本地 `dist/morrow-0.1.9-test.58-android-arm64-debug.apk`，共 124,450,710 字节，SHA-256 为 `c9aa246b2b3e832cd54c7192f3e5f30fb06c5d2573929e2f314a13fed5968574`。
+- 包名为 `dev.starrysky7d4.daemon.preview`，版本为 `0.1.9-test.58-preview`，版本码为 `2062`，minSdk 为 24，targetSdk 为 36。APK v2 签名、ZIP 内容及全部 8 个 ARM64 原生库已验证。
+- Android 布局和共享界面回归共 16 项通过。ADB 尚未发现在线真机，安装和启动验收待执行。
+
 ## test.58 接手检查（2026-12-05 至 12-06）
 
 Android 接手分支 `codex/android-continuation` 以 Windows 测试预览提交 `fb901c5beeb2024ca0d0773667f943fe42e7c386` 为起点。这一提交要求 Flutter 3.50.0 和 Dart 3.14.0，Flutter 的 Android 默认配置为最低 API 24、编译与目标 API 36、NDK `28.2.13676358`。本机 SDK 已具备这些组件。公开 Android ARM64 APK 仍来自 [test.1 发布](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.1)。
