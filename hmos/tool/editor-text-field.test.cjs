@@ -9,9 +9,11 @@ const ts = require(process.env.HMOS_TYPESCRIPT ||
   'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
 
 const source = readFileSync(path.join(__dirname, '../entry/src/main/ets/pages/EditorTextField.ets'), 'utf8');
-const body = source.slice(source.indexOf('export struct'), source.indexOf('  build() {'))
+const clipboard = readFileSync(path.join(__dirname, '../entry/src/main/ets/model/PlainClipboard.ets'), 'utf8')
+  .replace(/^import [^\r\n]+\r?\n/, '');
+const component = source.slice(source.indexOf('export struct'), source.indexOf('  build() {'))
   .replace('export struct', 'export class').replace(/@Prop |@Watch\('[^']+'\) /g, '') + '}';
-const result = ts.transpileModule(body, {
+const result = ts.transpileModule(clipboard + '\n' + component, {
   reportDiagnostics: true,
   compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS }
 });
@@ -130,10 +132,10 @@ test('copy writes only the committed UTF-16 selection as local plain text', () =
     getSystemPasteboard: () => ({ setDataSync: ({ type, text, shareOption }) => written.push({ type, text, shareOption }) })
   };
   const { field, native, events } = mount('alpha\n候😀选\nomega', { singleLine: false });
-  native.selection = { start: 10, end: 6 };
+  native.selection = { start: 12, end: 6 };
   assert.equal(field.copySelection(), true);
-  assert.deepEqual(written, [{ type: 'text/plain', text: '候😀选', shareOption: 1 }]);
-  assert.deepEqual(native.getSelection(), { start: 10, end: 6 });
+  assert.deepEqual(written, [{ type: 'text/plain', text: '候😀选\no', shareOption: 1 }]);
+  assert.deepEqual(native.getSelection(), { start: 12, end: 6 });
 
   native.selection = { start: 6, end: 6 };
   assert.equal(field.copySelection(), false);

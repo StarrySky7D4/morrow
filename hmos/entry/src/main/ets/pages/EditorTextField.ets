@@ -1,7 +1,7 @@
 import { LengthMetrics } from '@kit.ArkUI';
-import { pasteboard } from '@kit.BasicServicesKit';
 import { alpha } from '../model/Appearance';
 import { DocumentSelection, documentSelectionKey, selectionToDocumentBoundary } from '../model/DocumentSelection';
+import { writeLocalPlainText } from '../model/PlainClipboard';
 
 @Component
 export struct EditorTextField {
@@ -161,14 +161,7 @@ export struct EditorTextField {
       start === end || Math.min(start, end) < 0 || Math.max(start, end) > this.committed.length) { return false; }
     // These are plain editing fields. The native styled copy also publishes HTML,
     // which the rich paste flow would preserve as an extra attachment.
-    const text = this.committed.slice(Math.min(start, end), Math.max(start, end));
-    try {
-      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
-      const properties = data.getProperty(); properties.shareOption = pasteboard.ShareOption.LOCALDEVICE;
-      data.setProperty(properties);
-      pasteboard.getSystemPasteboard().setDataSync(data);
-      return true;
-    } catch (_) { return false; }
+    return writeLocalPlainText(this.committed.slice(Math.min(start, end), Math.max(start, end)));
   }
 
   private userInput(): void {

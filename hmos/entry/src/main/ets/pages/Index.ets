@@ -37,6 +37,7 @@ import { EditorTodosStatus } from '../model/EditorTodos';
 import { ClipboardFormat, ClipboardInput, ClipboardSnapshot, ClipboardSource } from '../model/ClipboardInput';
 import { ClipboardPaste, ClipboardPasteAttachment, ClipboardPastePlan, ClipboardPasteBoundary,
   ClipboardPasteIdentity, ClipboardPasteReceipt } from '../model/ClipboardPaste';
+import { writeLocalPlainText } from '../model/PlainClipboard';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { uiText } from '../model/UiStrings';
 import { resolveUiLocale, uiLanguageChoices, uiLanguageNames } from '../model/UiLocale';
@@ -8533,13 +8534,31 @@ struct Index {
     Button(this.t('复制'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
       .height(40).borderRadius(this.round(10)).onClick(() => this.copyCard(card)).id('detail-copy')
   }
+  private canSelectDetailText(): boolean {
+    return this.foreground && this.topStudioDialog() === 'detail' && !this.studioClosing;
+  }
+  @Builder
+  private DetailExperimentField(label: string, value: string, emptyText: string, fieldId: string) {
+    Column() {
+      Text(this.t(label)).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+        .fontSize(14).lineHeight(20).fontColor(this.accent()).width('100%').id(fieldId + '-label')
+      Text(value || this.t(emptyText)).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+        .fontSize(14).lineHeight(20).fontColor(this.ink()).width('100%').id(fieldId)
+        .copyOption(this.canSelectDetailText() ? CopyOptions.LocalDevice : CopyOptions.None)
+        .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE).focusOnTouch(true)
+        .focusBox({ strokeWidth: LengthMetrics.vp(0) })
+        .caretColor(this.accent()).selectedBackgroundColor(alpha(this.accent(), .22))
+        .onWillCopy((selected: string): boolean =>
+          this.canSelectDetailText() && selected.length > 0 && !writeLocalPlainText(selected))
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
   @Builder
   Detail(c: CardView) {
     Flex({ direction: FlexDirection.Column, alignItems: ItemAlign.Stretch }) {
       Column() {
         this.StudioHeader(this.icon(c.category), c.title || this.t('还没起名字的想法'), 'detail-title',
           'detail-close', () => '关闭详情', () => !this.busy, () => this.closeDetail())
-        this.StudioSubtitle(this.detailPluginCard === c.id ? '插件任务' : '想法详情')
+        this.StudioSubtitle(this.detailPluginCard === c.id ? '插件任务' : '留住细节，让下一步更清楚。')
       }.width('100%').flexShrink(0)
       Scroll(this.detailScroller) {
         Column({ space: 18 }) {
@@ -8561,7 +8580,7 @@ struct Index {
             if (!c.description.trim()) { Text(this.t('给这个念头，留一点生长的空间。')).fontSize(13).fontColor(this.muted()) }
             MarkdownPreview({ document: this.markdownDoc, ink: this.ink(), muted: this.muted(), accent: this.accent(),
               line: this.line(), family: this.fontFamily || 'HarmonyOS Sans', locale: this.locale,
-              selectionEnabled: this.foreground && this.topStudioDialog() === 'detail' && !this.studioClosing,
+              selectionEnabled: this.canSelectDetailText(),
               attachments: this.markdownAssets, images: this.markdownImages,
               openImage: (id: string): void => this.openInlineImage(id),
               retryImage: (id: string): void => this.inlineImages.retry(id),
@@ -8569,10 +8588,10 @@ struct Index {
               openLink: (href: string): void => { this.openMarkdownLink(href); } })
             this.SavedAttachments(c)
             if (c.category === '实验') {
-              Text(this.t('假设 / 想试什么')).fontSize(12).fontColor(this.accent()).width('100%')
-              Text(c.hypothesis || '还没有写下假设。').fontSize(13).lineHeight(22).fontColor(this.ink()).copyOption(CopyOptions.LocalDevice).width('100%')
-              Text(this.t('观察 / 留下发现')).fontSize(12).fontColor(this.accent()).width('100%')
-              Text(c.conclusion || '还没有留下观察记录。').fontSize(13).lineHeight(22).fontColor(this.ink()).copyOption(CopyOptions.LocalDevice).width('100%')
+              Column({ space: 12 }) {
+                this.DetailExperimentField('假设', c.hypothesis, '还没有写下假设', 'detail-hypothesis')
+                this.DetailExperimentField('观察与结论', c.conclusion, '等待一次新的发现', 'detail-conclusion')
+              }.width('100%').alignItems(HorizontalAlign.Start)
             }
             if (!c.deleted) {
               this.CardCategoryField((): string => c.category, 'detail-category', (): boolean => this.canChangeCard(c),

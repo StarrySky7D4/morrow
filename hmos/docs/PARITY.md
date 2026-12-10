@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-10 **v199 / dev189** 对照 Flutter 的实验详情和 `SelectableText`，鸿蒙按语言显示空值，两组标签紧贴相应正文。原生选区沿用编辑器的纯文本剪贴板写入，读取卡片与草稿继续复用原 Rust 接口。双模拟器核对单行和多行回粘。[v199 验证](../reports/ui-source/v199/validation.md)
+
 2026-12-10 **v198 / dev188** 对照 Flutter 编辑器的 `Wrap` 排列粘贴和导入按钮，行内与换行间距均为 12 vp。预览内容使用正文面板的内边距，宽屏分栏和窄屏预览切换沿用原生编辑控件及 Rust 草稿流程。[v198 验证](../reports/ui-source/v198/validation.md)
 
 2026-12-10 **v197 / dev187** 对照 Flutter `collectionHeader` 的两层换行布局，工作台标题与筛选组分列两侧，筛选组按可用宽度换行。选中态使用全局材质的 `−0.8` 深度。双模拟器核对中俄文布局及扁平、新拟态下的筛选结果数。[v197 验证](../reports/ui-source/v197/validation.md)
