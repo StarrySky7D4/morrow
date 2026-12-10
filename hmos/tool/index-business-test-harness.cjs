@@ -57,7 +57,8 @@ names.push('sameTaskRows', 'taskCardCurrent', 'taskWriteReady', 'canSubmitTask',
   'removeSelectedTask', 'startSavedTaskDrag', 'ownsSavedTaskDrag', 'matchingSavedTaskDrag', 'savedTaskRowId',
   'savedTaskViewport', 'rememberSavedTaskRow', 'savedTaskInsertionAt', 'showSavedTaskInsertion', 'hoverSavedTasks',
   'scrollHeldTask', 'savedTasksScrolled', 'dropSavedTasks', 'stopSavedTaskDragScroll', 'leaveSavedTaskViewport',
-  'finishSavedTaskDrag', 'dragBounds', 'scrollAtDragEdge');
+  'finishSavedTaskDrag', 'dragBounds', 'scrollAtDragEdge', 'savedTaskControlId', 'lastSavedTaskControl',
+  'previousSavedTaskControl', 'nextSavedTaskControl', 'savedTaskTabOrder', 'detailStagePreviousControl');
 // Shared current Save entrypoint for the existing field/todo integration
 // suites. Every helper here is extracted verbatim from the same freeze.
 for (const name of ['editorInputChanged', 'draftTextChanged', 'restoreSelection', 'fieldCountIndex', 'setFieldCount', 'fieldCountLabel',

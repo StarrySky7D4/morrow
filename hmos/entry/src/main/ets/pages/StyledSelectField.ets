@@ -15,6 +15,7 @@ export struct StyledSelectField {
   @Prop muted: string = '#777184';
   @Prop controlEnabled: boolean = true;
   @Prop menuOpen: boolean = false;
+  @Prop tabOrder: FocusMovement = {};
   onChoose: (index: number) => void = (_index: number): void => {};
   onMenuChanged: (visible: boolean) => void = (_visible: boolean): void => {};
 
@@ -84,6 +85,7 @@ export struct StyledSelectField {
       .backgroundColor(Color.Transparent).borderRadius(this.theme.radius)
       .accessibilityText(this.label + ' · ' + this.value).accessibilityRole(AccessibilityRoleType.SELECT)
       .id(this.fieldId).enabled(this.controlEnabled).focusBox({ strokeWidth: LengthMetrics.vp(0) })
+      .nextFocus(this.tabOrder)
       .onAreaChange((_, area: Area): void => { this.triggerWidth = Number(area.width); })
       .onFocus((): void => { this.focused = true; }).onBlur((): void => { this.focused = false; })
       .onClick((): void => {

@@ -355,6 +355,45 @@ test('task confirmation uses literal task text and rechecks the captured card af
  assert.equal(p.cards[0].tasks[0].id, 'task-a');
 });
 
+test('saved task focus links use the current TaskId order and skip unavailable inputs', t => {
+ const h = detailFixture(t, undefined, { tasks: [
+  { id: 'task-a', text: 'same', completion: 2 },
+  { id: 'task-b', text: 'same', completion: 0 }
+ ] }), { p } = h;
+ const { card, epoch } = h.snapshot();
+ const [first, second] = card.tasks;
+ assert.equal(p.nextSavedTaskControl(card, first, '', epoch), 'detail-task:task-b');
+ assert.equal(p.previousSavedTaskControl(card, second, '', epoch), 'detail-task-incomplete:task-a');
+ assert.deepEqual(plain(p.savedTaskTabOrder(card, second, '', epoch, 'remove')), {
+  backward: 'detail-task-up:task-b', forward: 'detail-task-menu:task-b'
+ });
+ assert.deepEqual(plain(p.savedTaskTabOrder(card, first, '', epoch, 'menu')), {
+  backward: 'detail-task-remove:task-a', forward: 'detail-task-complete:task-a'
+ });
+ assert.deepEqual(plain(p.savedTaskTabOrder(card, second, '', epoch, 'down')), {});
+ assert.equal(p.nextSavedTaskControl(card, second, '', epoch), 'detail-task-add-input');
+ assert.equal(p.detailStagePreviousControl(card, epoch), 'detail-task-add-input');
+ p.detailTaskTextChanged(card.id, p.detailTaskAdd, 'Third task');
+ assert.equal(p.detailStagePreviousControl(card, epoch), 'detail-task-add');
+
+ p.pending = 'original request';
+ assert.equal(p.nextSavedTaskControl(card, first, '', epoch), 'detail-task-menu:task-b');
+ assert.equal(p.previousSavedTaskControl(card, second, '', epoch), 'detail-task-menu:task-a');
+ assert.equal(p.nextSavedTaskControl(card, second, '', epoch), 'detail-task-retry');
+ p.pending = '';
+
+ const full = { ...card, tasks: Array.from({ length: 128 }, (_, index) => ({ id: `row-${index}`, text: 'same', completion: 1 })) };
+ p.setWorkspaceCards([full]);
+ assert.equal(p.nextSavedTaskControl(full, full.tasks[127], '', epoch), 'detail-stage');
+ assert.equal(p.detailStagePreviousControl(full, epoch), 'detail-task-menu:row-127');
+
+ const editor = fixture(t, { editor: true });
+ const saved = editor.snapshot();
+ assert.equal(editor.p.nextSavedTaskControl(saved.card, saved.card.tasks[0], saved.owner, saved.epoch), 'editor-task-rename:task-b');
+ assert.equal(editor.p.nextSavedTaskControl(saved.card, saved.card.tasks[1], saved.owner, saved.epoch), 'draft-todos');
+ assert.equal(editor.p.previousSavedTaskControl(saved.card, saved.card.tasks[1], saved.owner, saved.epoch), 'editor-task-incomplete:task-a');
+});
+
 function taskDragEvent(x,y) {
  return {getWindowX:()=>x,getWindowY:()=>y,setResult(result){this.result=result;}};
 }

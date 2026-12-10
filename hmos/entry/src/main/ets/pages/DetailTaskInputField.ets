@@ -11,6 +11,7 @@ export struct DetailTaskInputField {
   @Prop ink: string = '#302D43';
   @Prop muted: string = '#777184';
   @Prop controlEnabled: boolean = true;
+  @Prop tabOrder: FocusMovement = {};
   onInput: (text: string, preview?: PreviewText) => void = (_text: string, _preview?: PreviewText): void => {};
   onSubmit: () => void = (): void => {};
 
@@ -28,6 +29,7 @@ export struct DetailTaskInputField {
   private Input() {
     TextInput({ text: this.value, placeholder: this.labelFloats() ? '' : this.label })
       .id('detail-task-add-input').accessibilityText(this.label)
+      .nextFocus(this.tabOrder)
       .fontFamily(this.fontFamily).fontSize(16).lineHeight(24).fontColor(this.ink)
       .placeholderFont({ size: 12, family: this.fontFamily }).placeholderColor(this.muted)
       .width('100%').height(54).padding({ left: this.contentLeft, right: this.contentLeft, top: 0, bottom: 0 })

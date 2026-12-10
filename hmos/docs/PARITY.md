@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-11 **v206 / dev196** 已保存待办行随当前 TaskId 顺序连接正反向 Tab。详情和编辑器均可从待办行进入新增框，之后按可用状态经过添加、阶段及保存操作。窄屏和宽屏以同名 TaskId 复测。[v206 验证](../reports/ui-source/v206/validation.md)
+
 2026-12-11 **v205 / dev195** 按 Flutter 的 `VersionedTaskPanel` 对齐移除和批量完成确认框，九种语言显示对应的任务内容及目标阶段。鸿蒙详情和编辑器共用确认层，保留 Tab、回车和取消后的焦点返回。退出动画完成后复核原卡修订与 TaskId，再走 Rust 提交。[v205 验证](../reports/ui-source/v205/validation.md)
 
 2026-12-11 **v204 / dev194** 对照 Flutter 的 `VersionedTaskPanel`，卡片详情使用 54 vp 的主题待办输入框和浮动标签。未提交阶段随详情和分类切换重置，在同分类新增待办后保留。三项进度、阶段写入及批量完成沿用原 Rust 卡片修订与 TaskId 回执。[v204 验证](../reports/ui-source/v204/validation.md)

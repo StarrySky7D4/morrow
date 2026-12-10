@@ -5691,6 +5691,65 @@ struct Index {
     return this.t('已完成 {complete} · 未完成 {incomplete} · 待确认 {ambiguous}')
       .replace('{complete}', done.toString()).replace('{incomplete}', (c.tasks.length - done - unknown).toString()).replace('{ambiguous}', unknown.toString());
   }
+  private savedTaskControlId(owner: string, action: string, taskId: string): string {
+    const prefix = owner ? 'editor-task' : 'detail-task';
+    return prefix + (action ? '-' + action : '') + ':' + taskId;
+  }
+  private lastSavedTaskControl(c: CardView, owner: string, epoch: number,
+    task: TaskView | undefined = c.tasks[c.tasks.length - 1]): string {
+    if (!task || c.content_kind !== 'v2' || c.deleted) { return ''; }
+    const decision = task.completion === 2 && this.canTaskAction(c, task, owner, this.renderedTaskEpoch(owner, epoch));
+    return this.savedTaskControlId(owner, decision ? 'incomplete' : 'menu', task.id);
+  }
+  private previousSavedTaskControl(c: CardView, task: TaskView, owner: string, epoch: number): string {
+    const index = c.tasks.findIndex((row: TaskView): boolean => row.id === task.id);
+    return index > 0 ? this.lastSavedTaskControl(c, owner, epoch, c.tasks[index - 1]) : '';
+  }
+  private nextSavedTaskControl(c: CardView, task: TaskView, owner: string, epoch: number): string {
+    const index = c.tasks.findIndex((row: TaskView): boolean => row.id === task.id);
+    if (index < 0) { return ''; }
+    const next = c.tasks[index + 1];
+    if (next) {
+      const editable = this.canTaskAction(c, next, owner, this.renderedTaskEpoch(owner, epoch));
+      const action = editable ? (next.completion === 2 ? 'rename' : '') : 'menu';
+      return this.savedTaskControlId(owner, action, next.id);
+    }
+    if (owner) {
+      if (this.editorTextEnabled('todos')) { return 'draft-todos'; }
+      return this.canEditTasks() ? 'editor-task-complete-all' : '';
+    }
+    if (this.detailTaskAdd && this.detailTaskInputEnabled(c, this.detailTaskAdd, epoch)) { return 'detail-task-add-input'; }
+    if (this.detailTaskReady(c, epoch)) { return 'detail-stage'; }
+    return this.pending && !this.busy ? 'detail-task-retry' : 'detail-copy';
+  }
+  private savedTaskTabOrder(c: CardView, task: TaskView, owner: string, epoch: number, action: string): FocusMovement {
+    const controls: string[] = [];
+    const editable = this.canTaskAction(c, task, owner, this.renderedTaskEpoch(owner, epoch));
+    if (editable) {
+      if (task.completion !== 2) { controls.push(''); }
+      controls.push('rename');
+      if (c.tasks[0]?.id !== task.id) { controls.push('up'); }
+      if (c.tasks[c.tasks.length - 1]?.id !== task.id) { controls.push('down'); }
+      controls.push('remove');
+    }
+    controls.push('menu');
+    if (editable && task.completion === 2) { controls.push('complete', 'incomplete'); }
+    const index = controls.indexOf(action);
+    if (index < 0) { return {}; }
+    return {
+      backward: index > 0 ? this.savedTaskControlId(owner, controls[index - 1], task.id) :
+        this.previousSavedTaskControl(c, task, owner, epoch),
+      forward: index + 1 < controls.length ? this.savedTaskControlId(owner, controls[index + 1], task.id) :
+        this.nextSavedTaskControl(c, task, owner, epoch)
+    };
+  }
+  private detailStagePreviousControl(c: CardView, epoch: number): string {
+    const input = this.detailTaskAdd;
+    if (input && this.detailTaskInputEnabled(c, input, epoch)) {
+      return this.detailTaskCanSave(c, input, epoch) ? 'detail-task-add' : 'detail-task-add-input';
+    }
+    return this.lastSavedTaskControl(c, '', epoch);
+  }
   @Builder
   SavedTaskRow(c: CardView, task: TaskView, owner: string, epoch: number) {
     Stack() {
@@ -5699,7 +5758,8 @@ struct Index {
           if (c.content_kind === 'v2' && !c.deleted) {
             Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf6e3, 19, () => this.muted()) }
               .width(36).height(40).padding(0).backgroundColor(Color.Transparent)
-              .id((owner ? 'editor-task-drag:' : 'detail-task-drag:') + task.id).accessibilityText(this.t('拖拽排序') + '：' + task.text)
+              .id(this.savedTaskControlId(owner, 'drag', task.id)).accessibilityText(this.t('拖拽排序') + '：' + task.text)
+              .tabIndex(-1)
               .enabled(c.tasks.length > 1 && this.canTaskAction(c, task, owner, this.editorInputEpoch))
               .draggable(c.tasks.length > 1 && this.canTaskAction(c, task, owner, this.editorInputEpoch))
               .onDragStart((): DragItemInfo => this.startSavedTaskDrag(c, task, owner))
@@ -5721,11 +5781,12 @@ struct Index {
   }
   @Builder
   private SavedTaskAction(icon: number, action: string, label: string, task: TaskView, owner: string, enabled: () => boolean,
-    run: () => void) {
+    run: () => void, tabOrder: () => FocusMovement) {
     Button({ type: ButtonType.Normal }) { this.Glyph(() => icon, 19, () => this.muted()) }
       .width(36).height(36).padding(0).backgroundColor(Color.Transparent).borderRadius(this.round(8))
-      .id((owner ? 'editor-task-' : 'detail-task-') + action + ':' + task.id)
+      .id(this.savedTaskControlId(owner, action, task.id))
       .accessibilityText(this.t(label) + '：' + task.text).enabled(enabled())
+      .nextFocus(tabOrder())
       .focusBox(this.appearanceFocusBox()).onClick(run)
   }
   @Builder
@@ -5733,20 +5794,25 @@ struct Index {
     Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End }) {
       this.SavedTaskAction(0xf00d, 'rename', '重命名', task, owner,
         () => this.canTaskAction(c, task, owner, this.renderedTaskEpoch(owner, epoch)),
-        () => this.openTaskRename(c, task, owner, this.renderedTaskEpoch(owner, epoch)))
+        () => this.openTaskRename(c, task, owner, this.renderedTaskEpoch(owner, epoch)),
+        (): FocusMovement => this.savedTaskTabOrder(c, task, owner, epoch, 'rename'))
       this.SavedTaskAction(0xe0a0, 'up', '上移', task, owner,
         () => this.canTaskAction(c, task, owner, this.renderedTaskEpoch(owner, epoch)) && c.tasks[0]?.id !== task.id,
-        () => this.moveSelectedTask(c, task, owner, this.renderedTaskEpoch(owner, epoch), -1))
+        () => this.moveSelectedTask(c, task, owner, this.renderedTaskEpoch(owner, epoch), -1),
+        (): FocusMovement => this.savedTaskTabOrder(c, task, owner, epoch, 'up'))
       this.SavedTaskAction(0xe097, 'down', '下移', task, owner,
         () => this.canTaskAction(c, task, owner, this.renderedTaskEpoch(owner, epoch)) && c.tasks[c.tasks.length - 1]?.id !== task.id,
-        () => this.moveSelectedTask(c, task, owner, this.renderedTaskEpoch(owner, epoch), 1))
+        () => this.moveSelectedTask(c, task, owner, this.renderedTaskEpoch(owner, epoch), 1),
+        (): FocusMovement => this.savedTaskTabOrder(c, task, owner, epoch, 'down'))
       this.SavedTaskAction(0xe1bb, 'remove', '移除待办', task, owner,
         () => this.canTaskAction(c, task, owner, this.renderedTaskEpoch(owner, epoch)),
-        () => this.removeSelectedTask(c, task, owner, this.renderedTaskEpoch(owner, epoch)))
+        () => this.removeSelectedTask(c, task, owner, this.renderedTaskEpoch(owner, epoch)),
+        (): FocusMovement => this.savedTaskTabOrder(c, task, owner, epoch, 'remove'))
       Button('···', { type: ButtonType.Normal }).fontSize(20).fontColor(this.muted()).width(36).height(36).padding(0)
         .backgroundColor(Color.Transparent).borderRadius(this.round(8)).focusBox(this.appearanceFocusBox())
-        .id((owner ? 'editor-task-menu:' : 'detail-task-menu:') + task.id).accessibilityText(this.t('待办操作') + '：' + task.text)
+        .id(this.savedTaskControlId(owner, 'menu', task.id)).accessibilityText(this.t('待办操作') + '：' + task.text)
         .enabled(this.taskContextCurrent(c, task, owner, this.renderedTaskEpoch(owner, epoch)))
+        .nextFocus(this.savedTaskTabOrder(c, task, owner, epoch, 'menu'))
         .bindMenu(this.taskMenu(c, task, owner, epoch, true))
     }.width('100%')
   }
@@ -5756,10 +5822,13 @@ struct Index {
       DetailTaskInputField({ theme: this.inputAppearance(), value: this.activeDetailTaskInput(input)?.text ?? '',
         label: this.t('待办内容'), fontFamily: this.fontFamily || 'HarmonyOS Sans', ink: this.ink(), muted: this.muted(),
         controlEnabled: this.detailTaskInputEnabled(c, input, epoch),
+        tabOrder: { backward: this.lastSavedTaskControl(c, '', epoch),
+          forward: this.detailTaskCanSave(c, input, epoch) ? 'detail-task-add' : 'detail-stage' },
         onInput: (text: string, preview?: PreviewText): void => this.detailTaskTextChanged(c.id, input, text, preview),
         onSubmit: (): void => { this.submitDetailTaskText(c, input, epoch); } })
       Button(this.t('添加待办'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
         .alignSelf(ItemAlign.End).id('detail-task-add').enabled(this.detailTaskCanSave(c, input, epoch))
+        .nextFocus({ backward: 'detail-task-add-input', forward: 'detail-stage' })
         .onClick((): void => { this.submitDetailTaskText(c, input, epoch); })
     }.width('100%')
   }
@@ -5900,14 +5969,18 @@ struct Index {
             (input: DetailTaskInput): string => input.incarnation.toString())
         }
         this.CardStageField(c, (): string => this.detailTaskStageValue(c), (): boolean => this.detailTaskReady(c, epoch),
-          (index: number): void => this.chooseDetailTaskStage(c, epoch, this.taskStages(c.category)[index]))
+          (index: number): void => this.chooseDetailTaskStage(c, epoch, this.taskStages(c.category)[index]),
+          (): FocusMovement => ({ backward: this.detailStagePreviousControl(c, epoch), forward: this.detailTaskStageValue(c) !== c.stage
+            ? 'detail-task-stage-save' : this.taskStages(c.category).includes(this.detailTaskStageValue(c)) ? 'detail-task-complete-all' : 'detail-copy' }))
         Button(this.t('仅修改阶段'), { type: ButtonType.Normal }).width('100%')
           .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
           .id('detail-task-stage-save').enabled(this.detailTaskReady(c, epoch) && this.detailTaskStageValue(c) !== c.stage)
+          .nextFocus({ backward: 'detail-stage', forward: 'detail-task-complete-all' })
           .onClick((): void => { this.saveDetailTaskStage(c, epoch); })
         Button(this.t('全部勾选并设置阶段'), { type: ButtonType.Normal }).width('100%')
           .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).id('detail-task-complete-all')
           .enabled(this.detailTaskReady(c, epoch) && this.taskStages(c.category).includes(this.detailTaskStageValue(c)))
+          .nextFocus({ backward: this.detailTaskStageValue(c) !== c.stage ? 'detail-task-stage-save' : 'detail-stage', forward: 'detail-copy' })
           .onClick((): void => this.openTaskConfirmation(c, '', epoch))
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
@@ -5920,7 +5993,8 @@ struct Index {
         Checkbox({ name: task.id, group: owner ? 'editor-tasks' : 'detail-tasks' }).select(task.completion === 1)
           .width(36).height(40).padding(0).selectedColor(Color.Transparent).unselectedColor(Color.Transparent)
           .mark({ strokeColor: Color.Transparent }).focusBox(this.appearanceFocusBox())
-          .id((owner ? 'editor-task:' : 'detail-task:') + task.id).accessibilityText(task.text)
+          .id(this.savedTaskControlId(owner, '', task.id)).accessibilityText(task.text)
+          .nextFocus(this.savedTaskTabOrder(c, task, owner, epoch, ''))
           .enabled(this.canTaskAction(c, task, owner, this.renderedTaskEpoch(owner, epoch)))
           .onChange((value: boolean) => this.taskAction(c, task, value, owner, this.renderedTaskEpoch(owner, epoch)))
       }
@@ -5937,14 +6011,16 @@ struct Index {
         Text(this.t('旧版同名待办的完成状态无法确定，请分别确认。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.muted()).width('100%')
         Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End }) {
           Button(this.t('确认已完成'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
-            .id((owner ? 'editor-task-complete:' : 'detail-task-complete:') + task.id)
+            .id(this.savedTaskControlId(owner, 'complete', task.id))
             .accessibilityText(this.t('确认已完成') + '：' + task.text)
             .enabled(this.canTaskAction(c, task, owner, this.renderedTaskEpoch(owner, epoch)))
+            .nextFocus(this.savedTaskTabOrder(c, task, owner, epoch, 'complete'))
             .onClick(() => this.taskAction(c, task, true, owner, this.renderedTaskEpoch(owner, epoch)))
           Button(this.t('确认未完成'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
-            .id((owner ? 'editor-task-incomplete:' : 'detail-task-incomplete:') + task.id)
+            .id(this.savedTaskControlId(owner, 'incomplete', task.id))
             .accessibilityText(this.t('确认未完成') + '：' + task.text)
             .enabled(this.canTaskAction(c, task, owner, this.renderedTaskEpoch(owner, epoch)))
+            .nextFocus(this.savedTaskTabOrder(c, task, owner, epoch, 'incomplete'))
             .onClick(() => this.taskAction(c, task, false, owner, this.renderedTaskEpoch(owner, epoch)))
         }.width('100%')
       }.width('100%').padding({ left: 32, bottom: 4 })
@@ -8493,11 +8569,12 @@ struct Index {
   }
 
   @Builder
-  private CardStageField(card: CardView, stage: () => string, enabled: () => boolean, select: (index: number) => void) {
+  private CardStageField(card: CardView, stage: () => string, enabled: () => boolean, select: (index: number) => void,
+    tabOrder: () => FocusMovement = (): FocusMovement => ({})) {
     StyledSelectField({ theme: this.inputAppearance(), label: this.t('项目阶段'), value: this.t(stage()),
       options: this.stageOptions(card.category), selectedIndex: this.taskStages(card.category).indexOf(stage()), fieldId: 'detail-stage',
       fontFamily: this.fontFamily || 'HarmonyOS Sans', ink: this.ink(), muted: this.muted(),
-      controlEnabled: enabled(), onChoose: select, menuOpen: this.cardSelectorMenu === 'detail-stage',
+      controlEnabled: enabled(), tabOrder: tabOrder(), onChoose: select, menuOpen: this.cardSelectorMenu === 'detail-stage',
       onMenuChanged: (visible: boolean): void => this.cardSelectorMenuChanged('detail-stage', visible) })
   }
   private editorFieldFocused(owner: string, name: string): boolean {
@@ -8776,7 +8853,9 @@ struct Index {
             }
             if (c.deleted) { Text(this.t('这张卡片已移入回收站，删除后 8 秒内可以撤销。')).fontSize(12).fontColor(this.muted()).width('100%') }
             if (this.message) { Text(this.message).fontSize(12).lineHeight(20).fontColor(this.muted()).width('100%').id('detail-message') }
-            if (this.pending && !this.busy) { Button(this.t('核对')).fontSize(12).backgroundColor(this.accent()).onClick(() => this.retry()) }
+            if (this.pending && !this.busy) {
+              Button(this.t('核对')).id('detail-task-retry').fontSize(12).backgroundColor(this.accent()).onClick(() => this.retry())
+            }
           }
         }.alignItems(HorizontalAlign.Start).width('100%')
       }.height(LayoutPolicy.wrapContent).flexShrink(1).width('100%').scrollBar(BarState.Off)
@@ -9780,6 +9859,9 @@ struct Index {
                 TextInput({ text: this.taskText, placeholder: this.t('待办内容'), controller: this.taskController })
                   .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.ink()).backgroundColor(this.glass()).width('100%')
                   .enabled(this.editorTextEnabled('todos')).id('draft-todos').enterKeyType(EnterKeyType.Done).enableKeyboardOnFocus(false)
+                  .nextFocus({ backward: this.lastSavedTaskControl(this.current()!, owner, this.editorInputEpoch),
+                    forward: this.canAddEditorTask(owner) ? 'editor-task-add' :
+                      (this.current()!.tasks.length > 0 && this.canEditTasks() ? 'editor-task-complete-all' : '') })
                   .onKeyPreIme((event: KeyEvent): boolean => this.pasteFromKeyboard(owner, 'todos', event))
                   .onChange((s: string, preview?: PreviewText) => this.leaseTextChanged(owner, 'todos', s, preview))
                   .onSubmit((): void => this.addEditorTask(owner))
@@ -9788,11 +9870,13 @@ struct Index {
                 this.FieldCounter('todos')
                 Button(this.t('添加待办'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
                   .alignSelf(ItemAlign.End).id('editor-task-add').enabled(this.canAddEditorTask(owner))
+                  .nextFocus({ backward: 'draft-todos', forward: this.current()!.tasks.length > 0 ? 'editor-task-complete-all' : '' })
                   .onClick(() => this.addEditorTask(owner))
               }.width('100%')
               if ((this.current()?.tasks.length ?? 0) > 0) {
                 Button(this.t('全部勾选并设置阶段'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent())
                   .backgroundColor(Color.Transparent).id('editor-task-complete-all').enabled(this.canEditTasks())
+                  .nextFocus({ backward: this.canAddEditorTask(owner) ? 'editor-task-add' : 'draft-todos' })
                   .onClick((): void => {
                     const card = this.current();
                     if (card) { this.openTaskConfirmation(card, owner, this.editorInputEpoch); }

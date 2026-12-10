@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-11 **v206 / dev196** 已保存待办可在详情和编辑器中用 Tab 按任务顺序导航。跨行走到下一条的可用操作，Shift+Tab 可返回上一条。新增和阶段按钮随输入及选中阶段进入焦点顺序。[v206 验证](reports/ui-source/v206/validation.md)
+
 2026-12-11 **v205 / dev195** 待办移除和批量完成使用 Flutter 的确认说明与操作文案。键盘可切换和确认操作，取消后回到发起按钮。双模拟器验证同名待办按 TaskId 独立移除。[v205 验证](reports/ui-source/v205/validation.md)
 
 2026-12-11 **v204 / dev194** 卡片详情的待办输入使用 Flutter 样式的浮动标签与主题边线。切换分类或重开详情后，阶段回到已保存值。空待办显示三项计数，也能确认并保存阶段。[v204 验证](reports/ui-source/v204/validation.md)
