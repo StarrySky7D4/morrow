@@ -133,6 +133,7 @@ test('actual Glass primary cast converts Flutter logical radius and offsets to S
     const result = motion.glassShadowOptions(p.surfaceShadow('music', style, .5), p.getUIContext());
     assert.equal(result.radius, radius * density); assert.equal(result.offsetX || 0, x * .5 * density); assert.equal(result.offsetY, y * .5 * density);
     assert.equal(result.fill, false, 'cast does not fill a translucent Glass center');
+    assert.equal(p.surfaceShadow('music', style, .5).blurStyle, 'outer');
   }
 });
 
@@ -151,7 +152,7 @@ test('actual Glass paints the source highlight outside the panel at the same dep
   const { p, nodes, material } = page(3);
   for (const [style, [radius, x, y, day, night]] of Object.entries(expected)) {
     p.visualStyle = style; p.dark = false;
-    assert.deepEqual(plain(p.surfaceHighlight('music')), { radius, offsetX: x, offsetY: y, color: day });
+    assert.deepEqual(plain(p.surfaceHighlight('music')), { radius, offsetX: x, offsetY: y, color: day, blurStyle: 'outer' });
     p.dark = true;
     assert.equal(p.surfaceHighlight('music').color, night);
     assert.equal(p.surfaceHighlight('search'), undefined);
@@ -164,8 +165,8 @@ test('actual Glass paints the source highlight outside the panel at the same dep
   assert.deepEqual(plain(nodes[0].attributes.clip), [false]);
   assert.deepEqual(plain(nodes[1].props), { panelWidth: 220, panelHeight: 400, corner: 11,
     shadows: [
-      { radius: 5, offsetX: -3, offsetY: -3, color: '#42FFFFFF' },
-      { radius: 5, offsetX: 3, offsetY: 3, color: '#1f8A8299' },
+      { radius: 5, offsetX: -3, offsetY: -3, color: '#42FFFFFF', blurStyle: 'outer' },
+      { radius: 5, offsetX: 3, offsetY: 3, color: '#1f8A8299', blurStyle: 'outer' },
     ] });
   for (const style of ['flat', 'paper', 'fluent', 'brutalist']) {
     p.visualStyle = style;
@@ -173,13 +174,11 @@ test('actual Glass paints the source highlight outside the panel at the same dep
   }
 });
 
-test('glass casts fade inside the shared six-point paint boundary and exclude the rounded panel', () => {
+test('glass casts paint shifted shapes outside the rounded panel within the six-point boundary', () => {
   const filename = path.join(path.dirname(file), 'GlassShadows.ets');
   const script = fs.readFileSync(filename, 'utf8')
     .replace(/^import .*\n/gm, '')
     .replace('@Component\nexport struct', 'export class').replace(/@(?:Prop|Watch\('[^']+'\)) /g, '')
-    .replace('Stack({ alignContent: Alignment.Center }) {', 'const clip = Stack({ alignContent: Alignment.Center }); {')
-    .replace('}.width(this.panelWidth +', '}\n      clip.width(this.panelWidth +')
     .replaceAll('Stack() {}.', 'Stack().');
   const nodes = [], exports = {};
   const drawing = {
@@ -190,7 +189,7 @@ test('glass casts fade inside the shared six-point paint boundary and exclude th
       setMaskFilter(filter) { this.filter = filter; }
     },
     MaskFilter: { createBlurMaskFilter: (type, sigma) => ({ type, sigma }) },
-    BlurType: { NORMAL: 'normal' },
+    BlurType: { NORMAL: 'normal', OUTER: 'outer' },
     ClipOp: { DIFFERENCE: 'difference' },
   };
   const Stack = options => {
@@ -201,44 +200,52 @@ test('glass casts fade inside the shared six-point paint boundary and exclude th
   };
   vm.runInNewContext(compile(script, filename), {
     exports, Stack, drawing, DrawModifier: class { invalidate() {} },
-    Color: { Transparent: 'transparent' }, Alignment: { Center: 'center' }, HitTestMode: { None: 'none' },
-    BlendMode: { SRC_OVER: 'over', DST_IN: 'in' }, BlendApplyType: { OFFSCREEN: 'offscreen' },
-    glassShadowOptions: motion.glassShadowOptions,
+    HitTestMode: { None: 'none' },
   });
   const casts = new exports.GlassShadows();
   casts.build();
   assert.equal(nodes.length, 0);
-  Object.assign(casts, { panelWidth: 137.5, panelHeight: 60, corner: 10, getUIContext: () => ({ vp2px: value => value * 2 }) });
+  Object.assign(casts, { panelWidth: 137.5, panelHeight: 60, corner: 10 });
   casts.build();
-  assert.equal(nodes.length, 0, 'a panel with no casts needs no offscreen mask');
+  assert.equal(nodes.length, 0, 'a panel with no casts needs no paint layer');
   casts.shadows = [
-    { radius: 5, offsetX: -1, offsetY: -2, color: '#20FFFFFF' },
-    { radius: 6, offsetX: 2, offsetY: 3, color: '#20000000' },
+    { radius: 5, offsetX: -1, offsetY: -2, color: '#20FFFFFF', blurStyle: 'outer' },
+    { radius: 6, offsetX: 2, offsetY: 3, color: '#20000000', blurStyle: 'normal' },
   ];
   casts.aboutToAppear();
   casts.build();
-  assert.deepEqual(plain(nodes.slice(0, 3)), [
-    { options: { alignContent: 'center' }, width: 149.5, height: 72, position: { x: -6, y: -6 },
-      clip: true, blendMode: ['over', 'offscreen'], hitTestBehavior: 'none', accessibilityLevel: 'no' },
-    { width: 137.5, height: 60, borderRadius: 10, shadow: { radius: 10, offsetX: -2, offsetY: -4, color: '#20FFFFFF', fill: false } },
-    { width: 137.5, height: 60, borderRadius: 10, shadow: { radius: 12, offsetX: 4, offsetY: 6, color: '#20000000', fill: false } }
-  ]);
-  assert.equal(nodes.length, 4);
-  const mask = nodes[3];
-  assert.equal(mask.width, '100%');
-  assert.equal(mask.height, '100%');
-  assert.deepEqual(mask.blendMode, ['in', 'offscreen']);
+  assert.equal(nodes.length, 1);
+  const { drawModifier, ...layer } = nodes[0];
+  assert.deepEqual(plain(layer), { width: 149.5, height: 72, position: { x: -6, y: -6 },
+    clip: true, hitTestBehavior: 'none', accessibilityLevel: 'no' });
   const commands = [];
   const canvas = new Proxy({}, { get: (_, command) => (...args) => commands.push([command, ...args]) });
-  mask.drawModifier.drawBehind({ canvas, size: { width: 149.5, height: 72 }, sizeInPixel: { width: 299, height: 144 } });
+  const context = { canvas, size: { width: 149.5, height: 72 }, sizeInPixel: { width: 299, height: 144 } };
+  drawModifier.drawBehind(context);
   assert.deepEqual(plain(commands), [
     ['save'],
     ['clipRoundRect', { bounds: { left: 12, top: 12, right: 287, bottom: 132 }, rx: 20, ry: 20 }, 'difference', true],
-    ['attachBrush', { color: { alpha: 255, red: 255, green: 255, blue: 255 }, antiAlias: true,
-      filter: { type: 'normal', sigma: 2 } }],
-    ['drawRoundRect', { bounds: { left: 6, top: 6, right: 293, bottom: 138 }, rx: 26, ry: 26 }],
+    ['attachBrush', { color: { alpha: 32, red: 255, green: 255, blue: 255 }, antiAlias: true,
+      filter: { type: 'outer', sigma: (5 * .57735 + .5) * 2 } }],
+    ['drawRoundRect', { bounds: { left: 10, top: 8, right: 285, bottom: 128 }, rx: 20, ry: 20 }],
+    ['detachBrush'],
+    ['attachBrush', { color: { alpha: 32, red: 0, green: 0, blue: 0 }, antiAlias: true,
+      filter: { type: 'normal', sigma: (6 * .57735 + .5) * 2 } }],
+    ['drawRoundRect', { bounds: { left: 16, top: 18, right: 291, bottom: 138 }, rx: 20, ry: 20 }],
     ['detachBrush'],
     ['restore'],
+  ]);
+  commands.length = 0;
+  casts.shadows = [
+    { radius: 0, offsetX: 2.5, offsetY: 2.5, color: '#A6242035', blurStyle: 'outer' },
+    { radius: 5, offsetX: -1, offsetY: -2, color: '#00FFFFFF', blurStyle: 'outer' },
+  ];
+  casts.updatePainter();
+  drawModifier.drawBehind(context);
+  assert.deepEqual(plain(commands.slice(2, -1)), [
+    ['attachBrush', { color: { alpha: 166, red: 36, green: 32, blue: 53 }, antiAlias: true }],
+    ['drawRoundRect', { bounds: { left: 17, top: 17, right: 292, bottom: 137 }, rx: 20, ry: 20 }],
+    ['detachBrush'],
   ]);
 });
 
@@ -396,6 +403,7 @@ test('actual Glass keeps style edges, palette lines and the liquid optical rim d
 
 test('actual flat frosted, clear and liquid preserve their distinct inherited Glass shadows', () => {
   const { p } = page(); const frosted = p.surfaceShadow('music'); assert.equal(frosted.radius, 18); assert.equal(frosted.offsetY, 8); assert.equal(frosted.color, '#09716386');
+  assert.equal(frosted.blurStyle, 'normal');
   p.mode = '超透'; const clear = p.surfaceShadow('music'); assert.equal(clear.radius, 14); assert.equal(clear.offsetY, 4); assert.equal(clear.color, '#06716386');
   p.dark = true; assert.equal(p.surfaceShadow('music').color, '#06000000');
   p.mode = '液体玻璃'; assert.equal(p.surfaceShadow('music'), undefined);
@@ -418,13 +426,13 @@ test('outer casts follow the displayed material through style changes and interr
   p.animateGlass(() => { p.visualStyle = 'brutalist'; });
   animations[0].onFrame(.5);
 
-  const halfway = { radius: 9, offsetX: 1.25, offsetY: 5.25, color: '#58514865' };
+  const halfway = { radius: 9, offsetX: 1.25, offsetY: 5.25, color: '#58514865', blurStyle: 'outer' };
   for (const id of ['hero', 'music', 'card:one', '']) {
     nodes.length = 0;
     p.Rim(id);
     assert.deepEqual(plain(nodes.find(n => n.type === 'GlassShadows').props.shadows), [halfway]);
   }
-  const search = [{ radius: 9, offsetX: 0, offsetY: 4, color: '#09716386' }];
+  const search = [{ radius: 9, offsetX: 0, offsetY: 4, color: '#09716386', blurStyle: 'normal' }];
   assert.deepEqual(plain(p.glassPaint('panel:search').shadows), search);
   assert.deepEqual(plain(p.glassPaint('panel:footer').shadows), []);
   nodes.length = 0;
@@ -438,7 +446,7 @@ test('outer casts follow the displayed material through style changes and interr
   animations[1].onFrame(.25);
   const casts = plain(p.glassPaint('panel:hero').shadows);
   assert.equal(casts[0].radius, 7.5);
-  assert.deepEqual(casts[1], { radius: 1, offsetX: .25, offsetY: .5, color: '#21000000' });
+  assert.deepEqual(casts[1], { radius: 1, offsetX: .25, offsetY: .5, color: '#21000000', blurStyle: 'outer' });
   animations[1].onFinish();
   assert.deepEqual(plain(p.glassPaint('panel:search').shadows), []);
   assert.deepEqual(plain(p.glassPaint('panel:hero').shadows),

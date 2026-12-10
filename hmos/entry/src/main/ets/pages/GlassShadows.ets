@@ -1,10 +1,11 @@
 import { drawing } from '@kit.ArkGraphics2D';
-import { GlassShadowPaint, glassShadowOptions } from './GlassMaterialMotion';
+import { GlassShadowPaint } from './GlassMaterialMotion';
 
 const paintOutset: number = 6;
 
-class GlassShadowMask extends DrawModifier {
+class GlassShadowPainter extends DrawModifier {
   corner: number = 0;
+  shadows: GlassShadowPaint[] = [];
 
   drawBehind(context: DrawContext): void {
     const width = context.sizeInPixel.width;
@@ -14,23 +15,34 @@ class GlassShadowMask extends DrawModifier {
     const outset = paintOutset * scale;
     if (width <= 2 * outset || height <= 2 * outset) { return; }
     const corner = Math.max(0, Math.min(this.corner * scale, width / 2 - outset, height / 2 - outset));
-    const inset = outset / 2;
     const outline = new drawing.RoundRect({ left: outset, top: outset, right: width - outset, bottom: height - outset },
       corner, corner);
-    const feather = new drawing.RoundRect({ left: inset, top: inset, right: width - inset, bottom: height - inset },
-      corner + inset, corner + inset);
-    const brush = new drawing.Brush();
-    brush.setColor({ alpha: 255, red: 255, green: 255, blue: 255 });
-    brush.setAntiAlias(true);
-    // Center the fade in the outside band. Three standard deviations fit on
-    // either side, so the shadow has faded by the six-point paint boundary.
-    brush.setMaskFilter(drawing.MaskFilter.createBlurMaskFilter(drawing.BlurType.NORMAL, outset / 6));
     const canvas = context.canvas;
     canvas.save();
+    // Match Flutter's outside clip against the original, unshifted outline.
     canvas.clipRoundRect(outline, drawing.ClipOp.DIFFERENCE, true);
-    canvas.attachBrush(brush);
-    canvas.drawRoundRect(feather);
-    canvas.detachBrush();
+    for (const shadow of this.shadows) {
+      const color = parseInt(shadow.color.substring(1), 16);
+      const alpha = color >>> 24;
+      if (alpha === 0) { continue; }
+      const x = shadow.offsetX * scale;
+      const y = shadow.offsetY * scale;
+      const cast = new drawing.RoundRect({
+        left: outset + x, top: outset + y, right: width - outset + x, bottom: height - outset + y,
+      }, corner, corner);
+      const brush = new drawing.Brush();
+      brush.setColor({ alpha, red: (color >>> 16) & 255, green: (color >>> 8) & 255, blue: color & 255 });
+      brush.setAntiAlias(true);
+      if (shadow.radius > 0) {
+        // Flutter BoxShadow uses Shadow.blurSigma. Drawing takes physical px.
+        const sigma = (shadow.radius * .57735 + .5) * scale;
+        const style = shadow.blurStyle === 'outer' ? drawing.BlurType.OUTER : drawing.BlurType.NORMAL;
+        brush.setMaskFilter(drawing.MaskFilter.createBlurMaskFilter(style, sigma));
+      }
+      canvas.attachBrush(brush);
+      canvas.drawRoundRect(cast);
+      canvas.detachBrush();
+    }
     canvas.restore();
   }
 }
@@ -39,31 +51,23 @@ class GlassShadowMask extends DrawModifier {
 export struct GlassShadows {
   @Prop panelWidth: number = 0;
   @Prop panelHeight: number = 0;
-  @Prop @Watch('updateMask') corner: number = 0;
-  @Prop shadows: GlassShadowPaint[] = [];
-  private readonly shadowMask: GlassShadowMask = new GlassShadowMask();
+  @Prop @Watch('updatePainter') corner: number = 0;
+  @Prop @Watch('updatePainter') shadows: GlassShadowPaint[] = [];
+  private readonly painter: GlassShadowPainter = new GlassShadowPainter();
 
-  aboutToAppear(): void { this.updateMask(); }
+  aboutToAppear(): void { this.updatePainter(); }
 
-  private updateMask(): void {
-    this.shadowMask.corner = this.corner;
-    this.shadowMask.invalidate();
+  private updatePainter(): void {
+    this.painter.corner = this.corner;
+    this.painter.shadows = this.shadows;
+    this.painter.invalidate();
   }
 
   build() {
     if (this.panelWidth > 0 && this.panelHeight > 0 && this.shadows.length > 0) {
-      Stack({ alignContent: Alignment.Center }) {
-        Stack() {}.shadow(glassShadowOptions(this.shadows[0], this.getUIContext()))
-          .borderRadius(this.corner).width(this.panelWidth).height(this.panelHeight)
-        if (this.shadows.length > 1) {
-          Stack() {}.shadow(glassShadowOptions(this.shadows[1], this.getUIContext()))
-            .borderRadius(this.corner).width(this.panelWidth).height(this.panelHeight)
-        }
-        Stack() {}.width('100%').height('100%').drawModifier(this.shadowMask)
-          .blendMode(BlendMode.DST_IN, BlendApplyType.OFFSCREEN)
-      }.width(this.panelWidth + 2 * paintOutset).height(this.panelHeight + 2 * paintOutset)
-        .position({ x: -paintOutset, y: -paintOutset }).clip(true)
-        .blendMode(BlendMode.SRC_OVER, BlendApplyType.OFFSCREEN).hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
+      Stack() {}.width(this.panelWidth + 2 * paintOutset).height(this.panelHeight + 2 * paintOutset)
+        .position({ x: -paintOutset, y: -paintOutset }).clip(true).drawModifier(this.painter)
+        .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
     }
   }
 }

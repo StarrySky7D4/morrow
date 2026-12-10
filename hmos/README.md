@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-10 **v184 / dev174** 共用玻璃面板按 Flutter 的圆角轮廓和阴影偏移绘制，使用原生画笔保留样式的普通模糊、外侧模糊及硬阴影。[v184 验证](reports/ui-source/v184/validation.md)
+
 2026-12-10 **v183 / dev173** 富文本粘贴按 Windows HTML 剪贴板的片段边界生成正文，保留选中单元格的表格结构和完整的 HTML 原件。偏移无效时沿用纯文本回退。[v183 验证](reports/ui-source/v183/validation.md)
 
 2026-12-10 **v182 / dev172** 待办改名使用独立对话框，自动聚焦当前任务。已保存卡片的待办输入可用 Enter 添加，键盘聚焦时保持软键盘收起。[v182 验证](reports/ui-source/v182/validation.md)

@@ -25,6 +25,7 @@ export interface GlassShadowPaint {
   offsetX: number;
   offsetY: number;
   color: string;
+  blurStyle: 'normal' | 'outer';
 }
 
 export function glassShadowOptions(shadow: GlassShadowPaint | undefined, context: UIContext): ShadowOptions {
@@ -52,7 +53,8 @@ function blendBorder(from: InputBorderPaint, to: InputBorderPaint, t: number): I
 
 function scaleShadow(shadow: GlassShadowPaint, scale: number): GlassShadowPaint {
   // BoxShadow.scale shrinks the cast toward the clipped panel outline.
-  return { radius: shadow.radius * scale, offsetX: shadow.offsetX * scale, offsetY: shadow.offsetY * scale, color: shadow.color };
+  return { radius: shadow.radius * scale, offsetX: shadow.offsetX * scale, offsetY: shadow.offsetY * scale,
+    color: shadow.color, blurStyle: shadow.blurStyle };
 }
 
 function blendShadows(from: GlassShadowPaint[], to: GlassShadowPaint[], t: number): GlassShadowPaint[] {
@@ -62,7 +64,7 @@ function blendShadows(from: GlassShadowPaint[], to: GlassShadowPaint[], t: numbe
     const a = from[i], b = to[i];
     shadows.push({ radius: a.radius + (b.radius - a.radius) * t,
       offsetX: a.offsetX + (b.offsetX - a.offsetX) * t, offsetY: a.offsetY + (b.offsetY - a.offsetY) * t,
-      color: blendGlassColor(a.color, b.color, t) });
+      color: blendGlassColor(a.color, b.color, t), blurStyle: a.blurStyle === 'normal' ? b.blurStyle : a.blurStyle });
   }
   for (let i = shared; i < from.length; i++) { shadows.push(scaleShadow(from[i], 1 - t)); }
   for (let i = shared; i < to.length; i++) { shadows.push(scaleShadow(to[i], t)); }
@@ -72,7 +74,7 @@ function blendShadows(from: GlassShadowPaint[], to: GlassShadowPaint[], t: numbe
 function sameShadows(a: GlassShadowPaint[], b: GlassShadowPaint[]): boolean {
   return a.length === b.length && a.every((shadow: GlassShadowPaint, index: number): boolean =>
     shadow.radius === b[index].radius && shadow.offsetX === b[index].offsetX &&
-    shadow.offsetY === b[index].offsetY && shadow.color === b[index].color);
+    shadow.offsetY === b[index].offsetY && shadow.color === b[index].color && shadow.blurStyle === b[index].blurStyle);
 }
 
 export function blendInputAppearance(from: InputAppearance, to: InputAppearance, t: number): InputAppearance {

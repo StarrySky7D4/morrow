@@ -4648,19 +4648,23 @@ struct Index {
     const d = depth; const opacity = Math.min(1, d);
     switch (style) {
       case 'neumorphism': return { radius: 5, offsetX: 1.5 * d, offsetY: 1.5 * d,
-        color: alpha(this.dark ? '#000000' : '#8A8299', (this.dark ? .24 : .12) * opacity) };
+        color: alpha(this.dark ? '#000000' : '#8A8299', (this.dark ? .24 : .12) * opacity), blurStyle: 'outer' };
       case 'paper':
-      case 'industrial': return { radius: 1, offsetX: 0, offsetY: 2 * d, color: alpha(this.ink(), (this.dark ? .28 : .18) * opacity) };
-      case 'clay': return { radius: 4, offsetX: d, offsetY: 2 * d, color: alpha('#000000', (this.dark ? .28 : .13) * opacity) };
-      case 'fluent': return { radius: 4, offsetX: 0, offsetY: 1.5 * d, color: alpha('#000000', (this.dark ? .22 : .07) * opacity) };
-      case 'brutalist': return { radius: 0, offsetX: 2.5 * d, offsetY: 2.5 * d, color: alpha(this.ink(), (this.dark ? .48 : .65) * opacity) };
+      case 'industrial': return { radius: 1, offsetX: 0, offsetY: 2 * d,
+        color: alpha(this.ink(), (this.dark ? .28 : .18) * opacity), blurStyle: 'outer' };
+      case 'clay': return { radius: 4, offsetX: d, offsetY: 2 * d,
+        color: alpha('#000000', (this.dark ? .28 : .13) * opacity), blurStyle: 'outer' };
+      case 'fluent': return { radius: 4, offsetX: 0, offsetY: 1.5 * d,
+        color: alpha('#000000', (this.dark ? .22 : .07) * opacity), blurStyle: 'outer' };
+      case 'brutalist': return { radius: 0, offsetX: 2.5 * d, offsetY: 2.5 * d,
+        color: alpha(this.ink(), (this.dark ? .48 : .65) * opacity), blurStyle: 'outer' };
       default: {
         // LiquidGlassMaterial supplies its optical rim, without the ordinary
         // frosted/clear BoxShadow. Explicit styles above still retain casts.
         if (mode === '液体玻璃') { return undefined; }
         const clear: boolean = mode === '超透';
         return { radius: clear ? 14 : 18, offsetX: 0, offsetY: clear ? 4 : 8,
-          color: alpha(this.dark ? '#000000' : '#716386', clear ? .025 : .035) };
+          color: alpha(this.dark ? '#000000' : '#716386', clear ? .025 : .035), blurStyle: 'normal' };
       }
     }
   }
@@ -4669,11 +4673,11 @@ struct Index {
     const opacity: number = Math.min(1, depth);
     switch (this.visualStyle) {
       case 'neumorphism': return { radius: 5, offsetX: -1.5 * depth, offsetY: -1.5 * depth,
-        color: alpha('#FFFFFF', (this.dark ? .09 : .26) * opacity) };
+        color: alpha('#FFFFFF', (this.dark ? .09 : .26) * opacity), blurStyle: 'outer' };
       case 'clay': return { radius: 3, offsetX: -depth, offsetY: -1.5 * depth,
-        color: alpha('#FFFFFF', (this.dark ? .08 : .26) * opacity) };
+        color: alpha('#FFFFFF', (this.dark ? .08 : .26) * opacity), blurStyle: 'outer' };
       case 'industrial': return { radius: 0, offsetX: 0, offsetY: -depth,
-        color: alpha('#FFFFFF', (this.dark ? .1 : .58) * opacity) };
+        color: alpha('#FFFFFF', (this.dark ? .1 : .58) * opacity), blurStyle: 'outer' };
       default: return undefined;
     }
   }

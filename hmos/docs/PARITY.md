@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-10 **v184 / dev174** 按 Flutter 的阴影绘制顺序，在原圆角轮廓外绘制位移后的形状，使用 6 vp 裁剪边界。对照原 Flutter 绘制器生成的参考图，工业风、粗野主义和黏土样例的边缘像素误差降低。[v184 验证](../reports/ui-source/v184/validation.md)
+
 2026-12-10 **v183 / dev173** 对照 Flutter 剪贴板 HTML 导入，Rust 按 `CF_HTML` 字节偏移或普通 HTML 的片段注释转换选区，保留表格和列表结构。模拟器已验证原件保存、重启读回和逐字节导出。[v183 验证](../reports/ui-source/v183/validation.md)
 
 2026-12-10 **v182 / dev172** 对照 Flutter 待办面板，改名使用主题化的独立对话框，添加按钮位于输入下方。卡片编辑器支持按 Enter 添加待办，继续使用原 TaskId 事务和草稿接续。[v182 验证](../reports/ui-source/v182/validation.md)
