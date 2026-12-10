@@ -4,6 +4,7 @@ import io.flutter.embedding.android.FlutterActivity
 import android.app.Activity
 import android.content.ClipData
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import io.flutter.embedding.engine.FlutterEngine
@@ -18,6 +19,34 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.morrow/android-audit")
+            .setMethodCallHandler { call, result ->
+                val qualify = call.method == "qualify"
+                if (call.method != "open" && !qualify) {
+                    result.notImplemented()
+                    return@setMethodCallHandler
+                }
+                if (qualify && (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) == 0) {
+                    result.notImplemented()
+                    return@setMethodCallHandler
+                }
+                val create = call.argument<Boolean>("create") == true
+                fileWorker.execute {
+                    try {
+                        val status = AndroidAuditNative.check(noBackupFilesDir, create, qualify)
+                        if (status <= 0) throw IllegalStateException("Invalid native audit result")
+                        result.success(status)
+                    } catch (error: AndroidAuditKey.Unavailable) {
+                        result.error("audit_key_unavailable", error.message, null)
+                    } catch (error: IllegalStateException) {
+                        result.error("audit_open_failed", "Android 内容库验证失败，请保留原资料库。", error.message)
+                    } catch (_: Exception) {
+                        result.error("audit_key_unavailable", "Android 内容库保护材料无法打开。", null)
+                    } catch (_: UnsatisfiedLinkError) {
+                        result.error("audit_host_unavailable", "Android Rust 内容宿主不可用。", null)
+                    }
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.morrow/files")
             .setMethodCallHandler { call, result ->
                 if (call.method != "open" && call.method != "export") {

@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+
+[package]
+name = "morrow-android-host"
+version = "0.1.9-test.58"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-only"
+
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+morrow-core = { path = "../core" }
+jni = { version = "=0.22.4", default-features = false }
+zeroize = "=1.9.0"
+
+[features]
+audit-qualification = []

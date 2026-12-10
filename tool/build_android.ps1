@@ -9,9 +9,13 @@ param(
     [switch]$Offline,
     [switch]$DisableKotlinIncremental,
     [switch]$WithRustCore,
+    [switch]$AuditQualification,
     [string]$OutputDirectory = 'dist'
 )
 $ErrorActionPreference = 'Stop'
+if ($AuditQualification -and (-not $WithRustCore -or $Release)) {
+    throw '-AuditQualification requires a -WithRustCore debug build.'
+}
 $projectDirectory = Split-Path $PSScriptRoot -Parent
 $environmentNames = 'JAVA_TOOL_OPTIONS', 'JAVA_HOME', 'PATH', 'ANDROID_HOME', 'ANDROID_SDK_ROOT'
 $previousEnvironment = @{}
@@ -68,6 +72,12 @@ try {
             $gradleArgs += '--offline'
         }
         if ($DisableKotlinIncremental) { $gradleArgs += '-Pkotlin.incremental=false' }
+        if ($AuditQualification) {
+            $define = 'MORROW_ANDROID_AUDIT_QUALIFICATION=true'
+            $encodedDefine = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($define))
+            $flutterArgs += "--dart-define=$define"
+            $gradleArgs += '-PmorrowAuditQualification=true', "-Pdart-defines=$encodedDefine"
+        }
 
         # Let Flutter write the SDK paths, plugin metadata and version before Gradle runs.
         & $Flutter @flutterArgs --config-only
@@ -86,6 +96,7 @@ try {
     $version = (($versionLine -split ':', 2)[1].Trim() -split '\+')[0]
     New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
     $feature = if ($WithRustCore) { '-rust-core' } else { '' }
+    if ($AuditQualification) { $feature += '-audit-qualification' }
     $destination = Join-Path $OutputDirectory "morrow-$version-$Architecture-$mode$feature.apk"
     $abi = @{'android-arm64'='arm64-v8a'; 'android-arm'='armeabi-v7a'; 'android-x64'='x86_64'}[$Architecture]
     Copy-Item -LiteralPath "build/app/outputs/flutter-apk/app-$abi-$mode.apk" -Destination $destination

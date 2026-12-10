@@ -29,6 +29,18 @@ adb -s emulator-5580 shell am start -S -W -n dev.starrysky7d4.daemon.preview/dev
 
 预览入口通过现有 Dart FFI 绑定验证 Cap’n Proto 消息往返，包括大于 `2^53` 的修订号、中文标题和缓冲区释放。x86_64 和 ARM64 预览均通过 APK v2 签名校验。两包在同一 API 36 AVD 上验证了应用进程内的 ABI 检查、首页渲染和覆盖安装后既有合成卡片可见。ARM64 使用转译，`am start -W` 超时后观察到首页渲染。新增核心库在两种架构下的 ELF `LOAD` 段均为 16 KiB 对齐。预览仍使用现有卡库，唯一 Rust 内容宿主接入属于 AND-02。
 
+### Android 受保护内容库验证
+
+```powershell
+./tool/build_android.ps1 -Architecture android-x64 -WithRustCore -AuditQualification
+adb -s emulator-5580 install -r dist/morrow-0.1.9-test.58-android-x64-debug-rust-core-audit-qualification.apk
+adb -s emulator-5580 shell am start -S -W -n dev.starrysky7d4.daemon.preview/dev.morrow.morrow_studio.MainActivity
+```
+
+验证包使用独立的 `no_backup/rust-audit-qualification-2` 和专用 Keystore 别名。Kotlin 用 Android Keystore 的 AES-GCM 密钥保护 Ed25519 种子，并持有 `FileChannel` 独占锁直至 Rust 完成封存并关闭数据库。种子由 Kotlin 直接交给 JNI，Flutter 通道只接收验证结果。首次模拟器尝试中，Rust 标准库文件锁返回 I/O 错误，现场保留在首个验证目录。[Rust Android 文件锁记录](https://github.com/rust-lang/rust/issues/148325)
+
+API 36 x86_64 AVD 已验证首次创建一张合成卡、提交一个操作、封存一个事件、冷启动后核对同一条记录，待封存队列为零。暂时移开加密密钥文件时拒绝打开，数据库摘要保持一致，恢复密钥后重开通过。独立 Android 进程持有锁时，应用拒绝第二个所有者，数据库摘要保持一致，释放后原库可重开。日常预览继续使用既有卡库；受保护宿主接入共享工作台协议和既有资料迁移仍待完成。
+
 ## test.58 ARM64 调试预览（2026-12-10）
 
 `codex/android-continuation` 提交 `887832aaac5c6c9e471f7708c6cc579781cfcb3b` 使用 Flutter 3.50.0、Dart 3.14.0、Gradle 9.3.1、AGP 9.1.1 和 Kotlin Gradle Plugin 2.4.10 完成 `:app:assembleDebug`。本次使用 Android Studio 的 JBR 25 和 NDK `28.2.13676358`。项目位于 C 盘、Pub 缓存位于 D 盘时，Kotlin 增量缓存报 `this and base files have different roots`。本次 Gradle 组装加入 `-Pkotlin.incremental=false` 后成功打包。

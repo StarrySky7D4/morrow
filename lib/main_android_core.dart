@@ -1,6 +1,7 @@
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:morrow_core_client/morrow_core_client.dart';
 import 'package:morrow_core_client/native_bridge.dart';
 
@@ -27,6 +28,20 @@ Future<void> main(List<String> arguments) async {
     throw StateError('The bundled Android Rust core ABI check failed.');
   }
   debugPrint('Morrow Android bundled Rust core ABI verified.');
+
+  if (const bool.fromEnvironment('MORROW_ANDROID_AUDIT_QUALIFICATION')) {
+    WidgetsFlutterBinding.ensureInitialized();
+    final status = await const MethodChannel('dev.morrow/android-audit')
+        .invokeMethod<int>('qualify', {'create': true});
+    switch (status) {
+      case 2:
+        debugPrint('Morrow Android audit qualification committed and sealed.');
+      case 3:
+        debugPrint('Morrow Android audit qualification reopened and verified.');
+      default:
+        throw StateError('Unexpected Android audit qualification result.');
+    }
+  }
 
   await application.main(arguments);
 }

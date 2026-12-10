@@ -26,6 +26,9 @@ abstract class BuildMorrowAndroidCore extends DefaultTask {
     @Input
     abstract Property<Boolean> getOffline()
 
+    @Input
+    abstract Property<Boolean> getAuditQualification()
+
     @OutputDirectory
     abstract DirectoryProperty getJniLibraries()
 
@@ -41,28 +44,40 @@ abstract class BuildMorrowAndroidCore extends DefaultTask {
         def clang = new File(bin, "clang${suffix}").absolutePath
         def target = rustTarget.get()
         def targetVariable = target.replace('-', '_')
+        def cargoTargetVariable = "CARGO_TARGET_${targetVariable.toUpperCase(Locale.ROOT)}"
         def clangArgument = "--target=${clangTarget.get()}".toString()
         def cargoTarget = cargoTargetDirectory.get().asFile
-        def arguments = ['cargo', 'rustc', '--manifest-path', 'core/Cargo.toml', '--locked', '--lib',
-            '--release', '--target', target, '--target-dir', cargoTarget.absolutePath]
-        if (offline.get()) {
-            arguments.add('--offline')
+        def flagSeparator = '\u001f'
+        def inheritedFlags = System.getenv('CARGO_ENCODED_RUSTFLAGS')
+        if (inheritedFlags == null) {
+            inheritedFlags = (System.getenv('RUSTFLAGS') ?: System.getenv("${cargoTargetVariable}_RUSTFLAGS") ?: '')
+                .tokenize(' ').join(flagSeparator)
         }
-        arguments.addAll(['--', '-C', "link-arg=${clangArgument}".toString()])
+        // A linked dependency can produce its own cdylib. It needs the same Android linker target.
+        def rustFlags = [inheritedFlags, "-Clink-arg=${clangArgument}"].findAll { it }.join(flagSeparator)
+        ['core': 'libmorrow_core.so', 'android_host': 'libmorrow_android_host.so'].each { crate, library ->
+            def arguments = ['cargo', 'rustc', '--manifest-path', "${crate}/Cargo.toml".toString(),
+                '--locked', '--lib', '--release', '--target', target, '--target-dir', cargoTarget.absolutePath]
+            if (offline.get()) arguments.add('--offline')
+            if (crate == 'android_host' && auditQualification.get()) {
+                arguments.addAll(['--features', 'audit-qualification'])
+            }
+            execOperations.exec {
+                workingDir sourceDirectory.get().asFile
+                environment "${cargoTargetVariable}_LINKER", clang
+                environment 'CARGO_ENCODED_RUSTFLAGS', rustFlags
+                environment "CC_${targetVariable}", clang
+                environment "AR_${targetVariable}", new File(bin, "llvm-ar${suffix}").absolutePath
+                environment "CFLAGS_${targetVariable}", clangArgument
+                commandLine arguments
+            }
 
-        execOperations.exec {
-            workingDir sourceDirectory.get().asFile
-            environment "CARGO_TARGET_${targetVariable.toUpperCase(Locale.ROOT)}_LINKER", clang
-            environment "CC_${targetVariable}", clang
-            environment "AR_${targetVariable}", new File(bin, "llvm-ar${suffix}").absolutePath
-            environment "CFLAGS_${targetVariable}", clangArgument
-            commandLine arguments
+            def builtLibrary = new File(cargoTarget, "${target}/release/${library}")
+            def destination = jniLibraries.file("${abi.get()}/${library}").get().asFile
+            destination.parentFile.mkdirs()
+            java.nio.file.Files.copy(builtLibrary.toPath(), destination.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING)
         }
-
-        def library = new File(cargoTarget, "${target}/release/libmorrow_core.so")
-        def destination = jniLibraries.file("${abi.get()}/libmorrow_core.so").get().asFile
-        destination.parentFile.mkdirs()
-        java.nio.file.Files.copy(library.toPath(), destination.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
     }
 }
 
@@ -91,6 +106,7 @@ androidComponents.onVariants(androidComponents.selector().all()) { variant ->
         clangTarget.set("${clangTriple}${variant.minSdk.apiLevel}".toString())
         abi.set(abiName)
         offline.set(gradle.startParameter.offline)
+        auditQualification.set(providers.gradleProperty('morrowAuditQualification').map { it == 'true' }.orElse(false))
         jniLibraries.set(layout.buildDirectory.dir("generated/morrow-core/${variant.name}/${abiName}"))
         // Let Cargo own incremental invalidation for its source and dependency graph.
         outputs.upToDateWhen { false }
