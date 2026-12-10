@@ -35,11 +35,16 @@ export interface PdfPreview {
   text: string; pages: number; next_offset: number | null; image: string; text_preview_truncated: boolean; ocr_jpeg?: string;
 }
 interface PdfReply { ok: boolean; error?: string; page?: PdfPreview; }
+export interface PdfTextHit { page: number; start: number; end: number; }
+export interface PdfTextSearchResult { pages: number; hits: PdfTextHit[]; incomplete: boolean; }
+interface PdfTextSearchReply { ok: boolean; error?: string; search?: PdfTextSearchResult; }
 
 const imageExtensions: string[] = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'tif', 'tiff'];
 const maxImagePixels: number = 48000000;
 const previewSide: number = 1600;
 const pdfTextPreview: number = 2800;
+const pdfViewerTextUnits: number = 2 * 64 * 1024;
+const pdfSearchHitLimit: number = 256;
 const ocrJpegLimit: number = 2 * 1024 * 1024;
 const ocrTimeoutMs: number = 15000;
 let ocrInProgress: boolean = false;
@@ -147,7 +152,8 @@ async function readPortablePdf(path: string, expected: PdfRequest): Promise<PdfP
     const jpeg = 'data:image/jpeg;base64,';
     if (!Number.isSafeInteger(page.pages) || page.pages <= expected.offset ||
       page.next_offset !== (expected.offset + 1 < page.pages ? expected.offset + 1 : null) ||
-      typeof page.text !== 'string' || typeof page.text_preview_truncated !== 'boolean' ||
+      typeof page.text !== 'string' || page.text.length > (expected.attachment_view ? pdfViewerTextUnits : 2 * pdfTextPreview) ||
+      typeof page.text_preview_truncated !== 'boolean' ||
       typeof page.image !== 'string' || !page.image.startsWith(jpeg) ||
       page.image.length > jpeg.length + 4 * Math.ceil(expected.image_budget / 3)) {
       throw new Error('CodexAttachmentPdfUnreadable');
@@ -156,14 +162,44 @@ async function readPortablePdf(path: string, expected: PdfRequest): Promise<PdfP
   } finally { await fs.close(file); }
 }
 
-export async function readAttachmentPdfPage(preview: VerifiedPreview, page: number): Promise<PdfPreview> {
+function attachmentPdfLength(preview: VerifiedPreview): number {
   const length = Number(preview.byte_length);
   if (preview.purpose !== 'dialog' || !Number.isSafeInteger(length) || length < 1 || length > ATTACHMENT_EXPORT_LIMIT ||
-    !/^[0-9a-f]{64}$/.test(preview.sha256) || !Number.isSafeInteger(page) || page < 0) {
+    !/^[0-9a-f]{64}$/.test(preview.sha256)) {
     throw new Error('CodexAttachmentPdfUnreadable');
   }
-  return readPortablePdf(preview.path, { byte_length: length, sha256: preview.sha256, offset: page,
+  return length;
+}
+
+export async function readAttachmentPdfPage(preview: VerifiedPreview, page: number): Promise<PdfPreview> {
+  if (!Number.isSafeInteger(page) || page < 0) { throw new Error('CodexAttachmentPdfUnreadable'); }
+  return readPortablePdf(preview.path, { byte_length: attachmentPdfLength(preview), sha256: preview.sha256, offset: page,
     image_budget: 2 * 1024 * 1024, attachment_view: true });
+}
+
+export async function searchAttachmentPdf(preview: VerifiedPreview, query: string): Promise<PdfTextSearchResult> {
+  if (!query.trim() || Array.from(query).length > 120) { throw new Error('InvalidRequest'); }
+  const request = JSON.stringify({ byte_length: attachmentPdfLength(preview), sha256: preview.sha256, query });
+  const file = await fs.open(preview.path, fs.OpenMode.READ_ONLY | fs.OpenMode.NOFOLLOW);
+  try {
+    const reply = JSON.parse(await native.attachmentPdfSearch(request, file.fd)) as PdfTextSearchReply;
+    const result = reply.search;
+    if (!reply.ok || !result || !Number.isSafeInteger(result.pages) || result.pages < 1 ||
+      !Array.isArray(result.hits) || result.hits.length > pdfSearchHitLimit || typeof result.incomplete !== 'boolean') {
+      throw new Error(reply.error || 'CodexAttachmentPdfUnreadable');
+    }
+    let previousPage = -1, previousStart = -1;
+    for (const hit of result.hits) {
+      if (!hit || !Number.isSafeInteger(hit.page) || hit.page < 0 || hit.page >= result.pages ||
+        !Number.isSafeInteger(hit.start) || !Number.isSafeInteger(hit.end) || hit.start < 0 ||
+        hit.end <= hit.start || hit.end > pdfViewerTextUnits ||
+        hit.page < previousPage || (hit.page === previousPage && hit.start < previousStart)) {
+        throw new Error('CodexAttachmentPdfUnreadable');
+      }
+      previousPage = hit.page; previousStart = hit.start;
+    }
+    return result;
+  } finally { await fs.close(file); }
 }
 
 async function readOpticalText(jpeg: string): Promise<string> {

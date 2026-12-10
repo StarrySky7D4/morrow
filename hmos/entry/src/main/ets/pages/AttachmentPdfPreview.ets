@@ -1,9 +1,23 @@
+import { SelectionContainer, SelectionContainerAttribute, SelectionContainerTextJoinStyle } from '@kit.ArkUI';
 import { VerifiedPreview } from '../model/AttachmentFiles';
-import { readAttachmentPdfPage } from '../model/CodexAttachment';
+import { PdfTextHit, readAttachmentPdfPage, searchAttachmentPdf } from '../model/CodexAttachment';
+import { writeLocalPlainText } from '../model/PlainClipboard';
 import { uiText } from '../model/UiStrings';
 import { AttachmentImagePreview } from './AttachmentImagePreview';
 
-export const pdfPageControlsHeight: number = 44;
+export const pdfPageControlsHeight: number = 80;
+const findBarHeight: number = 44;
+const findStatusHeight: number = 22;
+
+interface MatchedText {
+  prefix: string;
+  lineBefore: string;
+  match: string;
+  lineAfter: string;
+  suffix: string;
+  key: string;
+  start: number;
+}
 
 @Component
 export struct AttachmentPdfPreview {
@@ -23,8 +37,21 @@ export struct AttachmentPdfPreview {
   @State private pages: number = 0;
   @State private pageEntry: string = '1';
   @State private pageImage: string = '';
+  @State private pageText: string = '';
+  @State private pageTextTruncated: boolean = false;
   @State private rendering: boolean = false;
   @State private readFailed: boolean = false;
+  @State private textMode: boolean = false;
+  @State private findOpen: boolean = false;
+  @State private query: string = '';
+  @State private searching: boolean = false;
+  @State private searchFinished: boolean = false;
+  @State private searchFailed: boolean = false;
+  @State private hitListIncomplete: boolean = false;
+  @State private hits: PdfTextHit[] = [];
+  @State private selectedHit: number = -1;
+  @State private copyStatus: string = '';
+  private textScroller: Scroller = new Scroller();
   private alive: boolean = false;
   private generation: number = 0;
 
@@ -36,23 +63,27 @@ export struct AttachmentPdfPreview {
   private documentChanged(): void {
     this.generation++;
     this.page = 0; this.pages = 0; this.pageEntry = '1'; this.pageImage = '';
-    this.rendering = false; this.readFailed = false;
+    this.rendering = false; this.readFailed = false; this.resetPageText();
+    this.findOpen = false; this.textMode = false; this.query = ''; this.searching = false; this.clearHits();
     if (this.alive && this.preview) { this.showPage(0); }
   }
 
-  private canNavigate(): boolean { return this.foreground && !this.rendering && this.pages > 0; }
+  private resetPageText(): void { this.pageText = ''; this.pageTextTruncated = false; this.copyStatus = ''; }
+
+  private canNavigate(): boolean { return this.alive && this.foreground && !this.rendering && !this.searching && this.pages > 0; }
 
   private async showPage(index: number): Promise<void> {
     const pdf = this.preview;
     if (!this.alive || !pdf || this.rendering || index < 0 || index >= Math.max(1, this.pages) ||
       (index === this.page && this.pageImage.length > 0)) { return; }
     const generation = ++this.generation;
-    this.rendering = true; this.readFailed = false; this.pageImage = '';
+    this.rendering = true; this.readFailed = false; this.pageImage = ''; this.resetPageText();
     this.page = index; this.pageEntry = (index + 1).toString();
     try {
       const result = await readAttachmentPdfPage(pdf, index);
       if (!this.alive || this.generation !== generation) { return; }
       this.pages = result.pages; this.pageImage = result.image;
+      this.pageText = result.text; this.pageTextTruncated = result.text_preview_truncated;
     } catch (_) {
       if (this.alive && this.generation === generation) { this.readFailed = true; }
     } finally {
@@ -70,9 +101,92 @@ export struct AttachmentPdfPreview {
     this.showPage(number - 1);
   }
 
-  build() {
-    Column() {
-      Row({ space: 6 }) {
+  private clearHits(): void {
+    this.hits = []; this.selectedHit = -1;
+    this.searchFinished = false; this.searchFailed = false; this.hitListIncomplete = false;
+  }
+
+  private openFind(): void {
+    if (!this.canNavigate()) { return; }
+    this.findOpen = true;
+    const generation = this.generation;
+    setTimeout((): void => {
+      if (!this.alive || !this.findOpen || !this.foreground || this.generation !== generation) { return; }
+      try { this.getUIContext().getFocusController().requestFocus('attachment-pdf-search-input'); } catch (_) {}
+    }, 16);
+  }
+
+  private toggleFind(): void {
+    if (this.findOpen) { this.findOpen = false; this.query = ''; this.clearHits(); }
+    else { this.openFind(); }
+  }
+
+  private async findText(): Promise<void> {
+    const pdf = this.preview, query = this.query.trim();
+    if (!this.canNavigate() || !pdf || !query) { return; }
+    const generation = this.generation;
+    this.clearHits(); this.searching = true;
+    try {
+      const result = await searchAttachmentPdf(pdf, query);
+      if (!this.alive || this.generation !== generation) { return; }
+      if (result.pages !== this.pages) { this.searchFailed = true; return; }
+      this.hits = result.hits; this.hitListIncomplete = result.incomplete; this.searchFinished = true;
+    } catch (_) {
+      if (this.alive && this.generation === generation) { this.searchFailed = true; }
+    } finally {
+      if (this.alive && this.generation === generation) {
+        this.searching = false;
+        if (this.hits.length > 0) { this.selectHit(0); }
+      }
+    }
+  }
+
+  private selectHit(index: number): void {
+    const hit = this.hits[index];
+    if (!hit || !this.canNavigate()) { return; }
+    this.selectedHit = index; this.textMode = true; this.copyStatus = '';
+    if (hit.page !== this.page || !this.pageImage) { this.showPage(hit.page); }
+  }
+
+  private searchStatus(): string {
+    if (this.searching) { return this.t('正在查找…'); }
+    if (this.searchFailed) { return this.t('查找失败'); }
+    if (!this.searchFinished) { return ''; }
+    const count = this.hits.length ? (this.selectedHit + 1) + ' / ' + this.hits.length : '';
+    if (this.hitListIncomplete) { return (count ? count + ' · ' : '') + this.t('查找结果不完整'); }
+    return count || this.t('未找到');
+  }
+
+  private matchedText(): MatchedText | undefined {
+    const hit = this.hits[this.selectedHit];
+    if (!hit || hit.page !== this.page || hit.end > this.pageText.length) { return undefined; }
+    const first = hit.start > 0 ? this.pageText.lastIndexOf('\n', hit.start - 1) + 1 : 0;
+    const lineEnd = this.pageText.indexOf('\n', hit.end);
+    const last = lineEnd < 0 ? this.pageText.length : lineEnd;
+    return { prefix: this.pageText.slice(0, Math.max(0, first - 1)), lineBefore: this.pageText.slice(first, hit.start),
+      match: this.pageText.slice(hit.start, hit.end), lineAfter: this.pageText.slice(hit.end, last),
+      suffix: this.pageText.slice(last + 1), key: hit.page + ':' + hit.start + ':' + hit.end, start: hit.start };
+  }
+
+  private scrollToMatch(fragment: MatchedText, location: number): void {
+    const current = this.hits[this.selectedHit];
+    if (this.alive && this.foreground && this.textMode && current?.page === this.page && current.start === fragment.start &&
+      Number.isFinite(location)) { this.textScroller.scrollTo({ xOffset: 0, yOffset: location }); }
+  }
+
+  private copyPageText(): void {
+    if (!this.alive || !this.foreground || this.rendering || !this.pageText) { return; }
+    this.copyStatus = writeLocalPlainText(this.pageText) ? '已复制' : '复制失败';
+  }
+
+  private canvasHeight(): number {
+    const reserved = this.findOpen ? findBarHeight + findStatusHeight : 0;
+    return Math.max(1, this.contentHeight - reserved);
+  }
+
+  @Builder
+  private PageNavigation() {
+    Row({ space: 6 }) {
         Button('‹', { type: ButtonType.Normal }).fontSize(22).fontColor(this.accent).backgroundColor(Color.Transparent)
           .width(40).height(36).padding(0).id('attachment-pdf-previous').accessibilityText(this.t('上一页'))
           .enabled(this.canNavigate() && this.page > 0).onClick((): void => { this.showPage(this.page - 1); })
@@ -90,11 +204,111 @@ export struct AttachmentPdfPreview {
         Button('›', { type: ButtonType.Normal }).fontSize(22).fontColor(this.accent).backgroundColor(Color.Transparent)
           .width(40).height(36).padding(0).id('attachment-pdf-next').accessibilityText(this.t('下一页'))
           .enabled(this.canNavigate() && this.page + 1 < this.pages).onClick((): void => { this.showPage(this.page + 1); })
-      }.height(pdfPageControlsHeight)
-      AttachmentImagePreview({ preview: this.preview, pageImage: this.pageImage,
-        loading: this.loading || this.rendering, failure: this.readFailed ? this.t('PDF 页面无法读取。') : this.failure,
-        foreground: this.foreground, motionEnabled: this.motionEnabled, contentWidth: this.contentWidth,
-        contentHeight: this.contentHeight, ink: this.ink, muted: this.muted, accent: this.accent, family: this.family, locale: this.locale })
+    }.height(44)
+  }
+
+  @Builder
+  private SearchControls() {
+    Row({ space: 4 }) {
+      TextInput({ text: this.query, placeholder: this.t('查找 PDF 文字') })
+        .id('attachment-pdf-search-input').accessibilityText(this.t('查找 PDF 文字')).layoutWeight(1).height(34)
+        .fontSize(12).fontFamily(this.family).fontColor(this.ink).enterKeyType(EnterKeyType.Search)
+        .maxLength(120).enableKeyboardOnFocus(false).enabled(this.canNavigate())
+        .onChange((text: string): void => { this.query = text; this.clearHits(); })
+        .onSubmit((): void => { this.findText(); })
+      Button(this.t('查找'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent).backgroundColor(Color.Transparent)
+        .height(36).padding({ left: 5, right: 5 }).id('attachment-pdf-search-submit')
+        .enabled(this.canNavigate() && !!this.query.trim()).onClick((): void => { this.findText(); })
+      Button('‹', { type: ButtonType.Normal }).fontSize(21).fontColor(this.accent).backgroundColor(Color.Transparent)
+        .width(32).height(36).padding(0).id('attachment-pdf-match-previous').accessibilityText(this.t('上一处匹配'))
+        .enabled(this.canNavigate() && this.selectedHit > 0).onClick((): void => this.selectHit(this.selectedHit - 1))
+      Button('›', { type: ButtonType.Normal }).fontSize(21).fontColor(this.accent).backgroundColor(Color.Transparent)
+        .width(32).height(36).padding(0).id('attachment-pdf-match-next').accessibilityText(this.t('下一处匹配'))
+        .enabled(this.canNavigate() && this.selectedHit + 1 < this.hits.length)
+        .onClick((): void => this.selectHit(this.selectedHit + 1))
+    }.height(findBarHeight).width('100%')
+    if (this.searchStatus()) {
+      Text(this.searchStatus()).fontSize(11).fontFamily(this.family).fontColor(this.muted)
+        .height(findStatusHeight).width('100%').id('attachment-pdf-search-status')
+    } else {
+      Blank().height(findStatusHeight)
+    }
+  }
+
+  @Builder
+  private ReaderTools() {
+    Row({ space: 6 }) {
+      Button(this.t(this.findOpen ? '关闭查找' : '查找'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent)
+        .backgroundColor(Color.Transparent).height(32).id('attachment-pdf-find').enabled(this.canNavigate())
+        .onClick((): void => this.toggleFind())
+      Button(this.t(this.textMode ? '显示页面' : '本页文字'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent)
+        .backgroundColor(Color.Transparent).height(32).id('attachment-pdf-text-toggle').enabled(this.canNavigate())
+        .onClick((): void => { this.textMode = !this.textMode; this.copyStatus = ''; })
+      if (this.textMode) {
+        Button(this.t(this.copyStatus || '复制本页文字'), { type: ButtonType.Normal })
+          .fontSize(12).fontColor(this.accent).backgroundColor(Color.Transparent).height(32)
+          .id('attachment-pdf-copy-text').enabled(this.foreground && !this.rendering && !!this.pageText)
+          .onClick((): void => this.copyPageText())
+      }
+    }.height(36)
+  }
+
+  @Builder
+  private MatchText(fragment: MatchedText) {
+    if (fragment.prefix) {
+      Text(fragment.prefix).fontFamily(this.family).fontSize(14).lineHeight(22).fontColor(this.ink).width('100%')
+        .onAreaChange((_, area: Area): void => this.scrollToMatch(fragment, Number(area.height)))
+    }
+    Text() {
+      Span(fragment.lineBefore)
+      Span(fragment.match).fontWeight(FontWeight.Bold).textBackgroundStyle({ color: '#55F1B348', radius: 3 })
+      Span(fragment.lineAfter)
+    }.fontFamily(this.family).fontSize(14).lineHeight(22).fontColor(this.ink).width('100%').id('attachment-pdf-text-match')
+      .onAppear((): void => { if (!fragment.prefix) { this.scrollToMatch(fragment, 0); } })
+    if (fragment.suffix) {
+      Text(fragment.suffix).fontFamily(this.family).fontSize(14).lineHeight(22).fontColor(this.ink).width('100%')
+    }
+  }
+
+  @Builder
+  private PageText(fragment?: MatchedText) {
+    Scroll(this.textScroller) {
+      Column() {
+        SelectionContainer() {
+          Column() {
+            if (fragment) {
+              ForEach([fragment], (matched: MatchedText): void => { this.MatchText(matched); },
+                (matched: MatchedText): string => matched.key)
+            } else {
+              Text(this.pageText || this.t('本页没有可选文字')).fontFamily(this.family).fontSize(14).lineHeight(22)
+                .fontColor(this.pageText ? this.ink : this.muted).width('100%').id('attachment-pdf-text-content')
+            }
+          }.width('100%')
+        }.copyOption(this.foreground && this.pageText ? CopyOptions.LocalDevice : CopyOptions.None)
+          .textJoinStyle(SelectionContainerTextJoinStyle.NEWLINE)
+          .onWillCopy((): boolean => this.alive && this.foreground && !!this.pageText)
+        if (this.pageTextTruncated) {
+          Text(this.t('本页文字过多，已显示前段')).fontFamily(this.family).fontSize(11).fontColor(this.muted)
+            .margin({ top: 8 }).width('100%')
+        }
+      }.padding({ left: 12, right: 12 }).width('100%')
+    }.height(this.canvasHeight() + 40).width(this.contentWidth).align(Alignment.TopStart).id('attachment-pdf-text-panel')
+  }
+
+  build() {
+    Column() {
+      this.PageNavigation()
+      this.ReaderTools()
+      if (this.findOpen) { this.SearchControls() }
+      if (this.textMode && !this.loading && !this.rendering && !this.readFailed && !this.failure && this.pageImage) {
+        this.PageText(this.matchedText())
+      } else {
+        AttachmentImagePreview({ preview: this.preview, pageImage: this.pageImage,
+          loading: this.loading || this.rendering, failure: this.readFailed ? this.t('PDF 页面无法读取。') : this.failure,
+          foreground: this.foreground, motionEnabled: this.motionEnabled, contentWidth: this.contentWidth,
+          contentHeight: this.canvasHeight(), ink: this.ink, muted: this.muted, accent: this.accent, family: this.family, locale: this.locale })
+      }
     }.width(this.contentWidth).id('attachment-pdf-preview')
+      .keyboardShortcut('f', [ModifierKey.CTRL], () => this.openFind())
   }
 }

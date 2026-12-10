@@ -65,6 +65,45 @@ test('a changed PDF page requires its own decode and starts at fit-to-page zoom'
   assert.equal(view.decoded, true);
 });
 
+test('a PDF search completing after close cannot publish hits or copy text into another document', async () => {
+  const pdfSource = fs.readFileSync(path.resolve(__dirname, '../entry/src/main/ets/pages/AttachmentPdfPreview.ets'), 'utf8')
+    .replace(/\r\n/g, '\n');
+  const methods = pdfSource.slice(0, pdfSource.indexOf('\n  @Builder\n'))
+    .replace('@Component\n', '').replace('export struct ', 'export class ')
+    .replace(/@(?:Prop|State)(?:\s+@Watch\('[^']+'\))?\s*/g, '');
+  let finishSearch;
+  const search = new Promise(resolve => { finishSearch = resolve; });
+  const copied = [];
+  const { AttachmentPdfPreview } = compile(methods + '\n}', {
+    '../model/CodexAttachment': {
+      readAttachmentPdfPage: async preview => ({ pages: 2, image: 'data:image/jpeg;base64,image',
+        text: preview.token, text_preview_truncated: false }),
+      searchAttachmentPdf: () => search,
+    },
+    '../model/PlainClipboard': { writeLocalPlainText: text => { copied.push(text); return true; } },
+  }, { Scroller: class {} });
+  const view = new AttachmentPdfPreview();
+  view.preview = { token: 'first' };
+  view.aboutToAppear();
+  await new Promise(setImmediate);
+  view.query = 'first';
+  const delayed = view.findText();
+  assert.equal(view.searching, true);
+  view.aboutToDisappear();
+  view.copyPageText();
+  assert.equal(copied.length, 0);
+  view.preview = { token: 'second' };
+  view.aboutToAppear();
+  await new Promise(setImmediate);
+  finishSearch({ pages: 2, hits: [{ page: 1, start: 0, end: 5 }], incomplete: false });
+  await delayed;
+  assert.equal(view.hits.length, 0);
+  assert.equal(view.page, 0);
+  assert.equal(view.pageText, 'second');
+  view.copyPageText();
+  assert.deepEqual(copied, ['second']);
+});
+
 test('tight Flutter layout box has effective scale 1 through 2.5 with clipped pan at identity', () => {
   const f = fixture(), p = f.model.beginPinch(f.scope, 1, 310, 160);
   f.model.movePinch(p, .8, 400, 240); assert.deepEqual(plain(f.model.view()), expected());

@@ -1260,6 +1260,24 @@ pub unsafe extern "C" fn morrow_hmos_codex_pdf(input: *const c_char, owned_fd: i
         Err(error) => serde_json::json!({"ok": false, "error": error}),
     })
 }
+
+/// Search the text layers of a verified application-owned PDF off the UI thread.
+#[cfg(unix)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn morrow_hmos_attachment_pdf_search(input: *const c_char, owned_fd: i32) -> *mut c_char {
+    let file = unsafe { take_file(owned_fd) };
+    let result = (|| -> Result<codex_pdf::PdfSearchResult> {
+        let file = file?;
+        if input.is_null() { return Err("NullRequest".into()); }
+        let input = unsafe { CStr::from_ptr(input) }.to_str().map_err(|_| "InvalidUtf8")?;
+        if input.len() > LIMIT { return Err("RequestTooLarge".into()); }
+        codex_pdf::search(file, input)
+    })();
+    c_reply(match result {
+        Ok(search) => serde_json::json!({"ok": true, "search": search}),
+        Err(error) => serde_json::json!({"ok": false, "error": error}),
+    })
+}
 #[cfg(unix)]
 unsafe fn take_file(fd: i32) -> Result<std::fs::File> {
     use std::os::fd::FromRawFd;

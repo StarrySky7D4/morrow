@@ -1006,6 +1006,38 @@ test('local PDF viewing reads a verified dialog file with the separate page-imag
   assert.deepEqual(calls, ['open', 'read', 'close']);
 });
 
+test('local PDF search checks the read-only dialog source, hit ranges and native reply bounds', async () => {
+  const calls = [];
+  const valid = { pages: 3, hits: [{ page: 1, start: 8, end: 12 }], incomplete: false };
+  let search = valid;
+  const { searchAttachmentPdf } = load('CodexAttachment', {
+    './CodexText': codexText,
+    'libmorrow.so': { default: { async attachmentPdfSearch(request, fd) {
+      assert.equal(fd, 81);
+      assert.deepEqual(JSON.parse(request), { byte_length: 1024, sha256: asset.sha256, query: 'page' });
+      calls.push('search');
+      return JSON.stringify({ ok: true, search });
+    } } },
+    '@kit.ArkTS': kit, '@kit.CoreVisionKit': {}, '@kit.ImageKit': {}, '@kit.PDFKit': {},
+    '@kit.CoreFileKit': { fileIo: { OpenMode: { READ_ONLY: 0, NOFOLLOW: 65536 },
+      async open(filePath, flags) {
+        assert.equal(filePath, '/private/dialog/data');
+        assert.equal(flags, 65536);
+        calls.push('open');
+        return { fd: 81 };
+      },
+      async close() { calls.push('close'); },
+    } },
+    './AttachmentFiles': { ATTACHMENT_EXPORT_LIMIT: 200 * 1024 * 1024 }, './Workbench': {},
+  });
+  const preview = { purpose: 'dialog', path: '/private/dialog/data', byte_length: '1024', sha256: asset.sha256 };
+  assert.deepEqual(plain(await searchAttachmentPdf(preview, 'page')), valid);
+  search = { ...valid, hits: [{ page: 3, start: 8, end: 12 }] };
+  await assert.rejects(searchAttachmentPdf(preview, 'page'), /CodexAttachmentPdfUnreadable/);
+  await assert.rejects(searchAttachmentPdf({ ...preview, purpose: 'inline' }, 'page'), /CodexAttachmentPdfUnreadable/);
+  assert.deepEqual(calls, ['open', 'search', 'close', 'open', 'search', 'close']);
+});
+
 function opticalAttachment({ usePdfKit = false, text = '', recognize, init = async () => true }) {
   const events = [];
   const large = Buffer.alloc(3000, 0x41), small = Buffer.alloc(900, 0x42);

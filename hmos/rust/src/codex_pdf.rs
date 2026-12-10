@@ -20,6 +20,9 @@ use std::io::{Read, Seek};
 
 const MAX_SIDE: f32 = 1600.0;
 const MAX_PREVIEW_TEXT: usize = 2800;
+const MAX_ATTACHMENT_VIEW_TEXT: usize = 64 * 1024;
+const MAX_SEARCH_QUERY: usize = 120;
+const MAX_SEARCH_HITS: usize = 256;
 const MIN_IMAGE_BYTES: usize = 800;
 const MAX_IMAGE_BYTES: usize = 14000;
 const MAX_ATTACHMENT_VIEW_IMAGE_BYTES: usize = 2 * 1024 * 1024;
@@ -38,6 +41,28 @@ struct Request {
     attachment_view: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchRequest {
+    byte_length: u64,
+    sha256: String,
+    query: String,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct SearchHit {
+    page: usize,
+    start: usize,
+    end: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct PdfSearchResult {
+    pages: usize,
+    hits: Vec<SearchHit>,
+    incomplete: bool,
+}
+
 #[derive(Debug, Serialize)]
 pub(crate) struct PdfPage {
     text: String,
@@ -49,7 +74,7 @@ pub(crate) struct PdfPage {
     ocr_jpeg: Option<String>,
 }
 
-pub(crate) fn read_page(mut file: File, input: &str) -> Result<PdfPage> {
+pub(crate) fn read_page(file: File, input: &str) -> Result<PdfPage> {
     let request: Request = serde_json::from_str(input).map_err(|_| "InvalidRequest")?;
     let max_image_bytes = if request.attachment_view {
         MAX_ATTACHMENT_VIEW_IMAGE_BYTES
@@ -59,29 +84,58 @@ pub(crate) fn read_page(mut file: File, input: &str) -> Result<PdfPage> {
     if !(MIN_IMAGE_BYTES..=max_image_bytes).contains(&request.image_budget) {
         return Err("CodexAttachmentImageBudget".into());
     }
-    if request.byte_length == 0 || request.byte_length > ATTACHMENT_LIMIT {
-        return Err("CodexAttachmentTooLarge".into());
-    }
-    let metadata = file.metadata().map_err(err)?;
-    if !metadata.is_file() || metadata.len() != request.byte_length {
-        return Err("CodexAttachmentChanged".into());
-    }
-    file.rewind().map_err(err)?;
-    let limit = request.byte_length + 1;
-    let mut bytes = Vec::new();
-    bytes.try_reserve_exact(limit as usize).map_err(err)?;
-    file.take(limit).read_to_end(&mut bytes).map_err(err)?;
-    if bytes.len() as u64 != request.byte_length
-        || format!("{:x}", Sha256::digest(&bytes)) != request.sha256
-    {
-        return Err("CodexAttachmentChanged".into());
-    }
+    let text_limit = if request.attachment_view {
+        MAX_ATTACHMENT_VIEW_TEXT
+    } else {
+        MAX_PREVIEW_TEXT
+    };
     render_page(
-        bytes,
+        verified_bytes(file, request.byte_length, &request.sha256)?,
         request.offset,
         request.image_budget,
         request.include_ocr_source,
+        text_limit,
     )
+}
+
+pub(crate) fn search(file: File, input: &str) -> Result<PdfSearchResult> {
+    let request: SearchRequest = serde_json::from_str(input).map_err(|_| "InvalidRequest")?;
+    if request.query.chars().count() > MAX_SEARCH_QUERY {
+        return Err("InvalidRequest".into());
+    }
+    let query: String = request
+        .query
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .flat_map(char::to_lowercase)
+        .collect();
+    if query.is_empty() {
+        return Err("InvalidRequest".into());
+    }
+    let bytes = verified_bytes(file, request.byte_length, &request.sha256)?;
+    let pdf = Pdf::new(bytes).map_err(|_| "CodexAttachmentPdfUnreadable")?;
+    search_pages(&pdf, &query, MAX_SEARCH_HITS)
+}
+
+fn verified_bytes(mut file: File, byte_length: u64, digest: &str) -> Result<Vec<u8>> {
+    if byte_length == 0 || byte_length > ATTACHMENT_LIMIT {
+        return Err("CodexAttachmentTooLarge".into());
+    }
+    let metadata = file.metadata().map_err(err)?;
+    if !metadata.is_file() || metadata.len() != byte_length {
+        return Err("CodexAttachmentChanged".into());
+    }
+    file.rewind().map_err(err)?;
+    let limit = byte_length + 1;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(limit as usize).map_err(err)?;
+    file.take(limit).read_to_end(&mut bytes).map_err(err)?;
+    if bytes.len() as u64 != byte_length || format!("{:x}", Sha256::digest(&bytes)) != digest {
+        return Err("CodexAttachmentChanged".into());
+    }
+    Ok(bytes)
 }
 
 fn render_page(
@@ -89,6 +143,7 @@ fn render_page(
     offset: usize,
     budget: usize,
     include_ocr_source: bool,
+    text_limit: usize,
 ) -> Result<PdfPage> {
     let pdf = Pdf::new(bytes).map_err(|_| "CodexAttachmentPdfUnreadable")?;
     let pages = pdf.pages().len();
@@ -96,30 +151,10 @@ fn render_page(
         .pages()
         .get(offset)
         .ok_or("CodexAttachmentPdfPageInvalid")?;
-    let (width, height) = page.render_dimensions();
-    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
-        return Err("CodexAttachmentPdfUnreadable".into());
-    }
-
+    let dimensions = page_dimensions(page).ok_or("CodexAttachmentPdfUnreadable")?;
     let settings = InterpreterSettings::default();
-    let bounds = Rect::from_origin_size(Point::ZERO, (f64::from(width), f64::from(height)));
-    let cache = InterpreterCache::new();
-    let mut context = Context::new(
-        page.initial_transform(true).to_kurbo(),
-        bounds,
-        &cache,
-        pdf.xref(),
-        settings.clone(),
-    );
-    let mut text = TextPreview {
-        text: String::new(),
-        characters: 0,
-        truncated: false,
-        cursor: None,
-        bounds,
-    };
-    interpret_page(page, &mut context, &mut text);
-    let original = render_image(page, &settings, width, height)?;
+    let text = read_page_text(&pdf, page, dimensions, &settings, text_limit);
+    let original = render_image(page, &settings, dimensions.0, dimensions.1)?;
     let text_content = text.text.trim();
     let (image, ocr_jpeg) = encode_preview(
         &original,
@@ -134,6 +169,114 @@ fn render_page(
         text_preview_truncated: text.truncated,
         ocr_jpeg,
     })
+}
+
+fn page_dimensions(page: &Page<'_>) -> Option<(f32, f32)> {
+    let (width, height) = page.render_dimensions();
+    (width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0)
+        .then_some((width, height))
+}
+
+fn read_page_text<'a>(
+    pdf: &'a Pdf,
+    page: &'a Page<'a>,
+    (width, height): (f32, f32),
+    settings: &InterpreterSettings,
+    limit: usize,
+) -> TextPreview {
+    let bounds = Rect::from_origin_size(Point::ZERO, (f64::from(width), f64::from(height)));
+    let cache = InterpreterCache::new();
+    let mut context = Context::new(
+        page.initial_transform(true).to_kurbo(),
+        bounds,
+        &cache,
+        pdf.xref(),
+        settings.clone(),
+    );
+    let mut text = TextPreview {
+        text: String::new(),
+        limit,
+        characters: 0,
+        truncated: false,
+        cursor: None,
+        bounds,
+    };
+    interpret_page(page, &mut context, &mut text);
+    text
+}
+
+struct TextOffset {
+    byte: usize,
+    start: usize,
+    end: usize,
+}
+
+// Keep offsets in the displayed page text, including UTF-16 surrogate pairs.
+// Lowercasing and collapsing line breaks can change the search string length.
+fn searchable_text(text: &str) -> (String, Vec<TextOffset>) {
+    let mut lowered = String::new();
+    let mut offsets: Vec<TextOffset> = Vec::new();
+    let mut start = 0;
+    for ch in text.chars() {
+        let end = start + ch.len_utf16();
+        if ch.is_whitespace() && lowered.ends_with(' ') {
+            if let Some(space) = offsets.last_mut() {
+                space.end = end;
+            }
+        } else {
+            let search_char = if ch.is_whitespace() { ' ' } else { ch };
+            for value in search_char.to_lowercase() {
+                offsets.push(TextOffset {
+                    byte: lowered.len(),
+                    start,
+                    end,
+                });
+                lowered.push(value);
+            }
+        }
+        start = end;
+    }
+    (lowered, offsets)
+}
+
+fn search_pages(pdf: &Pdf, query: &str, max_hits: usize) -> Result<PdfSearchResult> {
+    let mut result = PdfSearchResult {
+        pages: pdf.pages().len(),
+        hits: Vec::new(),
+        incomplete: false,
+    };
+    if result.pages == 0 {
+        return Err("CodexAttachmentPdfUnreadable".into());
+    }
+    let settings = InterpreterSettings::default();
+    for (page, source) in pdf.pages().iter().enumerate() {
+        let Some(dimensions) = page_dimensions(source) else {
+            result.incomplete = true;
+            continue;
+        };
+        let page_text =
+            read_page_text(pdf, source, dimensions, &settings, MAX_ATTACHMENT_VIEW_TEXT);
+        result.incomplete |= page_text.truncated;
+        let (text, offsets) = searchable_text(page_text.text.trim());
+        for (byte, _) in text.match_indices(query) {
+            let first = offsets.partition_point(|offset| offset.byte < byte);
+            let last = offsets.partition_point(|offset| offset.byte < byte + query.len()) - 1;
+            let hit = SearchHit {
+                page,
+                start: offsets[first].start,
+                end: offsets[last].end,
+            };
+            if result.hits.last() == Some(&hit) {
+                continue;
+            }
+            if result.hits.len() == max_hits {
+                result.incomplete = true;
+                return Ok(result);
+            }
+            result.hits.push(hit);
+        }
+    }
+    Ok(result)
 }
 
 fn render_image<'a>(
@@ -226,6 +369,7 @@ struct Cursor {
 
 struct TextPreview {
     text: String,
+    limit: usize,
     characters: usize,
     truncated: bool,
     cursor: Option<Cursor>,
@@ -237,7 +381,7 @@ impl TextPreview {
         if ch == '\0' {
             return;
         }
-        if self.characters == MAX_PREVIEW_TEXT {
+        if self.characters == self.limit {
             self.truncated = true;
             return;
         }
@@ -290,7 +434,7 @@ impl Device<'_> for TextPreview {
             match value {
                 BfString::Char(ch) => self.push(ch),
                 BfString::String(text) => {
-                    for ch in text.chars().take(MAX_PREVIEW_TEXT + 1 - self.characters) {
+                    for ch in text.chars().take(self.limit + 1 - self.characters) {
                         self.push(ch);
                     }
                 }
@@ -327,6 +471,12 @@ mod tests {
     use std::{fmt::Write as _, io::Write as _};
 
     fn fixture_pdf() -> Vec<u8> {
+        fixture_pdf_with_first_page(
+            "0.2 0.4 0.7 rg 20 20 100 100 re f\nBT /F1 16 Tf 0 0 0 rg 30 230 Td (Page one) Tj 0 -20 Td (Next line) Tj ET\n",
+        )
+    }
+
+    fn fixture_pdf_with_first_page(first_page: &str) -> Vec<u8> {
         let stream = |data: &str| format!("<< /Length {} >>\nstream\n{data}endstream", data.len());
         let objects = [
             "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
@@ -335,7 +485,7 @@ mod tests {
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Rotate 90 /Resources << /Font << /F1 6 0 R >> >> /Contents 8 0 R >>".to_owned(),
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Contents 9 0 R >>".to_owned(),
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
-            stream("0.2 0.4 0.7 rg 20 20 100 100 re f\nBT /F1 16 Tf 0 0 0 rg 30 230 Td (Page one) Tj 0 -20 Td (Next line) Tj ET\n"),
+            stream(first_page),
             stream("BT /F1 16 Tf 30 230 Td (Second page) Tj ET\n"),
             stream("1 0 0 rg 20 40 100 80 re f\n"),
         ];
@@ -362,15 +512,15 @@ mod tests {
     #[test]
     fn pdf_returns_the_requested_page_text_and_a_budgeted_image() {
         let bytes = fixture_pdf();
-        let first = render_page(bytes.clone(), 0, 2800, true).unwrap();
+        let first = render_page(bytes.clone(), 0, 2800, true, MAX_PREVIEW_TEXT).unwrap();
         assert_eq!(first.pages, 3);
         assert_eq!(first.next_offset, Some(1));
         assert_eq!(first.text, "Page one\nNext line");
         assert!(first.ocr_jpeg.is_none());
-        let second = render_page(bytes.clone(), 1, 2800, false).unwrap();
+        let second = render_page(bytes.clone(), 1, 2800, false, MAX_PREVIEW_TEXT).unwrap();
         assert_eq!(second.text, "Second page");
         assert_eq!(second.next_offset, Some(2));
-        let image_only = render_page(bytes.clone(), 2, 800, false).unwrap();
+        let image_only = render_page(bytes.clone(), 2, 800, false, MAX_PREVIEW_TEXT).unwrap();
         assert_eq!(image_only.next_offset, None);
         assert_eq!(image_only.text, "");
         assert!(image_only.ocr_jpeg.is_none());
@@ -387,14 +537,14 @@ mod tests {
         }
         assert_ne!(first.image, second.image);
         assert_eq!(
-            render_page(bytes, 3, 14000, true).unwrap_err(),
+            render_page(bytes, 3, 14000, true, MAX_PREVIEW_TEXT).unwrap_err(),
             "CodexAttachmentPdfPageInvalid"
         );
     }
 
     #[test]
     fn scanned_page_ocr_source_keeps_the_original_resolution_without_changing_the_send_budget() {
-        let page = render_page(fixture_pdf(), 2, 800, true).unwrap();
+        let page = render_page(fixture_pdf(), 2, 800, true, MAX_PREVIEW_TEXT).unwrap();
         let source = STANDARD.decode(page.ocr_jpeg.unwrap()).unwrap();
         let preview = STANDARD
             .decode(page.image.strip_prefix("data:image/jpeg;base64,").unwrap())
@@ -425,7 +575,7 @@ mod tests {
             "CodexAttachmentChanged"
         );
         assert_eq!(
-            render_page(b"Invalid PDF".to_vec(), 0, 2800, true).unwrap_err(),
+            render_page(b"Invalid PDF".to_vec(), 0, 2800, true, MAX_PREVIEW_TEXT).unwrap_err(),
             "CodexAttachmentPdfUnreadable"
         );
     }
@@ -459,6 +609,89 @@ mod tests {
         assert_eq!(
             read_page(file, &request.to_string()).unwrap_err(),
             "CodexAttachmentImageBudget"
+        );
+    }
+
+    #[test]
+    fn document_search_reads_all_text_pages_and_maps_offsets_back_to_the_page() {
+        let bytes = fixture_pdf();
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&bytes).unwrap();
+        let mut request = serde_json::json!({
+            "byte_length": bytes.len(),
+            "sha256": format!("{:x}", Sha256::digest(&bytes)),
+            "query": " PAGE ",
+        });
+        let result = search(file.try_clone().unwrap(), &request.to_string()).unwrap();
+        assert_eq!(result.pages, 3);
+        assert!(!result.incomplete);
+        assert_eq!(
+            result.hits,
+            [
+                SearchHit {
+                    page: 0,
+                    start: 0,
+                    end: 4
+                },
+                SearchHit {
+                    page: 1,
+                    start: 7,
+                    end: 11
+                },
+            ]
+        );
+        let pdf = Pdf::new(bytes).unwrap();
+        let limited = search_pages(&pdf, "page", 1).unwrap();
+        assert_eq!(limited.hits, result.hits[..1]);
+        assert!(limited.incomplete);
+        request["query"] = "  ONE\tNEXT  ".into();
+        let result = search(file.try_clone().unwrap(), &request.to_string()).unwrap();
+        assert_eq!(
+            result.hits,
+            [SearchHit {
+                page: 0,
+                start: 5,
+                end: 13
+            }]
+        );
+        request["sha256"] = "bad".into();
+        assert_eq!(
+            search(file, &request.to_string()).unwrap_err(),
+            "CodexAttachmentChanged"
+        );
+    }
+
+    #[test]
+    fn search_offsets_count_utf16_across_lowercase_expansion_and_whitespace() {
+        let (normalized, offsets) = searchable_text("🙂İ  Foo\nbar");
+        assert_eq!(normalized, "🙂i\u{307} foo bar");
+        assert_eq!((offsets[1].start, offsets[2].end), (2, 3));
+        let (byte, _) = normalized.match_indices("foo bar").next().unwrap();
+        let first = offsets.partition_point(|offset| offset.byte < byte);
+        let last = offsets.partition_point(|offset| offset.byte < byte + "foo bar".len()) - 1;
+        assert_eq!((offsets[first].start, offsets[last].end), (5, 12));
+    }
+
+    #[test]
+    fn viewer_search_and_text_include_words_beyond_the_codex_excerpt() {
+        let content = "BT /F1 10 Tf 30 230 Td (Repeated line for the long page) Tj ET\n"
+            .repeat(120)
+            + "BT /F1 10 Tf 30 208 Td (Findable tail) Tj ET\n";
+        let pdf = Pdf::new(fixture_pdf_with_first_page(&content)).unwrap();
+        let page = &pdf.pages()[0];
+        let dims = page_dimensions(page).unwrap();
+        let settings = InterpreterSettings::default();
+        let short = read_page_text(&pdf, page, dims, &settings, MAX_PREVIEW_TEXT);
+        assert!(short.truncated && !short.text.contains("Findable tail"));
+        let full = read_page_text(&pdf, page, dims, &settings, MAX_ATTACHMENT_VIEW_TEXT);
+        assert!(!full.truncated && full.text.ends_with("Findable tail"));
+        let results = search_pages(&pdf, "findable tail", MAX_SEARCH_HITS).unwrap();
+        assert_eq!(results.hits[0].page, 0);
+        let matched = full.text.trim().encode_utf16().collect::<Vec<_>>();
+        let hit = &results.hits[0];
+        assert_eq!(
+            String::from_utf16(&matched[hit.start..hit.end]).unwrap(),
+            "Findable tail"
         );
     }
 }

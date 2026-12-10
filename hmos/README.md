@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-11 **v210 / dev200** PDF 阅读器可查找文档文字并跳转到命中页。本页文字可选中，或复制到系统剪贴板。阅读器保留原版页面预览。[v210 验证](reports/ui-source/v210/validation.md)
+
 2026-12-11 **v209 / dev199** PDF 附件可在应用内逐页查看、跳页和缩放。页面来自经过校验的原件，附件行保留原件导出，阅读器提供系统默认应用入口。[v209 验证](reports/ui-source/v209/validation.md)
 
 2026-12-11 **v208 / dev198** 对照 Flutter 的标题必填提示，保存空标题时在输入框下显示错误并将焦点移回标题。输入有效标题后可继续保存同一份草稿。[v208 验证](reports/ui-source/v208/validation.md)
