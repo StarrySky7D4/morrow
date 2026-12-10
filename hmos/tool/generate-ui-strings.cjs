@@ -15,12 +15,13 @@ const root = path.resolve(__dirname, '..');
 const arb = path.resolve(root, '../build/io-safety-refactor/packages/morrow_i18n/lib/l10n');
 const zh = JSON.parse(fs.readFileSync(path.join(arb, 'app_zh.arb'), 'utf8'));
 const messages = {};
+const formatted = new Set(['mainTaskRemoveConfirm', 'mainTaskCompleteAllConfirm']);
 for (const locale of ['en', 'ja', 'ko', 'de', 'fr', 'es', 'pt', 'ru']) {
   const translated = JSON.parse(fs.readFileSync(path.join(arb, `app_${locale}.arb`), 'utf8'));
   messages[locale] = {};
   for (const [key, value] of Object.entries(zh)) {
-    if (!key.startsWith('@') && typeof value === 'string' && !value.includes('{') &&
-        typeof translated[key] === 'string' && !translated[key].includes('{')) {
+    if (!key.startsWith('@') && typeof value === 'string' && typeof translated[key] === 'string' &&
+        (formatted.has(key) || (!value.includes('{') && !translated[key].includes('{')))) {
       messages[locale][value] = translated[key];
     }
   }

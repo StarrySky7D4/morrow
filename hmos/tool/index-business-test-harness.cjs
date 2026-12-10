@@ -45,14 +45,15 @@ names.push('finishBusinessInput', 'continueBusinessHandoff', 'finishBusinessClos
 for (const name of ['editorIdleForRead', 'currentEditorCardComplete', 'recoverLinkedBusinessDraft', 'recoverCurrentBusinessChild',
   'prepareCurrentBusinessRecovery', 'installRecoveredBusinessChild']) if (!names.includes(name)) names.push(name);
 for (const name of ['taskCardComplete', 'taskContextCurrent', 'canTaskAction', 'taskAction', 'taskNoCommit', 'taskReplyCurrent', 'taskReceipt', 'taskRevisionLess',
-  'taskMenu', 'detailTask', 'canChangeCard', 'confirmTaskChange', 't']) if (!names.includes(name)) names.push(name);
+  'taskMenu', 'detailTask', 'canChangeCard', 't']) if (!names.includes(name)) names.push(name);
 names.push('sameTaskRows', 'taskCardCurrent', 'taskWriteReady', 'canSubmitTask', 'taskStages', 'taskExpectedRows', 'renderedTaskEpoch',
   'bindDetailTasks', 'detailTaskReady', 'beginDetailTaskRename', 'detailTaskTextChanged', 'detailTaskInputCurrent',
   'finishDetailTaskInput', 'taskCommandForCard', 'submitDetailTaskText', 'detailTaskStageValue', 'chooseDetailTaskStage',
   'detailTaskInputEnabled', 'activeDetailTaskInput', 'detailTaskCanSave', 'activeTaskRenameToken', 'restoreTaskRenameFocus',
   'finishEditorTaskRename', 'cancelTaskRename', 'editorTaskRenameEditable', 'canSaveEditorTaskRename', 'saveEditorTaskRename',
   'canAddEditorTask', 'addEditorTask',
-  'saveDetailTaskStage', 'confirmDetailTask', 'submitTaskOrder', 'copyTask', 'openTaskRename', 'moveSelectedTask',
+  'saveDetailTaskStage', 'openTaskConfirmation', 'taskConfirmationMessage', 'canConfirmTaskChange', 'finishTaskConfirmation',
+  'applyTaskConfirmation', 'beginStudioExit', 'finishStudioExit', 'submitTaskOrder', 'copyTask', 'openTaskRename', 'moveSelectedTask',
   'removeSelectedTask', 'startSavedTaskDrag', 'ownsSavedTaskDrag', 'matchingSavedTaskDrag', 'savedTaskRowId',
   'savedTaskViewport', 'rememberSavedTaskRow', 'savedTaskInsertionAt', 'showSavedTaskInsertion', 'hoverSavedTasks',
   'scrollHeldTask', 'savedTasksScrolled', 'dropSavedTasks', 'stopSavedTaskDragScroll', 'leaveSavedTaskViewport',
@@ -260,6 +261,7 @@ function harness(options = {}) {
   const fieldPolicy = new m.EditorFieldPolicy(async wire => { const request = JSON.parse(wire); events.push({ kind: 'field', request });
     if (options.fieldIntercept) await options.fieldIntercept(request, page, draft); return JSON.stringify(fieldReply(request.field, request.text)); });
   Object.assign(page, { ready: true, pageAlive: true, foreground: true, textureMotionReduced: true, editorOpen: true, editorDraft: draft, editorValues: m.copyValues(values), fieldPolicy,
+    musicView: {}, studioClosing: '',
     finishGlassPaint() {},
     editorInputEpoch: 0, attachmentEditorIdentity: 'index-editor-owner', editorViewOwner: 'index-editor-owner', editorViewVisible: true, editorViewRevoked: false,
     editorBoundary: '', draftCaptureIncomplete: false, draftCaptureBlocked: new Set(), draftFocusedFields: new Set(['title', 'description']),

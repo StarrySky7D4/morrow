@@ -162,7 +162,7 @@ interface AttachmentFocusOrigin { id: string; sourceCurrent: () => boolean; clos
 type ColorCompassTarget = 'theme' | 'solid' | 'canvas' | 'material';
 interface ColorCompassSession { target: ColorCompassTarget; route: string; material: string; }
 type StudioDialogKind = '' | 'drafts' | 'editor' | 'detail' | 'codex' | 'attachment' | 'import-decisions' |
-  'lyrics' | 'lyrics-search' | 'texture' | 'color-compass' | 'task-rename';
+  'lyrics' | 'lyrics-search' | 'texture' | 'color-compass' | 'task-rename' | 'task-confirmation';
 enum StudioDialogStage { Primary, TaskRename, Attachment, ImportDecisions, Lyrics, LyricsSearch, Texture, ColorCompass }
 class DialogFocusFrame extends FrameCallback {
   private readonly restore: () => void;
@@ -171,6 +171,13 @@ class DialogFocusFrame extends FrameCallback {
   onIdle(_time: number): void { this.restore(); }
 }
 interface DetailTaskInput { incarnation: number; taskId: string; source: string; text: string; composing: boolean; }
+interface TaskConfirmation {
+  command: Command;
+  card: CardView;
+  owner: string;
+  epoch: number;
+  taskText: string;
+}
 interface TaskRenameForm {
   fieldId: string;
   token: string;
@@ -267,6 +274,7 @@ struct Index {
   @State private detailTaskStage: string = '';
   @State private detailTaskAdd: DetailTaskInput | undefined = undefined;
   @State private detailTaskRename: DetailTaskInput | undefined = undefined;
+  @State private taskConfirmation: TaskConfirmation | undefined = undefined;
   private detailTaskIncarnation: number = 0;
   private taskRenameFocus: string = '';
   private savedTaskDrag: SavedTaskDrag | undefined = undefined;
@@ -817,6 +825,7 @@ struct Index {
     if (this.importDecisionOpen) { return 'import-decisions'; }
     if (this.attachmentPreviewOpen) { return 'attachment'; }
     if (this.draftsOpen) { return 'drafts'; }
+    if (this.taskConfirmation) { return 'task-confirmation'; }
     if (this.editorOpen ? this.taskEditId : this.detailId && this.detailTaskRename) { return 'task-rename'; }
     if (this.editorOpen) { return 'editor'; }
     if (this.detailId) { return 'detail'; }
@@ -838,6 +847,7 @@ struct Index {
         else { this.requestAttachmentPreviewClose(); }
         return true;
       case 'drafts': this.closeDrafts(); return true;
+      case 'task-confirmation': this.finishTaskConfirmation(this.taskConfirmation, false); return true;
       case 'task-rename': this.cancelTaskRename(); return true;
       case 'editor': this.closeEditor(); return true;
       case 'detail': this.closeDetail(); return true;
@@ -4305,27 +4315,6 @@ struct Index {
   private addEditorTask(owner: string): void {
     if (this.canAddEditorTask(owner)) { this.mutate('task_add'); }
   }
-  private confirmTaskChange(task?: TaskView, snapshot?: CardView, owner: string = '', epoch: number = -1): void {
-    if (snapshot && (!task || !this.canTaskAction(snapshot, task, owner, epoch))) { return; }
-    const card = snapshot ?? this.current();
-    if (!card || !this.canEditTasks()) { return; }
-    const taskOwner = snapshot ? owner : this.editorViewOwner;
-    const taskEpoch = snapshot ? epoch : this.editorInputEpoch;
-    const cmd = this.command(task ? 'task_remove' : 'task_complete_all');
-    cmd.task_id = task?.id ?? ''; cmd.stage = this.current()?.stage ?? '';
-    this.getUIContext().showAlertDialog({ title: task ? '移除待办' : '全部勾选并设置阶段',
-      message: task ? `删除待办“${task.text}”？` : `将所有待办标为完成，并将阶段设为“${cmd.stage}”？`,
-      primaryButton: { value: this.t('取消'), action: () => {} },
-      secondaryButton: { value: this.t('确认'), action: () => {
-        // Confirmation belongs to this exact card revision, never a later view.
-        if ((!snapshot || !!task && this.canTaskAction(snapshot, task, owner, epoch)) &&
-          this.canEditTasks() && this.selected === cmd.id && this.current()?.source === cmd.source) {
-          this.submit(cmd, undefined, card, taskOwner, taskEpoch);
-        }
-      } } });
-  }
-
-
   private appearanceOwner(): string { return this.appearancePage + ':' + this.appearanceEpoch.toString(); }
   private appearanceOwned(owner: string): boolean { return this.pageAlive && this.foreground && this.appearanceOwner() === owner; }
   private async prepareLibraryAppearance(): Promise<void> {
@@ -5470,20 +5459,66 @@ struct Index {
     const cmd = this.taskCommandForCard(c, 'stage'); cmd.stage = stage;
     await this.submit(cmd, undefined, c, '', epoch);
   }
-  private confirmDetailTask(c: CardView, epoch: number, task?: TaskView): void {
-    const stage = task ? '' : this.detailTaskStageValue(c);
-    if (task ? !this.canTaskAction(c, task, '', epoch) : !this.detailTaskReady(c, epoch) || !this.taskStages(c.category).includes(stage)) { return; }
+  private openTaskConfirmation(c: CardView, owner: string, epoch: number, task?: TaskView): void {
+    if (this.studioClosing || this.topStudioDialog() !== (owner ? 'editor' : 'detail') ||
+      task && !this.taskContextCurrent(c, task, owner, epoch)) { return; }
     const cmd = this.taskCommandForCard(c, task ? 'task_remove' : 'task_complete_all');
-    cmd.task_id = task?.id ?? ''; cmd.stage = stage;
-    this.getUIContext().showAlertDialog({
-      title: this.t(task ? '移除待办' : '全部勾选并设置阶段'), message: task?.text ?? this.t(cmd.stage),
-      primaryButton: { value: this.t('取消'), action: (): void => {} },
-      secondaryButton: { value: this.t('确认'), action: (): void => {
-        if (task ? this.canTaskAction(c, task, '', epoch) : this.detailTaskReady(c, epoch) && this.detailTaskStageValue(c) === cmd.stage) {
-          this.submit(cmd, undefined, c, '', epoch);
-        }
-      } }
-    });
+    cmd.task_id = task?.id ?? '';
+    cmd.stage = task ? '' : owner ? c.stage : this.detailTaskStageValue(c);
+    if (this.canSubmitTask(cmd, c, owner, epoch)) {
+      this.taskConfirmation = { command: cmd, card: c, owner, epoch, taskText: task?.text ?? '' };
+    }
+  }
+  private taskConfirmationMessage(request: TaskConfirmation): string {
+    if (request.command.action === 'task_remove') {
+      return this.t('删除待办“{task}”？').replace('{task}', (): string => request.taskText);
+    }
+    return this.t('将所有待办标为完成，并将阶段设为“{stage}”？')
+      .replace('{stage}', (): string => this.t(request.command.stage));
+  }
+  private canConfirmTaskChange(request: TaskConfirmation): boolean {
+    return this.taskConfirmation === request && this.topStudioDialog() === 'task-confirmation' &&
+      this.canSubmitTask(request.command, request.card, request.owner, request.epoch) &&
+      (request.owner !== '' || request.command.action === 'task_remove' ||
+        this.detailTaskStageValue(request.card) === request.command.stage);
+  }
+  private taskConfirmationKey(event: KeyEvent, request: TaskConfirmation, fromAccept: boolean): boolean {
+    const activate = event.keyCode === KeyCode.KEYCODE_ENTER || event.keyCode === KeyCode.KEYCODE_NUMPAD_ENTER ||
+      event.keyCode === KeyCode.KEYCODE_SPACE;
+    if ((!activate && event.keyCode !== KeyCode.KEYCODE_TAB) || this.taskConfirmation !== request ||
+      this.topStudioDialog() !== 'task-confirmation') { return false; }
+    if (event.type === KeyType.Down && !this.studioClosing) {
+      if (activate) { this.finishTaskConfirmation(request, fromAccept); return true; }
+      const target = fromAccept || !this.canConfirmTaskChange(request) ? 'task-confirmation-cancel' : 'task-confirmation-accept';
+      try { this.getUIContext().getFocusController().requestFocus(target); }
+      catch (_) { /* The modal can leave the viewport before the key is handled. */ }
+    }
+    return true;
+  }
+  private finishTaskConfirmation(request: TaskConfirmation | undefined, confirm: boolean): void {
+    if (!request || this.taskConfirmation !== request || this.studioClosing || this.topStudioDialog() !== 'task-confirmation') { return; }
+    this.beginStudioExit('task-confirmation', (): void => { this.applyTaskConfirmation(request, confirm); });
+  }
+  private async applyTaskConfirmation(request: TaskConfirmation, confirm: boolean): Promise<void> {
+    if (this.taskConfirmation !== request) { return; }
+    const submit = confirm && this.canConfirmTaskChange(request);
+    this.taskConfirmation = undefined;
+    if (submit) { await this.submit(request.command, undefined, request.card, request.owner, request.epoch); }
+    if (!this.pageAlive || !this.foreground) { return; }
+    const taskId = request.command.task_id;
+    const prefix = request.owner ? 'editor' : 'detail';
+    let focusId = prefix + '-task-complete-all';
+    if (taskId) {
+      focusId = this.current()?.tasks.some((task: TaskView): boolean => task.id === taskId)
+        ? prefix + '-task-remove:' + taskId : request.owner ? 'draft-todos' : 'detail-task-add-input';
+    }
+    const epoch = this.editorInputEpoch;
+    this.getUIContext().postFrameCallback(new DialogFocusFrame((): void => {
+      if (!this.pageAlive || !this.foreground || this.studioClosing || this.topStudioDialog() !== prefix ||
+        this.editorInputEpoch !== epoch || this.current()?.id !== request.card.id || request.owner && !this.ownsEditorView(request.owner)) { return; }
+      try { this.getUIContext().getFocusController().requestFocus(focusId); }
+      catch (_) { /* A changed card or viewport can remove the original control. */ }
+    }));
   }
   private async submitTaskOrder(c: CardView, order: string[], owner: string, epoch: number): Promise<void> {
     if (order.every((id: string, index: number): boolean => id === c.tasks[index]?.id)) { return; }
@@ -5534,8 +5569,7 @@ struct Index {
     this.submitTaskOrder(c, order, owner, epoch);
   }
   private removeSelectedTask(c: CardView, task: TaskView, owner: string, epoch: number): void {
-    if (!this.canTaskAction(c, task, owner, epoch)) { return; }
-    if (owner) { this.confirmTaskChange(task, c, owner, epoch); } else { this.confirmDetailTask(c, epoch, task); }
+    this.openTaskConfirmation(c, owner, epoch, task);
   }
   private startSavedTaskDrag(c: CardView, task: TaskView, owner: string): DragItemInfo {
     this.finishSavedTaskDrag();
@@ -5746,6 +5780,44 @@ struct Index {
         (): boolean => this.topStudioDialog() === 'task-rename' && !this.studioClosing && form.editable()))
   }
   @Builder
+  private TaskConfirmationPanel(request: TaskConfirmation) {
+    Column() {
+      Scroll() {
+        Text(this.taskConfirmationMessage(request)).id('task-confirmation-message')
+          .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).lineHeight(20).fontColor(this.ink()).width('100%')
+      }.width('100%').height(LayoutPolicy.wrapContent).scrollBar(BarState.Off)
+        .constraintSize({ maxHeight: Math.max(24, this.studioDialogHeight() - 128) })
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End,
+        space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(4) } }) {
+        Button(this.t('取消'), { type: ButtonType.Normal }).id('task-confirmation-cancel')
+          .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).height(48).fontColor(this.accent())
+          .borderRadius(this.round(10)).backgroundColor(Color.Transparent).focusBox(this.appearanceFocusBox())
+          .defaultFocus(true).onClick((): void => this.finishTaskConfirmation(request, false))
+          .onKeyPreIme((event: KeyEvent): boolean => this.taskConfirmationKey(event, request, false))
+          .onAppear((): void => {
+            this.getUIContext().postFrameCallback(new DialogFocusFrame((): void => {
+              if (!this.pageAlive || !this.foreground || this.taskConfirmation !== request || this.studioClosing ||
+                this.topStudioDialog() !== 'task-confirmation') { return; }
+              try { this.getUIContext().getFocusController().requestFocus('task-confirmation-cancel'); }
+              catch (_) { /* The confirmation can close before focus is granted. */ }
+            }));
+          })
+        Button(this.t(request.command.action === 'task_remove' ? '删除' : '收好'), { type: ButtonType.Normal })
+          .id('task-confirmation-accept').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).height(48)
+          .fontColor(this.accent()).borderRadius(this.round(10)).backgroundColor(Color.Transparent).focusBox(this.appearanceFocusBox())
+          .enabled(this.canConfirmTaskChange(request)).onClick((): void => this.finishTaskConfirmation(request, true))
+          .onKeyPreIme((event: KeyEvent): boolean => this.taskConfirmationKey(event, request, true))
+      }.width('100%').margin({ top: 24 })
+    }.width(this.studioDialogWidth(360)).height(LayoutPolicy.wrapContent).padding({ left: 24, right: 24, top: 16, bottom: 24 })
+      .backgroundColor(mix(this.surface(), this.accent(), this.dark ? .13 : .07)).borderRadius(28).clip(true)
+      .focusScopeId('task-confirmation-scope', true, false).accessibilityRole(AccessibilityRoleType.ALERT_DIALOG)
+      .onClick((): void => {}).id('task-confirmation-panel')
+  }
+  @Builder
+  private TaskConfirmationDialogContent() {
+    if (this.taskConfirmation) { this.TaskConfirmationPanel(this.taskConfirmation!) }
+  }
+  @Builder
   private TaskRenamePanel(form: TaskRenameForm) {
     Scroll() {
       Column({ space: 16 }) {
@@ -5836,7 +5908,7 @@ struct Index {
         Button(this.t('全部勾选并设置阶段'), { type: ButtonType.Normal }).width('100%')
           .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).id('detail-task-complete-all')
           .enabled(this.detailTaskReady(c, epoch) && this.taskStages(c.category).includes(this.detailTaskStageValue(c)))
-          .onClick((): void => this.confirmDetailTask(c, epoch))
+          .onClick((): void => this.openTaskConfirmation(c, '', epoch))
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
@@ -9720,7 +9792,11 @@ struct Index {
               }.width('100%')
               if ((this.current()?.tasks.length ?? 0) > 0) {
                 Button(this.t('全部勾选并设置阶段'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent())
-                  .backgroundColor(Color.Transparent).enabled(this.canEditTasks()).onClick(() => this.confirmTaskChange())
+                  .backgroundColor(Color.Transparent).id('editor-task-complete-all').enabled(this.canEditTasks())
+                  .onClick((): void => {
+                    const card = this.current();
+                    if (card) { this.openTaskConfirmation(card, owner, this.editorInputEpoch); }
+                  })
               }
             }
             Row({ space: 12 }) {
@@ -10126,6 +10202,13 @@ struct Index {
           onRefractionChanged: (): void => this.dialogRefractionChanged(StudioDialogStage.TaskRename),
           dimColor: this.studioBarrierColor(), content: (): void => { this.TaskRenameDialogContent(); },
           onDismiss: (): void => this.cancelTaskRename() }).id('task-rename-dialog')
+      }
+      if (this.taskConfirmation) {
+        StudioDialogLayer({ animate: this.studioDialogsAnimate(), closing: this.studioClosing === 'task-confirmation',
+          focusEnabled: this.topStudioDialog() === 'task-confirmation', dimColor: '#8A000000',
+          content: (): void => { this.TaskConfirmationDialogContent(); },
+          onDismiss: (): void => this.finishTaskConfirmation(this.taskConfirmation, false),
+          onExitComplete: (): void => this.finishStudioExit('task-confirmation') }).id('task-confirmation-dialog')
       }
     }.width('100%').height('100%').id('studio-task-scene')
   }

@@ -1,6 +1,8 @@
 // Generated from the active Flutter ARB catalogs; protocol values remain Chinese.
 const messages: Record<string, Record<string, string>> = {
   "en": {
+    "删除待办“{task}”？": "Remove task “{task}”?",
+    "将所有待办标为完成，并将阶段设为“{stage}”？": "Mark every task complete and set the stage to “{stage}”?",
     "退役已存草稿": "Retire saved draft",
     "退役后可在草稿历史查看文字。附件副本将释放，如需保留请先导出草稿。": "The text will remain in draft history. To keep the attachment copies, export the draft before retiring it.",
     "正在退役已存草稿…": "Retiring the saved draft…",
@@ -1130,6 +1132,8 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "View lyrics"
   },
   "ja": {
+    "删除待办“{task}”？": "タスク「{task}」を削除しますか？",
+    "将所有待办标为完成，并将阶段设为“{stage}”？": "すべてのタスクを完了にして、段階を「{stage}」に設定しますか？",
     "退役已存草稿": "保存済み下書きを終了",
     "退役后可在草稿历史查看文字。附件副本将释放，如需保留请先导出草稿。": "本文は下書きの履歴で確認できます。添付ファイルのコピーを残す場合は、終了する前に下書きをエクスポートしてください。",
     "正在退役已存草稿…": "保存済みの下書きを終了しています…",
@@ -2259,6 +2263,8 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "歌詞を表示"
   },
   "ko": {
+    "删除待办“{task}”？": "작업 “{task}”을(를) 삭제할까요?",
+    "将所有待办标为完成，并将阶段设为“{stage}”？": "모든 작업을 완료로 표시하고 단계를 “{stage}”(으)로 설정할까요?",
     "退役已存草稿": "저장된 초안 종료",
     "退役后可在草稿历史查看文字。附件副本将释放，如需保留请先导出草稿。": "본문은 초안 기록에서 확인할 수 있습니다. 첨부 파일 사본을 보관하려면 종료하기 전에 초안을 내보내세요.",
     "正在退役已存草稿…": "저장된 초안을 종료하는 중…",
@@ -3388,6 +3394,8 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "가사 보기"
   },
   "de": {
+    "删除待办“{task}”？": "Aufgabe „{task}“ entfernen?",
+    "将所有待办标为完成，并将阶段设为“{stage}”？": "Alle Aufgaben als erledigt markieren und die Phase auf „{stage}“ setzen?",
     "退役已存草稿": "Gespeicherten Entwurf abschließen",
     "退役后可在草稿历史查看文字。附件副本将释放，如需保留请先导出草稿。": "Der Text bleibt im Entwurfsverlauf verfügbar. Um Anhangskopien zu behalten, exportiere den Entwurf vor dem Abschließen.",
     "正在退役已存草稿…": "Gespeicherter Entwurf wird abgeschlossen…",
@@ -4517,6 +4525,8 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "Liedtext ansehen"
   },
   "fr": {
+    "删除待办“{task}”？": "Supprimer la tâche « {task} » ?",
+    "将所有待办标为完成，并将阶段设为“{stage}”？": "Marquer toutes les tâches comme terminées et définir l’étape sur « {stage} » ?",
     "退役已存草稿": "Retirer le brouillon enregistré",
     "退役后可在草稿历史查看文字。附件副本将释放，如需保留请先导出草稿。": "Le texte reste accessible dans l’historique des brouillons. Pour conserver les copies des pièces jointes, exportez le brouillon avant de le retirer.",
     "正在退役已存草稿…": "Retrait du brouillon enregistré…",
@@ -5646,6 +5656,8 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "Voir les paroles"
   },
   "es": {
+    "删除待办“{task}”？": "¿Eliminar la tarea «{task}»?",
+    "将所有待办标为完成，并将阶段设为“{stage}”？": "¿Marcar todas las tareas como completadas y fijar la etapa en «{stage}»?",
     "退役已存草稿": "Retirar borrador guardado",
     "退役后可在草稿历史查看文字。附件副本将释放，如需保留请先导出草稿。": "El texto seguirá disponible en el historial de borradores. Para conservar las copias de los adjuntos, exporta el borrador antes de retirarlo.",
     "正在退役已存草稿…": "Retirando el borrador guardado…",
@@ -6775,6 +6787,8 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "Ver letras"
   },
   "pt": {
+    "删除待办“{task}”？": "Remover a tarefa “{task}”?",
+    "将所有待办标为完成，并将阶段设为“{stage}”？": "Marcar todas as tarefas como concluídas e definir a etapa como “{stage}”?",
     "退役已存草稿": "Retirar rascunho salvo",
     "退役后可在草稿历史查看文字。附件副本将释放，如需保留请先导出草稿。": "O texto continuará disponível no histórico de rascunhos. Para manter as cópias dos anexos, exporte o rascunho antes de retirá-lo.",
     "正在退役已存草稿…": "Retirando o rascunho salvo…",
@@ -7904,6 +7918,8 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "Ver letras"
   },
   "ru": {
+    "删除待办“{task}”？": "Удалить задачу «{task}»?",
+    "将所有待办标为完成，并将阶段设为“{stage}”？": "Отметить все задачи выполненными и задать этап «{stage}»?",
     "退役已存草稿": "Завершить сохранённый черновик",
     "退役后可在草稿历史查看文字。附件副本将释放，如需保留请先导出草稿。": "Текст останется в истории черновиков. Чтобы сохранить копии вложений, экспортируйте черновик перед завершением.",
     "正在退役已存草稿…": "Завершение сохранённого черновика…",
