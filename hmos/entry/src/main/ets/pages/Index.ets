@@ -8677,7 +8677,7 @@ struct Index {
           retryImage: (id: string): void => this.inlineImages.retry(id),
           imageError: (id: string, path: string): void => this.inlineImages.decodeFailed(id, path),
           openLink: (href: string): void => { this.openMarkdownLink(href); } })
-      }.alignItems(HorizontalAlign.Start).width('100%').padding(8)
+      }.alignItems(HorizontalAlign.Start).width('100%')
     }.height(LayoutPolicy.wrapContent).constraintSize({ minHeight: 160, maxHeight: 350 }).width('100%')
       .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
       .scrollBar(BarState.Off).align(Alignment.TopStart).id('markdown-preview')
@@ -9439,6 +9439,33 @@ struct Index {
       onUncaptured: (event: string): void => this.leaseUncaptured(owner, 'title', event) })
   }
   @Builder
+  private EditorClipboardTools() {
+    Column({ space: 6 }) {
+      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
+        space: { main: LengthMetrics.vp(12), cross: LengthMetrics.vp(12) } }) {
+        PasteButton({ icon: PasteIconStyle.LINES, text: PasteDescription.PASTE, buttonType: ButtonType.Normal })
+          .height(40).fontSize(13).fontColor('#302D43').iconColor('#302D43').backgroundColor('#E9E4F8')
+          .padding({ left: 16, right: 16 }).borderRadius(12).enabled(this.canPaste()).id('editor-paste')
+          .onClick((_: ClickEvent, result: PasteButtonOnClickResult) => {
+            if (result === PasteButtonOnClickResult.SUCCESS) { this.pasteContent(); }
+            else { this.message = '剪贴板读取未获授权，请再次点击粘贴按钮。'; }
+          })
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 6 }) {
+            this.Glyph(() => 0xe0b1, 16, () => this.muted())
+            Text(this.t('导入文件')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.muted())
+          }
+        }.height(40).padding({ left: 16, right: 16 }).backgroundColor(Color.Transparent)
+          .border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(12) })
+          .enabled(this.canImportAttachment()).id('editor-import').onClick(() => this.importAttachment())
+      }.width(LayoutPolicy.wrapContent).id('editor-clipboard-actions')
+      Text(this.attachmentWorking ? this.t('正在处理附件…') : this.pasteWorking ? this.t('正在读取粘贴内容…') :
+        this.t('粘贴至{target}').replace('{target}', (): string => this.t(this.pasteTargetName())))
+        .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).lineHeight(18).fontColor(this.muted())
+        .width('100%').textAlign(TextAlign.Center).id('editor-clipboard-status')
+    }.width('100%').alignItems(HorizontalAlign.Center)
+  }
+  @Builder
   EditorContents(owner: string) {
     Flex({ direction: FlexDirection.Column, alignItems: ItemAlign.Stretch }) {
       Column() {
@@ -9451,22 +9478,7 @@ struct Index {
           StyledInputFrame({ theme: this.inputAppearance(), focused: this.editorFieldFocused(owner, 'title'),
             controlEnabled: this.editorTextEnabled('title'), content: (): void => { this.EditorTitleInput(owner); } }).width('100%')
           this.FieldCounter('title')
-          Row({ space: 8 }) {
-            PasteButton({ icon: PasteIconStyle.LINES, text: PasteDescription.PASTE, buttonType: ButtonType.Normal })
-              .height(40).fontSize(13).fontColor('#302D43').iconColor('#302D43').backgroundColor('#E9E4F8')
-              .padding({ left: 16, right: 16 }).borderRadius(12).enabled(this.canPaste()).id('editor-paste')
-              .onClick((_: ClickEvent, result: PasteButtonOnClickResult) => {
-                if (result === PasteButtonOnClickResult.SUCCESS) { this.pasteContent(); }
-                else { this.message = '剪贴板读取未获授权，请再次点击粘贴按钮。'; }
-              })
-            Button({ type: ButtonType.Normal }) { Row({ space: 6 }) { this.Glyph(() => 0xe0b1,  16, () => this.muted()); Text(this.t('导入文件')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.muted()) } }
-              .height(40).padding({ left: 16, right: 16 }).backgroundColor(Color.Transparent)
-              .border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(12) })
-              .enabled(this.canImportAttachment()).id('editor-import').onClick(() => this.importAttachment())
-          }.justifyContent(FlexAlign.Center).width('100%')
-          Text(this.attachmentWorking ? this.t('正在处理附件…') : this.pasteWorking ? this.t('正在读取粘贴内容…') :
-            this.t('粘贴至{target}').replace('{target}', (): string => this.t(this.pasteTargetName())))
-            .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).lineHeight(18).fontColor(this.muted()).width('100%')
+          this.EditorClipboardTools()
           this.EditorAttachmentNotices()
           Column({ space: 10 }) {
             Row({ space: 8 }) {
