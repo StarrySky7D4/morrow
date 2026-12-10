@@ -77,6 +77,7 @@ export function attachmentKind(name: string): string {
 
 export function attachmentPreviewKind(asset: AssetView): string {
   if (asset.kind !== 'file') { return asset.kind; }
+  if (asset.name.toLowerCase().endsWith('.pdf')) { return 'pdf'; }
   // Older imports stored some playable suffixes as ordinary files.
   const inferred = attachmentKind(asset.name);
   return inferred === 'audio' || inferred === 'video' ? inferred : asset.kind;
@@ -125,5 +126,5 @@ export function attachmentDetails(asset: AssetView): string {
 }
 
 export function attachmentPreviewable(asset: AssetView): boolean {
-  return ['image', 'gif', 'audio', 'video'].includes(attachmentPreviewKind(asset));
+  return ['image', 'gif', 'audio', 'video', 'pdf'].includes(attachmentPreviewKind(asset));
 }

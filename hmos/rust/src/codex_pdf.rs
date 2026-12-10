@@ -22,6 +22,7 @@ const MAX_SIDE: f32 = 1600.0;
 const MAX_PREVIEW_TEXT: usize = 2800;
 const MIN_IMAGE_BYTES: usize = 800;
 const MAX_IMAGE_BYTES: usize = 14000;
+const MAX_ATTACHMENT_VIEW_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_OCR_JPEG_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -33,6 +34,8 @@ struct Request {
     image_budget: usize,
     #[serde(default)]
     include_ocr_source: bool,
+    #[serde(default)]
+    attachment_view: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -48,7 +51,12 @@ pub(crate) struct PdfPage {
 
 pub(crate) fn read_page(mut file: File, input: &str) -> Result<PdfPage> {
     let request: Request = serde_json::from_str(input).map_err(|_| "InvalidRequest")?;
-    if !(MIN_IMAGE_BYTES..=MAX_IMAGE_BYTES).contains(&request.image_budget) {
+    let max_image_bytes = if request.attachment_view {
+        MAX_ATTACHMENT_VIEW_IMAGE_BYTES
+    } else {
+        MAX_IMAGE_BYTES
+    };
+    if !(MIN_IMAGE_BYTES..=max_image_bytes).contains(&request.image_budget) {
         return Err("CodexAttachmentImageBudget".into());
     }
     if request.byte_length == 0 || request.byte_length > ATTACHMENT_LIMIT {
@@ -419,6 +427,38 @@ mod tests {
         assert_eq!(
             render_page(b"Invalid PDF".to_vec(), 0, 2800, true).unwrap_err(),
             "CodexAttachmentPdfUnreadable"
+        );
+    }
+
+    #[test]
+    fn local_attachment_view_keeps_the_page_resolution_without_expanding_codex_budget() {
+        let bytes = fixture_pdf();
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&bytes).unwrap();
+        let mut request = serde_json::json!({
+            "byte_length": bytes.len(),
+            "sha256": format!("{:x}", Sha256::digest(&bytes)),
+            "offset": 1,
+            "image_budget": MAX_ATTACHMENT_VIEW_IMAGE_BYTES,
+        });
+        assert_eq!(
+            read_page(file.try_clone().unwrap(), &request.to_string()).unwrap_err(),
+            "CodexAttachmentImageBudget"
+        );
+        request["attachment_view"] = true.into();
+        let page = read_page(file.try_clone().unwrap(), &request.to_string()).unwrap();
+        assert_eq!(page.pages, 3);
+        assert_eq!(page.next_offset, Some(2));
+        let image = STANDARD
+            .decode(page.image.strip_prefix("data:image/jpeg;base64,").unwrap())
+            .unwrap();
+        assert!(image.len() > MAX_IMAGE_BYTES && image.len() <= MAX_ATTACHMENT_VIEW_IMAGE_BYTES);
+        let decoded = image::load_from_memory(&image).unwrap();
+        assert_eq!(decoded.width().max(decoded.height()), 1600);
+        request["image_budget"] = (MAX_ATTACHMENT_VIEW_IMAGE_BYTES + 1).into();
+        assert_eq!(
+            read_page(file, &request.to_string()).unwrap_err(),
+            "CodexAttachmentImageBudget"
         );
     }
 }

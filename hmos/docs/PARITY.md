@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-11 **v209 / dev199** 草稿和卡片详情接入本地 PDF 阅读。按原卡片修订或草稿附件读取校验副本，复用 Rust PDF 页渲染和现有图片缩放。查看、调用默认应用和导出均使用原附件身份。[v209 验证](../reports/ui-source/v209/validation.md)
+
 2026-12-11 **v208 / dev198** 对照 Flutter 的 `errorText`，新建和编辑卡片共用标题必填提示、错误描边与计数行。焦点回到当前草稿的标题，修正后继续使用原 Rust 草稿和卡片保存流程。[v208 验证](../reports/ui-source/v208/validation.md)
 
 2026-12-11 **v207 / dev197** 已保存卡片编辑器复用参照 Flutter 待办表单的详情输入组件。两个入口共用浮动标签、主题边线、光标和选区样式。编辑器沿用原生选区、草稿归属、输入规则和 Rust TaskId 提交路径。[v207 验证](../reports/ui-source/v207/validation.md)

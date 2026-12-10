@@ -975,6 +975,37 @@ test('PDF without PDFKit uses the verified private descriptor and releases it on
   assert.deepEqual(calls, [...lifecycle, ...lifecycle]);
 });
 
+test('local PDF viewing reads a verified dialog file with the separate page-image budget', async () => {
+  const calls = [];
+  const page = { text: '', image: 'data:image/jpeg;base64,/9j/AAAA', pages: 3, next_offset: 2,
+    text_preview_truncated: false };
+  const { readAttachmentPdfPage } = load('CodexAttachment', {
+    './CodexText': codexText,
+    'libmorrow.so': { default: { async codexPdf(request, fd) {
+      assert.equal(fd, 81);
+      assert.deepEqual(JSON.parse(request), { byte_length: 1024, sha256: asset.sha256, offset: 1,
+        image_budget: 2 * 1024 * 1024, attachment_view: true });
+      calls.push('read');
+      return JSON.stringify({ ok: true, page });
+    } } },
+    '@kit.ArkTS': kit, '@kit.CoreVisionKit': {}, '@kit.ImageKit': {}, '@kit.PDFKit': {},
+    '@kit.CoreFileKit': { fileIo: { OpenMode: { READ_ONLY: 0, NOFOLLOW: 65536 },
+      async open(filePath, flags) {
+        assert.equal(filePath, '/private/dialog/data');
+        assert.equal(flags, 65536);
+        calls.push('open');
+        return { fd: 81 };
+      },
+      async close() { calls.push('close'); },
+    } },
+    './AttachmentFiles': { ATTACHMENT_EXPORT_LIMIT: 200 * 1024 * 1024 }, './Workbench': {},
+  });
+  const preview = { purpose: 'dialog', path: '/private/dialog/data', byte_length: '1024', sha256: asset.sha256 };
+  assert.deepEqual(plain(await readAttachmentPdfPage(preview, 1)), page);
+  await assert.rejects(readAttachmentPdfPage({ ...preview, purpose: 'inline' }, 1), /CodexAttachmentPdfUnreadable/);
+  assert.deepEqual(calls, ['open', 'read', 'close']);
+});
+
 function opticalAttachment({ usePdfKit = false, text = '', recognize, init = async () => true }) {
   const events = [];
   const large = Buffer.alloc(3000, 0x41), small = Buffer.alloc(900, 0x42);

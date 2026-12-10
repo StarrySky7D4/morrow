@@ -51,6 +51,20 @@ test('actual ETS model and component-method harness expose their fresh source id
   assert.equal(typeof component.AttachmentImagePreview, 'function');
 });
 
+test('a changed PDF page requires its own decode and starts at fit-to-page zoom', () => {
+  const fixture = componentFixture(), view = fixture.view;
+  view.zoomFor(fixture.session, .25);
+  assert.equal(view.zoom, 1.25);
+  view.pageImage = 'data:image/jpeg;base64,new-page';
+  view.previewChanged();
+  fixture.decode({ loadingStatus: 1, width: 2000, height: 1000 });
+  assert.equal(view.decoded, false);
+  assert.equal(view.zoom, 1);
+  const second = view.completeFor(view.preview.token, view.pageImage, view.epoch);
+  second({ loadingStatus: 1, width: 1200, height: 1600 });
+  assert.equal(view.decoded, true);
+});
+
 test('tight Flutter layout box has effective scale 1 through 2.5 with clipped pan at identity', () => {
   const f = fixture(), p = f.model.beginPinch(f.scope, 1, 310, 160);
   f.model.movePinch(p, .8, 400, 240); assert.deepEqual(plain(f.model.view()), expected());

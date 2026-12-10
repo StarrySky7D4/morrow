@@ -4,7 +4,7 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import { textRecognition } from '@kit.CoreVisionKit';
 import { image } from '@kit.ImageKit';
 import { pdfService } from '@kit.PDFKit';
-import { AttachmentFiles, ATTACHMENT_EXPORT_LIMIT } from './AttachmentFiles';
+import { AttachmentFiles, ATTACHMENT_EXPORT_LIMIT, VerifiedPreview } from './AttachmentFiles';
 import { AssetView } from './Attachments';
 import { CardView, workbench } from './Workbench';
 import { scalarPrefix } from './CodexText';
@@ -28,8 +28,10 @@ interface AttachmentRequest {
   codex_attachment_offset?: number;
 }
 interface TextReply { ok: boolean; error: string; codex_attachment?: CodexAttachmentPage; }
-interface PdfRequest { byte_length: number; sha256: string; offset: number; image_budget: number; include_ocr_source?: boolean; }
-interface PdfPreview {
+interface PdfRequest {
+  byte_length: number; sha256: string; offset: number; image_budget: number; include_ocr_source?: boolean; attachment_view?: boolean;
+}
+export interface PdfPreview {
   text: string; pages: number; next_offset: number | null; image: string; text_preview_truncated: boolean; ocr_jpeg?: string;
 }
 interface PdfReply { ok: boolean; error?: string; page?: PdfPreview; }
@@ -152,6 +154,16 @@ async function readPortablePdf(path: string, expected: PdfRequest): Promise<PdfP
     }
     return page;
   } finally { await fs.close(file); }
+}
+
+export async function readAttachmentPdfPage(preview: VerifiedPreview, page: number): Promise<PdfPreview> {
+  const length = Number(preview.byte_length);
+  if (preview.purpose !== 'dialog' || !Number.isSafeInteger(length) || length < 1 || length > ATTACHMENT_EXPORT_LIMIT ||
+    !/^[0-9a-f]{64}$/.test(preview.sha256) || !Number.isSafeInteger(page) || page < 0) {
+    throw new Error('CodexAttachmentPdfUnreadable');
+  }
+  return readPortablePdf(preview.path, { byte_length: length, sha256: preview.sha256, offset: page,
+    image_budget: 2 * 1024 * 1024, attachment_view: true });
 }
 
 async function readOpticalText(jpeg: string): Promise<string> {

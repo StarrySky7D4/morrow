@@ -87,12 +87,12 @@ test('reducing motion during exit resolves it once and destruction cancels stale
 
 const pageMethods = [
   'studioDialogsAnimate', 'beginStudioExit', 'finishStudioExit', 'revokeEditorView',
-  'studioDialogWidth', 'studioDialogHeight', 'attachmentPreviewIsMedia', 'attachmentPreviewContentWidth',
+  'studioDialogWidth', 'studioDialogHeight', 'attachmentPreviewIsMedia', 'attachmentPreviewWidth', 'attachmentPreviewContentWidth',
   'attachmentPreviewCanvasHeight', 'attachmentImageControlHeight', 'attachmentPreviewPreferredHeight', 'resizeAttachmentPreview',
   'previewAttachment', 'attachmentTileActionId', 'attachmentPreviewExiting', 'requestAttachmentPreviewClose',
   'closeAttachmentPreview', 'attachmentPreviewCloseLabel', 'restoreAttachmentFocus',
   'updateAttachmentScreen',
-  'canOpenFailedAttachment', 'requestAttachmentFallback', 'openAttachmentAfterPreview',
+  'canOpenPreviewExternally', 'requestAttachmentFallback', 'openAttachmentAfterPreview',
 ];
 const pageExports = {};
 const dialogFocusFrame = pageSource.match(/^class DialogFocusFrame extends FrameCallback \{\r?\n[\s\S]*?^\}/m)?.[0];
@@ -100,7 +100,7 @@ assert.ok(dialogFocusFrame);
 vm.runInNewContext(compile(`${dialogFocusFrame}\nexport class ActualPage {
 ${pageMethods.map(name => member(name)).join('\n')}
 ${member('restoreTaskRenameFocus')}
-}`), { exports: pageExports, FrameCallback: class {},
+}`), { exports: pageExports, FrameCallback: class {}, pdfPageControlsHeight: 44,
   attachmentPreviewable: () => true, attachmentPreviewKind: () => 'image' });
 
 test('closing task rename restores the opener after rendering only on the original card', () => {
@@ -336,9 +336,9 @@ test('media fallback waits for dialog exit and verified preview release before o
   let allowRelease;
   const releasing = new Promise(resolve => { allowRelease = resolve; });
   page.releaseImageToken = async token => { events.push('release-' + token); await releasing; };
-  assert.equal(page.canOpenFailedAttachment(), true);
+  assert.equal(page.canOpenPreviewExternally(), true);
   page.requestAttachmentFallback();
-  assert.equal(page.canOpenFailedAttachment(), false);
+  assert.equal(page.canOpenPreviewExternally(), false);
   page.requestAttachmentFallback();
   assert.deepEqual(events, []);
   page.finishStudioExit('attachment');
@@ -348,6 +348,18 @@ test('media fallback waits for dialog exit and verified preview release before o
   await new Promise(setImmediate);
   assert.deepEqual(events, ['restore-window', 'dispose-player', 'release-verified-file', 'open-system']);
   assert.equal(page.attachmentPreviewOpen, false);
+});
+
+test('a verified PDF can open in the default application without a media error', () => {
+  const { page } = attachment();
+  page.attachmentWorking = false;
+  page.attachmentPreviewKind = 'pdf';
+  page.mediaView = { phase: 'idle' };
+  page.fileOpenState = { retained: false, busy: false };
+  page.attachmentPreviewFallback = async () => {};
+  assert.equal(page.canOpenPreviewExternally(), true);
+  page.fileOpenState.retained = true;
+  assert.equal(page.canOpenPreviewExternally(), false);
 });
 
 test('media fallback does not carry an ambiguous or stale preview through to another app', async () => {

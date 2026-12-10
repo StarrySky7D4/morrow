@@ -6,6 +6,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { MarkdownDoc, MarkdownPreviewCoordinator, MarkdownAttachment, collectMarkdownImages, resolveMarkdownImage } from '../model/Markdown';
 import { MarkdownPreview } from './MarkdownPreview';
 import { AttachmentImagePreview } from './AttachmentImagePreview';
+import { AttachmentPdfPreview, pdfPageControlsHeight } from './AttachmentPdfPreview';
 import { AttachmentMediaPreview, createAttachmentPlayer } from './AttachmentMediaPreview';
 import { AttachmentPlayback, PlaybackSource, PlaybackView } from '../model/AttachmentPlayback';
 import { MusicWorkbench } from '../model/MusicWorkbench';
@@ -3108,15 +3109,15 @@ struct Index {
       if (!this.pageAlive || epoch !== this.attachmentPreviewEpoch || (c ? this.detailId !== c.id : this.editorDraft !== draft) ||
         this.attachmentReadRequest(asset, c, review) !== original) { return; }
       this.attachmentPreview = verified; candidate = undefined;
+      if (['pdf', 'audio', 'video'].includes(kind) && !attachmentOpenBlocked(asset.name)) {
+        this.attachmentPreviewFallback = async (): Promise<void> => {
+          if (c ? this.detailId !== c.id : this.editorDraft !== draft) { return; }
+          try { if (this.attachmentReadRequest(asset, c, review) !== original) { return; } }
+          catch (_) { return; }
+          await this.openSystemAttachment(asset, true, c, review);
+        };
+      }
       if (kind === 'audio' || kind === 'video') {
-        if (!attachmentOpenBlocked(asset.name)) {
-          this.attachmentPreviewFallback = async (): Promise<void> => {
-            if (c ? this.detailId !== c.id : this.editorDraft !== draft) { return; }
-            try { if (this.attachmentReadRequest(asset, c, review) !== original) { return; } }
-            catch (_) { return; }
-            await this.openSystemAttachment(asset, true, c, review);
-          };
-        }
         await this.music?.pauseForMedia();
         if (!this.pageAlive || !this.foreground || epoch !== this.attachmentPreviewEpoch) { return; }
         const source = new PlaybackSource(); source.token = verified.token; source.path = verified.path;
@@ -3134,15 +3135,16 @@ struct Index {
   private attachmentPreviewExiting(): boolean {
     return this.studioClosing === 'attachment' || this.attachmentPreviewClosing;
   }
-  private canOpenFailedAttachment(): boolean {
+  private canOpenPreviewExternally(): boolean {
     return this.pageAlive && this.foreground && !this.busy && !this.attachmentWorking &&
       this.attachmentPreviewOpen && !this.attachmentPreviewExiting() && !this.mediaFullscreen &&
-      this.mediaView.phase === 'failed' && this.mediaView.token === this.attachmentPreview?.token &&
-      !!this.attachmentPreviewFallback && !this.fileOpenState.retained && !this.fileOpenState.busy;
+      !!this.attachmentPreview && !!this.attachmentPreviewFallback && !this.fileOpenState.retained && !this.fileOpenState.busy &&
+      (this.attachmentPreviewKind === 'pdf' ||
+        this.mediaView.phase === 'failed' && this.mediaView.token === this.attachmentPreview.token);
   }
   private requestAttachmentFallback(): void {
     const open = this.attachmentPreviewFallback;
-    if (!open || !this.canOpenFailedAttachment()) { return; }
+    if (!open || !this.canOpenPreviewExternally()) { return; }
     this.attachmentPreviewEpoch++;
     this.beginStudioExit('attachment', (): void => { this.openAttachmentAfterPreview(open); });
   }
@@ -8510,10 +8512,13 @@ struct Index {
     return Math.max(32, this.studioDialogHeight() - 244);
   }
   private attachmentPreviewIsMedia(): boolean { return ['audio', 'video'].includes(this.attachmentPreviewKind); }
+  private attachmentPreviewWidth(): number {
+    return this.studioDialogWidth(this.attachmentPreviewKind === 'pdf' ? 820 : 460);
+  }
   private attachmentPreviewContentWidth(): number {
     if (this.mediaFullscreen) { return Math.max(1, this.viewportWidth); }
     const edge = this.glassBorder().width;
-    return Math.max(1, this.studioDialogWidth(460) - 48 - (typeof edge === 'number' ? edge * 2 : 0));
+    return Math.max(1, this.attachmentPreviewWidth() - 48 - (typeof edge === 'number' ? edge * 2 : 0));
   }
   private attachmentPreviewCanvasHeight(): number {
     const preferred = this.attachmentPreviewPreferredHeight();
@@ -8521,9 +8526,14 @@ struct Index {
     const frame = this.attachmentPreviewFrameHeight < 0 ? preferred : Math.min(preferred, this.attachmentPreviewFrameHeight);
     return Math.max(1, frame - this.attachmentImageControlHeight());
   }
-  private attachmentImageControlHeight(): number { return this.attachmentPreviewIsMedia() ? 0 : 40; }
+  private attachmentImageControlHeight(): number {
+    if (this.attachmentPreviewIsMedia()) { return 0; }
+    return this.attachmentPreviewKind === 'pdf' ? 40 + pdfPageControlsHeight : 40;
+  }
   private attachmentPreviewPreferredHeight(): number {
-    return this.mediaFullscreen ? this.viewportHeight : 320 + this.attachmentImageControlHeight();
+    if (this.mediaFullscreen) { return this.viewportHeight; }
+    const canvas = this.attachmentPreviewKind === 'pdf' ? Math.max(160, this.studioDialogHeight() - 252) : 320;
+    return canvas + this.attachmentImageControlHeight();
   }
   private resizeAttachmentPreview(height: number): void {
     const measured = Math.floor(height);
@@ -8659,6 +8669,11 @@ struct Index {
             onSurfaceGone: (token: string, id: string): void => this.mediaPlayback.clearSurface(token, id),
             onBackground: (token: string): void => { if (token) { this.mediaPlayback.pauseForBackground(token); } },
             onFullscreen: (token: string): void => { this.switchMediaFullscreen(token); } })
+        } else if (this.attachmentPreviewKind === 'pdf') {
+          AttachmentPdfPreview({ preview: this.attachmentPreview, loading: this.attachmentPreviewLoading, failure: this.attachmentPreviewFailure,
+            foreground: this.foreground && !this.attachmentPreviewExiting(), motionEnabled: !this.textureMotionReduced,
+            contentWidth: this.attachmentPreviewContentWidth(), contentHeight: this.attachmentPreviewCanvasHeight(),
+            ink: this.ink(), muted: this.muted(), accent: this.accent(), family: this.fontFamily || 'HarmonyOS Sans', locale: this.locale })
         } else {
           AttachmentImagePreview({ preview: this.attachmentPreview, loading: this.attachmentPreviewLoading, failure: this.attachmentPreviewFailure,
             foreground: this.foreground && !this.attachmentPreviewExiting(), motionEnabled: !this.textureMotionReduced,
@@ -8690,10 +8705,10 @@ struct Index {
           }
           Divider().color(this.line()).margin({ top: 20, bottom: 16 })
           Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End, space: { main: LengthMetrics.vp(8) } }) {
-            if (this.mediaView.phase === 'failed' && this.attachmentPreviewFallback) {
+            if (this.attachmentPreviewKind === 'pdf' || this.mediaView.phase === 'failed' && this.attachmentPreviewFallback) {
               Button(this.t('使用默认应用打开'), { type: ButtonType.Normal }).fontFamily(this.fontFamily || 'HarmonyOS Sans')
                 .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40)
-                .id('attachment-preview-system-open').enabled(this.canOpenFailedAttachment())
+                .id('attachment-preview-system-open').enabled(this.canOpenPreviewExternally())
                 .onClick(() => this.requestAttachmentFallback())
             }
             Button(this.t(this.attachmentPreviewCloseLabel()), { type: ButtonType.Normal }).fontFamily(this.fontFamily || 'HarmonyOS Sans')
@@ -8703,7 +8718,7 @@ struct Index {
         }.width('100%').flexShrink(0)
       }
     }.height(this.mediaFullscreen ? '100%' : LayoutPolicy.wrapContent).padding(this.mediaFullscreen ? 0 : 24)
-      .width(this.mediaFullscreen ? this.viewportWidth : this.studioDialogWidth(460))
+      .width(this.mediaFullscreen ? this.viewportWidth : this.attachmentPreviewWidth())
       .constraintSize({ maxHeight: this.mediaFullscreen ? this.viewportHeight : this.studioDialogHeight() })
       .backdropBlur(this.mediaFullscreen ? 0 : this.backdropRadius(this.glassPaint('dialog').blur))
       .linearGradient(this.mediaFullscreen ? { colors: [[Color.Black, 0], [Color.Black, 1]] } : this.glassPaint('dialog').gradient)

@@ -8,6 +8,7 @@ import { uiText } from '../model/UiStrings';
 @Component
 export struct AttachmentImagePreview {
   @Prop @Watch('previewChanged') preview: VerifiedPreview | undefined = undefined;
+  @Prop @Watch('previewChanged') pageImage: string = '';
   @Prop @Watch('availabilityChanged') loading: boolean = false;
   @Prop @Watch('availabilityChanged') failure: string = '';
   @Prop @Watch('availabilityChanged') foreground: boolean = true;
@@ -36,6 +37,7 @@ export struct AttachmentImagePreview {
     this.alive = false; this.epoch++; this.gestures.dispose(); this.imageSession = new ImagePreviewSession(); this.syncView();
   }
   private t(value: string): string { return uiText(value, this.locale); }
+  private imageUri(): string { return this.pageImage || this.preview?.uri || ''; }
   private previewChanged(): void {
     this.epoch++; this.decoded = false; this.decodeFailed = false;
     this.gestures.bind(this.preview?.token || '', this.contentWidth, this.contentHeight); this.refreshSession(); this.syncView();
@@ -53,7 +55,7 @@ export struct AttachmentImagePreview {
   }
   private refreshSession(): void {
     const session = new ImagePreviewSession(); session.token = this.preview?.token || '';
-    session.uri = this.preview?.uri || ''; session.name = this.preview?.name || '';
+    session.uri = this.imageUri(); session.name = this.preview?.name || '';
     session.epoch = this.epoch; session.identity = ++this.sessionSerial;
     session.scope = this.gestures.scope(); this.imageSession = session;
   }
@@ -62,11 +64,11 @@ export struct AttachmentImagePreview {
   }
   private ownsSession(session: ImagePreviewSession): boolean {
     return this.alive && this.imageSession === session && session.epoch === this.epoch && !!session.token &&
-      session.token === this.preview?.token && session.uri === this.preview?.uri;
+      session.token === this.preview?.token && session.uri === this.imageUri();
   }
   private canInteract(): boolean {
     return this.alive && this.foreground && this.canvasVisible && this.decoded && !this.decodeFailed && !this.loading &&
-      this.failure.length === 0 && !!this.preview?.token && !!this.preview?.uri;
+      this.failure.length === 0 && !!this.preview?.token && !!this.imageUri();
   }
   private admitted(session: ImagePreviewSession): boolean { return this.ownsSession(session) && this.canInteract(); }
   private resetFor(session: ImagePreviewSession): void {
@@ -89,7 +91,7 @@ export struct AttachmentImagePreview {
   }
   private completeFor(token: string, uri: string, epoch: number): (event?: ImageLoadResult) => void {
     return (event?: ImageLoadResult): void => {
-      if (!this.alive || this.epoch !== epoch || this.preview?.token !== token || this.preview?.uri !== uri ||
+      if (!this.alive || this.epoch !== epoch || this.preview?.token !== token || this.imageUri() !== uri ||
         this.decodeFailed || !event) { return; }
       // A successful source read (status 0) is not proof of decoding (status 1).
       if (event.loadingStatus === 1 && Number.isFinite(event.width) && event.width > 0 &&
@@ -100,7 +102,7 @@ export struct AttachmentImagePreview {
   }
   private failureFor(token: string, uri: string, epoch: number): () => void {
     return (): void => {
-      if (this.alive && this.epoch === epoch && this.preview?.token === token && this.preview?.uri === uri) {
+      if (this.alive && this.epoch === epoch && this.preview?.token === token && this.imageUri() === uri) {
         this.decodeFailed = true; this.decoded = false; this.gestures.bind(token, this.contentWidth, this.contentHeight);
         this.refreshSession(); this.syncView();
       }
