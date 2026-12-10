@@ -61,13 +61,9 @@ impl WorkbenchState {
         let id = projected.card().summary().id;
         self.grant(&id, GrantKind::EditContent)?;
         let start = self.start;
-        let result = projected.commit(
-            &mut self.host,
-            self.pool
-                .root(self.plugin.as_ref().ok_or("plugin unavailable")?)?
-                .connection(),
-            || now(start),
-        );
+        let result = self.with_content_connection(|host, connection| {
+            projected.commit(host, connection, || now(start))
+        });
         let revoked = self.revoke(&id, GrantKind::EditContent);
         let receipt = result?;
         revoked?;

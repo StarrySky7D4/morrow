@@ -7,7 +7,10 @@ import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
 
 import 'main.dart' show Idea, MorrowApp;
+import 'plugins/editor_recovery.dart';
+import 'plugins/editor_session.dart';
 import 'plugins/studio_storage.dart';
+import 'plugins/versioned_content.dart';
 import 'plugins/workbench_channel_android.dart';
 import 'plugins/workbench_backend.dart';
 import 'plugins/workbench_native.dart';
@@ -54,6 +57,7 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
         await _verifySettingsReadOnly(opened);
         await _verifyCardWrites(opened);
         await _verifyAttachment(opened, channel);
+        await _verifyVersionedEditor(opened);
         final lyrics = await opened.studio.parseLyrics('[00:01.25]Android');
         if (lyrics.length != 1 ||
             lyrics.single.time != const Duration(milliseconds: 1250) ||
@@ -197,6 +201,107 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
     debugPrint('Morrow Android audited attachment bytes verified.');
   }
 
+  Future<void> _verifyVersionedEditor(RustWorkbench host) async {
+    const id = 'android-workbench-versioned-editor';
+    const title = 'Android 版本化编辑已封存';
+    const task = '重复任务';
+    final content = host.versionedContent;
+    final page = await host.loadWorkspaceContent();
+    if (!page.any((card) => card.id == id)) {
+      await host.apply(
+        PluginAction.create,
+        Idea(
+          'Android 任务升级验证',
+          '初稿',
+          '灵感',
+          Idea.icons.first,
+          const Color(0xff2563eb),
+          id: id,
+          todos: const [task, task],
+          completed: const {task},
+        ),
+        operation: '$id-create',
+      );
+    }
+    var current = await content.read(id);
+    if (current.formatVersion == 1) {
+      final plan = await content.planMigration(id);
+      current = (await content.migrate(plan)).current;
+      if (!(await content.migrate(plan)).receipt.repeated) {
+        throw StateError('Android task upgrade retry lost its receipt');
+      }
+    }
+    final taskIds = current.tasks.map((item) => item.id).toList();
+    if (current.origin?.sourceRevision != BigInt.one ||
+        taskIds.toSet().length != 2 ||
+        current.tasks.any((item) => item.text != task)) {
+      throw StateError('Android task upgrade did not preserve the baseline');
+    }
+    if (current.revision == BigInt.two) {
+      if (current.ambiguousCount != 2) {
+        throw StateError('Android upgrade lost an ambiguous task');
+      }
+      final editor = await host.openVersionedEditor(id);
+      try {
+        final paste = await editor.studio.capture('html', '<b>Android</b>');
+        await editor.recordPaste(
+          PasteInsertion(
+            id: '$id-paste',
+            field: 'description',
+            before: current.description,
+            startUtf16: 0,
+            endUtf16: current.description.length,
+            parts: [PastePart.ticket(paste.ticket!)],
+            after: paste.markdown,
+          ),
+        );
+        final saved = await editor.save(
+          CardEditFields(
+            title: title,
+            description: paste.markdown,
+            hypothesis: current.hypothesis,
+            conclusion: current.conclusion,
+            icon: current.icon,
+            color: current.color,
+            assets: current.assets,
+          ),
+          EditorFields(
+            title: title,
+            description: paste.markdown,
+            hypothesis: current.hypothesis,
+            conclusion: current.conclusion,
+            todos: '',
+          ),
+        );
+        current = saved.current;
+        await (editor as VersionedEditorAcknowledgement).acknowledgePresented(
+          saved.receipt,
+        );
+      } finally {
+        await editor.close();
+      }
+    }
+    if (current.revision == BigInt.from(3)) {
+      current = (await content.editTasks(
+        '$id-task',
+        id,
+        current.revision,
+        TaskEditCommand.setCompletion(taskIds.first, true),
+      )).current;
+    }
+    if (current.revision != BigInt.from(4) ||
+        current.title != title ||
+        current.description != '**Android**' ||
+        !listEquals(current.tasks.map((task) => task.id).toList(), taskIds) ||
+        current.tasks.first.completion != VersionedTaskCompletion.complete ||
+        current.tasks.last.completion !=
+            VersionedTaskCompletion.legacyAmbiguous ||
+        (await host.inspectEditorRecoveries(id: id)).isNotEmpty) {
+      throw StateError('Android versioned editor evidence does not match');
+    }
+    debugPrint('Morrow Android versioned editor and TaskId upgrade verified.');
+  }
+
   Future<void> _close(RustWorkbench host) async {
     try {
       await host.close();
@@ -219,7 +324,7 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
         workbench: host,
         initialWarning: host.maintenanceWarning,
         pluginManagementAvailable: false,
-        simpleCardPreview: true,
+        androidWorkbenchPreview: true,
         cardAttachmentImport:
             (host.channel as AndroidWorkbenchChannel).prepareAttachment,
       );

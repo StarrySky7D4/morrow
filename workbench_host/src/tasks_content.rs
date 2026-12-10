@@ -114,6 +114,14 @@ impl WorkbenchState {
         })
     }
     pub(super) fn captured_task(&mut self, invocation: &Invocation) -> Result<Evidence> {
+        #[cfg(target_os = "android")]
+        if let Some(guest) = &mut self.android_guest {
+            let package = self.bundle.as_ref().ok_or("Android workbench package unavailable")?;
+            return guest
+                .run(package, invocation, true)?
+                .1
+                .ok_or_else(|| "missing Android guest observation".into());
+        }
         let result = self.pool.record_transform(
             self.manager.as_ref().ok_or("plugin manager unavailable")?,
             &mut self.host,
@@ -153,13 +161,9 @@ impl WorkbenchState {
         let id = projected.card().summary().id;
         self.grant(&id, GrantKind::EditContent)?;
         let start = self.start;
-        let result = projected.commit(
-            &mut self.host,
-            self.pool
-                .root(self.plugin.as_ref().ok_or("plugin unavailable")?)?
-                .connection(),
-            || now(start),
-        );
+        let result = self.with_content_connection(|host, connection| {
+            projected.commit(host, connection, || now(start))
+        });
         let revoked = self.revoke(&id, GrantKind::EditContent);
         let receipt = result?;
         revoked?;
@@ -169,13 +173,9 @@ impl WorkbenchState {
         let id = projected.card().summary().id;
         self.grant(&id, GrantKind::EditContent)?;
         let start = self.start;
-        let result = projected.commit(
-            &mut self.host,
-            self.pool
-                .root(self.plugin.as_ref().ok_or("plugin unavailable")?)?
-                .connection(),
-            || now(start),
-        );
+        let result = self.with_content_connection(|host, connection| {
+            projected.commit(host, connection, || now(start))
+        });
         let revoked = self.revoke(&id, GrantKind::EditContent);
         let receipt = result?;
         revoked?;

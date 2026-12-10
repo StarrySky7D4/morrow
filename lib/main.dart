@@ -139,7 +139,7 @@ class MorrowApp extends StatefulWidget {
     this.tipPreferences,
     this.cardOrderPreferences,
     this.pluginManagementAvailable = true,
-    this.simpleCardPreview = false,
+    this.androidWorkbenchPreview = false,
     this.cardAttachmentImport,
   });
   final CardOrderPreferences? cardOrderPreferences;
@@ -148,7 +148,7 @@ class MorrowApp extends StatefulWidget {
   final Locale? initialLocale;
   final String? libraryDirectory;
   final bool pluginManagementAvailable;
-  final bool simpleCardPreview;
+  final bool androidWorkbenchPreview;
   final Future<IdeaAttachment> Function(XFile)? cardAttachmentImport;
 
   /// Signals the first laid-out workbench, after restoration and localization.
@@ -672,7 +672,7 @@ class _MorrowAppState extends State<MorrowApp> {
       home: Studio(
         libraryDirectory: widget.libraryDirectory,
         pluginManagementAvailable: widget.pluginManagementAvailable,
-        simpleCardPreview: widget.simpleCardPreview,
+        androidWorkbenchPreview: widget.androidWorkbenchPreview,
         cardAttachmentImport: widget.cardAttachmentImport,
         desktopCaption: widget.nativeBackground != null && isWindowsDesktop,
         palette: palette,
@@ -722,7 +722,7 @@ class _MorrowAppState extends State<MorrowApp> {
         workbench: widget.workbench,
         restored: restored,
         onSave: saveContent,
-        onWorkspaceCardsChanged: widget.simpleCardPreview
+        onWorkspaceCardsChanged: widget.androidWorkbenchPreview
             ? (cards) => restored = {...?restored, 'workspaceIdeas': cards}
             : null,
         onReady: (data) {
@@ -911,7 +911,7 @@ class Studio extends StatefulWidget {
     this.desktopCaption = false,
     this.onSurfaces,
     this.pluginManagementAvailable = true,
-    this.simpleCardPreview = false,
+    this.androidWorkbenchPreview = false,
     this.cardAttachmentImport,
   });
   final ValueChanged<SurfaceSettings>? onSurfaces;
@@ -919,7 +919,7 @@ class Studio extends StatefulWidget {
   final String? libraryDirectory;
   final bool desktopCaption;
   final bool pluginManagementAvailable;
-  final bool simpleCardPreview;
+  final bool androidWorkbenchPreview;
   final Future<IdeaAttachment> Function(XFile)? cardAttachmentImport;
   final ValueChanged<List<Idea>>? onWorkspaceCardsChanged;
   final Palette palette;
@@ -1717,10 +1717,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   }
 
   bool get _usesHostQueries =>
-      !widget.simpleCardPreview && (widget.workbench?.writable ?? false);
+      !widget.androidWorkbenchPreview && (widget.workbench?.writable ?? false);
 
   void pluginProjection() {
-    if (widget.simpleCardPreview) return;
+    if (widget.androidWorkbenchPreview) return;
     _queries.select(widget.workbench, (
       contentGeneration: _contentGeneration,
       section: section,
@@ -2311,7 +2311,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       else
         Expanded(child: searchField()),
       const SizedBox(width: 8),
-      if (!widget.simpleCardPreview &&
+      if (!widget.androidWorkbenchPreview &&
           (widget.workbench is WorkbenchEditorDraftRecovery ||
               widget.workbench is WorkbenchEditorDraftHandoffProposalSupport ||
               (widget.workbench is WorkbenchEditorRecovery &&
@@ -2358,14 +2358,14 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
               ),
           ],
         )
-      else if (!widget.simpleCardPreview && widget.workbench is WorkbenchEditorRecovery)
+      else if (widget.workbench is WorkbenchEditorRecovery)
         IconButton(
           key: const ValueKey('editor-recovery-open'),
           tooltip: l.mainEditorRecoveryTitle,
           onPressed: reviewEditorRecovery,
           icon: Icon(Icons.history_rounded, size: 19, color: p.muted),
         )
-      else if (!widget.simpleCardPreview && widget.workbench is WorkbenchEditorDraftImportSupport)
+      else if (!widget.androidWorkbenchPreview && widget.workbench is WorkbenchEditorDraftImportSupport)
         IconButton(
           key: const ValueKey('draft-import-recovery-open'),
           tooltip: l.mainDraftImportRecoveryTitle,
@@ -4508,12 +4508,18 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   }
 
   Future<WorkbenchEditorSession?> _openEditor(String id, bool create) async {
-    if (widget.simpleCardPreview) return null;
     final backend = widget.workbench;
     if (backend case WorkbenchEditorSupport editor) {
       return editor.openEditor(id, create: create);
     }
     return null;
+  }
+
+  WorkbenchEditorDraftRuntime? _draftRuntimeFor(WorkbenchBackend? backend) {
+    return !widget.androidWorkbenchPreview &&
+            backend is WorkbenchEditorDraftRuntime
+        ? backend as WorkbenchEditorDraftRuntime
+        : null;
   }
 
   Future<EditorDraftOwner?> _retainEditorDraft(
@@ -4522,7 +4528,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     Idea? idea,
     required String category,
   }) async {
-    if (backend is! WorkbenchEditorDraftRuntime || editor == null) return null;
+    final runtime = _draftRuntimeFor(backend);
+    if (runtime == null || editor == null) return null;
     EditorDraftTextValue raw(String value) => EditorDraftTextValue(
       text: value,
       selectionBase: -1,
@@ -4532,7 +4539,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       composingStart: -1,
       composingEnd: -1,
     );
-    return (backend as WorkbenchEditorDraftRuntime).createEditorDraftOwner(
+    return runtime.createEditorDraftOwner(
       editor: editor,
       create: idea == null,
       attachments: idea?.attachments ?? const [],
@@ -4730,9 +4737,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         codexTitle: codexTitle,
         editor: editor,
         draftOwner: draftOwner,
-        draftRuntime: backend is WorkbenchEditorDraftRuntime
-            ? backend as WorkbenchEditorDraftRuntime
-            : null,
+        draftRuntime: _draftRuntimeFor(backend),
         isCurrent: () => mounted && identical(widget.workbench, backend),
         initialFavorite: section == WorkbenchPage.favorites,
         plugin: widget.workbench?.studio,
@@ -4988,6 +4993,78 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     );
   }
 
+  Future<void> _upgradeAndroidCard(Idea idea) async {
+    final backend = widget.workbench;
+    if (!widget.androidWorkbenchPreview ||
+        backend is! WorkbenchVersionedContent ||
+        backend is! WorkbenchMixedContent ||
+        idea.versioned != null ||
+        !canChangeCard(idea)) {
+      return;
+    }
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(zh ? '升级任务清单' : 'Upgrade checklist'),
+        content: Text(
+          zh
+              ? '升级后可独立编辑每个任务。同名任务的旧完成状态需要逐项确认。此升级无法撤销。'
+              : 'After the upgrade, you can edit each task separately. Review completion for tasks that shared a name. This upgrade cannot be undone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: Text(MaterialLocalizations.of(dialogContext).cancelButtonLabel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text(zh ? '升级' : 'Upgrade'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true ||
+        !mounted ||
+        !identical(widget.workbench, backend) ||
+        !canChangeCard(idea)) {
+      return;
+    }
+
+    final content = (backend as WorkbenchVersionedContent).versionedContent;
+    Idea? upgraded;
+    _pluginBusyOwner = backend;
+    try {
+      final plan = await content.planMigration(idea.id);
+      if (plan.sourceRevision != idea.contentRevision) {
+        throw StateError('Card changed before the upgrade');
+      }
+      if (!mounted || !identical(widget.workbench, backend)) return;
+      final committed = await content.migrate(plan);
+      final updated = await (backend as WorkbenchMixedContent).workspaceRecord(
+        committed.current,
+      );
+      if (!mounted || !identical(widget.workbench, backend)) return;
+      if (_acceptContentResult(updated, remove: updated.contentDeleted) &&
+          !updated.contentDeleted) {
+        upgraded = updated;
+      }
+    } catch (_) {
+      if (!mounted || !identical(widget.workbench, backend)) return;
+      await _refreshAfterEditorClose(backend);
+      if (mounted && identical(widget.workbench, backend)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(zh ? '无法确认升级结果，请重新打开卡片。' : 'Upgrade could not be confirmed. Reopen the card to check.')),
+        );
+      }
+    } finally {
+      if (identical(_pluginBusyOwner, backend)) _pluginBusyOwner = null;
+    }
+    if (upgraded != null && mounted && identical(widget.workbench, backend)) {
+      await openIdea(upgraded);
+    }
+  }
+
   Future<void> openIdea(
     Idea idea, {
     String? initialAction,
@@ -5226,6 +5303,18 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                           ),
                         ),
                       ],
+                      if (widget.androidWorkbenchPreview &&
+                          idea.versioned == null &&
+                          backend is WorkbenchVersionedContent &&
+                          canChangeCard(idea))
+                        TextButton(
+                          onPressed: () => Navigator.pop(dialogContext, 'upgrade'),
+                          child: Text(
+                            Localizations.localeOf(context).languageCode == 'zh'
+                                ? '升级任务清单'
+                                : 'Upgrade checklist',
+                          ),
+                        ),
                     ],
                   ),
                 ),
@@ -5263,15 +5352,17 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       await openCodexCard(idea);
       return;
     }
+    if (action == 'upgrade') {
+      await _upgradeAndroidCard(idea);
+      return;
+    }
     if (action == 'edit') {
       WorkbenchEditorSession? editor;
       EditorDraftOwner? draftOwner;
       late final bool autofocusTitle;
       try {
-        if (backend is WorkbenchEditorDraftRuntime) {
-          draftOwner = (backend as WorkbenchEditorDraftRuntime)
-              .retainedEditorDraft(idea.id);
-        }
+        final draftRuntime = _draftRuntimeFor(backend);
+        draftOwner = draftRuntime?.retainedEditorDraft(idea.id);
         autofocusTitle = draftOwner == null;
         if (codexDraft != null && draftOwner != null) {
           throw StateError('An existing draft needs review');
@@ -5304,8 +5395,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             isCurrent: () => mounted && identical(widget.workbench, backend),
             reopen: (confirmed) =>
                 _openConfirmedVersionedEditor(backend, confirmed),
-            deferRecoveryAcknowledgement:
-                backend is WorkbenchEditorDraftRuntime,
+            deferRecoveryAcknowledgement: draftRuntime != null,
           );
         } else {
           editor = await _openEditor(idea.id, false);
@@ -5340,9 +5430,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           draftOwner: draftOwner,
           autofocusTitle: autofocusTitle,
           codexDraft: codexDraft,
-          draftRuntime: backend is WorkbenchEditorDraftRuntime
-              ? backend as WorkbenchEditorDraftRuntime
-              : null,
+          draftRuntime: _draftRuntimeFor(backend),
           isCurrent: () => mounted && identical(widget.workbench, backend),
           plugin: widget.workbench?.studio,
         ),

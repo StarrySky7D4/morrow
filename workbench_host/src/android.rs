@@ -18,6 +18,10 @@ pub(crate) struct AndroidGuest {
 }
 
 impl AndroidGuest {
+    pub(crate) fn limits() -> Limits {
+        Limits::default()
+    }
+
     pub(crate) fn new(
         connection: Connection,
         transport: impl FnMut(&[u8]) -> Result<Vec<u8>> + Send + 'static,
@@ -34,7 +38,7 @@ impl AndroidGuest {
         invocation: &Invocation,
         capture: bool,
     ) -> Result<(Vec<u8>, Option<Evidence>)> {
-        let limits = Limits::default();
+        let limits = Self::limits();
         let budget = ExecutionBudget {
             fuel: limits.fuel,
             memory_bytes: limits.memory_bytes as u64,

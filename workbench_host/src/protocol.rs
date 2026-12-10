@@ -196,20 +196,31 @@ pub fn respond_android_preview(host: &mut Workbench, bytes: &[u8]) -> Result<Vec
                 wire::Action::Read
                 | wire::Action::PageVersioned
                 | wire::Action::ReadVersioned
+                | wire::Action::PlanTasksMigration
+                | wire::Action::OpenCaptureScope
+                | wire::Action::CloseCaptureScope
+                | wire::Action::BeginCaptureUpload
+                | wire::Action::AppendCaptureUpload
+                | wire::Action::AbortCaptureUpload
+                | wire::Action::FinishPaste
+                | wire::Action::InspectEditorRecoveries
                 | wire::Action::ReadPreferences
                 | wire::Action::PendingPreferences
                 | wire::Action::ReadPreferencesPart
                 | wire::Action::AbortPreferences
                 | wire::Action::ReadUiLocale
                 | wire::Action::ReadUiFont
+                | wire::Action::Capture
                 | wire::Action::Service => self.0.dispatch(request, response),
-                wire::Action::Capture
-                    if text(request.get_capture_scope())?.is_empty()
-                        && text(request.get_capture_parent())?.is_empty() =>
-                {
-                    self.0.dispatch(request, response)
-                }
-                wire::Action::Mutate => {
+                wire::Action::Mutate
+                | wire::Action::MigrateTasks
+                | wire::Action::EditTasks
+                | wire::Action::EditCard
+                | wire::Action::FinishCapturedSave
+                | wire::Action::FinishCapturedCard
+                | wire::Action::ResumeEditorRecovery
+                | wire::Action::AcknowledgeEditorRecovery
+                | wire::Action::AbandonEditorRecovery => {
                     self.0.dispatch(request, response)?;
                     // A committed operation remains committed if sealing needs retry.
                     let _ = self.0.local_state_mut()?.host.flush_pending();

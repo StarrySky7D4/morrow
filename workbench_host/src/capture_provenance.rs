@@ -311,6 +311,14 @@ impl WorkbenchState {
         if !self.writable() {
             return Err("capture scope is unavailable while host or plugin is read only".into());
         }
+        #[cfg(target_os = "android")]
+        if let Some(guest) = &self.android_guest {
+            return Ok(Binding {
+                host: self.host.binding(),
+                connection: guest.connection.binding(),
+                package: guest.connection.package_digest().ok_or("Android guest package missing")?,
+            });
+        }
         let root = self
             .pool
             .root(self.plugin.as_ref().ok_or("plugin unavailable")?)?;
@@ -396,12 +404,11 @@ impl WorkbenchState {
         if self.capture_scopes.scopes.len() >= MAX_SCOPES {
             return Err("too many open capture editors".into());
         }
-        let archive = self
-            .pool
-            .root(self.plugin.as_ref().ok_or("plugin unavailable")?)?
-            .package()
-            .package()
-            .archive();
+        let package = self.bundle.as_ref().ok_or("plugin unavailable")?;
+        if package.digest() != binding.package {
+            return Err("capture package differs from its live binding".into());
+        }
+        let archive = package.archive();
         let bytes = archive
             .len()
             .checked_add(target.len() + 512)
@@ -442,12 +449,7 @@ impl WorkbenchState {
     }
     fn reserve_capture_fuel(&mut self, scope: &str) -> Result<u64> {
         self.check_capture_scope(scope, false)?;
-        let budget = self
-            .pool
-            .root(self.plugin.as_ref().ok_or("plugin unavailable")?)?
-            .package()
-            .limits()
-            .fuel;
+        let budget = self.capture_fuel_per_task()?;
         let s = self
             .capture_scopes
             .scopes
@@ -455,6 +457,18 @@ impl WorkbenchState {
             .expect("checked scope");
         s.reserve_fuel(budget)?;
         Ok(budget)
+    }
+    fn capture_fuel_per_task(&self) -> Result<u64> {
+        #[cfg(target_os = "android")]
+        if self.android_guest.is_some() {
+            return Ok(crate::android::AndroidGuest::limits().fuel);
+        }
+        Ok(self
+            .pool
+            .root(self.plugin.as_ref().ok_or("plugin unavailable")?)?
+            .package()
+            .limits()
+            .fuel)
     }
     fn refund_capture_fuel(
         &mut self,
@@ -508,16 +522,9 @@ impl WorkbenchState {
             },
         )?;
         let reserved = self.reserve_capture_fuel(scope)?;
-        let result = self.pool.record_transform(
-            self.manager.as_ref().ok_or("plugin manager unavailable")?,
-            &mut self.host,
-            self.plugin.as_ref().ok_or("plugin unavailable")?,
-            &task,
-        );
-        self.finish_stopped_session();
         // If no trustworthy execution observation exists the reserved maximum stays charged.
-        let recorded = result?;
-        let actual = observation(recorded.evidence())?;
+        let recorded = self.captured_task(&task)?;
+        let actual = observation(&recorded)?;
         self.refund_capture_fuel(scope, reserved, &actual)?;
         self.check_capture_scope(scope, false)?;
         let (_, _, _, payload) = v2::captured(&actual)?;
@@ -908,13 +915,9 @@ impl WorkbenchState {
         let id = projected.card().summary().id;
         self.grant(&id, GrantKind::EditContent)?;
         let start = self.start;
-        let result = projected.commit(
-            &mut self.host,
-            self.pool
-                .root(self.plugin.as_ref().ok_or("plugin unavailable")?)?
-                .connection(),
-            || now(start),
-        );
+        let result = self.with_content_connection(|host, connection| {
+            projected.commit(host, connection, || now(start))
+        });
         let revoked = self.revoke(&id, GrantKind::EditContent);
         let receipt = result?;
         revoked?;
