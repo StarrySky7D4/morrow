@@ -1,5 +1,21 @@
 # Android 构建
 
+## 模拟器开发（2026-12-11）
+
+当前 Android 开发与日常验证使用 Android Emulator。Windows 上的开发 AVD 为 `Morrow_API36_x64`，系统镜像为 API 36 Google APIs x86_64（r7），页面大小为 4 KiB。模拟器使用 WHPX、4 GiB 数据分区和宿主 GLES。最初的 SwiftShader 配置下宿主进程退出，使用 `-gpu host -feature -Vulkan` 后完成启动复测。[Android Emulator 图形排错](https://developer.android.com/studio/run/emulator-troubleshooting)
+
+- `test.58` x86_64 调试包为 `dist/morrow-0.1.9-test.58-android-x64-debug.apk`，版本码 `4062`，SHA-256 为 `a429cce6e59810a1fb1866aa30e3781d8298873d2f6544f4cbe62fcc1353e18e`。APK v2 签名、ADB 安装、冷启动和首页渲染均已验证。AVD 刚启动时首次 `am start -W` 超时，复测冷启动为 4.945 秒，恢复 x86_64 包后再次冷启动为 2.857 秒。
+- 16 KiB 对齐的 ARM64 候选包也已通过同一 AVD 的 `libndk_translation.so` 安装并渲染首页。`am start -W` 等待超时，系统随后记录 15.502 秒显示首页。运行环境仍是 4 KiB x86_64 AVD，16 KiB 结论来自下文静态检查。复测后已恢复 x86_64 开发包。
+- 用 x86_64 开发包创建了合成卡片 `MorrowEmulatorSmoke20261211`，结束应用进程并重新启动后确认卡片仍在首页。这次重启的 ADB 等待超时，Android 系统记录 23.835 秒显示首页。
+- 使用锁定的 Cargo 依赖和 NDK `28.2.13676358` 将 `morrow-core` 构建成 x86_64 Android 动态库。同一 AVD 上的独立进程通过 `dlopen` 加载该库，验证了既有 C ABI 的缓冲区分配、字节读写和释放。Flutter 随包加载及唯一内容宿主接入待实现。
+
+使用 `tool/build_android.ps1 -Architecture android-x64` 生成日常开发包。AVD 启动后，通过对应的 ADB 序列号安装并检查冷启动。本机专用 AVD 的序列号为 `emulator-5580`。
+
+```powershell
+adb -s emulator-5580 install -r dist/morrow-0.1.9-test.58-android-x64-debug.apk
+adb -s emulator-5580 shell am start -S -W -n dev.starrysky7d4.daemon.preview/dev.morrow.morrow_studio.MainActivity
+```
+
 ## test.58 ARM64 调试预览（2026-12-10）
 
 `codex/android-continuation` 提交 `887832aaac5c6c9e471f7708c6cc579781cfcb3b` 使用 Flutter 3.50.0、Dart 3.14.0、Gradle 9.3.1、AGP 9.1.1 和 Kotlin Gradle Plugin 2.4.10 完成 `:app:assembleDebug`。本次使用 Android Studio 的 JBR 25 和 NDK `28.2.13676358`。项目位于 C 盘、Pub 缓存位于 D 盘时，Kotlin 增量缓存报 `this and base files have different roots`。本次 Gradle 组装加入 `-Pkotlin.incremental=false` 后成功打包。
@@ -17,7 +33,7 @@
 
 ### Windows 对照（2026-12-10）
 
-GitHub 最新公开 Windows 应用预览仍是 `v0.1.9-test.58-windows-prebuild.1`，源码为 `fb901c5b`。发布记录涵盖模型选择、长输入、流式回复、引用卡片及附件和重启恢复会话。Windows 验收单仍开放，SDK4700 的历史 ACK 仍记为 `Unknown`。Android 现有启动入口仍使用 `SharedPreferences` 卡库。完成真机启动后，按 AND-01/02 验证随包 Rust 核心和唯一内容宿主，再用这些 Windows 流程逐项验证 Android。[Windows 预览](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.58-windows-prebuild.1) · [Windows 验收单](https://github.com/StarrySky7D4/morrow/issues/3) · [Android 实施顺序](ANDROID_PLUGIN_RUNTIME.md#5-and-0106-实施任务)
+GitHub 最新公开 Windows 应用预览仍是 `v0.1.9-test.58-windows-prebuild.1`，源码为 `fb901c5b`。发布记录涵盖模型选择、长输入、流式回复、引用卡片及附件和重启恢复会话。Windows 验收单仍开放，SDK4700 的历史 ACK 仍记为 `Unknown`。Android 现有启动入口仍使用 `SharedPreferences` 卡库。在模拟器上按 AND-01/02 验证随包 Rust 核心和唯一内容宿主，再用这些 Windows 流程逐项验证 Android。[Windows 预览](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.58-windows-prebuild.1) · [Windows 验收单](https://github.com/StarrySky7D4/morrow/issues/3) · [Android 实施顺序](ANDROID_PLUGIN_RUNTIME.md#5-and-0106-实施任务)
 
 ## test.58 接手检查（2026-12-05 至 12-06）
 
