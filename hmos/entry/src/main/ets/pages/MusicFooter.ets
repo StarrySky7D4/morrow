@@ -70,7 +70,8 @@ export struct LyricsDialogContent {
             Text(uiText('纯文本歌词', this.locale)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.muted).width('100%')
           }
           Text(this.lyricsText()).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).lineHeight(25.2).fontColor(this.ink)
-            .copyOption(CopyOptions.InApp).width('100%').id('music-lyrics-text')
+            .copyOption(CopyOptions.LocalDevice).textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
+            .focusOnTouch(true).width('100%').id('music-lyrics-text')
         }.width('100%').alignItems(HorizontalAlign.Start)
       }.height('auto').width('100%').constraintSize({ maxHeight: this.bodyHeight }).align(Alignment.TopStart)
         .scrollBar(BarState.Off).id('music-lyrics-scroll')

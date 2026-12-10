@@ -1,7 +1,11 @@
 import { KeyboardAvoidMode } from '@kit.ArkUI';
+import { InputAppearance, defaultInputAppearance } from '../model/Appearance';
 import { MusicLyricsSearchView } from '../model/MusicUi';
 import { MusicLyricOption } from '../model/MusicLyricsSearch';
 import { uiText } from '../model/UiStrings';
+import { StyledInputFrame } from './StyledInputFrame';
+
+type LyricsQueryField = 'title' | 'artist';
 
 @Component
 export struct MusicLyricsSearchDialog {
@@ -12,14 +16,14 @@ export struct MusicLyricsSearchDialog {
   @Prop muted: string = '#787181';
   @Prop accent: string = '#AE85AB';
   @Prop line: string = '#33787181';
-  @Prop fieldFill: string = '#16FFFFFF';
-  @Prop fieldRadius: number = 13;
+  @Prop inputTheme: InputAppearance = defaultInputAppearance;
   @Prop bodyHeight: number = 380;
   onSearch: (title: string, artist: string) => void = (): void => {};
   onChoose: (id: string) => void = (): void => {};
   onClose: () => void = (): void => {};
   @State private title: string = '';
   @State private artist: string = '';
+  @State private focusedField: LyricsQueryField | '' = '';
   private previousKeyboardMode: KeyboardAvoidMode | undefined = undefined;
 
   aboutToAppear(): void {
@@ -42,6 +46,10 @@ export struct MusicLyricsSearchDialog {
     if (!this.canSearch()) { return; }
     this.getUIContext().getFocusController().clearFocus();
     this.onSearch(this.title, this.artist);
+  }
+  private setFieldFocused(field: LyricsQueryField, focused: boolean): void {
+    if (focused) { this.focusedField = field; }
+    else if (this.focusedField === field) { this.focusedField = ''; }
   }
   private subtitle(option: MusicLyricOption): string {
     const labels: string[] = [this.t(option.synced ? '同步歌词' : '纯文本歌词')];
@@ -71,20 +79,30 @@ export struct MusicLyricsSearchDialog {
     Divider().color(this.line)
   }
 
+  @Builder
+  private queryInput(field: LyricsQueryField, label: string) {
+    TextInput({ text: field === 'title' ? this.title : this.artist }).id('music-lyrics-query-' + field)
+      .fontFamily(this.family()).fontColor(this.ink).height(42).width('100%').maxLength(1024)
+      .backgroundColor(Color.Transparent).enableKeyboardOnFocus(false).enterKeyType(EnterKeyType.Search).accessibilityText(this.t(label))
+      .onFocus((): void => this.setFieldFocused(field, true))
+      .onBlur((): void => this.setFieldFocused(field, false))
+      .onSubmit((): void => this.search())
+      .onChange((value: string): void => {
+        if (field === 'title') { this.title = value; }
+        else { this.artist = value; }
+      })
+  }
+
   build() {
     Column() {
       Scroll() {
         Column({ space: 7 }) {
           Text(this.t('歌名')).fontFamily(this.family()).fontSize(11).fontColor(this.muted).width('100%')
-          TextInput({ text: this.title }).id('music-lyrics-query-title').fontFamily(this.family()).fontColor(this.ink)
-            .height(42).width('100%').maxLength(1024).enterKeyType(EnterKeyType.Search)
-            .backgroundColor(this.fieldFill).border({ width: 1, color: this.line, radius: this.fieldRadius })
-            .accessibilityText(this.t('歌名')).onSubmit((): void => this.search()).onChange((value: string): void => { this.title = value; })
+          StyledInputFrame({ theme: this.inputTheme, focused: this.focusedField === 'title',
+            content: (): void => { this.queryInput('title', '歌名'); } }).width('100%')
           Text(this.t('歌手（可选）')).fontFamily(this.family()).fontSize(11).fontColor(this.muted).width('100%').margin({ top: 5 })
-          TextInput({ text: this.artist }).id('music-lyrics-query-artist').fontFamily(this.family()).fontColor(this.ink)
-            .height(42).width('100%').maxLength(1024).enterKeyType(EnterKeyType.Search)
-            .backgroundColor(this.fieldFill).border({ width: 1, color: this.line, radius: this.fieldRadius })
-            .accessibilityText(this.t('歌手（可选）')).onSubmit((): void => this.search()).onChange((value: string): void => { this.artist = value; })
+          StyledInputFrame({ theme: this.inputTheme, focused: this.focusedField === 'artist',
+            content: (): void => { this.queryInput('artist', '歌手（可选）'); } }).width('100%')
           if (this.view.phase === 'loading') {
             LoadingProgress().width(22).height(22).color(this.accent)
               .margin({ top: 12, bottom: 8 }).accessibilityText(this.t('正在读取歌词…'))

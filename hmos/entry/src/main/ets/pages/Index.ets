@@ -10037,7 +10037,7 @@ struct Index {
           MusicLyricsSearchDialog({ view: this.lyricsSearchExitView ?? this.musicView.lyricsSearch ?? this.inactiveLyricsSearch,
             fontFamily: this.fontFamily,
             locale: this.locale, ink: this.ink(), muted: this.muted(), accent: this.accent(), line: this.line(),
-            fieldFill: alpha(this.surface(), .13), fieldRadius: this.round(13), bodyHeight: this.lyricsDialogBodyHeight(),
+            inputTheme: this.inputAppearance(), bodyHeight: this.lyricsDialogBodyHeight(),
             onSearch: (title: string, artist: string): void => { this.searchMusicLyrics(title, artist); },
             onChoose: (id: string): void => {
               if (!this.studioClosing) { this.musicAction('lyrics_search_apply', id); }

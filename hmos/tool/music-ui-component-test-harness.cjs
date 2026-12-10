@@ -38,7 +38,7 @@ function harness() {
     const exports = {}; cache.set(name, exports);
     vm.runInNewContext(compile(fs.readFileSync(filename, 'utf8'), filename), { ...globals, exports }, { filename }); return exports;
   }
-  const ui = load('MusicUi'), strings = load('UiStrings');
+  const ui = load('MusicUi'), strings = load('UiStrings'), appearance = load('Appearance');
   const panelSource = source('MusicPanel'), footerSource = source('MusicFooter'), tipSource = source('RotatingTip');
   const searchSource = source('MusicLyricsSearchDialog');
   const helperStart = panelSource.indexOf('class MusicDragTicket {'), helperEnd = panelSource.indexOf('@Component', helperStart);
@@ -48,6 +48,7 @@ function harness() {
     actualComponent('MusicLyricsSearchDialog', searchSource, '\n  @Builder');
   vm.runInNewContext(compile(components, path.join(pageRoot, 'MusicPanel.ets')), {
     ...globals, MusicUiView: ui.MusicUiView, MusicLyricsSearchView: ui.MusicLyricsSearchView,
+    defaultInputAppearance: appearance.defaultInputAppearance,
     uiText: strings.uiText, KeyboardAvoidMode: { OFFSET: 0, RESIZE: 1, NONE: 2 }
   });
   const page = new globals.exports.MusicPanelContent(), footer = new globals.exports.MusicFooterContent(), dialog = new globals.exports.LyricsDialogContent();

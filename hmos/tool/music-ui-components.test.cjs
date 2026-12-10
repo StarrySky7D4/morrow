@@ -201,7 +201,8 @@ test('actual dialog preserves complete Unicode and 1 MiB candidate text without 
   const h = harness(), value = '[00:00.00]🧪 汉字 é\n' + 'line\n'.repeat(190000); h.view.lyricsText = value;
   assert.equal(h.dialog.lyricsText(), value); assert.equal(h.dialog.lyricsText().length, value.length);
   assert.match(h.footerSource, /Text\(this\.lyricsText\(\)\)/); const dialog = h.footerSource.slice(h.footerSource.indexOf('export struct LyricsDialogContent'));
-  assert.doesNotMatch(dialog, /maxLines\(|substring\(|slice\(|textOverflow\(/); assert.match(dialog, /copyOption\(CopyOptions\.InApp\)/);
+  assert.doesNotMatch(dialog, /maxLines\(|substring\(|slice\(|textOverflow\(/);
+  assert.match(dialog, /copyOption\(CopyOptions\.LocalDevice\)\.textSelectable\(TextSelectableMode\.SELECTABLE_FOCUSABLE\)\s+\.focusOnTouch\(true\)/);
 });
 test('lyrics search restores the keyboard mode and submits the edited fields after clearing focus', () => {
   const { search } = harness();
@@ -226,6 +227,16 @@ test('lyrics search restores the keyboard mode and submits the edited fields aft
   search.search();
   search.aboutToDisappear();
   assert.deepEqual(events, [['keyboard', 1], ['blur'], ['search', 'Edited title', 'Original artist'], ['keyboard', 0]]);
+});
+test('lyrics search keeps the theme focus cue on the next field when the old field blurs', () => {
+  const { search } = harness();
+  search.setFieldFocused('title', true);
+  assert.equal(search.focusedField, 'title');
+  search.setFieldFocused('artist', true);
+  search.setFieldFocused('title', false);
+  assert.equal(search.focusedField, 'artist');
+  search.setFieldFocused('artist', false);
+  assert.equal(search.focusedField, '');
 });
 test('actual component source aligns Flutter scales and retained playlist layout', () => {
   const h = harness(); assert.match(h.panelSource, /duration: 380/); assert.match(h.panelSource, /width\(36\)\.height\(40\)/);
