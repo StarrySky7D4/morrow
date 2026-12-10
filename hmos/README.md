@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-10 **v179 / dev169** 卡片详情和编辑器预览采用 Flutter 的 Markdown 列表缩进。续段、嵌套列表与引用沿同一层级排版，代码从代码块左侧开始显示。[v179 验证](reports/ui-source/v179/validation.md)
+
 2026-12-09 **v178 / dev168** 从 Markdown 预览全选复制并粘贴到卡片正文时，跨行代码保持为代码块，草稿继续保留原始 HTML 附件。[v178 验证](reports/ui-source/v178/validation.md)
 
 2026-12-04 **v177 / dev167** 编辑器预览和卡片详情按 Markdown 原文的层级显示引用。同一引用共用一条边线和一块底色，嵌套引用缩进，引用内的列表与代码留在所属区域。[v177 验证](reports/ui-source/v177/validation.md)

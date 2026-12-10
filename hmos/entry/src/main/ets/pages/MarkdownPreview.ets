@@ -6,6 +6,11 @@ import { VerifiedImageView } from '../model/VerifiedImages';
 import { alpha } from '../model/Appearance';
 import { uiText } from '../model/UiStrings';
 
+const listMarkerWidth: number = 24;
+const listMarkerPadding: number = 4;
+const listItemGutter: number = listMarkerWidth + listMarkerPadding;
+const blockSpacing: number = 8;
+
 @Component
 export struct MarkdownPreview {
   @Prop @Watch('documentChanged') document: MarkdownDoc = new MarkdownDoc();
@@ -26,20 +31,29 @@ export struct MarkdownPreview {
   @State failedImages: string[] = [];
   @State tableWidths: number[] = [];
   @State private sections: MarkdownSection[] = [];
+  @State private layoutWidth: number = 320;
+  @State private deepestList: number = 1;
   private imageEpoch: number = 0;
   private selection: SelectionContainerController = new SelectionContainerController();
 
-  aboutToAppear(): void { this.sections = markdownSections(this.document); }
+  aboutToAppear(): void { this.updateSections(); }
 
   aboutToDisappear(): void { this.selection.clearTextSelection(); }
 
   private documentChanged(): void {
     this.selection.clearTextSelection();
     this.imageEpoch++;
-    this.sections = markdownSections(this.document);
+    this.updateSections();
     this.requestedImages = [];
     this.failedImages = [];
     this.tableWidths = [];
+  }
+
+  private updateSections(): void {
+    this.deepestList = Math.max(
+      this.document.blocks.reduce((depth: number, block: MarkdownBlock): number => Math.max(depth, block.indent), 1),
+      this.document.quotes?.reduce((depth: number, quote: MarkdownQuote): number => Math.max(depth, quote.indent), 1) ?? 1);
+    this.sections = markdownSections(this.document);
   }
 
   private selectionVisibilityChanged(): void {
@@ -142,17 +156,34 @@ export struct MarkdownPreview {
     }
   }
   private t(text: string): string { return uiText(text, this.locale); }
+  private measureLayout(area: Area): void {
+    const width = Math.floor(Number(area.width));
+    if (Number.isFinite(width) && width > 0 && width !== this.layoutWidth) { this.layoutWidth = width; }
+  }
+  private listInset(indent: number): number {
+    // Fit deep lists in the editor's reading pane while preserving a separate level for every nested list.
+    const available = Math.max(0, this.layoutWidth / 2 - listItemGutter);
+    const step = Math.min(listItemGutter, available / Math.max(1, this.deepestList - 1));
+    return Math.max(0, indent - 1) * step;
+  }
   @Builder
   private ListMarker(marker: string, indent: number) {
-    if (marker.length > 0) {
-      Text(marker).fontSize(13).fontColor(this.ink).width(30).padding({ top: 2 }).copyOption(CopyOptions.None)
+    if (marker === '☑' || marker === '☐') {
+      Text(String.fromCodePoint(marker === '☑' ? 0xe157 : 0xe158))
+        .fontFamily('MorrowIcons').fontSize(14).lineHeight(23.4).fontColor(this.accent).width(listItemGutter)
+        .padding({ right: listMarkerPadding }).textAlign(TextAlign.Center)
+        .accessibilityText(marker).copyOption(CopyOptions.None)
+    } else if (marker.length > 0) {
+      Text(marker).fontSize(13).fontFamily(this.family).lineHeight(23.4).width(listItemGutter)
+        .fontColor(this.ink).padding({ right: listMarkerPadding })
+        .textAlign(marker.endsWith('.') ? TextAlign.End : TextAlign.Center).copyOption(CopyOptions.None)
     } else if (indent > 0) {
-      Blank().width(30)
+      Blank().width(listItemGutter)
     }
   }
   @Builder
   private Block(block: MarkdownBlock, index: number, indent: number, legacyQuote: number) {
-    Row({ space: 8 }) {
+    Row() {
       this.ListMarker(block.marker, indent)
       Column({ space: 8 }) {
         if (block.kind === 'rule') { Divider().color(this.line).margin({ top: 6, bottom: 6 }) }
@@ -164,21 +195,21 @@ export struct MarkdownPreview {
               .fontColor(this.accent).lineHeight(20).width(LayoutPolicy.wrapContent)
               .id('markdown-code-text:' + index.toString())
           }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).scrollBarColor(this.line)
-            .width('100%').height(LayoutPolicy.wrapContent).id('markdown-code-scroll:' + index.toString())
+            .width('100%').height(LayoutPolicy.wrapContent).align(Alignment.TopStart).id('markdown-code-scroll:' + index.toString())
         } else { this.Content(block.runs, this.blockFontSize(block), block.kind === 'heading') }
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        .padding(block.kind === 'code' || legacyQuote > 0 ? 12 : 0)
+        .padding(block.kind === 'code' ? 8 : legacyQuote > 0 ? 12 : 0)
         .backgroundColor(block.kind === 'code' ? alpha(this.ink, .045) : legacyQuote > 0 ? alpha(this.accent, .065) : Color.Transparent)
         .borderRadius(block.kind === 'code' ? 12 : 0)
         .border({ width: { left: legacyQuote > 0 ? 3 : 0 }, color: this.accent })
-    }.width('100%').alignItems(VerticalAlign.Top).padding({ left: indent * 16 + Math.max(0, legacyQuote - 1) * 12 })
+    }.width('100%').alignItems(VerticalAlign.Top).padding({ left: this.listInset(indent) + Math.max(0, legacyQuote - 1) * 12 })
       .id('markdown-block:' + index.toString() + ':' + block.kind)
   }
   @Builder
   private Quote(section: MarkdownSection, quote: MarkdownQuote, indent: number, depth: number) {
-    Row({ space: 8 }) {
+    Row() {
       this.ListMarker(quote.marker, indent)
-      Column({ space: 12 }) {
+      Column({ space: blockSpacing }) {
         ForEach(section.children, (child: MarkdownSection) => {
           this.Section(child, quote.indent, depth + 1)
         }, (child: MarkdownSection): string => (child.quote ? 'quote:' : 'block:') + child.index)
@@ -186,7 +217,7 @@ export struct MarkdownPreview {
         .padding({ left: depth < 4 ? 12 : 4, right: depth < 4 ? 12 : 0, top: 4, bottom: 4 })
         .backgroundColor(alpha(this.accent, .065)).border({ width: { left: 3 }, color: this.accent })
         .id('markdown-quote:' + section.index.toString())
-    }.width('100%').alignItems(VerticalAlign.Top).padding({ left: indent * 16 })
+    }.width('100%').alignItems(VerticalAlign.Top).padding({ left: this.listInset(indent) })
   }
   @Builder
   private Section(section: MarkdownSection, inheritedIndent: number, depth: number) {
@@ -200,12 +231,13 @@ export struct MarkdownPreview {
 
   build() {
     SelectionContainer({ controller: this.selection }) {
-      Column({ space: 12 }) {
+      Column({ space: blockSpacing }) {
         ForEach(this.sections, (section: MarkdownSection) => {
           this.Section(section, 0, 0)
         }, (section: MarkdownSection): string => this.imageEpoch + ':' + (section.quote ? 'quote:' : 'block:') + section.index)
       }.alignItems(HorizontalAlign.Start).width('100%')
     }.width('100%').id('markdown-selection')
+      .onAreaChange((_, area: Area) => this.measureLayout(area))
       .copyOption(this.selectionEnabled ? CopyOptions.LocalDevice : CopyOptions.None)
       .textJoinStyle(SelectionContainerTextJoinStyle.NEWLINE)
       .caretColor(this.accent).selectedBackgroundColor(alpha(this.accent, .22))
