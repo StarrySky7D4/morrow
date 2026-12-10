@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-10 **v194 / dev184** 关闭窗口内附件预览后，焦点回到来源面板中的附件按钮。可以继续用 Tab 浏览卡片详情、编辑器或草稿审阅。[v194 验证](reports/ui-source/v194/validation.md)
+
 2026-12-10 **v193 / dev183** 随身听底栏的歌词状态随界面语言更新，曲名和歌词保留原文。窄屏完成同批三首音频与歌词的导入及重启读回。[v193 验证](reports/ui-source/v193/validation.md)
 
 2026-12-10 **v192 / dev182** 合批导入音乐时会跳过空白及超过曲库上限的同名 LRC。同批音频和有效歌词继续保存。[v192 验证](reports/ui-source/v192/validation.md)

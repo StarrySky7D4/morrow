@@ -89,17 +89,19 @@ const pageMethods = [
   'studioDialogsAnimate', 'beginStudioExit', 'finishStudioExit', 'revokeEditorView',
   'studioDialogWidth', 'studioDialogHeight', 'attachmentPreviewIsMedia', 'attachmentPreviewContentWidth',
   'attachmentPreviewCanvasHeight', 'attachmentImageControlHeight', 'attachmentPreviewPreferredHeight', 'resizeAttachmentPreview',
-  'attachmentPreviewExiting', 'requestAttachmentPreviewClose', 'closeAttachmentPreview', 'attachmentPreviewCloseLabel',
+  'previewAttachment', 'attachmentTileActionId', 'attachmentPreviewExiting', 'requestAttachmentPreviewClose',
+  'closeAttachmentPreview', 'attachmentPreviewCloseLabel', 'restoreAttachmentFocus',
   'updateAttachmentScreen',
   'canOpenFailedAttachment', 'requestAttachmentFallback', 'openAttachmentAfterPreview',
 ];
 const pageExports = {};
-const taskFocusFrame = pageSource.match(/^class TaskRenameFocusFrame extends FrameCallback \{\r?\n[\s\S]*?^\}/m)?.[0];
-assert.ok(taskFocusFrame);
-vm.runInNewContext(compile(`${taskFocusFrame}\nexport class ActualPage {
+const dialogFocusFrame = pageSource.match(/^class DialogFocusFrame extends FrameCallback \{\r?\n[\s\S]*?^\}/m)?.[0];
+assert.ok(dialogFocusFrame);
+vm.runInNewContext(compile(`${dialogFocusFrame}\nexport class ActualPage {
 ${pageMethods.map(name => member(name)).join('\n')}
 ${member('restoreTaskRenameFocus')}
-}`), { exports: pageExports, FrameCallback: class {} });
+}`), { exports: pageExports, FrameCallback: class {},
+  attachmentPreviewable: () => true, attachmentPreviewKind: () => 'image' });
 
 test('closing task rename restores the opener after rendering only on the original card', () => {
   const frames = [], focused = [];
@@ -251,6 +253,59 @@ test('the attachment layer stops input on exit and retains its verified source u
   await new Promise(setImmediate);
   assert.equal(page.attachmentPreviewOpen, false);
   assert.equal(page.attachmentPreviewExiting(), false);
+});
+
+function focusableAttachment() {
+  const { page, events, preview } = attachment();
+  const frames = [], focused = [];
+  Object.assign(page, {
+    attachmentWorking: false, attachmentPreviewOpen: false, attachmentPreview: undefined,
+    detailId: 'original', libraryScope: 'lib', attachmentFiles: { async previewFile() { return preview; } },
+    topStudioDialog() { return this.attachmentPreviewOpen ? 'attachment' : 'detail'; },
+    attachmentReadRequest() { return 'scoped verified read'; },
+    getUIContext() {
+      return { postFrameCallback: frame => frames.push(frame),
+        getFocusController: () => ({ requestFocus: id => focused.push(id) }) };
+    }
+  });
+  return { page, events, preview, frames, focused };
+}
+
+test('attachment focus waits for a cancelled read to release its file and re-enable the tile', async () => {
+  const { page, events, preview, frames, focused } = focusableAttachment();
+  let finishRead;
+  page.attachmentFiles.previewFile = () => new Promise(resolve => { finishRead = resolve; });
+  const opening = page.previewAttachment({ id: 'image', name: 'image.png' }, { id: 'original' }, undefined, true);
+  page.requestAttachmentPreviewClose();
+  page.finishStudioExit('attachment');
+  await new Promise(setImmediate);
+  assert.equal(page.attachmentPreviewOpen, false);
+  assert.equal(frames.length, 0);
+  finishRead(preview);
+  await opening;
+  assert.deepEqual(events, ['restore-window', 'dispose-player', 'release-verified-file']);
+  assert.equal(frames.length, 1);
+  frames[0].onFrame(1);
+  assert.deepEqual(focused, []);
+  frames[0].onIdle(1);
+  assert.deepEqual(focused, ['attachment-preview:image']);
+});
+
+test('old attachment focus cannot transfer to another card or steal focus from a newer preview', async () => {
+  const { page, frames, focused } = focusableAttachment();
+  const asset = { id: 'image', name: 'image.png' };
+  const card = { id: 'original' };
+  await page.previewAttachment(asset, card, undefined, true);
+  await page.closeAttachmentPreview(true);
+  page.detailId = 'replacement';
+  frames[0].onIdle(1);
+  assert.deepEqual(focused, []);
+  page.detailId = 'original';
+  await page.previewAttachment(asset, card, undefined, true);
+  await page.closeAttachmentPreview(true);
+  await page.previewAttachment(asset, card, undefined, true);
+  frames[1].onIdle(1);
+  assert.deepEqual(focused, []);
 });
 
 test('an unconfirmed disposal reopens the same attachment and permits an explicit close retry', async () => {

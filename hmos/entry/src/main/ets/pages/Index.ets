@@ -155,12 +155,13 @@ interface BodyPasteCaretEcho { owner: string; target: DraftTextValue; caret: num
 interface TodoPasteFocus { owner: string; revision: number; intent: number; }
 interface EditorFieldFocus { owner: string; name: string; }
 interface PaneFocusOrigin { id: string; library: string; route: string; keyboard?: boolean; }
+interface AttachmentFocusOrigin { id: string; sourceCurrent: () => boolean; closedEpoch?: number; }
 type ColorCompassTarget = 'theme' | 'solid' | 'canvas' | 'material';
 interface ColorCompassSession { target: ColorCompassTarget; route: string; material: string; }
 type StudioDialogKind = '' | 'drafts' | 'editor' | 'detail' | 'codex' | 'attachment' | 'import-decisions' |
   'lyrics' | 'lyrics-search' | 'texture' | 'color-compass' | 'task-rename';
 enum StudioDialogStage { Primary, TaskRename, Attachment, ImportDecisions, Lyrics, LyricsSearch, Texture, ColorCompass }
-class TaskRenameFocusFrame extends FrameCallback {
+class DialogFocusFrame extends FrameCallback {
   private readonly restore: () => void;
   constructor(restore: () => void) { super(); this.restore = restore; }
   onFrame(_time: number): void {}
@@ -431,6 +432,7 @@ struct Index {
   private fileOpen: AttachmentOpen | undefined = undefined;
   private attachmentPreviewEpoch: number = 0;
   private attachmentPreviewFallback: (() => Promise<void>) | undefined = undefined;
+  private attachmentFocusOrigin: AttachmentFocusOrigin | undefined = undefined;
   @State previewCleanupPending: boolean = false;
   @State previewCleanupWorking: boolean = false;
   @State draftConflict: boolean = false;
@@ -2957,18 +2959,31 @@ struct Index {
       }
     } finally { this.attachmentWorking = false; }
   }
-  private async previewAttachment(asset: AssetView, c?: CardView, review?: DraftRecord): Promise<void> {
+  private async previewAttachment(asset: AssetView, c?: CardView, review?: DraftRecord, returnTileFocus: boolean = false): Promise<void> {
     if (!this.foreground || this.attachmentWorking || this.busy || this.attachmentPreviewOpen || !this.attachmentFiles ||
       !attachmentPreviewable(asset)) { return; }
     if (review && !this.draftActionsAvailable()) { return; }
     const draft = this.editorDraft, files = this.attachmentFiles, epoch = ++this.attachmentPreviewEpoch;
+    const route = this.topStudioDialog(), library = this.libraryScope, editorOwner = this.editorViewOwner;
     const kind = attachmentPreviewKind(asset);
     let candidate: VerifiedPreview | undefined = undefined;
     this.attachmentWorking = true; this.attachmentPreviewOpen = true; this.attachmentPreviewLoading = true; this.attachmentPreviewFailure = '';
     this.attachmentPreviewKind = kind; this.attachmentPreviewTitle = asset.name; this.attachmentPreviewFallback = undefined;
+    this.attachmentFocusOrigin = undefined;
     this.attachmentPreviewFrameHeight = -1; this.mediaFullscreen = false;
     try {
       const original = this.attachmentReadRequest(asset, c, review);
+      if (returnTileFocus) {
+        this.attachmentFocusOrigin = {
+          id: this.attachmentTileActionId(asset, c, review),
+          sourceCurrent: (): boolean => {
+            const sameOwner = c ? this.detailId === c.id : !!review || this.editorDraft === draft && this.editorViewOwner === editorOwner;
+            if (!sameOwner || this.libraryScope !== library || this.topStudioDialog() !== route) { return false; }
+            this.attachmentReadRequest(asset, c, review);
+            return true;
+          }
+        };
+      }
       const verified = await files.previewFile(original, asset.name,
         (serialized: string, fd: number): Promise<string> => workbench.exportFd(serialized, fd), 'dialog', asset.byte_length, asset.sha256);
       candidate = verified;
@@ -2991,7 +3006,12 @@ struct Index {
         await this.mediaPlayback.open(source);
       }
     } catch (error) { if (this.pageAlive && epoch === this.attachmentPreviewEpoch) { this.attachmentPreviewFailure = '附件预览失败：' + String(error); } }
-    finally { if (candidate) { try { await this.releaseImageToken(candidate.token); } catch (_) {} } this.attachmentWorking = false; if (epoch === this.attachmentPreviewEpoch) { this.attachmentPreviewLoading = false; } }
+    finally {
+      if (candidate) { try { await this.releaseImageToken(candidate.token); } catch (_) {} }
+      this.attachmentWorking = false;
+      if (epoch === this.attachmentPreviewEpoch) { this.attachmentPreviewLoading = false; }
+      this.restoreAttachmentFocus();
+    }
   }
   private attachmentPreviewExiting(): boolean {
     return this.studioClosing === 'attachment' || this.attachmentPreviewClosing;
@@ -3015,16 +3035,17 @@ struct Index {
   }
   private requestAttachmentPreviewClose(): void {
     if (!this.attachmentPreviewOpen || this.attachmentPreviewClosing || this.studioClosing) { return; }
-    if (this.mediaFullscreen) { this.closeAttachmentPreview(); return; }
+    if (this.mediaFullscreen) { this.closeAttachmentPreview(true); return; }
     // Stop accepting a late preview preparation or play request at the start
     // of the visual exit. The verified file stays owned until player disposal.
     this.attachmentPreviewEpoch++;
-    this.beginStudioExit('attachment', (): void => { this.closeAttachmentPreview(); });
+    this.beginStudioExit('attachment', (): void => { this.closeAttachmentPreview(true); });
     this.updateAttachmentScreen();
   }
-  private async closeAttachmentPreview(): Promise<void> {
+  private async closeAttachmentPreview(returnTileFocus: boolean = false): Promise<void> {
     if (this.attachmentPreviewClosing) { return; }
-    this.attachmentPreviewEpoch++; this.attachmentPreviewLoading = false; this.attachmentPreviewClosing = true;
+    const epoch = ++this.attachmentPreviewEpoch;
+    this.attachmentPreviewLoading = false; this.attachmentPreviewClosing = true;
     this.updateAttachmentScreen();
     this.attachmentPreviewFallback = undefined;
     try {
@@ -3043,6 +3064,25 @@ struct Index {
     } catch (_) {
       if (this.pageAlive) { this.attachmentPreviewFailure = '媒体尚未完成关闭，文件已保留。请重试关闭。'; }
     } finally { this.attachmentPreviewClosing = false; }
+    if (this.attachmentPreviewOpen) { return; }
+    if (returnTileFocus && this.attachmentFocusOrigin) {
+      this.attachmentFocusOrigin.closedEpoch = epoch;
+      this.restoreAttachmentFocus();
+    } else { this.attachmentFocusOrigin = undefined; }
+  }
+  private restoreAttachmentFocus(): void {
+    const origin = this.attachmentFocusOrigin;
+    if (!origin || origin.closedEpoch === undefined || this.attachmentPreviewOpen || this.attachmentWorking) { return; }
+    this.attachmentFocusOrigin = undefined;
+    if (!this.pageAlive || !this.foreground) { return; }
+    try {
+      this.getUIContext().postFrameCallback(new DialogFocusFrame((): void => {
+        if (!this.pageAlive || !this.foreground || this.studioClosing || this.attachmentPreviewEpoch !== origin.closedEpoch) { return; }
+        try {
+          if (origin.sourceCurrent()) { this.getUIContext().getFocusController().requestFocus(origin.id); }
+        } catch (_) { /* The original attachment may no longer be available. */ }
+      }));
+    } catch (_) { /* The source view may have unmounted before the frame request. */ }
   }
   private async openSystemAttachment(asset: AssetView, defaultApp: boolean, c?: CardView, review?: DraftRecord): Promise<void> {
     const files = this.attachmentFiles, opener = this.fileOpen;
@@ -5265,7 +5305,7 @@ struct Index {
     const card = this.current()?.id;
     const route: StudioDialogKind = owner ? 'editor' : 'detail';
     this.taskRenameFocused = false; this.taskRenameFocus = '';
-    this.getUIContext().postFrameCallback(new TaskRenameFocusFrame((): void => {
+    this.getUIContext().postFrameCallback(new DialogFocusFrame((): void => {
       if (!this.pageAlive || !this.foreground || this.topStudioDialog() !== route || this.studioClosing ||
         this.current()?.id !== card || (owner ? !this.ownsEditorView(owner) : this.detailId !== card)) { return; }
       try { this.getUIContext().getFocusController().requestFocus((owner ? 'editor-task-rename:' : 'detail-task-rename:') + task); }
@@ -8406,6 +8446,11 @@ struct Index {
     else { this.exportEditorAttachment(asset); }
   }
 
+  private attachmentTileActionId(asset: AssetView, card?: CardView, review?: DraftRecord): string {
+    const prefix = review ? 'draft-review-asset-' : card ? 'attachment-' : 'draft-asset-';
+    return prefix + (attachmentPreviewable(asset) ? 'preview:' : 'open:') + asset.id;
+  }
+
   @Builder
   AttachmentTile(asset: AssetView, card?: CardView, review?: DraftRecord) {
     Row({ space: 2 }) {
@@ -8422,14 +8467,13 @@ struct Index {
         }.width('100%')
       }.layoutWeight(1).constraintSize({ minHeight: 52 }).padding({ left: 10, right: 6, top: 8, bottom: 8 })
         .backgroundColor(Color.Transparent).borderRadius(this.round(12))
-        .id((review ? 'draft-review-asset-' : card ? 'attachment-' : 'draft-asset-') +
-          (attachmentPreviewable(asset) ? 'preview:' : 'open:') + asset.id)
+        .id(this.attachmentTileActionId(asset, card, review))
         .enabled(attachmentPreviewable(asset) ?
           (review ? this.draftActionsAvailable() : !this.attachmentWorking && (!!card || !this.busy)) :
           this.canUseAttachmentActions(card, review) && (attachmentOpenBlocked(asset.name) ||
             !this.fileOpenState.retained && !this.fileOpenState.busy))
         .onClick(() => {
-          if (attachmentPreviewable(asset)) { this.previewAttachment(asset, card, review); }
+          if (attachmentPreviewable(asset)) { this.previewAttachment(asset, card, review, true); }
           else if (attachmentOpenBlocked(asset.name)) { this.saveAttachmentCopy(asset, card, review); }
           else { this.openSystemAttachment(asset, true, card, review); }
         })

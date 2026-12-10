@@ -79,8 +79,8 @@ const methods = names.map(name => actualMethod(name)).join('\n');
 const bindingStart = source.indexOf('class BusinessEditorBinding {'), bindingEnd = source.indexOf('\nclass ', bindingStart + 1);
 assert.ok(bindingStart >= 0 && bindingEnd > bindingStart, 'actual binding class');
 const bindingCode = source.slice(bindingStart, bindingEnd);
-const taskFocusFrame = source.match(/^class TaskRenameFocusFrame extends FrameCallback \{\r?\n[\s\S]*?^\}/m)?.[0];
-assert.ok(taskFocusFrame);
+const dialogFocusFrame = source.match(/^class DialogFocusFrame extends FrameCallback \{\r?\n[\s\S]*?^\}/m)?.[0];
+assert.ok(dialogFocusFrame);
 const submittedFields = source.split(/\r?\n/).filter(line => /^  private submitted\w+:/.test(line)).join('\n');
 function compile(input, filename) {
   const r = ts.transpileModule(input, { fileName: filename, reportDiagnostics: true,
@@ -88,7 +88,7 @@ function compile(input, filename) {
   assert.deepEqual((r.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error), [], 'SDK TS transpilation');
   return r.outputText;
 }
-const pageCode = compile(bindingCode + '\n' + taskFocusFrame +
+const pageCode = compile(bindingCode + '\n' + dialogFocusFrame +
   '\nexport class ActualIndexBusiness {\n' + submittedFields + '\n' + methods + '\n}', sourcePath);
 function harness(options = {}) {
   const cache = new Map(), events = [], calls = [], nativeCalls = [], finishes = [], timers = new Map();
