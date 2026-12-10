@@ -9,6 +9,7 @@ const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEc
 const path = require('node:path');
 const source = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/pages/SettingsPageTransition.ets'), 'utf8');
 const start = source.indexOf('export struct SettingsPageTransition');
+const routeMotion = source.slice(source.indexOf('export const settingsRouteDuration'), source.indexOf('@Component'));
 const core = source.slice(start, source.indexOf('  build() {'))
   .replace('export struct', 'export class')
   .replace(/@Prop |@Watch\('\w+'\) |@StorageProp\('[^']+'\) |@State |@BuilderParam /g, '') + '}';
@@ -29,7 +30,7 @@ function fixture(options = {}) {
     curves.push(points);
     return { interpolate: fraction => points[0] === .55 ? fraction ** 3 : 1 - (1 - fraction) ** 3 };
   } } };
-  const { SettingsPageTransition } = compile(core, context);
+  const { SettingsPageTransition } = compile(routeMotion + core, context);
   const view = new SettingsPageTransition();
   view.onSwitching = busy => calls.push(['busy', busy]);
   view.onPaneChanged = visible => calls.push(['settings-visible', visible]);
@@ -128,7 +129,7 @@ test('a vertical panel measures its retained child even while collapsed', () => 
 
 test('settings fades through one transparent midpoint with the Flutter curves and offsets', () => {
   const { view, calls, animators, curves } = fixture();
-  assert.deepEqual(curves, [[.55, .055, .675, .19], [.215, .61, .355, 1]]);
+  assert.deepEqual(curves, [[.215, .61, .355, 1], [.55, .055, .675, .19]]);
   view.showSettings = true;
   view.sync();
   const [animation] = animators;
@@ -147,6 +148,59 @@ test('settings fades through one transparent midpoint with the Flutter curves an
   assert.equal(view.progress, 1);
   assert.equal(view.paneOpacity(), 1);
   assert.deepEqual(calls, [['busy', true], ['play'], ['clear-focus'], ['settings-visible', true], ['busy', false]]);
+});
+
+test('settings opened directly over the workbench crossfade without translating either pane', () => {
+  const { view, animators } = fixture();
+  view.crossfade = true;
+  view.showSettings = true;
+  view.sync();
+  const [push] = animators;
+  assert.equal(push.params.duration, 220);
+  push.onFrame(.125);
+  const early = view.paneOpacity(true);
+  assert.ok(early > 0 && early < .5);
+  assert.equal(view.settingsVisible(), false);
+  assert.equal(view.panePaints(true), true);
+  assert.equal(view.panePaints(false), true);
+  assert.equal(view.paneOpacity(false), 1 - early);
+  assert.equal(view.paneOffset(true), 0);
+  assert.equal(view.paneOffset(false), 0);
+  push.onFrame(.5);
+  assert.equal(view.settingsVisible(), true);
+  view.showSettings = false;
+  view.sync();
+  assert.equal(animators[1].params.begin, .5);
+  assert.equal(animators[1].params.duration, 110);
+  push.onFrame(.9);
+  assert.equal(view.progress, .5);
+  animators[1].onFrame(.125);
+  assert.equal(view.paneOpacity(true), early);
+  animators[1].onFinish();
+  assert.equal(view.panePaints(true), false);
+  assert.equal(view.panePaints(false), true);
+});
+
+test('native destination pop retraces the push curve for both the upper and lower routes', () => {
+  const input = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/pages/SettingsDestination.ets'), 'utf8');
+  const model = input.slice(input.indexOf('export struct'), input.indexOf('  build() {'))
+    .replace('export struct', 'export class').replace(/@Prop |@State |@BuilderParam /g, '') + '}';
+  const NavigationOperation = { PUSH: 1, POP: 2 };
+  const { SettingsDestination } = compile(model, { exports: {}, settingsRouteDuration: 220, Curve: { Linear: 0 }, NavigationOperation });
+  const view = new SettingsDestination();
+  for (const [operation, entering, from, to] of [
+    [NavigationOperation.PUSH, true, 0, 1],
+    [NavigationOperation.PUSH, false, 1, 2],
+    [NavigationOperation.POP, true, 2, 1],
+    [NavigationOperation.POP, false, 1, 0]
+  ]) {
+    const [fade] = view.fade(operation, entering);
+    assert.equal(view.fadeProgress, from);
+    assert.equal(fade.duration, 220);
+    assert.equal(fade.curve, 0);
+    fade.event();
+    assert.equal(view.fadeProgress, to);
+  }
 });
 
 test('reversing before the midpoint keeps the original pane focus', () => {

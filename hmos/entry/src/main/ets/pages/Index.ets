@@ -703,6 +703,7 @@ struct Index {
       this.orderError = this.cardOrder.error; this.updateWorkspaceCards();
     });
   private settingsRoutes: NavPathStack = new NavPathStack();
+  @State private settingsDirectEntry: boolean = false;
   private settingsOpeners: string[] = [];
   private settingsShown: string = '';
   private settingsFocus: string = 'settings-back';
@@ -4711,6 +4712,7 @@ struct Index {
           library: this.libraryScope, route: this.paneRoute(), fallback: 'appearance-toggle' };
       }
       this.settingsOpeners = [];
+      this.settingsDirectEntry = page !== '设置';
     }
     this.selectFieldMenu = '';
     this.keyboardMenuAnchor = '';
@@ -7213,7 +7215,7 @@ struct Index {
       items.push(this.menuItem(c.favorite ? '取消收藏' : '收藏', canChange, () => this.favoriteCard(c)),
         this.menuItem('移入回收站', canChange, () => this.deleteCard(c)),
         this.menuItem('组件与卡片 · 独立设置', () => current() && this.canUseSurfaceAction(false),
-          () => this.beginMaterial('card:' + c.id)));
+          () => this.beginMaterial('card:' + c.id, 'card-menu:' + c.id)));
     } else {
       items.push(this.menuItem('撤销删除（8秒内）', () => current() && !this.busy && !this.pending, () => this.restoreDeleted(c)));
     }
@@ -10671,6 +10673,7 @@ struct Index {
       if (!this.themeOverridesMaterials() && this.canvasLiquid) { this.CanvasGlass() }
       if (this.ready) {
         SettingsPageTransition({ showSettings: this.settingsOpen, animate: this.foreground && !this.textureMotionReduced,
+          crossfade: this.settingsDirectEntry,
           focusEnabled: this.topStudioDialog() === '',
           workspace: (): void => { this.WorkspacePane(); },
           settings: (): void => { this.SettingsNavigation(); },

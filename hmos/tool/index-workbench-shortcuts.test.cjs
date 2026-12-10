@@ -201,6 +201,7 @@ test('Esc and Back pop a single settings route and return focus to its original 
   view.settingsDestinationShown('设置');
   layout();
   view.openSettings('组件与卡片', 'component-settings');
+  assert.equal(view.settingsDirectEntry, false);
   view.settingsDestinationShown('组件与卡片');
   layout();
   view.openSettings('材质 / 搜索框', 'component-entry:search');
@@ -222,6 +223,7 @@ test('Esc and Back pop a single settings route and return focus to its original 
   layout();
   assert.deepEqual(actions.at(-1), ['focus', 'settings-expand']);
   view.openSettings('字体设置', 'settings-link:字体设置');
+  assert.equal(view.settingsDirectEntry, true);
   assert.deepEqual(view.settingsRoutes.getAllPathName(), ['字体设置']);
   view.backSettings();
   assert.equal(view.settingsOpen, false);

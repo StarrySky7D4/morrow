@@ -1,9 +1,13 @@
 import { AnimatorResult, curves } from '@kit.ArkUI';
 
+export const settingsRouteDuration: number = 220;
+export const settingsRouteCurve = curves.cubicBezierCurve(.215, .61, .355, 1);
+
 @Component
 export struct SettingsPageTransition {
   @Prop @Watch('sync') showSettings: boolean = false;
   @Prop @Watch('sync') animate: boolean = true;
+  @Prop @Watch('sync') crossfade: boolean = false;
   @Prop @Watch('focusAvailabilityChanged') focusEnabled: boolean = true;
   @StorageProp('hmos-ui-memory-pressure') @Watch('releaseHiddenSettings') memoryPressure: number = 0;
   @BuilderParam workspace: () => void;
@@ -18,7 +22,6 @@ export struct SettingsPageTransition {
   private generation: number = 0;
   private animator: AnimatorResult | undefined = undefined;
   private readonly leave = curves.cubicBezierCurve(.55, .055, .675, .19);
-  private readonly enter = curves.cubicBezierCurve(.215, .61, .355, 1);
 
   aboutToAppear(): void {
     this.progress = this.showSettings ? 1 : 0;
@@ -62,7 +65,9 @@ export struct SettingsPageTransition {
     this.setSwitching(false);
   }
 
-  private settingsVisible(): boolean { return this.progress >= .5; }
+  private settingsVisible(): boolean {
+    return (this.crossfade ? settingsRouteCurve.interpolate(this.progress) : this.progress) >= .5;
+  }
 
   private showFrame(progress: number): void {
     const previous = this.settingsVisible();
@@ -83,8 +88,9 @@ export struct SettingsPageTransition {
     const generation = this.generation;
     this.setSwitching(true);
     try {
+      const duration = this.crossfade ? settingsRouteDuration : 320;
       const animator = this.getUIContext().createAnimator({
-        duration: Math.max(1, Math.round(320 * Math.abs(target - from))), easing: 'linear',
+        duration: Math.max(1, Math.round(duration * Math.abs(target - from))), easing: 'linear',
         delay: 0, fill: 'forwards', direction: 'normal', iterations: 1, begin: from, end: target
       });
       this.animator = animator;
@@ -104,12 +110,20 @@ export struct SettingsPageTransition {
   }
 
   private paneOpacity(settings: boolean = this.settingsVisible()): number {
-    return settings ? this.enter.interpolate(Math.max(0, this.progress * 2 - 1)) :
+    if (this.crossfade) {
+      const opacity = settingsRouteCurve.interpolate(this.progress);
+      return settings ? opacity : 1 - opacity;
+    }
+    return settings ? settingsRouteCurve.interpolate(Math.max(0, this.progress * 2 - 1)) :
       1 - this.leave.interpolate(Math.min(1, this.progress * 2));
   }
 
   private paneOffset(settings: boolean = this.settingsVisible()): number {
-    return (settings ? 12 : -12) * (1 - this.paneOpacity(settings));
+    return this.crossfade ? 0 : (settings ? 12 : -12) * (1 - this.paneOpacity(settings));
+  }
+
+  private panePaints(settings: boolean): boolean {
+    return this.crossfade ? (settings ? this.progress > 0 : this.progress < 1) : this.settingsVisible() === settings;
   }
 
   build() {
@@ -117,14 +131,14 @@ export struct SettingsPageTransition {
       Stack() {
         this.workspace()
       }.width('100%').height('100%').opacity(this.paneOpacity(false)).translate({ x: this.paneOffset(false) })
-        .visibility(this.settingsVisible() ? Visibility.None : Visibility.Visible)
+        .visibility(this.panePaints(false) ? Visibility.Visible : Visibility.None)
         .enabled(!this.settingsVisible()).focusable(!this.settingsVisible() && this.focusEnabled)
         .accessibilityLevel(this.settingsVisible() ? 'no-hide-descendants' : 'auto')
       if (this.settingsVisited) {
         Stack() {
           this.settings()
         }.width('100%').height('100%').opacity(this.paneOpacity(true)).translate({ x: this.paneOffset(true) })
-          .visibility(this.settingsVisible() ? Visibility.Visible : Visibility.None)
+          .visibility(this.panePaints(true) ? Visibility.Visible : Visibility.None)
           .enabled(this.settingsVisible()).focusable(this.settingsVisible() && this.focusEnabled)
           .accessibilityLevel(this.settingsVisible() ? 'auto' : 'no-hide-descendants')
       }

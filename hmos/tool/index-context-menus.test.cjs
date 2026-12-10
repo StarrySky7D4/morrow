@@ -41,12 +41,13 @@ function page(patch = {}) {
     navigate(name) { this.section = name; actions.push(['navigate', name]); },
     newCard() { this.editorOpen = true; actions.push(['new']); return true; },
     captureIdea() { actions.push(['capture', this.capture]); },
-    openSettings(name) {
+    openSettings(name, opener) {
       if (!this.settingsOpen) { this.settingsRoutes.clear(); }
       this.settingsRoutes.pushPath({ name });
       this.settingsPage = name;
       this.settingsOpen = true;
       actions.push(['settings', name]);
+      if (opener) { actions.push(['settings-opener', opener]); }
     },
     persistAppearance() { actions.push(['persist']); },
     animateGlass(update) { update(); },
@@ -292,6 +293,13 @@ test('a card menu keeps revision and delete-state checks when the commands are r
   assert.ok(!trashMenu.some(entry => entry.value === '编辑'));
   item(trashMenu, '撤销删除（8秒内）').action();
   assert.deepEqual(actions.at(-1), ['restore', 'card']);
+});
+
+test('card material settings keep the invoking card menu as the focus target', () => {
+  const card = { id: 'card', title: 'Example', source: 'old', category: '灵感', deleted: false };
+  const { view, actions } = page({ cards: [card] });
+  item(view.cardMenu(card), '组件与卡片 · 独立设置').action();
+  assert.deepEqual(actions, [['settings', '材质 / Example'], ['settings-opener', 'card-menu:card']]);
 });
 
 test('a pending or changed result disables the menu of an old workbench card', () => {
