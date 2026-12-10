@@ -49,7 +49,8 @@ const methods = ['themePalette', 'themeOverridesMaterials', 'surfaceShadow', 'su
   'surfaceRadius', 'previewRadius', 'compassPreviewFor', 'tone', 'baseColor', 'ink',
   'muted', 'accent', 'line', 'glassEdge', 'glassBorder', 'targetGlassBorder', 'materialBlur', 'backdropRadius', 'gradient',
   'materialGradient', 'hasLiquidRim', 'rimHitTest',
-  'liquidMotionEnabled', 'dialogGradient', 'canvasBackgroundColorValue', 'textureRefractionReady', 'canvasRefractionKey',
+  'liquidMotionEnabled', 'appearancePaneActive', 'appearanceSurfaceId', 'dialogGradient', 'canvasBackgroundColorValue',
+  'textureRefractionReady', 'canvasRefractionKey',
   'studioDialogHeight', 'studioDialogWidth',
   'studioBarrierColor', 'inputAppearanceTarget', 'inputAppearance', 'editorFieldFocused', 'leaseFocusChanged', 'glassPaintTarget',
   'captureGlassPaint', 'finishGlassPaint', 'animateGlass', 'glassPaint', 'glassCorner'];

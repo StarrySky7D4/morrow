@@ -22,8 +22,8 @@ function compile(input,filename) {
   assert.deepEqual((result.diagnostics||[]).filter(x=>x.category===ts.DiagnosticCategory.Error),[],'actual source transpilation');return result.outputText;
 }
 function builder(name) {
-  const start=source.indexOf('  '+name+'() {'),end=source.indexOf('\n  }',start);assert.ok(start>=0&&end>start,'actual builder '+name);
-  const actual=source.slice(start,end+5);assert.equal((actual.match(/Column\(\{ space: 8 \}\) \{/g)||[]).length,1);
+  const start=indexSource.indexOf('  '+name+'('),end=indexSource.indexOf('\n  }',start);assert.ok(start>=0&&end>start,'actual builder '+name);
+  const actual=indexSource.slice(start,end+5);assert.equal((actual.match(/Column\(\{ space: 8 \}\) \{/g)||[]).length,1);
   // Only replace ArkUI's outer child syntax; keep every actual condition,
   // component, attribute, enabled predicate and click handler verbatim.
   return actual.replace('Column({ space: 8 }) {','const actualColumn = Column({ space: 8 }); {').replace('}.alignItems(','}\n    actualColumn.alignItems(');
@@ -35,7 +35,7 @@ const fieldNames=['appearanceStatus','appearanceView','appearanceNamespace','app
   'texture','mediaPlaying','textureCanvas','textureImporting','textureImportFailed','textureUnavailable','textureFiles','textureKey','textureLoad','textureVideo','textureVideoView',
   'textureMotionReduced','textureMotionListening','textureMotionChanged',
   'textureRouteEpoch','texturePickerReturn','textureLinkOpen','studioClosing','studioExitFinish','settingsOpen','settingsPage','viewportWidth','showAppearance','sidebarExpanded',
-  'hoveredSection','settingsTransitionBusy','deleteNotice','deleteNoticeTimer','codexFace','codexDropHovered',
+  'hoveredSection','settingsTransitionBusy','settingsPaneVisible','deleteNotice','deleteNoticeTimer','codexFace','codexDropHovered',
   'locale','daily','materials','visualStyle','styleDepth','tipTexts','tipDraft','tipCaption','tipEpoch','tipSaveError','tipFocused','materialSaving',
   'tipChanged','useDefaultTips','useDefaultCaption','materialDraft','materialReturnPage','tipRowAreas','draggedTip'];
 const methodNames=['start','setWorkspaceCards','appearanceOwner','appearanceOwned','prepareLibraryAppearance','appearanceModel','refreshAppearanceState','waitAppearanceForeground','applyAppearance','restoreAppearance',
@@ -46,6 +46,7 @@ const methodNames=['start','setWorkspaceCards','appearanceOwner','appearanceOwne
   'aboutToAppear','aboutToDisappear','clearDeleteNotice','cancelWorkspaceRestore','foregroundChanged','t','tipSettingsRoute','canEditTipDraft','canApplyTipSettings','saveTipSettings',
   'loadTipDraft','resetTipDraft','editTipText','tipRow','updateTipDraft','moveTip','removeTip','finishMaterial',
   'animateWorkspacePanels','toggleSidebar','toggleAppearancePanel','liquidMotionEnabled','SettingsSlider',
+  'appearancePaneActive','appearanceControlId',
   'languageChoice','languageName','systemLanguageChanged','selectLanguage'];
 const pageCode=compile('export class ActualIndexAppearance {\n'+fieldNames.map(name=>member(name,true)).join('\n')+'\n'+
   methodNames.map(name=>member(name)).join('\n')+'\n'+builder('AppearanceState')+'\n}',sourcePath);
@@ -99,7 +100,7 @@ function harness(options={}) {
   const globals={exports:{},...actual,preferences,accessibility,util:{generateRandomUUID(){return'appearance-page-'+(++uuid);}},MusicWorkbench,ThemeWorkbench,AttachmentFiles,AttachmentOpen,TextureFiles,
     Command,workbench,libraryProtectionNotice:error=>error,
     applicationFontFiles:()=>({settings:{subscribe:()=>()=>{}}}),
-    $rawfile:value=>value,native:{releasePreview(){events.push({kind:'sibling-preview-release'});}},clearTimeout(){},
+    $rawfile:value=>value,clearTimeout(){},
     Color:{Transparent:'transparent'},ButtonType:{Normal:'normal'},HorizontalAlign:{Start:'start'},
     KeyboardAvoidMode:{RESIZE_WITH_CARET:3},
     Column:(...args)=>component('Column',...args),Text:(...args)=>component('Text',...args),Button:(...args)=>component('Button',...args),
@@ -111,7 +112,7 @@ function harness(options={}) {
     musicEpoch:0,editorInputEpoch:0,editorOpen:false,workspaceRestoreEpoch:0,workspaceOffsets:new Map(),
     getUIContext:()=>({getHostContext:()=>host,getFont:()=>({registerFont(){events.push({kind:'font-register'});}}),
       setKeyboardAvoidMode(mode){events.push({kind:'keyboard-avoid-mode',mode});}}),
-    refreshPreview(){events.push({kind:'preview'});},refreshFont(){},restoreCardOrder(){},
+    refreshFont(){},restoreCardOrder(){},
     initializeLibrary(){},workspaceConditionsChanged(){},async loadDrafts(){},async loadBusinessIntents(){},
     finishGlassPaint(){},animateGlass(update){update();},
     directInput:controller,inputPolicy:controller,fieldPolicy:controller,todoDragPosition(){},closeAttachmentPreview(){},

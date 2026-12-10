@@ -1,12 +1,11 @@
 import { AnimatorResult, curves } from '@kit.ArkUI';
 
-// Both panes use the same canvas. Only one pane is mounted at a time so that
-// reused component IDs and glass measurements still have a single owner.
 @Component
 export struct SettingsPageTransition {
   @Prop @Watch('sync') showSettings: boolean = false;
   @Prop @Watch('sync') animate: boolean = true;
   @Prop @Watch('focusAvailabilityChanged') focusEnabled: boolean = true;
+  @StorageProp('hmos-ui-memory-pressure') @Watch('releaseHiddenSettings') memoryPressure: number = 0;
   @BuilderParam workspace: () => void;
   @BuilderParam settings: () => void;
   onSwitching: (busy: boolean) => void = (_busy: boolean): void => {};
@@ -14,6 +13,7 @@ export struct SettingsPageTransition {
   onFocusAvailable: () => void = (): void => {};
   @State private progress: number = 0;
   @State private switching: boolean = false;
+  @State private settingsVisited: boolean = false;
   private mounted: boolean = false;
   private generation: number = 0;
   private animator: AnimatorResult | undefined = undefined;
@@ -22,6 +22,7 @@ export struct SettingsPageTransition {
 
   aboutToAppear(): void {
     this.progress = this.showSettings ? 1 : 0;
+    this.settingsVisited = this.showSettings;
     this.mounted = true;
     if (this.showSettings) { this.onPaneChanged(true); }
   }
@@ -33,6 +34,11 @@ export struct SettingsPageTransition {
 
   private focusAvailabilityChanged(): void {
     if (this.mounted && this.focusEnabled) { this.onFocusAvailable(); }
+  }
+  private releaseHiddenSettings(): void {
+    if (this.mounted && !this.showSettings && this.progress === 0 && !this.switching) {
+      this.settingsVisited = false;
+    }
   }
 
   private cancel(): void {
@@ -68,6 +74,7 @@ export struct SettingsPageTransition {
 
   private sync(): void {
     if (!this.mounted) { return; }
+    if (this.showSettings) { this.settingsVisited = true; }
     const target = this.showSettings ? 1 : 0;
     const from = this.progress;
     this.cancel();
@@ -96,21 +103,31 @@ export struct SettingsPageTransition {
     }
   }
 
-  private paneOpacity(): number {
-    return this.progress < .5 ? 1 - this.leave.interpolate(this.progress * 2) :
-      this.enter.interpolate(this.progress * 2 - 1);
+  private paneOpacity(settings: boolean = this.settingsVisible()): number {
+    return settings ? this.enter.interpolate(Math.max(0, this.progress * 2 - 1)) :
+      1 - this.leave.interpolate(Math.min(1, this.progress * 2));
   }
 
-  private paneOffset(): number {
-    return (this.progress < .5 ? -12 : 12) * (1 - this.paneOpacity());
+  private paneOffset(settings: boolean = this.settingsVisible()): number {
+    return (settings ? 12 : -12) * (1 - this.paneOpacity(settings));
   }
 
   build() {
     Stack() {
       Stack() {
-        if (this.settingsVisible()) { this.settings() }
-        else { this.workspace() }
-      }.width('100%').height('100%').opacity(this.paneOpacity()).translate({ x: this.paneOffset() })
+        this.workspace()
+      }.width('100%').height('100%').opacity(this.paneOpacity(false)).translate({ x: this.paneOffset(false) })
+        .visibility(this.settingsVisible() ? Visibility.None : Visibility.Visible)
+        .enabled(!this.settingsVisible()).focusable(!this.settingsVisible() && this.focusEnabled)
+        .accessibilityLevel(this.settingsVisible() ? 'no-hide-descendants' : 'auto')
+      if (this.settingsVisited) {
+        Stack() {
+          this.settings()
+        }.width('100%').height('100%').opacity(this.paneOpacity(true)).translate({ x: this.paneOffset(true) })
+          .visibility(this.settingsVisible() ? Visibility.Visible : Visibility.None)
+          .enabled(this.settingsVisible()).focusable(this.settingsVisible() && this.focusEnabled)
+          .accessibilityLevel(this.settingsVisible() ? 'auto' : 'no-hide-descendants')
+      }
       if (this.switching) {
         // Keep the active pane in the accessibility tree during pointer interception.
         Rect().width('100%').height('100%').fill(Color.Transparent)

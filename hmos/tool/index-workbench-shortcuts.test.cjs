@@ -39,7 +39,7 @@ function page(patch = {}) {
       activate: current => actions.push(['activate-focus', current]),
       clearFocus: () => actions.push(['clear-focus'])
     }) }),
-    rememberWorkspace() {},
+    rememberWorkspace() {}, restoreSettingsScroll() {}, restoreWorkspace() {}, refreshWorkspaceCovers() {},
     newCard() {
       actions.push(['new-card']);
       this.editorOpen = true;

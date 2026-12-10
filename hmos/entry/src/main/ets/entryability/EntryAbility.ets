@@ -26,6 +26,7 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate('hmos-foreground', true);
     AppStorage.setOrCreate('hmos-fullscreen-policy-ready', false);
     AppStorage.setOrCreate('hmos-system-language', this.context.config.language ?? 'en');
+    AppStorage.setOrCreate('hmos-ui-memory-pressure', 0);
     try {
       this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
     } catch (err) {
@@ -36,6 +37,14 @@ export default class EntryAbility extends UIAbility {
 
   onConfigurationUpdate(config: Configuration): void {
     if (config.language) { AppStorage.setOrCreate('hmos-system-language', config.language); }
+  }
+
+  onMemoryLevel(level: AbilityConstant.MemoryLevel): void {
+    if (level !== AbilityConstant.MemoryLevel.MEMORY_LEVEL_LOW && level !== AbilityConstant.MemoryLevel.MEMORY_LEVEL_CRITICAL &&
+      level !== AbilityConstant.MemoryLevel.MEMORY_LEVEL_BACKGROUND_LOW &&
+      level !== AbilityConstant.MemoryLevel.MEMORY_LEVEL_BACKGROUND_CRITICAL) { return; }
+    const generation = AppStorage.get<number>('hmos-ui-memory-pressure') ?? 0;
+    AppStorage.setOrCreate('hmos-ui-memory-pressure', generation + 1);
   }
 
   onDestroy(): void {

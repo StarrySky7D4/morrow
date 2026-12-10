@@ -391,8 +391,8 @@ test('actual Index narrow edits preserve original top/material future values',as
 test('actual rendered status contains no unconditional saved fallback or technical raw data',async()=>{
   const h=harness({raw:'{'});await h.boot();const text=h.render().filter(n=>n.type==='Text').map(n=>n.args[0]).join(' ');
   assert.match(text,/不会覆盖/);assert.ok(!text.includes('自动保存在本机'));assert.ok(!text.includes('appearance-v1'));
-  assert.match(source,/if \(this\.settingsPage !== '设置' && this\.settingsPage !== '插件管理' && this\.settingsPage !== '网络与文件访问' &&\s+!this\.tipSettingsRoute\(\)\) \{ this\.AppearanceState\(\) \}/);
-  assert.match(source,/if \(this\.appearanceView\.state !== 'ready' \|\| this\.appearanceView\.busy\) \{ this\.AppearanceState\(\) \}/);
+  assert.match(source,/if \(this\.settingsPage !== '设置' && this\.settingsPage !== '插件管理' && this\.settingsPage !== '网络与文件访问' &&\s+!this\.tipSettingsRoute\(\)\) \{ this\.AppearanceState\(true\) \}/);
+  assert.match(source,/if \(this\.appearanceView\.state !== 'ready' \|\| this\.appearanceView\.busy\) \{ this\.AppearanceState\(true\) \}/);
 });
 test('busy unknown recovery button is disabled and cannot start another service operation',async()=>{
   const gate=deferred(),h=harness({raw:raw(),flush(n,b){if(n===1)throw new Error('unknown');return gate.promise.then(()=>{b.disk=b.cache;});}});await h.boot();

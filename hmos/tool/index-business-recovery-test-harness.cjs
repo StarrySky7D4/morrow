@@ -91,7 +91,7 @@ function harness(options = {}) {
     attachmentSelectionState: { phase: 'idle', busy: false, total: 0, started: 0, selected: 0, retained: 0, error: '' },
     previewBody: false, message: '', section: '概览', filter: '全部', sort: '默认顺序',
     // Rendering/framework seams do not grant input, save, recovery or lease qualification.
-    updateMarkdown: () => {}, updateInlineImages: () => {}, refreshPreview: () => {}, workspaceConditionsChanged: () => {},
+    updateMarkdown: () => {}, updateInlineImages: () => {}, workspaceConditionsChanged: () => {},
     loadImports: async () => {}, getUIContext: () => ({
       showAlertDialog: () => events.push({ kind: 'alert' }),
       postFrameCallback: frame => { timerAPI.setTimeout(() => { frame.onFrame(0); frame.onIdle(2_000_000); }); }

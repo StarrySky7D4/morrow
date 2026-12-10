@@ -40,6 +40,7 @@ export struct MusicPanelContent {
   @Prop radiusScale: number = 1;
   @Prop relief: ReliefFrame | undefined = undefined;
   @Prop motion: boolean = true;
+  @Prop @Watch('surfaceActivityChanged') surfaceActive: boolean = true;
   extraMenu: () => MenuElement[] = (): MenuElement[] => [];
   @State private expanded: boolean = false;
   @State private failedCover: string = '';
@@ -59,6 +60,10 @@ export struct MusicPanelContent {
 
   aboutToAppear(): void { this.alive = true; }
   aboutToDisappear(): void { this.alive = false; this.keyboardMenuAnchor = ''; this.finishDrag(false); }
+  private surfaceActivityChanged(): void {
+    if (!this.surfaceActive) { this.keyboardMenuAnchor = ''; this.finishDrag(false); }
+  }
+  private controlId(id: string): string { return this.surfaceActive ? id : 'offstage:' + id; }
   private t(value: string): string { return uiText(value, this.locale); }
   private family(): string { return this.fontFamily || 'HarmonyOS Sans'; }
   private round(base: number): number { return Math.max(0, base * this.radiusScale); }
@@ -74,11 +79,11 @@ export struct MusicPanelContent {
     return !!current && this.view.playback.trackId === current.track_id && this.view.playback.phase === 'playing';
   }
   private canChange(): boolean {
-    return this.alive && this.view.canWrite && this.view.controlsEnabled && !this.view.working && !this.view.library.busy &&
+    return this.alive && this.surfaceActive && this.view.canWrite && this.view.controlsEnabled && !this.view.working && !this.view.library.busy &&
       !this.view.library.unknown && !this.view.library.original_mutation && !this.view.library.import_plan && !this.view.playback.busy;
   }
   private canControl(): boolean {
-    return this.alive && this.view.controlsEnabled && !!this.current() && !this.view.working &&
+    return this.alive && this.surfaceActive && this.view.controlsEnabled && !!this.current() && !this.view.working &&
       ((this.view.playback.phase === 'idle' && !this.view.playback.trackId) ||
         (this.view.playback.trackId === this.view.library.selected_track_id && ['prepared', 'playing', 'paused', 'completed'].includes(this.view.playback.phase))) &&
       !this.view.playback.busy && !this.view.playback.background && !this.view.library.busy && !this.view.library.unknown;
@@ -119,7 +124,7 @@ export struct MusicPanelContent {
     return !!current && Number(current.lyrics_byte_length) > 0;
   }
   private allowed(action: string, trackId: string = '', value: number = 0, spoolId: string = ''): boolean {
-    if (!this.alive) { return false; }
+    if (!this.alive || !this.surfaceActive) { return false; }
     if (action === 'add' || action === 'add_with_lyrics') { return this.canChange() && this.view.library.records.length < 512; }
     if (action === 'add_folder') { return this.view.supportsFolderSelection && this.allowed('add'); }
     if (action === 'relink_windows') {
@@ -166,12 +171,13 @@ export struct MusicPanelContent {
     this.callbacks.action(action, trackId, action === 'seek' ? Math.round(Math.max(0, Math.min(value, this.duration()))) : value, spoolId);
   }
   private togglePlaylist(): void {
+    if (!this.surfaceActive) { return; }
     this.expanded = !this.expanded; this.playlistVisited = true;
     if (!this.expanded) { this.keyboardMenuAnchor = ''; this.finishDrag(false); }
   }
   private menuAction(label: string, action: string, trackId: string = '', value: number = 0,
     owns: () => boolean = (): boolean => true): MenuElement {
-    const enabled = (): boolean => owns() && (action === 'playlist_toggle' ? this.alive : this.allowed(action, trackId, value));
+    const enabled = (): boolean => owns() && (action === 'playlist_toggle' ? this.alive && this.surfaceActive : this.allowed(action, trackId, value));
     return { value: this.t(label), enabled: enabled(), action: (): void => {
       if (!enabled()) { return; }
       this.keyboardMenuAnchor = '';
@@ -193,7 +199,8 @@ export struct MusicPanelContent {
       this.menuAction('播放音乐', 'select', track.track_id, 0, owns), this.menuAction('移出播放列表', 'remove', track.track_id, 0, owns)];
   }
   private openKeyboardMenu(event: KeyEvent, anchor: string): boolean {
-    if (!this.alive || this.view.playback.background || event.type !== KeyType.Down || (anchor !== 'player' && !this.expanded)) { return false; }
+    if (!this.alive || !this.surfaceActive || this.view.playback.background ||
+      event.type !== KeyType.Down || (anchor !== 'player' && !this.expanded)) { return false; }
     const shiftedF10 = event.keyCode === KeyCode.KEYCODE_F10 && event.getModifierKeyState?.(['Shift']) &&
       !event.getModifierKeyState?.(['Ctrl']) && !event.getModifierKeyState?.(['Alt']);
     if (event.keyCode !== KeyCode.KEYCODE_MENU && !shiftedF10) { return false; }
@@ -287,7 +294,7 @@ export struct MusicPanelContent {
   @Builder
   private iconAction(code: number, description: string, action: string, size: number = 22, trackId: string = '', value: number = 0) {
     Button({ type: ButtonType.Normal }) { this.glyph(code, size, this.muted) }
-      .id('music-' + action + (trackId ? '-' + trackId : '')).width(40).height(40).padding(0).backgroundColor(Color.Transparent)
+      .id(this.controlId('music-' + action + (trackId ? '-' + trackId : ''))).width(40).height(40).padding(0).backgroundColor(Color.Transparent)
       .borderRadius(this.round(12)).enabled(this.allowed(action, trackId, value)).accessibilityText(this.t(description))
       .onClick((): void => this.issue(action, trackId, value))
   }
@@ -297,7 +304,7 @@ export struct MusicPanelContent {
       Stack() {
         if (this.view.coverUri && this.failedCover !== this.view.coverUri) {
           ForEach([this.view.coverUri], (uri: string): void => {
-            Image(uri).id('music-cover-image').width('100%').height('100%').objectFit(ImageFit.Cover)
+            Image(uri).id(this.controlId('music-cover-image')).width('100%').height('100%').objectFit(ImageFit.Cover)
               .onError((): void => { if (this.view.coverUri === uri) { this.failedCover = uri; } })
           }, (uri: string): string => uri)
         } else {
@@ -305,7 +312,7 @@ export struct MusicPanelContent {
             .linearGradient({ colors: [[alpha(this.accent, .4), 0], [alpha(this.ink, .025), 1]], angle: 135 })
         }
       }.width('100%').height('100%')
-    }.id('music-cover').width(48).height(48).padding(0).borderRadius(this.round(12)).clip(true)
+    }.id(this.controlId('music-cover')).width(48).height(48).padding(0).borderRadius(this.round(12)).clip(true)
       .backgroundColor(Color.Transparent).accessibilityText(this.t('更换歌曲封面'))
       .enabled(this.allowed('cover_choose')).onClick((): void => this.issue('cover_choose'))
   }
@@ -334,7 +341,7 @@ export struct MusicPanelContent {
           .fontFamily(this.family()).fontSize(9).fontColor(this.muted).width(18)
         Text(track.title || track.name).fontFamily(this.family()).fontSize(10).fontColor(track.track_id === this.view.library.selected_track_id ? this.accent : this.ink)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1).padding({ top: 10, bottom: 10 })
-          .id('music-track-' + track.track_id).focusable(this.expanded)
+          .id(this.controlId('music-track-' + track.track_id)).focusable(this.expanded && this.surfaceActive)
           .onClick((): void => this.issue('select', track.track_id))
           .bindContextMenuWithResponse(this.trackMenu(track))
           .onKeyEvent((event: KeyEvent): boolean => this.openKeyboardMenu(event, track.track_id))
@@ -360,7 +367,7 @@ export struct MusicPanelContent {
         if (this.view.library.windows_tracks.some((track: WindowsMusicTrack): boolean => !!track.filename_sha256)) {
           Button(this.t('按文件名批量关联') + ' ▾', { type: ButtonType.Normal }).fontFamily(this.family()).fontSize(10)
             .fontColor(this.accent).backgroundColor(Color.Transparent).height(38).padding({ left: 8, right: 8 })
-            .id('music-relink-windows-batch').enabled(this.allowed('relink_windows_batch'))
+            .id(this.controlId('music-relink-windows-batch')).enabled(this.allowed('relink_windows_batch'))
             .accessibilityText(this.t('按文件名批量关联'))
             .bindMenu([this.menuAction('浏览文件', 'relink_windows_batch'),
               this.menuAction('从系统音频选择', 'relink_windows_batch_audio')])
@@ -381,13 +388,13 @@ export struct MusicPanelContent {
               }.layoutWeight(1).alignItems(HorizontalAlign.Start)
               Button(this.t('关联音频'), { type: ButtonType.Normal }).fontFamily(this.family()).fontSize(10)
                 .fontColor(this.accent).backgroundColor(Color.Transparent).height(40).padding({ left: 8, right: 8 })
-                .id('music-relink:' + track.track_id).accessibilityText(this.t('关联音频') + ' · ' + (track.title || track.name))
+                .id(this.controlId('music-relink:' + track.track_id)).accessibilityText(this.t('关联音频') + ' · ' + (track.title || track.name))
                 .enabled(this.allowed('relink_windows', track.track_id)).onClick((): void => this.issue('relink_windows', track.track_id))
             }.height(44).width('100%')
           }
         }, (track: WindowsMusicTrack): string => track.track_id)
       }.width('100%').height(Math.min(220, this.view.library.windows_tracks.length * 44)).scrollBar(BarState.Off)
-        .id('music-windows-playlist')
+        .id(this.controlId('music-windows-playlist'))
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
   @Builder
@@ -404,7 +411,7 @@ export struct MusicPanelContent {
       }.width('100%').height(Math.min(240, this.view.library.tracks.length * 40)).onAreaChange((_old: Area, next: Area): void => this.listArea(next))
         .onScroll((): void => this.findTarget()).scrollBar(BarState.Off).enableScrollInteraction(!this.drag)
       if (this.view.library.windows_tracks.length > 0) { this.windowsPlaylist() }
-      StyledSwitch({ controlId: 'music-online-lyrics', checked: this.view.library.online_lyrics, controlEnabled: this.canChange(),
+      StyledSwitch({ controlId: this.controlId('music-online-lyrics'), checked: this.view.library.online_lyrics, controlEnabled: this.canChange(),
         theme: this.switchTheme(), ink: this.ink, muted: this.muted, paletteBackground: this.paletteBackground,
         title: this.t('自动联网补全歌词'), detail: this.t('本地文件 → 内嵌 → LRCLIB'),
         fontFamily: this.family(), titleSize: 10, detailSize: 9, tile: true, dense: true, motion: this.motion,
@@ -466,7 +473,7 @@ export struct MusicPanelContent {
         this.glyph(0xf7bd, 17, this.accent)
         Text(this.t('随身听')).fontFamily(this.family()).fontSize(12).fontWeight(600).fontColor(this.ink).layoutWeight(1)
         this.iconAction(0xf537, '导入音乐', 'add', 18)
-      }.width('100%').id('music-panel-heading')
+      }.width('100%').id(this.controlId('music-panel-heading'))
         .bindContextMenuByResponseType(this.panelMenu(), ResponseType.LongPress)
       Stack() {
         Row({ space: 10 }) {
@@ -488,16 +495,16 @@ export struct MusicPanelContent {
           Text(String.fromCodePoint(this.view.playback.phase === 'playing' ? 0xf0056 : 0xf00a0))
             .fontFamily('MorrowIcons').fontSize(24).fontColor(this.accent)
         }
-          .id('music-toggle').width(40).height(40).padding(0).backgroundColor(alpha(this.accent, .12)).borderRadius(this.round(12))
+          .id(this.controlId('music-toggle')).width(40).height(40).padding(0).backgroundColor(alpha(this.accent, .12)).borderRadius(this.round(12))
           .enabled(this.allowed('toggle')).accessibilityText(this.t(this.view.playback.phase === 'playing' ? '暂停音乐' : '播放音乐')).onClick((): void => this.issue('toggle'))
         this.iconAction(0xf0192, '下一首', 'next')
         Button({ type: ButtonType.Normal }) { this.glyph(0xf00d0, 21, this.expanded ? this.accent : this.muted) }
-          .id('music-playlist-toggle').width(40).height(40).padding(0).backgroundColor(Color.Transparent).borderRadius(this.round(12))
+          .id(this.controlId('music-playlist-toggle')).width(40).height(40).padding(0).backgroundColor(Color.Transparent).borderRadius(this.round(12))
           .accessibilityText(this.t(this.expanded ? '收起播放列表' : '展开播放列表')).onClick((): void => this.togglePlaylist())
       }.width('100%').justifyContent(FlexAlign.SpaceBetween).margin({ top: 12 })
       if (this.current()) {
         ForEach([this.view.playback.token], (token: string): void => {
-          AppearanceSlider({ sliderId: 'music-seek', label: this.t('播放进度'), value: this.positionMs(), max: Math.max(1, this.duration()),
+          AppearanceSlider({ sliderId: this.controlId('music-seek'), label: this.t('播放进度'), value: this.positionMs(), max: Math.max(1, this.duration()),
             transport: true, acceptInput: this.canSeek(), visualStyle: this.style, motion: this.motion, depth: this.depth,
             dark: this.dark, surface: this.surface, ink: this.ink, accent: this.accent,
             onCommit: (value: number): void => this.commitSeek(token, value) })
@@ -509,7 +516,7 @@ export struct MusicPanelContent {
         }.width('100%')
         Row() {
           Text(this.t('底部显示歌词')).fontFamily(this.family()).fontSize(10).fontColor(this.muted).layoutWeight(1)
-          StyledSwitch({ controlId: 'music-lyrics-toggle', checked: this.view.library.show_lyrics, controlEnabled: this.canChange(),
+          StyledSwitch({ controlId: this.controlId('music-lyrics-toggle'), checked: this.view.library.show_lyrics, controlEnabled: this.canChange(),
             theme: this.switchTheme(), ink: this.ink, muted: this.muted, paletteBackground: this.paletteBackground,
             title: this.t('底部显示歌词'), motion: this.motion,
             onChange: (checked: boolean): void => this.issue('lyrics_toggle', '', checked ? 1 : 0) })
@@ -527,10 +534,12 @@ export struct MusicPanelContent {
         this.recoveryAction('查看未保存的原歌词', 'lyrics_view', this.view.unsavedLyricsTrackId)
       }
       if (this.view.working || this.view.library.busy || this.view.playback.busy) { Progress({ value: 0, type: ProgressType.Linear }).height(2).width('100%').color(this.accent).margin({ top: 6 }) }
-      CollapsiblePanel({ expanded: this.expanded, animate: this.motion, vertical: true, panelId: 'music-playlist', content: (): void => this.playlistBody() })
+      CollapsiblePanel({ expanded: this.expanded, animate: this.motion, vertical: true,
+        panelId: this.controlId('music-playlist'), content: (): void => this.playlistBody() })
       this.recovery()
     }.width('100%').alignItems(HorizontalAlign.Start)
-      .id('music-panel-menu').focusable(true).bindContextMenuByResponseType(this.panelMenu(), ResponseType.RightClick)
+      .id(this.controlId('music-panel-menu')).focusable(this.surfaceActive)
+      .bindContextMenuByResponseType(this.panelMenu(), ResponseType.RightClick)
       .onKeyEvent((event: KeyEvent): boolean => this.openKeyboardMenu(event, 'player'))
       .bindMenu(this.keyboardMenuAnchor === 'player', this.panelMenu(), { onDisappear: (): void => this.dismissKeyboardMenu('player') })
   }

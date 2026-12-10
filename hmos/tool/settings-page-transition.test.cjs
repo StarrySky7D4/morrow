@@ -11,7 +11,7 @@ const source = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/pages
 const start = source.indexOf('export struct SettingsPageTransition');
 const core = source.slice(start, source.indexOf('  build() {'))
   .replace('export struct', 'export class')
-  .replace(/@Prop |@Watch\('\w+'\) |@State |@BuilderParam /g, '') + '}';
+  .replace(/@Prop |@Watch\('\w+'\) |@StorageProp\('[^']+'\) |@State |@BuilderParam /g, '') + '}';
 
 function compile(input, context) {
   const output = ts.transpileModule(input, {
@@ -159,6 +159,54 @@ test('reversing before the midpoint keeps the original pane focus', () => {
   animators[1].onFinish();
   assert.equal(view.settingsVisible(), false);
   assert.ok(!calls.some(([name]) => name === 'clear-focus' || name === 'settings-visible'));
+});
+
+test('settings remains mounted after its first visit until an idle memory notification', () => {
+  const { view, animators } = fixture();
+  assert.equal(view.settingsVisited, false);
+  view.showSettings = true;
+  view.sync();
+  assert.equal(view.settingsVisited, true);
+  animators[0].onFinish();
+  view.releaseHiddenSettings();
+  assert.equal(view.settingsVisited, true);
+  view.showSettings = false;
+  view.sync();
+  animators[1].onFrame(.25);
+  view.releaseHiddenSettings();
+  assert.equal(view.settingsVisited, true);
+  animators[1].onFinish();
+  assert.equal(view.settingsVisited, true);
+  view.releaseHiddenSettings();
+  assert.equal(view.settingsVisited, false);
+  view.showSettings = true;
+  view.sync();
+  assert.equal(view.settingsVisited, true);
+});
+
+test('appearance previews keep separate native content while their panes trade visibility', () => {
+  const input = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/pages/AppearancePreview.ets'), 'utf8');
+  const model = input.slice(input.indexOf('export struct'), input.indexOf('  build() {'))
+    .replace('export struct', 'export class').replace(/@Prop |@Watch\('\w+'\) /g, '') + '}';
+  const bound = new Map();
+  const { AppearancePreview } = compile(model, {
+    exports: {}, NodeContent: class {},
+    native: { renderPreview: (slot, title) => bound.set(slot, title), releasePreview: slot => bound.delete(slot) }
+  });
+  const rail = Object.assign(new AppearancePreview(), { attached: true, title: 'rail' });
+  const settings = Object.assign(new AppearancePreview(), { attached: true, title: 'settings', active: false });
+  rail.updatePreview();
+  settings.updatePreview();
+  assert.equal(bound.size, 1);
+  rail.active = false;
+  settings.active = true;
+  settings.updatePreview();
+  assert.equal(bound.size, 2);
+  assert.equal(bound.get(rail.content), 'rail');
+  assert.equal(bound.get(settings.content), 'settings');
+  settings.aboutToDisappear();
+  assert.equal(bound.get(rail.content), 'rail');
+  assert.equal(bound.has(settings.content), false);
 });
 
 test('reverse starts at the current frame and ignores superseded callbacks', () => {

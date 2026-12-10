@@ -283,7 +283,7 @@ function harness(options = {}) {
       description: values.description.text, hypothesis: values.hypothesis.text, conclusion: values.conclusion.text, category: values.category, stage: values.stage,
       favorite: false, deleted: false, deleted_at: '0', tasks: [], assets: [] }],
     directInput: { capture: () => true, bind: () => {}, canConfirm: () => true, stop: () => {}, view: () => undefined, unbind: () => {}, retry: () => {} }, inputReadyFor: () => true,
-    refreshFieldCount: () => {}, draftChanged: () => {}, refreshPreview: () => {}, loadDrafts: async () => {},
+    refreshFieldCount: () => {}, draftChanged: () => {}, loadDrafts: async () => {},
     // Deliberate boundary: these tests observe business completion admission,
     // not Root's separate native handoff/close/view lifecycle implementation.
     finishBusinessInput: async (session, binding) => { finishes.push({ session, binding, receipt: plain(session.confirmed) }); },

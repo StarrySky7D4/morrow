@@ -23,7 +23,7 @@ const methods = [
   section('  private pasteTargetName():', '  private async openMarkdownLink('),
   section('  private studioDialogWidth(', '  private studioBarrierColor('),
   section('  private bodyPreviewCanSplit():', '  @Builder'),
-  section('  private current():', '  private refreshPreview('),
+  section('  private current():', '  private async start():'),
   section('  private draftField(', '  private updateMarkdown('),
   section('  private draftTextChanged(', '  private draftSelectionChanged('),
   section('  private draftSelectionChanged(', '  private restoreSelection('),
