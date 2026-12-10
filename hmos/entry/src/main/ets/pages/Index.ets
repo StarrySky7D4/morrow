@@ -70,6 +70,7 @@ import { TextureLinkDialog } from './TextureLinkDialog';
 import { StudioDialogLayer } from './StudioDialogLayer';
 import { SurfaceRelief } from './SurfaceRelief';
 import { StyledInputFrame } from './StyledInputFrame';
+import { DetailTaskInputField } from './DetailTaskInputField';
 import { StyledCheckbox } from './StyledCheckbox';
 import { GlassShadows } from './GlassShadows';
 import { GlassBorderPaint, GlassMaterialRim, GlassMaterialAnimator, GlassPaint, GlassPaintScene, GlassShadowPaint,
@@ -1142,7 +1143,7 @@ struct Index {
       if (!this.pageAlive) { return; }
       await this.restoreAppearance();
       if (!this.music) { this.initializeLibrary(context); }
-      this.cards = result.cards; this.ready = true; this.message = ''; this.workspaceConditionsChanged();
+      this.setWorkspaceCards(result.cards); this.ready = true; this.message = ''; this.workspaceConditionsChanged();
       this.refreshFont();
       this.themeWorkbench?.refresh();
       await this.loadDrafts();
@@ -3438,6 +3439,16 @@ struct Index {
     }
     return mergeWorkspaceCard(this.cards, card);
   }
+  private setWorkspaceCards(cards: CardView[]): void {
+    if (this.detailTaskStage) {
+      const before = this.cards.find((card: CardView): boolean => card.id === this.detailTaskCard);
+      const after = cards.find((card: CardView): boolean => card.id === this.detailTaskCard);
+      if (!before || !after || before.category !== after.category || this.detailTaskStage === after.stage) {
+        this.detailTaskStage = '';
+      }
+    }
+    this.cards = cards;
+  }
   private editorOpenCurrent(identity: string): boolean {
     return this.pageAlive && this.foreground && this.editorOpenIdentity === identity && this.editorIdleForRead() && !this.businessPending();
   }
@@ -3470,7 +3481,7 @@ struct Index {
         throw new Error('CodexOriginalHasDraft');
       }
       if (recovered) { validateRecord(recovered, true); }
-      this.cards = this.workspaceReplyCards(reply, c.id); this.draftRecords = drafts.drafts;
+      this.setWorkspaceCards(this.workspaceReplyCards(reply, c.id)); this.draftRecords = drafts.drafts;
       if (!recovered) {
         let body = proposal?.body ?? card.description;
         if (proposal?.todos?.length) {
@@ -3694,7 +3705,7 @@ struct Index {
       }
       if (boundTask && !this.taskReceipt(cmd, result)) { throw new Error('原任务操作回执未确认。'); }
       const deletion = confirmedCardDeletion(cmd, result);
-      this.cards = this.workspaceReplyCards(result, cmd.id); this.pending = '';
+      this.setWorkspaceCards(this.workspaceReplyCards(result, cmd.id)); this.pending = '';
       this.submittedTaskCard = undefined; this.submittedDetailTaskInput = undefined;
       if (detailInput) { this.finishDetailTaskInput(detailInput); }
       if (!open && (cmd.action === 'stage' || cmd.action === 'task_complete_all') && this.detailTaskCard === cmd.id) { this.detailTaskStage = ''; }
@@ -4037,7 +4048,7 @@ struct Index {
     const reply = await workbench.send(JSON.stringify(read));
     if (!reply.ok || reply.error !== '' || !Array.isArray(reply.cards)) { throw new Error(reply.error || '当前卡片完整读取未完成'); }
     if (!this.businessRecoveryCurrent(identity) || this.editorOpen) { throw new Error('当前恢复输入边界已变化'); }
-    this.cards = this.workspaceReplyCards(reply, read.id);
+    this.setWorkspaceCards(this.workspaceReplyCards(reply, read.id));
     if (!this.businessRecovery) {
       this.businessRecovery = new EditorBusinessRecoveryCoordinator(session, this.businessRecoveryHooks(identity),
         (): boolean => this.businessRecoveryCurrent(identity));
@@ -4210,7 +4221,7 @@ struct Index {
       const read = new Command(); read.id = cardId;
       const result = await workbench.send(JSON.stringify(read));
       if (!result.ok) { throw new Error(result.error); }
-      this.cards = this.workspaceReplyCards(result, cardId);
+      this.setWorkspaceCards(this.workspaceReplyCards(result, cardId));
       this.workspaceConditionsChanged(); this.refreshPreview(); await this.loadDrafts();
     } catch (_) { this.message += ' 已确认的保存保持成立，列表刷新失败，请重新读取。'; }
     await this.loadBusinessIntents(); this.businessChanged();
@@ -5175,7 +5186,7 @@ struct Index {
     const result = await workbench.send(JSON.stringify(read));
     if (!result.ok) { throw new Error('PluginCardRefreshFailed'); }
     if (!this.pageAlive) { return; }
-    this.cards = this.workspaceReplyCards(result, cardId);
+    this.setWorkspaceCards(this.workspaceReplyCards(result, cardId));
     this.workspaceConditionsChanged();
     this.refreshPreview();
   }
@@ -5341,7 +5352,7 @@ struct Index {
   private bindDetailTasks(cardId: string): void {
     const previous = this.detailTaskCard === cardId ? this.detailTaskAdd : undefined;
     const rename = this.detailTaskCard === cardId ? this.detailTaskRename : undefined;
-    if (this.detailTaskCard !== cardId) { this.detailTaskStage = ''; }
+    this.detailTaskStage = '';
     this.detailTaskCard = cardId;
     this.detailTaskAdd = { incarnation: ++this.detailTaskIncarnation, taskId: '', source: '', text: previous?.text ?? '', composing: false };
     this.detailTaskRename = rename ? { incarnation: ++this.detailTaskIncarnation, taskId: rename.taskId, source: rename.source,
@@ -5449,7 +5460,9 @@ struct Index {
     return this.detailTaskCard === c.id && this.taskStages(c.category).includes(this.detailTaskStage) ? this.detailTaskStage : c.stage;
   }
   private chooseDetailTaskStage(c: CardView, epoch: number, stage: string): void {
-    if (this.detailTaskReady(c, epoch) && this.taskStages(c.category).includes(stage)) { this.detailTaskStage = stage; }
+    if (this.detailTaskReady(c, epoch) && this.taskStages(c.category).includes(stage)) {
+      this.detailTaskStage = stage === c.stage ? '' : stage;
+    }
   }
   private async saveDetailTaskStage(c: CardView, epoch: number): Promise<void> {
     const stage = this.detailTaskStageValue(c);
@@ -5458,9 +5471,10 @@ struct Index {
     await this.submit(cmd, undefined, c, '', epoch);
   }
   private confirmDetailTask(c: CardView, epoch: number, task?: TaskView): void {
-    if (task ? !this.canTaskAction(c, task, '', epoch) : !this.detailTaskReady(c, epoch) || !c.tasks.length) { return; }
+    const stage = task ? '' : this.detailTaskStageValue(c);
+    if (task ? !this.canTaskAction(c, task, '', epoch) : !this.detailTaskReady(c, epoch) || !this.taskStages(c.category).includes(stage)) { return; }
     const cmd = this.taskCommandForCard(c, task ? 'task_remove' : 'task_complete_all');
-    cmd.task_id = task?.id ?? ''; cmd.stage = task ? '' : this.detailTaskStageValue(c);
+    cmd.task_id = task?.id ?? ''; cmd.stage = stage;
     this.getUIContext().showAlertDialog({
       title: this.t(task ? '移除待办' : '全部勾选并设置阶段'), message: task?.text ?? this.t(cmd.stage),
       primaryButton: { value: this.t('取消'), action: (): void => {} },
@@ -5705,12 +5719,11 @@ struct Index {
   @Builder
   DetailTaskAddField(c: CardView, input: DetailTaskInput, epoch: number) {
     Column({ space: 6 }) {
-      TextInput({ text: this.activeDetailTaskInput(input)?.text ?? '', placeholder: this.t('待办内容') })
-        .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.ink()).backgroundColor(this.glass()).width('100%')
-        .id('detail-task-add-input').enterKeyType(EnterKeyType.Done)
-        .enableKeyboardOnFocus(false).enabled(this.detailTaskInputEnabled(c, input, epoch))
-        .onChange((text: string, preview?: PreviewText): void => this.detailTaskTextChanged(c.id, input, text, preview))
-        .onSubmit((): void => { this.submitDetailTaskText(c, input, epoch); })
+      DetailTaskInputField({ theme: this.inputAppearance(), value: this.activeDetailTaskInput(input)?.text ?? '',
+        label: this.t('待办内容'), fontFamily: this.fontFamily || 'HarmonyOS Sans', ink: this.ink(), muted: this.muted(),
+        controlEnabled: this.detailTaskInputEnabled(c, input, epoch),
+        onInput: (text: string, preview?: PreviewText): void => this.detailTaskTextChanged(c.id, input, text, preview),
+        onSubmit: (): void => { this.submitDetailTaskText(c, input, epoch); } })
       Button(this.t('添加待办'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
         .alignSelf(ItemAlign.End).id('detail-task-add').enabled(this.detailTaskCanSave(c, input, epoch))
         .onClick((): void => { this.submitDetailTaskText(c, input, epoch); })
@@ -5807,7 +5820,7 @@ struct Index {
   DetailTaskPanel(c: CardView, epoch: number) {
     Column({ space: 8 }) {
       Text(this.t('待办事项')).fontSize(13).fontWeight(600).fontColor(this.ink()).width('100%')
-      if (c.tasks.length) { Text(this.taskProgress(c)).fontSize(11).fontColor(this.muted()).width('100%') }
+      Text(this.taskProgress(c)).fontSize(11).fontColor(this.muted()).width('100%')
       ForEach(c.tasks, (task: TaskView) => { this.SavedTaskRow(c, task, '', epoch) }, (task: TaskView): string => task.id + ':' + task.completion)
       if (!c.deleted && c.content_kind === 'v2') {
         if (this.detailTaskAdd) {
@@ -5820,11 +5833,10 @@ struct Index {
           .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
           .id('detail-task-stage-save').enabled(this.detailTaskReady(c, epoch) && this.detailTaskStageValue(c) !== c.stage)
           .onClick((): void => { this.saveDetailTaskStage(c, epoch); })
-        if (c.tasks.length) {
-          Button(this.t('全部勾选并设置阶段'), { type: ButtonType.Normal }).width('100%')
-            .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
-            .id('detail-task-complete-all').enabled(this.detailTaskReady(c, epoch)).onClick((): void => this.confirmDetailTask(c, epoch))
-        }
+        Button(this.t('全部勾选并设置阶段'), { type: ButtonType.Normal }).width('100%')
+          .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).id('detail-task-complete-all')
+          .enabled(this.detailTaskReady(c, epoch) && this.taskStages(c.category).includes(this.detailTaskStageValue(c)))
+          .onClick((): void => this.confirmDetailTask(c, epoch))
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
   }

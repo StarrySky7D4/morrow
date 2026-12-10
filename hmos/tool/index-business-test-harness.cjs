@@ -41,7 +41,7 @@ const names = ['save', 'businessPending', 'businessImportsReady', 'businessCurre
   'draftField', 'directOwner', 'directValue', 'captureDirectInput', 'adoptExternalInput',
   'retirementCapture', 'draftSelectionChanged', 'flushDraft', 'retryDraft', 'continueTaskDraft'];
 names.push('finishBusinessInput', 'continueBusinessHandoff', 'finishBusinessClose', 'refreshAfterBusiness',
-  'workspaceReplyCards', 'reconcileBusinessHandoff');
+  'workspaceReplyCards', 'setWorkspaceCards', 'reconcileBusinessHandoff');
 for (const name of ['editorIdleForRead', 'currentEditorCardComplete', 'recoverLinkedBusinessDraft', 'recoverCurrentBusinessChild',
   'prepareCurrentBusinessRecovery', 'installRecoveredBusinessChild']) if (!names.includes(name)) names.push(name);
 for (const name of ['taskCardComplete', 'taskContextCurrent', 'canTaskAction', 'taskAction', 'taskNoCommit', 'taskReplyCurrent', 'taskReceipt', 'taskRevisionLess',

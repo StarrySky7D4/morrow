@@ -195,12 +195,12 @@ test('actual menu rename/reorder/remove retain their original TaskIds and confir
  }
 });
 
-function detailFixture(t, transformReply) {
- const h=fixture(t);const {p}=h;
+function detailFixture(t, transformReply, options) {
+ const h=fixture(t,options);const {p}=h;
  p.detailTaskIncarnation=0;p.bindDetailTasks(p.detailId);
  let stored=plain(p.cards[0]);const wires=[],history=new Map();
  h.setIntercept(async(wire,cmd,route)=>{
-  if(!cmd.action.startsWith('task_')&&cmd.action!=='stage')return route();
+  if(!cmd.action.startsWith('task_')&&cmd.action!=='stage'&&cmd.action!=='category')return route();
   wires.push(wire);
   const prior=history.get(cmd.operation);
   if(prior){assert.equal(prior.wire,wire);return plain(prior.reply);}
@@ -212,6 +212,7 @@ function detailFixture(t, transformReply) {
   else if(cmd.action==='task_reorder')next.tasks=cmd.order.map(id=>next.tasks.find(task=>task.id===id));
   else if(cmd.action==='task_complete_all'){next.tasks.forEach(task=>task.completion=1);next.stage=cmd.stage;}
   else if(cmd.action==='stage')next.stage=cmd.stage;
+  else if(cmd.action==='category'){next.category=cmd.category;next.stage=cmd.stage;}
   else assert.fail(cmd.action);
   next.revision=String(BigInt(stored.revision)+1n);next.source=Buffer.from('accepted:'+cmd.operation+':'+next.revision).toString('hex');
   stored=plain(next);
@@ -268,6 +269,66 @@ test('details reorder, confirm removal and apply a chosen stage with all tasks c
  p.editorInputEpoch++;dialog.secondaryButton.action();await settle();assert.equal(h.wires.length,2);
  s=h.snapshot();p.confirmDetailTask(s.card,s.epoch,s.card.tasks[0]);dialog.secondaryButton.action();await settle();
  assert.equal(JSON.parse(h.wires[2]).task_id,'task-b');assert.deepEqual(plain(p.cards[0].tasks.map(task=>task.id)),['task-a']);
+});
+
+test('detail stage follows accepted category and navigation while preserving same-category edits and add text', async t => {
+ const h = detailFixture(t), { p } = h;
+ let s = h.snapshot();
+ const addText = '稍后要提交的待办';
+ p.detailTaskTextChanged(s.card.id, p.detailTaskAdd, addText);
+ p.chooseDetailTaskStage(s.card, s.epoch, '已整理');
+ p.taskMenu(s.card, s.card.tasks[1], '', s.epoch).find(item => item.value === '上移').action();
+ await settle();
+ s = h.snapshot();
+ assert.equal(s.card.stage, '待整理');
+ assert.equal(p.detailTaskStageValue(s.card), '已整理');
+
+ p.cardAction(s.card, 'category', '进行中');
+ await settle();
+ s = h.snapshot();
+ assert.equal(s.card.category, '进行中');
+ assert.equal(p.detailTaskStageValue(s.card), '计划中');
+ p.cardAction(s.card, 'category', '灵感');
+ await settle();
+ s = h.snapshot();
+ assert.equal(s.card.category, '灵感');
+ assert.equal(p.detailTaskStageValue(s.card), '待整理');
+
+ p.chooseDetailTaskStage(s.card, s.epoch, '已整理');
+ const previousInput = p.detailTaskAdd;
+ p.bindDetailTasks(s.card.id);
+ assert.equal(p.detailTaskStageValue(s.card), '待整理');
+ assert.notEqual(p.detailTaskAdd.incarnation, previousInput.incarnation);
+ assert.equal(p.detailTaskAdd.text, addText);
+
+ p.chooseDetailTaskStage(s.card, s.epoch, '已整理');
+ p.setWorkspaceCards([{ ...s.card, stage: '已整理' }]);
+ assert.equal(p.detailTaskStageValue(p.cards[0]), '已整理');
+ p.setWorkspaceCards([{ ...s.card, stage: '待整理' }]);
+ assert.equal(p.detailTaskStageValue(p.cards[0]), '待整理');
+});
+
+test('detail complete-all can apply a stage to an empty versioned card after confirmation', async t => {
+ const h = detailFixture(t, undefined, { tasks: [] }), { p } = h;
+ let dialog;
+ p.getUIContext = () => ({ showAlertDialog: value => { dialog = value; } });
+ const { card, epoch } = h.snapshot();
+ p.chooseDetailTaskStage(card, epoch, '已整理');
+ p.confirmDetailTask(card, epoch);
+ assert.equal(dialog.message, '已整理');
+ dialog.primaryButton.action();
+ assert.equal(h.wires.length, 0);
+ assert.equal(p.cards[0].stage, '待整理');
+
+ p.confirmDetailTask(card, epoch);
+ dialog.secondaryButton.action();
+ await settle();
+ assert.equal(h.wires.length, 1);
+ const command = JSON.parse(h.wires[0]);
+ assert.equal(command.action, 'task_complete_all');
+ assert.equal(command.source, card.source);
+ assert.equal(p.cards[0].stage, '已整理');
+ assert.equal(p.cards[0].tasks.length, 0);
 });
 
 function taskDragEvent(x,y) {
