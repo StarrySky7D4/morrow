@@ -36,15 +36,20 @@ export interface PdfPreview {
 }
 interface PdfReply { ok: boolean; error?: string; page?: PdfPreview; }
 export interface PdfTextHit { page: number; start: number; end: number; }
-export interface PdfTextSearchResult { pages: number; hits: PdfTextHit[]; incomplete: boolean; }
+export interface PdfTextSearchResult { pages: number; hits: PdfTextHit[]; incomplete: boolean; pages_without_text: number[]; }
+export interface PdfOpticalText { text: string; truncated: boolean; }
 interface PdfTextSearchReply { ok: boolean; error?: string; search?: PdfTextSearchResult; }
+interface PdfSearchOffset { start: number; end: number; }
 
 const imageExtensions: string[] = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'tif', 'tiff'];
 const maxImagePixels: number = 48000000;
 const previewSide: number = 1600;
 const pdfTextPreview: number = 2800;
-const pdfViewerTextUnits: number = 2 * 64 * 1024;
-const pdfSearchHitLimit: number = 256;
+const pdfViewerTextLimit: number = 64 * 1024;
+const pdfViewerTextUnits: number = 2 * pdfViewerTextLimit;
+export const pdfSearchHitLimit: number = 256;
+const pdfWhitespace: RegExp = /\p{White_Space}/u;
+const jpegDataPrefix: string = 'data:image/jpeg;base64,';
 const ocrJpegLimit: number = 2 * 1024 * 1024;
 const ocrTimeoutMs: number = 15000;
 let ocrInProgress: boolean = false;
@@ -149,13 +154,12 @@ async function readPortablePdf(path: string, expected: PdfRequest): Promise<PdfP
     const reply = JSON.parse(await native.codexPdf(JSON.stringify(expected), file.fd)) as PdfReply;
     const page = reply.page;
     if (!reply.ok || !page) { throw new Error(reply.error || 'CodexAttachmentPdfUnreadable'); }
-    const jpeg = 'data:image/jpeg;base64,';
     if (!Number.isSafeInteger(page.pages) || page.pages <= expected.offset ||
       page.next_offset !== (expected.offset + 1 < page.pages ? expected.offset + 1 : null) ||
       typeof page.text !== 'string' || page.text.length > (expected.attachment_view ? pdfViewerTextUnits : 2 * pdfTextPreview) ||
       typeof page.text_preview_truncated !== 'boolean' ||
-      typeof page.image !== 'string' || !page.image.startsWith(jpeg) ||
-      page.image.length > jpeg.length + 4 * Math.ceil(expected.image_budget / 3)) {
+      typeof page.image !== 'string' || !page.image.startsWith(jpegDataPrefix) ||
+      page.image.length > jpegDataPrefix.length + 4 * Math.ceil(expected.image_budget / 3)) {
       throw new Error('CodexAttachmentPdfUnreadable');
     }
     return page;
@@ -185,7 +189,8 @@ export async function searchAttachmentPdf(preview: VerifiedPreview, query: strin
     const reply = JSON.parse(await native.attachmentPdfSearch(request, file.fd)) as PdfTextSearchReply;
     const result = reply.search;
     if (!reply.ok || !result || !Number.isSafeInteger(result.pages) || result.pages < 1 ||
-      !Array.isArray(result.hits) || result.hits.length > pdfSearchHitLimit || typeof result.incomplete !== 'boolean') {
+      !Array.isArray(result.hits) || result.hits.length > pdfSearchHitLimit || typeof result.incomplete !== 'boolean' ||
+      !Array.isArray(result.pages_without_text) || result.pages_without_text.length > result.pages) {
       throw new Error(reply.error || 'CodexAttachmentPdfUnreadable');
     }
     let previousPage = -1, previousStart = -1;
@@ -198,51 +203,108 @@ export async function searchAttachmentPdf(preview: VerifiedPreview, query: strin
       }
       previousPage = hit.page; previousStart = hit.start;
     }
+    previousPage = -1;
+    for (const page of result.pages_without_text) {
+      if (!Number.isSafeInteger(page) || page <= previousPage || page >= result.pages) {
+        throw new Error('CodexAttachmentPdfUnreadable');
+      }
+      previousPage = page;
+    }
     return result;
   } finally { await fs.close(file); }
 }
 
-async function readOpticalText(jpeg: string): Promise<string> {
+// Match the Rust text-layer search while retaining offsets in the recognized text.
+function searchablePdfText(text: string, offsets: PdfSearchOffset[]): string {
+  let normalized = '', start = 0;
+  for (const scalar of text) {
+    const end = start + scalar.length;
+    const lowered = pdfWhitespace.test(scalar) ? ' ' : scalar.toLowerCase();
+    if (lowered === ' ' && normalized.endsWith(' ')) {
+      offsets[offsets.length - 1].end = end;
+    } else {
+      const offset: PdfSearchOffset = { start, end };
+      for (let unit = 0; unit < lowered.length; unit++) { offsets.push(offset); }
+      normalized += lowered;
+    }
+    start = end;
+  }
+  return normalized;
+}
+
+export function findOpticalPdfText(text: string, query: string, page: number): PdfTextHit[] {
+  const pattern = searchablePdfText(query, []).trim();
+  if (!pattern) { return []; }
+  const offsets: PdfSearchOffset[] = [];
+  const normalized = searchablePdfText(text, offsets);
+  const hits: PdfTextHit[] = [];
+  for (let index = normalized.indexOf(pattern); index >= 0; index = normalized.indexOf(pattern, index + pattern.length)) {
+    const start = offsets[index].start, end = offsets[index + pattern.length - 1].end;
+    const previous = hits[hits.length - 1];
+    if (previous?.start === start && previous.end === end) { continue; }
+    hits.push({ page, start, end });
+    if (hits.length > pdfSearchHitLimit) { break; }
+  }
+  return hits;
+}
+
+export function canRecognizePdfText(): boolean { return canIUse('SystemCapability.AI.OCR.TextRecognition'); }
+
+async function readOpticalText(jpeg: string): Promise<string | undefined> {
   try {
     const bytes = new util.Base64Helper().decodeSync(jpeg);
-    if (bytes.byteLength === 0 || bytes.byteLength > ocrJpegLimit) { return ''; }
+    if (bytes.byteLength === 0 || bytes.byteLength > ocrJpegLimit) { return undefined; }
     const source = image.createImageSource(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
     try {
       const info = await source.getImageInfo(0);
       const size = info.size;
-      if (size.width <= 100 || size.height <= 100 || size.width > previewSide || size.height > previewSide) { return ''; }
+      if (size.width <= 100 || size.height <= 100 || size.width > previewSide || size.height > previewSide) { return undefined; }
       const pixelMap = await source.createPixelMap({ desiredPixelFormat: image.PixelMapFormat.RGBA_8888 });
       try {
-        if (!await textRecognition.init()) { return ''; }
+        if (!await textRecognition.init()) { return undefined; }
         try {
           const result = await textRecognition.recognizeText({ pixelMap });
           return result.value.replace(/\u0000/g, '').trim();
         } finally { await textRecognition.release().catch((): void => {}); }
       } finally { await pixelMap.release(); }
     } finally { await source.release(); }
-  } catch (_) { return ''; }
+  } catch (_) { return undefined; }
   finally { ocrInProgress = false; }
+}
+
+async function recognizeOpticalText(jpeg: string): Promise<string | undefined> {
+  if (ocrInProgress || !jpeg.length || jpeg.length > 4 * Math.ceil(ocrJpegLimit / 3)) { return undefined; }
+  ocrInProgress = true;
+  // Keep the recognition service and pixel map owned by the original call if it outlasts the preview.
+  let timer = -1;
+  try {
+    const timeout = new Promise<string | undefined>((resolve): void => {
+      timer = setTimeout((): void => resolve(undefined), ocrTimeoutMs);
+    });
+    return await Promise.race([readOpticalText(jpeg), timeout]);
+  } finally { clearTimeout(timer); }
+}
+
+export async function recognizeAttachmentPdfPage(pageImage: string): Promise<PdfOpticalText | undefined> {
+  if (!canRecognizePdfText() || !pageImage.startsWith(jpegDataPrefix)) { return undefined; }
+  const text = await recognizeOpticalText(pageImage.slice(jpegDataPrefix.length));
+  if (text === undefined) { return undefined; }
+  const prefix = scalarPrefix(text, pdfViewerTextLimit);
+  return { text: text.slice(0, prefix.end), truncated: prefix.end < text.length };
 }
 
 async function withOpticalText(page: PdfPreview, includeOcrSource: boolean): Promise<CodexAttachmentPage> {
   const result: CodexAttachmentPage = { text: page.text, image: page.image, pages: page.pages, next_offset: page.next_offset,
     text_preview_truncated: page.text_preview_truncated };
-  const jpeg = page.ocr_jpeg;
-  if (!includeOcrSource || ocrInProgress || result.text.trim() || typeof jpeg !== 'string' ||
-    !jpeg.length || jpeg.length > 4 * Math.ceil(ocrJpegLimit / 3)) { return result; }
-  ocrInProgress = true;
-  // Keep the recognition service and pixel map owned by the original call if it outlasts the preview.
-  let timer = -1;
-  try {
-    const timeout = new Promise<string>((resolve): void => { timer = setTimeout((): void => resolve(''), ocrTimeoutMs); });
-    const text = await Promise.race([readOpticalText(jpeg), timeout]);
+  if (includeOcrSource && !result.text.trim() && typeof page.ocr_jpeg === 'string') {
+    const text = await recognizeOpticalText(page.ocr_jpeg);
     if (text) {
       const prefix = scalarPrefix(text, pdfTextPreview);
       result.text = text.slice(0, prefix.end);
       result.text_preview_truncated = prefix.end < text.length;
     }
-    return result;
-  } finally { clearTimeout(timer); }
+  }
+  return result;
 }
 
 async function readText(request: AttachmentRequest, offset: number): Promise<CodexAttachmentPage> {
@@ -277,7 +339,7 @@ export async function readCodexAttachment(files: AttachmentFiles, card: CardView
     (wire: string, fd: number): Promise<string> => workbench.exportFd(wire, fd), 'codex', asset.byte_length, asset.sha256);
   try {
     if (extension !== 'pdf') { return await readImage(verified.path, length, imageBudget); }
-    const includeOcrSource = !ocrInProgress && canIUse('SystemCapability.AI.OCR.TextRecognition');
+    const includeOcrSource = !ocrInProgress && canRecognizePdfText();
     const location: PdfRequest = { byte_length: length, sha256: asset.sha256, offset, image_budget: imageBudget };
     if (includeOcrSource) { location.include_ocr_source = true; }
     const page = canIUse('SystemCapability.OfficeService.PDFService.Core') ?

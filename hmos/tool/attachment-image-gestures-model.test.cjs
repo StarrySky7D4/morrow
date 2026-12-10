@@ -65,24 +65,28 @@ test('a changed PDF page requires its own decode and starts at fit-to-page zoom'
   assert.equal(view.decoded, true);
 });
 
-test('a PDF search completing after close cannot publish hits or copy text into another document', async () => {
+function pdfViewer(attachment, copy = () => true) {
   const pdfSource = fs.readFileSync(path.resolve(__dirname, '../entry/src/main/ets/pages/AttachmentPdfPreview.ets'), 'utf8')
     .replace(/\r\n/g, '\n');
   const methods = pdfSource.slice(0, pdfSource.indexOf('\n  @Builder\n'))
     .replace('@Component\n', '').replace('export struct ', 'export class ')
     .replace(/@(?:Prop|State)(?:\s+@Watch\('[^']+'\))?\s*/g, '');
+  const { AttachmentPdfPreview } = compile(methods + '\n}', {
+    '../model/CodexAttachment': attachment,
+    '../model/PlainClipboard': { writeLocalPlainText: copy },
+  }, { Scroller: class {} });
+  return new AttachmentPdfPreview();
+}
+
+test('a PDF search completing after close cannot publish hits or copy text into another document', async () => {
   let finishSearch;
   const search = new Promise(resolve => { finishSearch = resolve; });
   const copied = [];
-  const { AttachmentPdfPreview } = compile(methods + '\n}', {
-    '../model/CodexAttachment': {
-      readAttachmentPdfPage: async preview => ({ pages: 2, image: 'data:image/jpeg;base64,image',
-        text: preview.token, text_preview_truncated: false }),
-      searchAttachmentPdf: () => search,
-    },
-    '../model/PlainClipboard': { writeLocalPlainText: text => { copied.push(text); return true; } },
-  }, { Scroller: class {} });
-  const view = new AttachmentPdfPreview();
+  const view = pdfViewer({
+    readAttachmentPdfPage: async preview => ({ pages: 2, image: 'data:image/jpeg;base64,image',
+      text: preview.token, text_preview_truncated: false }),
+    searchAttachmentPdf: () => search,
+  }, text => { copied.push(text); return true; });
   view.preview = { token: 'first' };
   view.aboutToAppear();
   await new Promise(setImmediate);
@@ -95,13 +99,82 @@ test('a PDF search completing after close cannot publish hits or copy text into 
   view.preview = { token: 'second' };
   view.aboutToAppear();
   await new Promise(setImmediate);
-  finishSearch({ pages: 2, hits: [{ page: 1, start: 0, end: 5 }], incomplete: false });
+  finishSearch({ pages: 2, hits: [{ page: 1, start: 0, end: 5 }], incomplete: false, pages_without_text: [] });
   await delayed;
   assert.equal(view.hits.length, 0);
   assert.equal(view.page, 0);
   assert.equal(view.pageText, 'second');
   view.copyPageText();
   assert.deepEqual(copied, ['second']);
+});
+
+test('PDF find can recognize unopened pages, combines both kinds of matches, and copies the original OCR text', async () => {
+  const recognized = [], copied = [];
+  const view = pdfViewer({
+    pdfSearchHitLimit: 256, canRecognizePdfText: () => true,
+    async readAttachmentPdfPage(_preview, page) {
+      return { pages: 4, text: page === 0 ? 'source text' : '', image: 'raster-' + page, text_preview_truncated: false };
+    },
+    async searchAttachmentPdf() {
+      return { pages: 4, hits: [{ page: 0, start: 0, end: 6 }], incomplete: false, pages_without_text: [1, 2, 3] };
+    },
+    async recognizeAttachmentPdfPage(raster) {
+      recognized.push(raster);
+      if (raster === 'raster-3') { return undefined; }
+      return { text: raster === 'raster-1' ? 'Scanned SOURCE' : '', truncated: false };
+    },
+    findOpticalPdfText: (text, query, page) => text ? [{ page, start: 8, end: 8 + query.length }] : [],
+  }, text => { copied.push(text); return true; });
+  view.preview = { token: 'pdf' };
+  view.aboutToAppear();
+  await new Promise(setImmediate);
+  view.findOpen = true; view.query = 'source';
+  await view.findText();
+  assert.deepEqual(recognized, []);
+  assert.equal(view.scansRemaining, 3);
+  await view.findText(true);
+  assert.deepEqual(recognized, ['raster-1', 'raster-2', 'raster-3']);
+  assert.equal(view.scansRemaining, 1);
+  assert.deepEqual(plain(view.hits), [{ page: 0, start: 0, end: 6 }, { page: 1, start: 8, end: 14 }]);
+  view.selectHit(1);
+  await new Promise(setImmediate);
+  assert.equal(view.pageOpticalStatus, '识别结果');
+  assert.equal(view.matchedText().match, 'SOURCE');
+  view.copyPageText();
+  assert.deepEqual(copied, ['Scanned SOURCE']);
+  await view.findText();
+  assert.deepEqual(recognized, ['raster-1', 'raster-2', 'raster-3']);
+  assert.equal(view.scansRemaining, 1);
+});
+
+test('closing PDF find cancels a running scan and drops the late recognition response', async () => {
+  let finishRecognition, started;
+  const recognizing = new Promise(resolve => { started = resolve; });
+  const inProgress = new Promise(resolve => { finishRecognition = resolve; });
+  const view = pdfViewer({
+    pdfSearchHitLimit: 256, canRecognizePdfText: () => true,
+    async readAttachmentPdfPage(_preview, page) {
+      return { pages: 2, text: '', image: 'raster-' + page, text_preview_truncated: false };
+    },
+    async searchAttachmentPdf() {
+      return { pages: 2, hits: [], incomplete: false, pages_without_text: [0, 1] };
+    },
+    recognizeAttachmentPdfPage() { started(); return inProgress; },
+    findOpticalPdfText() { assert.fail('cancelled OCR result reached the matcher'); },
+  });
+  view.preview = { token: 'scan' };
+  view.aboutToAppear();
+  await new Promise(setImmediate);
+  view.findOpen = true; view.query = 'source';
+  const waiting = view.findText(true);
+  await recognizing;
+  view.toggleFind();
+  assert.equal(view.searching, false);
+  finishRecognition({ text: 'late source', truncated: false });
+  await waiting;
+  assert.equal(view.hits.length, 0);
+  assert.equal(view.pageText, '');
+  assert.equal(view.recognizedPages.size, 0);
 });
 
 test('tight Flutter layout box has effective scale 1 through 2.5 with clipped pan at identity', () => {

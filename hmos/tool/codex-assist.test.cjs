@@ -1008,7 +1008,7 @@ test('local PDF viewing reads a verified dialog file with the separate page-imag
 
 test('local PDF search checks the read-only dialog source, hit ranges and native reply bounds', async () => {
   const calls = [];
-  const valid = { pages: 3, hits: [{ page: 1, start: 8, end: 12 }], incomplete: false };
+  const valid = { pages: 3, hits: [{ page: 1, start: 8, end: 12 }], incomplete: false, pages_without_text: [0, 2] };
   let search = valid;
   const { searchAttachmentPdf } = load('CodexAttachment', {
     './CodexText': codexText,
@@ -1034,16 +1034,18 @@ test('local PDF search checks the read-only dialog source, hit ranges and native
   assert.deepEqual(plain(await searchAttachmentPdf(preview, 'page')), valid);
   search = { ...valid, hits: [{ page: 3, start: 8, end: 12 }] };
   await assert.rejects(searchAttachmentPdf(preview, 'page'), /CodexAttachmentPdfUnreadable/);
+  search = { ...valid, pages_without_text: [2, 2] };
+  await assert.rejects(searchAttachmentPdf(preview, 'page'), /CodexAttachmentPdfUnreadable/);
   await assert.rejects(searchAttachmentPdf({ ...preview, purpose: 'inline' }, 'page'), /CodexAttachmentPdfUnreadable/);
-  assert.deepEqual(calls, ['open', 'search', 'close', 'open', 'search', 'close']);
+  assert.deepEqual(calls, ['open', 'search', 'close', 'open', 'search', 'close', 'open', 'search', 'close']);
 });
 
-function opticalAttachment({ usePdfKit = false, text = '', recognize, init = async () => true }) {
+function opticalAttachment({ usePdfKit = false, available = true, text = '', recognize, init = async () => true }) {
   const events = [];
   const large = Buffer.alloc(3000, 0x41), small = Buffer.alloc(900, 0x42);
   const sentImage = 'data:image/jpeg;base64,' + small.toString('base64');
   const frame = { async release() { events.push('release pixels'); } };
-  const { readCodexAttachment } = load('CodexAttachment', {
+  const { readCodexAttachment, recognizeAttachmentPdfPage, findOpticalPdfText } = load('CodexAttachment', {
     './CodexText': codexText,
     './AttachmentFiles': { ATTACHMENT_EXPORT_LIMIT: 200 * 1024 * 1024 },
     './Workbench': {},
@@ -1095,12 +1097,14 @@ function opticalAttachment({ usePdfKit = false, text = '', recognize, init = asy
       }
       releaseDocument() { events.push('release PDF'); }
     } } }
-  }, { canIUse: cap => cap === 'SystemCapability.AI.OCR.TextRecognition' || usePdfKit });
+  }, { canIUse: cap => cap === 'SystemCapability.AI.OCR.TextRecognition' ? available : usePdfKit });
   const files = {
     async previewFile() { return { path: '/private/Review.pdf', token: 'verified' }; },
     async releasePreview(token) { assert.equal(token, 'verified'); events.push('release verified preview'); }
   };
-  return { events, sentImage, read: () => readCodexAttachment(files, { ...card, revision: 'rev' }, asset, 1, 1000) };
+  return { events, sentImage, findOpticalPdfText,
+    read: () => readCodexAttachment(files, { ...card, revision: 'rev' }, asset, 1, 1000),
+    recognizePage: () => recognizeAttachmentPdfPage('data:image/jpeg;base64,' + large.toString('base64')) };
 }
 
 test('scanned PDF pages use the original raster and only return the budgeted image and bounded OCR text', async () => {
@@ -1125,6 +1129,20 @@ test('PDF text layers skip recognition and a rejected OCR call preserves the bud
   assert.deepEqual(plain(await unavailable.read()), { text: '', image: unavailable.sentImage, pages: 2, next_offset: null,
     text_preview_truncated: false });
   assert.deepEqual(unavailable.events.slice(-4), ['release OCR', 'release pixels', 'release image source', 'release verified preview']);
+});
+
+test('reader OCR keeps full local text and maps multiline matches to original UTF-16 offsets', async () => {
+  const text = '🙂İ  Foo\nbar\n' + '字'.repeat(4200);
+  const fixture = opticalAttachment({ recognize: async () => ({ value: text }) });
+  assert.deepEqual(plain(await fixture.recognizePage()), { text, truncated: false });
+  const hits = plain(fixture.findOpticalPdfText(text, 'FOO bar', 2));
+  assert.deepEqual(hits, [{ page: 2, start: 5, end: 12 }]);
+  assert.equal(text.slice(hits[0].start, hits[0].end), 'Foo\nbar');
+  assert.deepEqual(plain(fixture.findOpticalPdfText(text, 'i\u0307', 2)), [{ page: 2, start: 2, end: 3 }]);
+  assert.deepEqual(fixture.events, ['init OCR', 'recognize', 'release OCR', 'release pixels', 'release image source']);
+  const unavailable = opticalAttachment({ available: false, recognize: async () => assert.fail('OCR is unavailable') });
+  assert.equal(await unavailable.recognizePage(), undefined);
+  assert.deepEqual(unavailable.events, []);
 });
 
 test('attachment references keep the card revision, attachment identity and page offset', async () => {

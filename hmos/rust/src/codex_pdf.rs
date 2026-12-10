@@ -61,6 +61,7 @@ pub(crate) struct PdfSearchResult {
     pages: usize,
     hits: Vec<SearchHit>,
     incomplete: bool,
+    pages_without_text: Vec<usize>,
 }
 
 #[derive(Debug, Serialize)]
@@ -244,11 +245,13 @@ fn search_pages(pdf: &Pdf, query: &str, max_hits: usize) -> Result<PdfSearchResu
         pages: pdf.pages().len(),
         hits: Vec::new(),
         incomplete: false,
+        pages_without_text: Vec::new(),
     };
     if result.pages == 0 {
         return Err("CodexAttachmentPdfUnreadable".into());
     }
     let settings = InterpreterSettings::default();
+    let mut hit_limit_reached = false;
     for (page, source) in pdf.pages().iter().enumerate() {
         let Some(dimensions) = page_dimensions(source) else {
             result.incomplete = true;
@@ -257,7 +260,15 @@ fn search_pages(pdf: &Pdf, query: &str, max_hits: usize) -> Result<PdfSearchResu
         let page_text =
             read_page_text(pdf, source, dimensions, &settings, MAX_ATTACHMENT_VIEW_TEXT);
         result.incomplete |= page_text.truncated;
-        let (text, offsets) = searchable_text(page_text.text.trim());
+        let visible = page_text.text.trim();
+        if visible.is_empty() {
+            result.pages_without_text.push(page);
+            continue;
+        }
+        if hit_limit_reached {
+            continue;
+        }
+        let (text, offsets) = searchable_text(visible);
         for (byte, _) in text.match_indices(query) {
             let first = offsets.partition_point(|offset| offset.byte < byte);
             let last = offsets.partition_point(|offset| offset.byte < byte + query.len()) - 1;
@@ -271,7 +282,8 @@ fn search_pages(pdf: &Pdf, query: &str, max_hits: usize) -> Result<PdfSearchResu
             }
             if result.hits.len() == max_hits {
                 result.incomplete = true;
-                return Ok(result);
+                hit_limit_reached = true;
+                break;
             }
             result.hits.push(hit);
         }
@@ -624,6 +636,7 @@ mod tests {
         });
         let result = search(file.try_clone().unwrap(), &request.to_string()).unwrap();
         assert_eq!(result.pages, 3);
+        assert_eq!(result.pages_without_text, [2]);
         assert!(!result.incomplete);
         assert_eq!(
             result.hits,
@@ -643,6 +656,7 @@ mod tests {
         let pdf = Pdf::new(bytes).unwrap();
         let limited = search_pages(&pdf, "page", 1).unwrap();
         assert_eq!(limited.hits, result.hits[..1]);
+        assert_eq!(limited.pages_without_text, [2]);
         assert!(limited.incomplete);
         request["query"] = "  ONE\tNEXT  ".into();
         let result = search(file.try_clone().unwrap(), &request.to_string()).unwrap();
