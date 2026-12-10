@@ -21,7 +21,7 @@ function compile(source, bindings = {}) {
 
 const model = compile(fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/model/ColorCompass.ets'), 'utf8'));
 const { parseCompassHex, hsvFromHex, hexFromHsv, hsvFromWheel } = model;
-const methods = ['paneRoute', 'rememberPaneFocus', 'foregroundSurfaceAvailable', 'topStudioDialog', 'studioDialogsAnimate',
+const methods = ['paneRoute', 'settingsSurfaceVisible', 'rememberPaneFocus', 'foregroundSurfaceAvailable', 'topStudioDialog', 'studioDialogsAnimate',
   'beginStudioExit', 'finishStudioExit', 'themePalette', 'themeOverridesMaterials', 'applyThemeView', 'editingOwnMaterial',
   'colorTargetAvailable', 'openColorCompass', 'colorCompassEditable', 'revokeColorCompass', 'compassPreviewFor', 'canvasTint', 'selectCompassColor',
   'editCompassHex', 'submitCompassHex', 'closeColorCompass'];

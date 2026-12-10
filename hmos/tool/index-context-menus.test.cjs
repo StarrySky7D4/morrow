@@ -8,7 +8,7 @@ const { MaterialChoice, TipTexts, canFollow, blockedMaterialSources, normalizeMa
 const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
 
 const methods = [
-  'topStudioDialog', 'foregroundSurfaceAvailable', 'workbenchShortcutAvailable', 'contextMenuAvailable', 'showKeyboardMenu',
+  'topStudioDialog', 'foregroundSurfaceAvailable', 'settingsSurfaceVisible', 'workbenchShortcutAvailable', 'contextMenuAvailable', 'showKeyboardMenu',
   'keyboardMenuDismissed', 'workbenchMenuOpen', 'menuItem', 'canUseSurfaceAction', 'setDailyCompletion', 'dailyTaskMenu',
   'surfaceMenu', 'cardMenu', 'workspaceQueryPending', 'workspaceSearchChanged', 'clearWorkspaceSearch', 'canCaptureIdea',
   'beginMaterial', 'finishMaterial', 'backSettings', 'materialTitle',

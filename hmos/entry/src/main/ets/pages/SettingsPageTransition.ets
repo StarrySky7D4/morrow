@@ -10,6 +10,7 @@ export struct SettingsPageTransition {
   @BuilderParam workspace: () => void;
   @BuilderParam settings: () => void;
   onSwitching: (busy: boolean) => void = (_busy: boolean): void => {};
+  onPaneChanged: (settingsVisible: boolean) => void = (_settingsVisible: boolean): void => {};
   onFocusAvailable: () => void = (): void => {};
   @State private progress: number = 0;
   @State private switching: boolean = false;
@@ -22,6 +23,7 @@ export struct SettingsPageTransition {
   aboutToAppear(): void {
     this.progress = this.showSettings ? 1 : 0;
     this.mounted = true;
+    if (this.showSettings) { this.onPaneChanged(true); }
   }
 
   aboutToDisappear(): void {
@@ -50,8 +52,18 @@ export struct SettingsPageTransition {
 
   private settle(target: number): void {
     this.animator = undefined;
-    this.progress = target;
+    this.showFrame(target);
     this.setSwitching(false);
+  }
+
+  private settingsVisible(): boolean { return this.progress >= .5; }
+
+  private showFrame(progress: number): void {
+    const previous = this.settingsVisible();
+    this.progress = Math.max(0, Math.min(1, progress));
+    if (previous === this.settingsVisible()) { return; }
+    try { this.getUIContext().getFocusController().clearFocus(); } catch (_) {}
+    this.onPaneChanged(this.settingsVisible());
   }
 
   private sync(): void {
@@ -60,7 +72,6 @@ export struct SettingsPageTransition {
     const from = this.progress;
     this.cancel();
     if (from === target) { this.settle(target); return; }
-    try { this.getUIContext().getFocusController().clearFocus(); } catch (_) {}
     if (!this.animate) { this.settle(target); return; }
     const generation = this.generation;
     this.setSwitching(true);
@@ -71,7 +82,7 @@ export struct SettingsPageTransition {
       });
       this.animator = animator;
       animator.onFrame = (value: number): void => {
-        if (this.mounted && this.generation === generation) { this.progress = Math.max(0, Math.min(1, value)); }
+        if (this.mounted && this.generation === generation) { this.showFrame(value); }
       };
       const finished = (): void => {
         if (this.mounted && this.generation === generation) { this.settle(target); }
@@ -97,11 +108,11 @@ export struct SettingsPageTransition {
   build() {
     Stack() {
       Stack() {
-        if (this.progress >= .5) { this.settings() }
+        if (this.settingsVisible()) { this.settings() }
         else { this.workspace() }
       }.width('100%').height('100%').opacity(this.paneOpacity()).translate({ x: this.paneOffset() })
-        .accessibilityLevel(this.switching ? 'no-hide-descendants' : 'auto')
       if (this.switching) {
+        // Keep the active pane in the accessibility tree during pointer interception.
         Rect().width('100%').height('100%').fill(Color.Transparent)
           .onClick(() => {}).hitTestBehavior(HitTestMode.Block).accessibilityLevel('no')
       }

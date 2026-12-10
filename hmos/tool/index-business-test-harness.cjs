@@ -69,7 +69,7 @@ for (const name of ['editorInputChanged', 'draftTextChanged', 'restoreSelection'
   'showRequiredEditorTitle', 'clearCorrectedTitleError', 'editorTitleErrorColor']) if (!names.includes(name)) names.push(name);
 names.push('captureChanged', 'canCaptureIdea', 'captureInputMatches', 'captureIdea', 'completeQuickCapture',
   'workspaceSearchChanged', 'clearWorkspaceSearch', 'newCard', 'attachDraft', 'restoreDraft', 'openDraftRecord', 'topStudioDialog', 'foregroundSurfaceAvailable',
-  'rememberWorkbenchFocus', 'rememberPaneFocus', 'paneRoute', 'workbenchShortcutAvailable',
+  'rememberWorkbenchFocus', 'rememberPaneFocus', 'paneRoute', 'settingsSurfaceVisible', 'workbenchShortcutAvailable',
   'contextMenuAvailable', 'canUseSurfaceAction', 'cardCategories', 'categoryOptionLabel', 'categoryOptions',
   'newDraftStage', 'editorMetadataReady', 'chooseDraftCategory', 'cardAction', 'stageOptions', 'chooseCardStage',
   'cardStageItems', 'menuItem', 'clearDeleteNotice', 'showDeleteNotice');

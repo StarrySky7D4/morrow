@@ -163,7 +163,7 @@ interface BodyPreviewPress { owner: string; source: SourceType; value: DraftText
 interface BodyPasteCaretEcho { owner: string; target: DraftTextValue; caret: number; }
 interface TodoPasteFocus { owner: string; revision: number; intent: number; }
 interface EditorFieldFocus { owner: string; name: string; }
-interface PaneFocusOrigin { id: string; library: string; route: string; keyboard?: boolean; }
+interface PaneFocusOrigin { id: string; library: string; route: string; keyboard?: boolean; fallback?: string; }
 interface AttachmentFocusOrigin { id: string; sourceCurrent: () => boolean; closedEpoch?: number; }
 type ColorCompassTarget = 'theme' | 'solid' | 'canvas' | 'material';
 interface ColorCompassSession { target: ColorCompassTarget; route: string; material: string; }
@@ -367,10 +367,12 @@ struct Index {
   @State editorFieldFocus: EditorFieldFocus | null = null;
   private workbenchFocusedId: string = '';
   private paneFocusOrigin: PaneFocusOrigin | undefined = undefined;
+  private settingsReturnFocus: PaneFocusOrigin | undefined = undefined;
   @State keyboardMenuAnchor: string = '';
   @State selectFieldMenu: string = '';
   @State @Watch('fontSettingsOpenChanged') settingsOpen: boolean = false;
   @State settingsTransitionBusy: boolean = false;
+  @State private settingsPaneVisible: boolean = false;
   @State dark: boolean = false;
   @State glassOpacity: number = 76;
   @State radius: number = 20;
@@ -976,14 +978,17 @@ struct Index {
     return this.settingsTransitionBusy;
   }
   private foregroundSurfaceAvailable(): boolean {
-    return this.pageAlive && this.foreground && this.ready && !this.settingsTransitionBusy &&
+    return this.pageAlive && this.foreground && this.ready &&
       !this.studioClosing && !this.attachmentPreviewClosing && this.topStudioDialog() === '';
   }
+  private settingsSurfaceVisible(): boolean {
+    return this.settingsTransitionBusy ? this.settingsPaneVisible : this.settingsOpen;
+  }
   private workbenchShortcutAvailable(): boolean {
-    return !this.settingsOpen && !this.selectFieldMenu && this.foregroundSurfaceAvailable();
+    return !this.settingsSurfaceVisible() && !this.selectFieldMenu && this.foregroundSurfaceAvailable();
   }
   private contextMenuAvailable(settingsHome: boolean): boolean {
-    return this.settingsOpen === settingsHome && (!settingsHome || this.settingsPage === '设置') &&
+    return this.settingsSurfaceVisible() === settingsHome && (!settingsHome || this.settingsPage === '设置') &&
       this.foregroundSurfaceAvailable();
   }
   private showKeyboardMenu(event: KeyEvent, anchor: string, settingsHome: boolean = false): boolean {
@@ -1018,7 +1023,7 @@ struct Index {
     this.rememberPaneFocus(this.workbenchFocusedId);
   }
   private paneRoute(): string {
-    return this.settingsOpen ? 'settings:' + this.settingsPage : 'workspace:' + this.section;
+    return this.settingsSurfaceVisible() ? 'settings:' + this.settingsPage : 'workspace:' + this.section;
   }
   private rememberPaneFocus(id: string): void {
     this.paneFocusOrigin = id ? { id: id, library: this.libraryScope, route: this.paneRoute() } : undefined;
@@ -1026,19 +1031,36 @@ struct Index {
   private restorePaneFocus(): void {
     const origin = this.paneFocusOrigin;
     if (!origin) { return; }
-    // Request focus after the active pane and its descendants regain focusability.
-    setTimeout(() => {
-      if (this.paneFocusOrigin !== origin) { return; }
-      this.paneFocusOrigin = undefined;
-      if (!this.foregroundSurfaceAvailable() || this.keyboardMenuAnchor ||
-        this.libraryScope !== origin.library || this.paneRoute() !== origin.route) { return; }
-      try {
-        const focus = this.getUIContext().getFocusController();
-        focus.requestFocus(origin.id);
-        if (origin.keyboard) { focus.activate(true); }
-      }
-      catch (_) { /* The original control may have been removed or filtered out. */ }
-    }, 16);
+    try {
+      this.getUIContext().postFrameCallback(new AfterLayoutFrame((): void => {
+        if (this.paneFocusOrigin !== origin) { return; }
+        if (!this.pageAlive || this.libraryScope !== origin.library || this.paneRoute() !== origin.route) {
+          this.paneFocusOrigin = undefined;
+          return;
+        }
+        if (!this.foregroundSurfaceAvailable() || this.keyboardMenuAnchor) { return; }
+        this.paneFocusOrigin = undefined;
+        try {
+          const focus = this.getUIContext().getFocusController();
+          try { focus.requestFocus(origin.id); }
+          catch (_) {
+            if (!origin.fallback || origin.fallback === origin.id) { return; }
+            focus.requestFocus(origin.fallback);
+          }
+          if (origin.keyboard) { focus.activate(true); }
+        } catch (_) { /* The control may have been removed or filtered out. */ }
+      }));
+    } catch (_) { /* The page can detach before the focus request is queued. */ }
+  }
+  private settingsPaneChanged(settingsVisible: boolean): void {
+    this.settingsPaneVisible = settingsVisible;
+    if (settingsVisible) {
+      this.rememberPaneFocus('settings-back');
+    } else {
+      this.paneFocusOrigin = this.settingsReturnFocus;
+      this.settingsReturnFocus = undefined;
+    }
+    this.restorePaneFocus();
   }
   private newCardFromShortcut(): void {
     if (!this.keyboardMenuAnchor && this.workbenchShortcutAvailable()) { this.newCard(); }
@@ -1075,7 +1097,6 @@ struct Index {
       return;
     }
     if (!this.settingsOpen) { return; }
-    this.getUIContext().getFocusController().clearFocus();
     if (this.settingsPage.startsWith('材质 /')) {
       this.backSettings();
       return;
@@ -4656,10 +4677,14 @@ struct Index {
     else if (this.settingsPage !== '设置') { this.settingsPage = '设置'; }
     else { this.settingsOpen = false; }
   }
-  private openSettings(page: string): void {
+  private openSettings(page: string, opener?: string): void {
     this.rememberWorkspace();
+    if (!this.settingsOpen && !this.settingsSurfaceVisible()) {
+      this.settingsReturnFocus = { id: opener || this.workbenchFocusedId || 'appearance-toggle',
+        library: this.libraryScope, route: this.paneRoute(), fallback: 'appearance-toggle' };
+    }
     this.selectFieldMenu = '';
-    this.settingsOpen = true; this.settingsPage = page;
+    this.settingsPage = page; this.settingsOpen = true;
     if (page === '字体设置') {
       this.fontDraft = this.fontView.revision === '0' ? this.legacyFontFamily : this.fontView.choice.family;
       this.fontDraftEdited = false;
@@ -6236,7 +6261,7 @@ struct Index {
   }
   private canOrderCards(): boolean {
     return this.pageAlive && this.foreground && this.ready && !!cardOrderPage(this.section) && !this.busy && !this.pending && !this.editorOpen && !this.detailId &&
-      !this.draftsOpen && !this.settingsOpen && !this.cardOrder.busy && !this.cardOrder.loading && this.queryPhase === 'ready' && !this.queryRefreshing;
+      !this.draftsOpen && !this.settingsSurfaceVisible() && !this.cardOrder.busy && !this.cardOrder.loading && this.queryPhase === 'ready' && !this.queryRefreshing;
   }
   private sortLabel(): string {
     const page = cardOrderPage(this.section);
@@ -6599,7 +6624,7 @@ struct Index {
     this.persistAppearance();
   }
   private toggleAppearancePanel(): void {
-    if (this.viewportWidth < 1050) { this.openSettings('设置'); return; }
+    if (this.viewportWidth < 1050) { this.openSettings('设置', 'appearance-toggle'); return; }
     this.showAppearance = !this.showAppearance;
     this.persistAppearance();
   }
@@ -7536,7 +7561,7 @@ struct Index {
       }.width('100%')
     }.width('100%').height(LayoutPolicy.wrapContent).padding({ top: 14, bottom: 14 }).backgroundColor(Color.Transparent)
       .borderRadius(this.round(10)).focusBox(this.appearanceFocusBox())
-      .id('settings-link:' + page).accessibilityText(this.t(title)).onClick(() => this.openSettings(page))
+      .id('settings-link:' + page).accessibilityText(this.t(title)).onClick(() => this.openSettings(page, 'settings-link:' + page))
   }
   @Builder
   ModeButtons(full: boolean) {
@@ -7740,7 +7765,7 @@ struct Index {
           Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xe45b, 16, () => this.muted()) }
             .width(40).height(40).padding(0).backgroundColor(Color.Transparent).id('settings-expand')
             .focusBox(this.appearanceFocusBox())
-            .accessibilityText(this.t('展开完整设置')).onClick(() => this.openSettings('设置'))
+            .accessibilityText(this.t('展开完整设置')).onClick(() => this.openSettings('设置', 'settings-expand'))
         }
       }.width('100%')
       this.SettingLink(0xe87b, '插件管理', '插件管理')
@@ -8062,7 +8087,7 @@ struct Index {
     return choice === 'system' ? this.t('跟随系统') : uiLanguageNames[choice];
   }
   private canPickLanguage(): boolean {
-    return this.foregroundSurfaceAvailable() && (this.settingsOpen ? this.settingsPage === '设置' :
+    return this.foregroundSurfaceAvailable() && (this.settingsSurfaceVisible() ? this.settingsPage === '设置' :
       this.viewportWidth >= 1050 && this.showAppearance && !this.codexFace);
   }
   private systemLanguageChanged(): void {
@@ -10563,6 +10588,7 @@ struct Index {
           focusEnabled: this.topStudioDialog() === '',
           workspace: (): void => { this.WorkspacePane(); },
           settings: (): void => { this.Settings(); },
+          onPaneChanged: (settingsVisible: boolean): void => { this.settingsPaneChanged(settingsVisible); },
           onFocusAvailable: (): void => { this.restorePaneFocus(); },
           onSwitching: (busy: boolean): void => { this.settingsTransitionBusy = busy; } })
       } else {

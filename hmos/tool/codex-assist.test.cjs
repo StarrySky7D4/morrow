@@ -545,7 +545,7 @@ function privateMethods(source, methods) {
 
 function detailCodexForTest(viewportWidth = 440, textureMotionReduced = false) {
   const source = readFileSync(resolve(__dirname, '../entry/src/main/ets/pages/Index.ets'), 'utf8');
-  const members = privateMethods(source, ['topStudioDialog', 'foregroundSurfaceAvailable', 'workbenchShortcutAvailable',
+  const members = privateMethods(source, ['topStudioDialog', 'foregroundSurfaceAvailable', 'settingsSurfaceVisible', 'workbenchShortcutAvailable',
     'codexLink', 'showCodex', 'canChangeCard', 'closeDetail', 'canAskCodexFromDetail', 'askCodexFromDetail',
     'studioDialogsAnimate', 'beginStudioExit', 'finishStudioExit']);
   const code = ts.transpileModule(`export class Detail {\n${members}\n}`, { compilerOptions: {

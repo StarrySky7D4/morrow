@@ -2,10 +2,11 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const vm = require('node:vm');
-const { member } = require('./index-appearance-test-harness.cjs');
+const { member, source } = require('./index-appearance-test-harness.cjs');
 const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
 
-const methods = ['topStudioDialog', 'foregroundSurfaceAvailable', 'workbenchShortcutAvailable', 'focusWorkbenchSearch', 'newCardFromShortcut',
+const methods = ['topStudioDialog', 'foregroundSurfaceAvailable', 'settingsSurfaceVisible', 'workbenchShortcutAvailable',
+  'openSettings', 'settingsPaneChanged', 'focusWorkbenchSearch', 'newCardFromShortcut',
   'trackWorkbenchFocus', 'rememberWorkbenchFocus', 'rememberPaneFocus', 'restorePaneFocus', 'paneRoute',
   'focusFreshEditorTitle', 'escapeForegroundFromShortcut', 'onBackPress', 'closeTextureLink', 'studioDialogsAnimate',
   'beginStudioExit', 'finishStudioExit', 'requestMusicLyricsClose', 'requestMusicLyricsSearchClose', 'closeDrafts', 'closeImportDecisions',
@@ -15,26 +16,30 @@ const methods = ['topStudioDialog', 'foregroundSurfaceAvailable', 'workbenchShor
   'initialWorkbenchMenuItem',
   'editorRecoveryAvailable', 'editorRecoveryMenu', 'menuItem', 'openDrafts', 'draftActionsAvailable',
   'openSaveRecovery', 'openHandoffRecovery', 'canOpenImportDecisions', 'openImportDecisions', 'draftRecoveryBackLabel'];
-const code = ts.transpileModule('export class ActualShortcuts {\n' + methods.map(name => member(name)).join('\n') + '\n}', {
+const layoutFrame = source.match(/^class AfterLayoutFrame extends FrameCallback \{\r?\n[\s\S]*?^\}/m)?.[0];
+assert.ok(layoutFrame, 'current Index frame callback');
+const code = ts.transpileModule(layoutFrame + '\nexport class ActualShortcuts {\n' + methods.map(name => member(name)).join('\n') + '\n}', {
   reportDiagnostics: true,
   compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS }
 });
 assert.deepEqual((code.diagnostics || []).filter(diagnostic => diagnostic.category === ts.DiagnosticCategory.Error), []);
-const context = { exports: {}, BlurStyle: { NONE: 0 }, setTimeout };
+const context = { exports: {}, BlurStyle: { NONE: 0 }, FrameCallback: class {} };
 vm.runInNewContext(code.outputText, context);
 
 function page(patch = {}) {
   const actions = [];
+  const frames = [];
   const view = Object.assign(new context.exports.ActualShortcuts(), {
     pageAlive: true, foreground: true, ready: true, settingsOpen: false, settingsPage: '设置', editorOpen: false, detailId: '',
     draftsOpen: false, draftsReturnToWorkbench: false, attachmentPreviewOpen: false, textureLinkOpen: false, musicView: { lyricsOpen: false },
     editorViewOwner: '', editorViewVisible: true, editorTitleFocusOwner: '', keyboardMenuAnchor: '', selectFieldMenu: '',
     textureMotionReduced: true, studioClosing: '', textureRouteEpoch: 0,
-    getUIContext: () => ({ getFocusController: () => ({
+    getUIContext: () => ({ postFrameCallback: frame => frames.push(frame), getFocusController: () => ({
       requestFocus: id => actions.push(['focus', id]),
       activate: current => actions.push(['activate-focus', current]),
       clearFocus: () => actions.push(['clear-focus'])
     }) }),
+    rememberWorkspace() {},
     newCard() {
       actions.push(['new-card']);
       this.editorOpen = true;
@@ -62,7 +67,7 @@ function page(patch = {}) {
       if (action === 'lyrics_close') { this.musicView.lyricsOpen = false; }
     }
   }, patch);
-  return { view, actions };
+  return { view, actions, layout: () => frames.splice(0).forEach(frame => frame.onIdle(0)) };
 }
 
 test('the shortcuts use the normal search component and new-card entry point', () => {
@@ -76,8 +81,8 @@ test('the shortcuts use the normal search component and new-card entry point', (
   assert.deepEqual(actions, [['focus', 'workbench-search'], ['new-card'], ['focus', 'draft-title']]);
 });
 
-test('focus returns once to the workbench control recorded before the editor took focus', async () => {
-  const { view, actions } = page({ libraryScope: 'one', section: '概览' });
+test('focus returns once to the workbench control recorded before the editor took focus', () => {
+  const { view, actions, layout } = page({ libraryScope: 'one', section: '概览' });
   view.trackWorkbenchFocus('workbench-search', true);
   view.rememberWorkbenchFocus();
   view.trackWorkbenchFocus('workbench-search', false);
@@ -86,29 +91,29 @@ test('focus returns once to the workbench control recorded before the editor too
   view.editorOpen = false;
   view.restorePaneFocus();
   view.restorePaneFocus();
-  await new Promise(resolve => setTimeout(resolve, 30));
+  layout();
   assert.deepEqual(actions, [['focus', 'workbench-search']]);
 });
 
-test('a closing dialog cannot restore focus into a newly opened dialog or a changed library', async () => {
+test('a closing dialog cannot restore focus into a newly opened dialog or a changed library', () => {
   for (const change of [{ detailId: 'other-card' }, { libraryScope: 'two' }]) {
-    const { view, actions } = page({ libraryScope: 'one', section: '概览' });
+    const { view, actions, layout } = page({ libraryScope: 'one', section: '概览' });
     view.trackWorkbenchFocus('card-open:original', true);
     view.rememberWorkbenchFocus();
     view.restorePaneFocus();
     Object.assign(view, change);
-    await new Promise(resolve => setTimeout(resolve, 30));
+    layout();
     assert.deepEqual(actions, []);
   }
 });
 
-test('closing the color compass returns focus to its launcher on the same settings route', async () => {
-  const { view, actions } = page({ libraryScope: 'one', settingsOpen: true, settingsPage: '材质 / 首页引导' });
+test('closing the color compass returns focus to its launcher on the same settings route', () => {
+  const { view, actions, layout } = page({ libraryScope: 'one', settingsOpen: true, settingsPage: '材质 / 首页引导' });
   view.rememberPaneFocus('material-color-compass');
   view.colorCompass = { target: 'material' };
   view.escapeForegroundFromShortcut();
   view.restorePaneFocus();
-  await new Promise(resolve => setTimeout(resolve, 30));
+  layout();
   assert.deepEqual(actions, [['close-compass'], ['focus', 'material-color-compass'], ['activate-focus', true]]);
 });
 
@@ -134,12 +139,12 @@ test('Ctrl+K and Ctrl+N leave the actual foreground modal or inactive page in co
   }
 });
 
-test('Esc exits the settings surface from a nested route and clears its focus', () => {
+test('Esc exits the settings surface and leaves the transition to hand over focus', () => {
   const { view, actions } = page({ settingsOpen: true, settingsPage: '字体设置' });
   view.escapeForegroundFromShortcut();
   view.escapeForegroundFromShortcut();
   assert.equal(view.settingsOpen, false);
-  assert.deepEqual(actions, [['clear-focus']]);
+  assert.deepEqual(actions, []);
 });
 
 test('Esc still closes the top overlay first when settings is underneath', () => {
@@ -152,7 +157,37 @@ test('Esc still closes the top overlay first when settings is underneath', () =>
   assert.deepEqual(actions, [['lyrics_close']]);
   view.escapeForegroundFromShortcut();
   assert.equal(view.settingsOpen, false);
-  assert.deepEqual(actions, [['lyrics_close'], ['clear-focus']]);
+  assert.deepEqual(actions, [['lyrics_close']]);
+});
+
+test('only the visible pane owns commands and focus transfers at the rendered midpoint', () => {
+  const { view, actions, layout } = page({ libraryScope: 'one', section: '概览', settingsPaneVisible: false });
+  view.openSettings('设置', 'settings-expand');
+  view.settingsTransitionBusy = true;
+  assert.equal(view.workbenchShortcutAvailable(), true);
+  layout();
+  assert.deepEqual(actions, []);
+  view.settingsPaneChanged(true);
+  assert.equal(view.workbenchShortcutAvailable(), false);
+  layout();
+  assert.deepEqual(actions, [['focus', 'settings-back']]);
+  view.backSettings();
+  assert.equal(view.workbenchShortcutAvailable(), false);
+  view.settingsPaneChanged(false);
+  assert.equal(view.workbenchShortcutAvailable(), true);
+  layout();
+  assert.deepEqual(actions, [['focus', 'settings-back'], ['focus', 'settings-expand']]);
+});
+
+test('a rapid reversal supersedes settings focus before the next frame', () => {
+  const { view, actions, layout } = page({ libraryScope: 'one', section: '概览', settingsPaneVisible: false });
+  view.openSettings('设置', 'appearance-toggle');
+  view.settingsTransitionBusy = true;
+  view.settingsPaneChanged(true);
+  view.backSettings();
+  view.settingsPaneChanged(false);
+  layout();
+  assert.deepEqual(actions, [['focus', 'appearance-toggle']]);
 });
 
 test('Esc cancels an in-flight lyrics query at the start of the exit and retains the form until the animation finishes', () => {
@@ -318,7 +353,7 @@ test('the font menu stays in its settings route and cannot open during compositi
   assert.equal(view.settingsPage, '字体设置');
 });
 
-test('the workspace recovery menu opens each route and Escape restores its launcher', async () => {
+test('the workspace recovery menu opens each route and Escape restores its launcher', () => {
   const routes = [
     ['保留的草稿', ['read-editor-intents', 'read-drafts']],
     ['待核对编辑', ['read-pending-edits']],
@@ -326,7 +361,7 @@ test('the workspace recovery menu opens each route and Escape restores its launc
     ['草稿交接恢复', ['read-handoffs']]
   ];
   for (const [index, [label, reads]] of routes.entries()) {
-    const { view, actions } = page({ keyboardMenuAnchor: 'editor-recovery', libraryScope: 'one', section: '概览' });
+    const { view, actions, layout } = page({ keyboardMenuAnchor: 'editor-recovery', libraryScope: 'one', section: '概览' });
     const menu = view.editorRecoveryMenu();
     assert.deepEqual(Array.from(menu, item => item.value), routes.map(([title]) => title));
     assert.equal(menu[index].value, label);
@@ -340,7 +375,7 @@ test('the workspace recovery menu opens each route and Escape restores its launc
     view.escapeForegroundFromShortcut();
     assert.equal(view.topStudioDialog(), '');
     view.restorePaneFocus();
-    await new Promise(resolve => setTimeout(resolve, 30));
+    layout();
     assert.deepEqual(actions.slice(reads.length), [['focus', 'workspace-drafts'], ['activate-focus', true]]);
   }
 });

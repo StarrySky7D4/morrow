@@ -32,6 +32,7 @@ function fixture(options = {}) {
   const { SettingsPageTransition } = compile(core, context);
   const view = new SettingsPageTransition();
   view.onSwitching = busy => calls.push(['busy', busy]);
+  view.onPaneChanged = visible => calls.push(['settings-visible', visible]);
   view.getUIContext = () => ({
     getFocusController: () => ({ clearFocus: () => calls.push(['clear-focus']) }),
     createAnimator(params) {
@@ -136,6 +137,7 @@ test('settings fades through one transparent midpoint with the Flutter curves an
   assert.equal(animation.params.end, 1);
   animation.onFrame(.25);
   assert.ok(view.paneOpacity() > 0 && view.paneOffset() < 0);
+  assert.deepEqual(calls, [['busy', true], ['play']]);
   animation.onFrame(.5);
   assert.equal(view.paneOpacity(), 0);
   assert.equal(view.paneOffset(), 12);
@@ -144,7 +146,19 @@ test('settings fades through one transparent midpoint with the Flutter curves an
   animation.onFinish();
   assert.equal(view.progress, 1);
   assert.equal(view.paneOpacity(), 1);
-  assert.deepEqual(calls, [['clear-focus'], ['busy', true], ['play'], ['busy', false]]);
+  assert.deepEqual(calls, [['busy', true], ['play'], ['clear-focus'], ['settings-visible', true], ['busy', false]]);
+});
+
+test('reversing before the midpoint keeps the original pane focus', () => {
+  const { view, calls, animators } = fixture();
+  view.showSettings = true;
+  view.sync();
+  animators[0].onFrame(.3);
+  view.showSettings = false;
+  view.sync();
+  animators[1].onFinish();
+  assert.equal(view.settingsVisible(), false);
+  assert.ok(!calls.some(([name]) => name === 'clear-focus' || name === 'settings-visible'));
 });
 
 test('reverse starts at the current frame and ignores superseded callbacks', () => {
