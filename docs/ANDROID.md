@@ -81,7 +81,7 @@ flutter test
 pwsh -File tool/build_android.ps1 -AndroidSdk 'C:\Users\你的用户名\AppData\Local\Android\Sdk' -Jdk 'C:\你的JDK17目录'
 ```
 
-脚本默认按 ABI 拆分，构建 ARM64 调试预览 APK，保存至 `dist/morrow-<版本>-android-arm64-debug.apk`，附 SHA-256。已设置环境变量时可省略路径；也会识别项目忽略目录 `tool/vendor/java/` 内的 JDK。32 位手机用 `-Architecture android-arm`，x64 模拟器用 `-Architecture android-x64`。
+脚本默认按 ABI 拆分，构建 ARM64 调试预览 APK，保存至 `dist/morrow-<版本>-android-arm64-debug.apk`，附 SHA-256。已设置环境变量时可省略路径；也会识别项目忽略目录 `tool/vendor/java/` 内的 JDK。用 `-Flutter` 指定锁定版本的 `flutter.bat`，用 `-OutputDirectory` 为候选包选择独立的输出目录。32 位手机用 `-Architecture android-arm`，x64 模拟器用 `-Architecture android-x64`。
 
 也可直接运行 `flutter build apk --debug --target-platform android-arm64 --split-per-abi`，产物在 `build/app/outputs/flutter-apk/app-arm64-v8a-debug.apk`；连接设备后可用 `flutter run -d <设备ID>` 或 `adb install -r <APK路径>`。
 
@@ -89,25 +89,15 @@ pwsh -File tool/build_android.ps1 -AndroidSdk 'C:\Users\你的用户名\AppData\
 
 `tool/android_mirrors.init.gradle` 将 Google Maven、Maven Central 和 Gradle Plugin Portal 映射到阿里云对应仓库，同时保留其他自定义仓库。仅在本次 Gradle 命令显式指定时生效，不修改全局 Gradle 配置。仓库地址参考[阿里云官方说明](https://help.aliyun.com/zh/document_detail/436767.html)。
 
-在项目根目录执行以下 ARM64 调试构建；先运行 `flutter pub get` 更新插件配置：
+在项目根目录的 PowerShell 中执行以下 ARM64 调试构建：
 
 ```powershell
-. ./tool/enter_android.ps1 -AndroidSdk "$env:LOCALAPPDATA/Android/sdk"
-flutter pub get
-$previousOptions = $env:JAVA_TOOL_OPTIONS
-try {
-    $socketDir = New-Item -ItemType Directory -Force build/android-env-check
-    if ($env:JAVA_TOOL_OPTIONS -notmatch 'jdk\.net\.unixdomain\.tmpdir=') {
-        $env:JAVA_TOOL_OPTIONS = ($env:JAVA_TOOL_OPTIONS + ' -Djdk.net.unixdomain.tmpdir="' + $socketDir.FullName + '"').Trim()
-    }
-    ./android/gradlew.bat -p android --init-script "$PWD/tool/android_mirrors.init.gradle" '-Ptarget-platform=android-arm64' '-Psplit-per-abi=true' '-Ptarget=lib/main.dart' '-Pbase-application-name=android.app.Application' '-Pdart-obfuscation=false' '-Ptrack-widget-creation=true' '-Ptree-shake-icons=false' :app:assembleDebug
-    if ($LASTEXITCODE -ne 0) { throw "Gradle build failed ($LASTEXITCODE)." }
-} finally {
-    $env:JAVA_TOOL_OPTIONS = $previousOptions
-}
+./tool/build_android.ps1 -GradleInitScript ./tool/android_mirrors.init.gradle
 ```
 
-产物位于 `build/app/outputs/flutter-apk/app-arm64-v8a-debug.apk`。这个入口直接调用 Gradle；应用版本读取 `android/local.properties` 的 `flutter.versionName` / `flutter.versionCode`，修改 `pubspec.yaml` 版本后需同步这两个值。常规 `tool/build_android.ps1` 仍通过 Flutter 构建并自动维护版本。
+传入 `-GradleInitScript`、`-Offline` 或 `-DisableKotlinIncremental` 时，脚本先让 Flutter 更新插件配置及版本，再直接运行 Gradle，可用 `-Jdk` 为这次进程指定 JDK。Gradle init 脚本支持按执行顺序传入多个路径。源码与 Pub 缓存分盘且 Kotlin 增量编译报路径错误时，加入 `-DisableKotlinIncremental`。已经缓存 Dart 和 Maven 依赖时可用 `-Offline`，媒体库仍须按上文单独预取。
+
+在 C 盘源码、D 盘缓存的工具链上，使用该入口离线重建了 ARM64 test.58 调试包，验证 APK v2 签名及版本码 `2062`。传入本机 Irondash init 脚本后，也可复现上文 16 KiB 候选包的 SHA-256。
 
 ## 签名
 

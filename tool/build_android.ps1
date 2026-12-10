@@ -3,11 +3,20 @@ param(
     [string]$Jdk = $env:JAVA_HOME,
     [ValidateSet('android-arm64', 'android-arm', 'android-x64')]
     [string]$Architecture = 'android-arm64',
-    [switch]$Release
+    [switch]$Release,
+    [string]$Flutter = 'flutter',
+    [string[]]$GradleInitScript,
+    [switch]$Offline,
+    [switch]$DisableKotlinIncremental,
+    [string]$OutputDirectory = 'dist'
 )
 $ErrorActionPreference = 'Stop'
 $projectDirectory = Split-Path $PSScriptRoot -Parent
-$previousJavaToolOptions = $env:JAVA_TOOL_OPTIONS
+$environmentNames = 'JAVA_TOOL_OPTIONS', 'JAVA_HOME', 'PATH', 'ANDROID_HOME', 'ANDROID_SDK_ROOT'
+$previousEnvironment = @{}
+foreach ($name in $environmentNames) {
+    $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+}
 Push-Location $projectDirectory
 try {
     if (-not $Jdk) {
@@ -44,12 +53,37 @@ try {
         $env:JAVA_TOOL_OPTIONS = ($env:JAVA_TOOL_OPTIONS + ' ' + $socketOption).Trim()
     }
     $mode = if ($Release) { 'release' } else { 'debug' }
-    & flutter build apk "--$mode" --target-platform $Architecture --split-per-abi
+    $flutterArgs = 'build', 'apk', "--$mode", '--target-platform', $Architecture, '--split-per-abi'
+    if ($GradleInitScript -or $Offline -or $DisableKotlinIncremental) {
+        $gradleArgs = @('-p', 'android')
+        foreach ($script in $GradleInitScript) {
+            $gradleArgs += '--init-script', (Resolve-Path -LiteralPath $script).Path
+        }
+        if ($Offline) {
+            & $Flutter --no-version-check pub get --offline
+            if ($LASTEXITCODE -ne 0) { throw "Offline Dart dependency resolution failed ($LASTEXITCODE)." }
+            $flutterArgs = @('--no-version-check') + $flutterArgs + '--no-pub'
+            $gradleArgs += '--offline'
+        }
+        if ($DisableKotlinIncremental) { $gradleArgs += '-Pkotlin.incremental=false' }
+
+        # Let Flutter write the SDK paths, plugin metadata and version before Gradle runs.
+        & $Flutter @flutterArgs --config-only
+        if ($LASTEXITCODE -ne 0) { throw "Flutter Android configuration failed ($LASTEXITCODE)." }
+        $treeShakeIcons = $Release.IsPresent.ToString().ToLowerInvariant()
+        $task = if ($Release) { ':app:assembleRelease' } else { ':app:assembleDebug' }
+        $gradleArgs += "-Ptarget-platform=$Architecture", '-Psplit-per-abi=true', '-Ptarget=lib/main.dart',
+            '-Pbase-application-name=android.app.Application', '-Pdart-obfuscation=false',
+            '-Ptrack-widget-creation=true', "-Ptree-shake-icons=$treeShakeIcons", $task
+        & ./android/gradlew.bat @gradleArgs
+    } else {
+        & $Flutter @flutterArgs
+    }
     if ($LASTEXITCODE -ne 0) { throw "Android build failed ($LASTEXITCODE)." }
     $versionLine = Get-Content -LiteralPath pubspec.yaml | Where-Object { $_ -match '^version:' }
     $version = (($versionLine -split ':', 2)[1].Trim() -split '\+')[0]
-    New-Item -ItemType Directory -Force dist | Out-Null
-    $destination = "dist/morrow-$version-$Architecture-$mode.apk"
+    New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
+    $destination = Join-Path $OutputDirectory "morrow-$version-$Architecture-$mode.apk"
     $abi = @{'android-arm64'='arm64-v8a'; 'android-arm'='armeabi-v7a'; 'android-x64'='x86_64'}[$Architecture]
     Copy-Item -LiteralPath "build/app/outputs/flutter-apk/app-$abi-$mode.apk" -Destination $destination
     $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $destination).Hash.ToLowerInvariant()
@@ -57,6 +91,12 @@ try {
     Write-Output "APK: $destination"
     Write-Output "SHA256: $hash"
 } finally {
-    $env:JAVA_TOOL_OPTIONS = $previousJavaToolOptions
+    foreach ($name in $environmentNames) {
+        if ($null -eq $previousEnvironment[$name]) {
+            Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+        } else {
+            [Environment]::SetEnvironmentVariable($name, $previousEnvironment[$name], 'Process')
+        }
+    }
     Pop-Location
 }
