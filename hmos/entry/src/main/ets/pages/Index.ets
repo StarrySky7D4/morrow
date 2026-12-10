@@ -29,7 +29,7 @@ import { editorInputHash } from '../model/EditorInputHash';
 import { EditorDirectInput, EditorDirectInputProposal } from '../model/EditorDirectInput';
 import { EditorTodos } from './EditorTodos';
 import { EditorTextField } from './EditorTextField';
-import { StyledSelectField } from './StyledSelectField';
+import { StyledSelectField, StyledSelectOption } from './StyledSelectField';
 import { componentDragBounds, ReorderLine, ReorderPreview } from './ReorderUi';
 import { EditorViewLease } from './EditorViewLease';
 import { SettingsPageTransition } from './SettingsPageTransition';
@@ -48,7 +48,7 @@ import { uiText } from '../model/UiStrings';
 import { resolveUiLocale, uiLanguageChoices, uiLanguageNames } from '../model/UiLocale';
 import { preferences } from '@kit.ArkData';
 import { AppearanceSnapshot, InputAppearance, MaterialChoice, TipItem, TipTexts, alpha, mix, contrast, themeTint, visualStyles, visualStyleLabels,
-  styleRadiusScale, reliefFrame, resolveMaterial, normalizeMaterials, canFollow, materialFollowChain, materialPreset,
+  styleRadiusScale, reliefFrame, resolveMaterial, normalizeMaterials, canFollow, blockedMaterialSources, materialFollowChain, materialPreset,
   materialModes, summaryMaterialId, summaryMaterialIds,
   defaultDailyTipIds, maxTipItems, maxTipTextLength, tipComponentIds, tipCompletion } from '../model/Appearance';
 import { workspaceTipItems, replaceWorkspaceTips, moveTipItem } from '../model/WorkspaceTips';
@@ -325,7 +325,7 @@ struct Index {
   private workbenchFocusedId: string = '';
   private paneFocusOrigin: PaneFocusOrigin | undefined = undefined;
   @State keyboardMenuAnchor: string = '';
-  @State cardSelectorMenu: string = '';
+  @State selectFieldMenu: string = '';
   @State @Watch('fontSettingsOpenChanged') settingsOpen: boolean = false;
   @State settingsTransitionBusy: boolean = false;
   @State dark: boolean = false;
@@ -864,7 +864,7 @@ struct Index {
     return '';
   }
   onBackPress(): boolean {
-    if (this.cardSelectorMenu) { this.cardSelectorMenu = ''; return true; }
+    if (this.selectFieldMenu) { this.selectFieldMenu = ''; return true; }
     if (this.workbenchMenuOpen()) { this.keyboardMenuDismissed(this.keyboardMenuAnchor); return true; }
     if (this.studioClosing || this.attachmentPreviewClosing) { return true; }
     switch (this.topStudioDialog()) {
@@ -893,7 +893,7 @@ struct Index {
       !this.studioClosing && !this.attachmentPreviewClosing && this.topStudioDialog() === '';
   }
   private workbenchShortcutAvailable(): boolean {
-    return !this.settingsOpen && this.foregroundSurfaceAvailable();
+    return !this.settingsOpen && !this.selectFieldMenu && this.foregroundSurfaceAvailable();
   }
   private contextMenuAvailable(settingsHome: boolean): boolean {
     return this.settingsOpen === settingsHome && (!settingsHome || this.settingsPage === '设置') &&
@@ -982,7 +982,7 @@ struct Index {
   }
   private escapeForegroundFromShortcut(): void {
     if (!this.pageAlive || !this.foreground || (this.keyboardMenuAnchor && !this.workbenchMenuOpen())) { return; }
-    if (this.keyboardMenuAnchor || this.cardSelectorMenu || this.topStudioDialog() || this.studioClosing || this.attachmentPreviewClosing) {
+    if (this.keyboardMenuAnchor || this.selectFieldMenu || this.topStudioDialog() || this.studioClosing || this.attachmentPreviewClosing) {
       if (this.paneFocusOrigin && this.topStudioDialog()) { this.paneFocusOrigin.keyboard = true; }
       this.onBackPress();
       return;
@@ -3575,8 +3575,9 @@ struct Index {
   private categoryOptionLabel(category: string): string {
     return this.t(category === '灵感' ? '灵感收件箱' : category === '进行中' ? '小项目' : category === '实验' ? '实验室' : category);
   }
-  private categoryOptions(): SelectOption[] {
-    return this.cardCategories().map((category: string): SelectOption => ({ value: this.categoryOptionLabel(category) }));
+  private categoryOptions(): StyledSelectOption[] {
+    return this.cardCategories().map((category: string): StyledSelectOption =>
+      ({ value: this.categoryOptionLabel(category), optionKey: category }));
   }
   private newDraftStage(category: string): string {
     return category === '进行中' ? '推进中' : category === '实验' ? '待验证' : '待整理';
@@ -4556,12 +4557,14 @@ struct Index {
   }
   private backSettings(): void {
     if (this.materialSaving) { return; }
+    this.selectFieldMenu = '';
     if (this.settingsPage.startsWith('材质 /')) { this.finishMaterial(); }
     else if (this.settingsPage !== '设置') { this.settingsPage = '设置'; }
     else { this.settingsOpen = false; }
   }
   private openSettings(page: string): void {
     this.rememberWorkspace();
+    this.selectFieldMenu = '';
     this.settingsOpen = true; this.settingsPage = page;
     if (page === '字体设置') { this.fontDraft = this.fontView.revision === '0' ? this.legacyFontFamily : this.fontView.choice.family; }
   }
@@ -5010,6 +5013,7 @@ struct Index {
     else { this.openSettings(page); }
   }
   private finishMaterial(): void {
+    this.selectFieldMenu = '';
     if (this.materialReturnPage) { this.settingsPage = this.materialReturnPage; }
     else { this.settingsOpen = false; }
   }
@@ -5285,8 +5289,8 @@ struct Index {
   private taskStages(category: string): string[] {
     return category === '进行中' ? ['计划中', '推进中', '已完成'] : category === '实验' ? ['待验证', '验证中', '已记录'] : ['待整理', '已整理'];
   }
-  private stageOptions(category: string): SelectOption[] {
-    return this.taskStages(category).map((stage: string): SelectOption => ({ value: this.t(stage) }));
+  private stageOptions(category: string): StyledSelectOption[] {
+    return this.taskStages(category).map((stage: string): StyledSelectOption => ({ value: this.t(stage), optionKey: stage }));
   }
   private chooseCardStage(c: CardView, index: number): void {
     const stage = this.taskStages(c.category)[index];
@@ -7582,13 +7586,14 @@ struct Index {
       this.SettingLink(0xe32a, '网络与文件访问', '网络与文件访问')
       this.SettingLink(0xf0343, '内容保护', '内容保护')
       this.StylePicker(full)
-      Column({ space: 4 }) {
-        Text(this.t('界面语言')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()).width('100%')
-        Select(uiLanguageChoices.map((choice: string): SelectOption => ({ value: this.languageName(choice) })))
-          .id('appearance-language').selected(uiLanguageChoices.indexOf(this.languageChoice()))
-          .value(this.languageName(this.languageChoice())).font({ size: 14 }).fontColor(this.ink())
-          .backgroundColor(Color.Transparent).width('100%').onSelect((index: number) => this.selectLanguage(index))
-      }.width('100%').margin({ top: 23 }).padding(8).border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(12) })
+      StyledSelectField({ theme: this.inputAppearance(), label: this.t('界面语言'), value: this.languageName(this.languageChoice()),
+        options: uiLanguageChoices.map((choice: string): StyledSelectOption => ({ value: this.languageName(choice), optionKey: choice })),
+        selectedKey: this.languageChoice(), fieldId: 'appearance-language',
+        fontFamily: this.fontFamily || 'HarmonyOS Sans', ink: this.ink(), muted: this.muted(),
+        controlEnabled: this.canPickLanguage(), menuOpen: this.selectFieldMenu === 'appearance-language',
+        onChoose: (index: number): void => { if (this.canPickLanguage()) { this.selectLanguage(index); } },
+        onMenuChanged: (visible: boolean): void => this.selectFieldMenuChanged('appearance-language', visible) })
+        .margin({ top: 23 })
       this.SettingLink(0xf096, '字体', '字体设置')
       if (!this.themeOverridesMaterials()) { this.AppearanceGlass(full) }
       else { this.ComponentSettingsLink() }
@@ -7895,6 +7900,10 @@ struct Index {
   private languageName(choice: string): string {
     return choice === 'system' ? this.t('跟随系统') : uiLanguageNames[choice];
   }
+  private canPickLanguage(): boolean {
+    return this.foregroundSurfaceAvailable() && (this.settingsOpen ? this.settingsPage === '设置' :
+      this.viewportWidth >= 1050 && this.showAppearance && !this.codexFace);
+  }
   private systemLanguageChanged(): void {
     if (this.followSystemLanguage) { this.locale = resolveUiLocale('system', this.systemLanguage); }
   }
@@ -7935,9 +7944,21 @@ struct Index {
   private materialCatalogIds(): string[] {
     return this.themeOverridesMaterials() ? tipComponentIds : this.materialIds();
   }
-  private followIds(): string[] {
-    return ['', ...Array.from(new Set<string>([...this.materialIds(), this.materialDraft.follow]))
-      .filter((id: string) => id.length > 0 && canFollow(this.materials, this.materialDraft.id, id))];
+  private canPickMaterialSource(component: string): boolean {
+    return this.foregroundSurfaceAvailable() && this.settingsOpen && this.settingsPage.startsWith('材质 /') &&
+      this.materialDraft.id === component && !this.materialSaving;
+  }
+  private materialSourceOptions(component: string): StyledSelectOption[] {
+    const sources = Array.from(new Set<string>(['', ...this.materialIds(), this.materialDraft.follow]))
+      .filter((id: string): boolean => id !== component);
+    const blocked = blockedMaterialSources(this.materials, component, sources);
+    const cardTitles = new Map<string, string>();
+    for (const card of this.cards) { cardTitles.set('card:' + card.id, card.title); }
+    return sources.map((id: string): StyledSelectOption => {
+      const name = id ? (cardTitles.get(id) ?? this.materialTitle(id)) : this.t('主题或自身设置');
+      const disabled = blocked.has(id);
+      return { value: disabled ? name + ' · ' + this.t('会形成循环') : name, optionKey: id, disabled };
+    });
   }
   private previewMaterials(): MaterialChoice[] {
     return [...this.materials.filter((m: MaterialChoice) => m.id !== this.materialDraft.id), this.materialDraft];
@@ -8227,24 +8248,20 @@ struct Index {
       .linearGradient({ direction: GradientDirection.Right, colors: [[alpha(this.accent(), .35), 0], [this.baseColor(), 1]] })
   }
   @Builder
-  private MaterialSource(ids: string[], component: string) {
+  private MaterialSource(component: string) {
     Column({ space: 10 }) {
-      this.SettingLabel('材质来源')
-      Select(ids.map((id: string): SelectOption => ({ value: id ? this.materialTitle(id) : this.t('主题或自身设置') })))
-        .id('component-follow-source').selected(ids.indexOf(this.materialDraft.follow))
-        .value(this.materialDraft.follow ? this.materialTitle(this.materialDraft.follow) : this.t('主题或自身设置'))
-        .font({ size: 13, family: this.fontFamily || 'HarmonyOS Sans' }).fontColor(this.ink())
-        .width('100%').height(48).borderRadius(this.round(13)).backgroundColor(alpha(this.surface(), .3))
-        .border({ width: this.styleEdgeWidth(), color: this.line() })
-        .accessibilityText(this.t('材质来源') + ' · ' +
-          (this.materialDraft.follow ? this.materialTitle(this.materialDraft.follow) : this.t('主题或自身设置')))
-        .optionWidth(OptionWidthMode.FIT_TRIGGER).optionHeight(320).menuBackgroundColor(this.surface())
-        .optionFontColor(this.ink()).selectedOptionBgColor(alpha(this.accent(), .12)).selectedOptionFontColor(this.ink())
-        .onSelect((index: number) => {
-          const source = ids[index];
-          if (source !== undefined && this.settingsOpen && this.settingsPage.startsWith('材质 /') &&
-            this.materialDraft.id === component) { this.changeMaterial('follow', source); }
-        })
+      StyledSelectField({ theme: this.inputAppearance(), label: this.t('材质来源'),
+        value: this.materialDraft.follow ? this.materialTitle(this.materialDraft.follow) : this.t('主题或自身设置'),
+        options: this.materialSourceOptions(component), selectedKey: this.materialDraft.follow,
+        fieldId: 'component-follow-source', fontFamily: this.fontFamily || 'HarmonyOS Sans', ink: this.ink(), muted: this.muted(),
+        controlEnabled: this.canPickMaterialSource(component), menuOpen: this.selectFieldMenu === 'component-follow-source',
+        onChoose: (_index: number, option: StyledSelectOption): void => {
+          const source = option.optionKey;
+          if (source !== undefined && source !== this.materialDraft.follow && this.canPickMaterialSource(component)) {
+            this.changeMaterial('follow', source);
+          }
+        },
+        onMenuChanged: (visible: boolean): void => this.selectFieldMenuChanged('component-follow-source', visible) })
       Text(this.materialFollowLabel())
         .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).lineHeight(18).fontColor(this.muted())
         .width('100%').id('component-follow-chain')
@@ -8254,7 +8271,7 @@ struct Index {
   private MaterialPreviewSection() {
     Column({ space: 16 }) {
       this.MaterialPreview()
-      this.MaterialSource(this.followIds(), this.materialDraft.id)
+      this.MaterialSource(this.materialDraft.id)
       StyledSwitch({ controlId: 'component-custom-toggle', checked: this.materialDraft.enabled,
         controlEnabled: this.materialDraft.follow.length === 0 && !this.materialSaving,
         theme: this.inputAppearance(), ink: this.ink(), muted: this.muted(), paletteBackground: this.baseColor(),
@@ -8663,32 +8680,37 @@ struct Index {
     return this.inputAppearanceTarget();
   }
 
-  private cardSelectorMenuChanged(id: string, visible: boolean): void {
-    if (visible) {
-      const owner = id === 'draft-category' ? 'editor' : 'detail';
-      if (!this.studioClosing && this.topStudioDialog() === owner) { this.cardSelectorMenu = id; }
-    } else if (this.cardSelectorMenu === id) {
-      this.cardSelectorMenu = '';
+  private selectFieldMenuChanged(id: string, visible: boolean): void {
+    if (!visible) {
+      if (this.selectFieldMenu === id) { this.selectFieldMenu = ''; }
+      return;
+    }
+    if (id === 'appearance-language') {
+      if (this.canPickLanguage()) { this.selectFieldMenu = id; }
+    } else if (id === 'component-follow-source') {
+      if (this.canPickMaterialSource(this.materialDraft.id)) { this.selectFieldMenu = id; }
+    } else if (!this.studioClosing && this.topStudioDialog() === (id === 'draft-category' ? 'editor' : 'detail')) {
+      this.selectFieldMenu = id;
     }
   }
 
   @Builder
   private CardCategoryField(category: () => string, id: string, enabled: () => boolean, select: (index: number) => void) {
     StyledSelectField({ theme: this.inputAppearance(), label: this.t('放在哪里'), value: this.categoryOptionLabel(category()),
-      options: this.categoryOptions(), selectedIndex: this.cardCategories().indexOf(category()), fieldId: id,
+      options: this.categoryOptions(), selectedKey: category(), fieldId: id,
       fontFamily: this.fontFamily || 'HarmonyOS Sans', ink: this.ink(), muted: this.muted(),
-      controlEnabled: enabled(), onChoose: select, menuOpen: this.cardSelectorMenu === id,
-      onMenuChanged: (visible: boolean): void => this.cardSelectorMenuChanged(id, visible) })
+      controlEnabled: enabled(), onChoose: select, menuOpen: this.selectFieldMenu === id,
+      onMenuChanged: (visible: boolean): void => this.selectFieldMenuChanged(id, visible) })
   }
 
   @Builder
   private CardStageField(card: CardView, stage: () => string, enabled: () => boolean, select: (index: number) => void,
     tabOrder: () => FocusMovement = (): FocusMovement => ({})) {
     StyledSelectField({ theme: this.inputAppearance(), label: this.t('项目阶段'), value: this.t(stage()),
-      options: this.stageOptions(card.category), selectedIndex: this.taskStages(card.category).indexOf(stage()), fieldId: 'detail-stage',
+      options: this.stageOptions(card.category), selectedKey: stage(), fieldId: 'detail-stage',
       fontFamily: this.fontFamily || 'HarmonyOS Sans', ink: this.ink(), muted: this.muted(),
-      controlEnabled: enabled(), tabOrder: tabOrder(), onChoose: select, menuOpen: this.cardSelectorMenu === 'detail-stage',
-      onMenuChanged: (visible: boolean): void => this.cardSelectorMenuChanged('detail-stage', visible) })
+      controlEnabled: enabled(), tabOrder: tabOrder(), onChoose: select, menuOpen: this.selectFieldMenu === 'detail-stage',
+      onMenuChanged: (visible: boolean): void => this.selectFieldMenuChanged('detail-stage', visible) })
   }
   private editorFieldFocused(owner: string, name: string): boolean {
     return !!owner && this.editorFieldFocus?.owner === owner && this.editorFieldFocus?.name === name;

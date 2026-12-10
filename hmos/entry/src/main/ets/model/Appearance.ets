@@ -158,14 +158,26 @@ export function resolveMaterial(materials: MaterialChoice[], id: string): Materi
   }
   return undefined;
 }
-export function canFollow(materials: MaterialChoice[], id: string, target: string): boolean {
-  const entries = materialIndex(materials);
-  const visited = new Set<string>([id]); let current = target;
-  while (current.length > 0) {
-    if (visited.has(current)) { return false; }
-    visited.add(current); current = materialFollow(entries, current);
+function followAllowed(entries: Map<string, MaterialChoice>, known: Map<string, boolean>, target: string): boolean {
+  const path = new Set<string>();
+  let current = target;
+  while (current && !known.has(current) && !path.has(current)) {
+    path.add(current);
+    current = materialFollow(entries, current);
   }
-  return true;
+  const allowed = !current || known.get(current) === true;
+  for (const id of path) { known.set(id, allowed); }
+  return allowed;
+}
+
+export function canFollow(materials: MaterialChoice[], id: string, target: string): boolean {
+  return followAllowed(materialIndex(materials), new Map<string, boolean>([[id, false]]), target);
+}
+
+export function blockedMaterialSources(materials: MaterialChoice[], id: string, sources: string[]): Set<string> {
+  const entries = materialIndex(materials);
+  const known = new Map<string, boolean>([[id, false]]);
+  return new Set<string>(sources.filter((source: string): boolean => !followAllowed(entries, known, source)));
 }
 // Accept dev.3/4 fields with explicit defaults. Reject corrupt numbers and graphs
 // before any preferences are applied; disabled links also participate in cycles.

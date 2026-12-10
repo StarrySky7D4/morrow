@@ -9,7 +9,7 @@ const methods = ['topStudioDialog', 'foregroundSurfaceAvailable', 'workbenchShor
   'trackWorkbenchFocus', 'rememberWorkbenchFocus', 'rememberPaneFocus', 'restorePaneFocus', 'paneRoute',
   'focusFreshEditorTitle', 'escapeForegroundFromShortcut', 'onBackPress', 'closeTextureLink', 'studioDialogsAnimate',
   'beginStudioExit', 'finishStudioExit', 'requestMusicLyricsClose', 'requestMusicLyricsSearchClose', 'closeDrafts', 'closeImportDecisions',
-  'draftHistorySplit', 'studioDialogWidth', 'clearDraftHistorySelection', 'cardSelectorMenuChanged',
+  'draftHistorySplit', 'studioDialogWidth', 'clearDraftHistorySelection', 'selectFieldMenuChanged', 'canPickLanguage', 'canPickMaterialSource', 'backSettings',
   'keyboardMenuDismissed', 'workbenchMenuOpen', 'openWorkbenchMenu', 'workbenchMenuOptions', 'cardContextMenuOptions',
   'initialWorkbenchMenuItem',
   'editorRecoveryAvailable', 'editorRecoveryMenu', 'menuItem', 'openDrafts', 'draftActionsAvailable',
@@ -27,7 +27,7 @@ function page(patch = {}) {
   const view = Object.assign(new context.exports.ActualShortcuts(), {
     pageAlive: true, foreground: true, ready: true, settingsOpen: false, settingsPage: '设置', editorOpen: false, detailId: '',
     draftsOpen: false, draftsReturnToWorkbench: false, attachmentPreviewOpen: false, textureLinkOpen: false, musicView: { lyricsOpen: false },
-    editorViewOwner: '', editorViewVisible: true, editorTitleFocusOwner: '', keyboardMenuAnchor: '', cardSelectorMenu: '',
+    editorViewOwner: '', editorViewVisible: true, editorTitleFocusOwner: '', keyboardMenuAnchor: '', selectFieldMenu: '',
     textureMotionReduced: true, studioClosing: '', textureRouteEpoch: 0,
     getUIContext: () => ({ getFocusController: () => ({
       requestFocus: id => actions.push(['focus', id]),
@@ -264,12 +264,12 @@ test('Esc leaves the component menu to handle its own dismissal', () => {
 
 test('Esc closes the active card selector before its dialog', () => {
   const { view, actions } = page({ detailId: 'existing' });
-  view.cardSelectorMenuChanged('detail-category', true);
-  view.cardSelectorMenuChanged('detail-stage', true);
-  view.cardSelectorMenuChanged('detail-category', false);
-  assert.equal(view.cardSelectorMenu, 'detail-stage');
+  view.selectFieldMenuChanged('detail-category', true);
+  view.selectFieldMenuChanged('detail-stage', true);
+  view.selectFieldMenuChanged('detail-category', false);
+  assert.equal(view.selectFieldMenu, 'detail-stage');
   view.escapeForegroundFromShortcut();
-  assert.equal(view.cardSelectorMenu, '');
+  assert.equal(view.selectFieldMenu, '');
   assert.equal(view.detailId, 'existing');
   assert.deepEqual(actions, []);
   view.escapeForegroundFromShortcut();
@@ -278,15 +278,30 @@ test('Esc closes the active card selector before its dialog', () => {
 
 test('system Back closes the draft selector and keeps the editor open', () => {
   const { view, actions } = page({ editorOpen: true });
-  view.cardSelectorMenuChanged('detail-category', true);
-  assert.equal(view.cardSelectorMenu, '');
-  view.cardSelectorMenuChanged('draft-category', true);
+  view.selectFieldMenuChanged('detail-category', true);
+  assert.equal(view.selectFieldMenu, '');
+  view.selectFieldMenuChanged('draft-category', true);
   assert.equal(view.onBackPress(), true);
-  assert.equal(view.cardSelectorMenu, '');
+  assert.equal(view.selectFieldMenu, '');
   assert.equal(view.editorOpen, true);
   assert.deepEqual(actions, []);
   view.onBackPress();
   assert.deepEqual(actions, [['close-editor']]);
+});
+
+test('Escape dismisses the material source menu without abandoning its draft', () => {
+  const { view, actions } = page({ settingsOpen: true, settingsPage: '材质 / 搜索框', materialDraft: { id: 'search' } });
+  view.selectFieldMenuChanged('appearance-language', true);
+  assert.equal(view.selectFieldMenu, '');
+  view.selectFieldMenuChanged('component-follow-source', true);
+  assert.equal(view.selectFieldMenu, 'component-follow-source');
+  view.escapeForegroundFromShortcut();
+  assert.equal(view.selectFieldMenu, '');
+  assert.equal(view.settingsPage, '材质 / 搜索框');
+  assert.deepEqual(actions, []);
+  view.materialSaving = true;
+  view.selectFieldMenuChanged('component-follow-source', true);
+  assert.equal(view.selectFieldMenu, '');
 });
 
 test('the workspace recovery menu opens each route and Escape restores its launcher', async () => {

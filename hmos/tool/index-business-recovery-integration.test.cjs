@@ -192,7 +192,7 @@ test('actual metadata eligibility is restricted to mounted new-card scope, both 
   const styledSelect = fs.readFileSync(path.join(__dirname, '../entry/src/main/ets/pages/StyledSelectField.ets'), 'utf8');
   assert.match(styledSelect, /\.enabled\(this\.controlEnabled\)/);
   assert.match(styledSelect, /\.bindPopup\(this\.menuOpen && this\.controlEnabled,/);
-  assert.match(styledSelect, /if \(this\.controlEnabled && this\.menuOpen\) \{\s*this\.onChoose\(index\);/);
+  assert.match(styledSelect, /if \(this\.controlEnabled && this\.menuOpen && option && !option\.disabled &&[^}]*this\.onChoose\(index, option\);/);
   const selection = source.slice(source.indexOf('  private chooseDraftCategory('), source.indexOf('  private newCard('));
   assert.ok(selection.includes('!this.editorMetadataReady(owner)'), 'category handler uses the same metadata guard');
 });

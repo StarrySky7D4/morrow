@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const vm = require('node:vm');
 const { member, source } = require('./index-appearance-test-harness.cjs');
-const { MaterialChoice, TipTexts, canFollow, normalizeMaterials, resolveMaterial, materialModes, materialPreset, summaryMaterialId, summaryMaterialIds,
+const { MaterialChoice, TipTexts, canFollow, blockedMaterialSources, normalizeMaterials, resolveMaterial, materialModes, materialPreset, summaryMaterialId, summaryMaterialIds,
   defaultDailyTipIds: dailyTasks, tipCompletion, tipComponentIds, workspaceTipItems } = require('./appearance-preferences-test-harness.cjs');
 const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
 
@@ -12,7 +12,7 @@ const methods = [
   'keyboardMenuDismissed', 'workbenchMenuOpen', 'menuItem', 'canUseSurfaceAction', 'setDailyCompletion', 'dailyTaskMenu',
   'surfaceMenu', 'cardMenu', 'workspaceSearchChanged', 'clearWorkspaceSearch', 'canCaptureIdea',
   'beginMaterial', 'finishMaterial', 'backSettings', 'materialTitle',
-  'escapeForegroundFromShortcut', 'themeOverridesMaterials', 'material', 'materialIds', 'materialSource', 'followIds', 'previewMaterials',
+  'escapeForegroundFromShortcut', 'themeOverridesMaterials', 'material', 'materialIds', 'materialSource', 'materialSourceOptions', 'previewMaterials',
   'previewMaterial', 'applyMaterial', 'changeMaterial', 'setMaterialValue', 'editingOwnMaterial', 'statLabel', 'statCount', 'loadTipDraft', 'dailyTipIds'
 ];
 const KeyCode = { KEYCODE_MENU: 2067, KEYCODE_F10: 2099 };
@@ -22,7 +22,7 @@ const code = ts.transpileModule('export class ActualContextMenus {\n' + methods.
   compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS }
 });
 assert.deepEqual((code.diagnostics || []).filter(diagnostic => diagnostic.category === ts.DiagnosticCategory.Error), []);
-const context = { exports: {}, defaultDailyTipIds: dailyTasks, KeyCode, KeyType, MaterialChoice, canFollow, normalizeMaterials,
+const context = { exports: {}, defaultDailyTipIds: dailyTasks, KeyCode, KeyType, MaterialChoice, canFollow, blockedMaterialSources, normalizeMaterials,
   resolveMaterial, materialModes, materialPreset, summaryMaterialId, summaryMaterialIds, tipCompletion, tipComponentIds, workspaceTipItems };
 vm.runInNewContext(code.outputText, context);
 
@@ -207,7 +207,9 @@ test('legacy material editor rejects a follow back through an inherited section'
   const { view, actions } = page({ materials });
   view.beginMaterial('summary');
   const projects = summaryMaterialId('进行中');
-  assert.equal(view.followIds().includes(projects), false);
+  const candidate = view.materialSourceOptions('summary').find(option => option.optionKey === projects);
+  assert.equal(candidate.disabled, true);
+  assert.match(candidate.value, /会形成循环/);
   view.changeMaterial('follow', projects);
   assert.equal(view.materialDraft.follow, '');
   view.materialDraft.follow = projects;
@@ -224,7 +226,8 @@ test('a previously selected shared summary source stays editable without a saved
   view.materials = [Object.assign(new MaterialChoice(), { id: 'hero', follow: 'summary' })];
   assert.equal(view.materialIds().includes('summary'), true);
   view.beginMaterial('hero');
-  assert.ok(view.followIds().includes('summary'));
+  const candidate = view.materialSourceOptions('hero').find(option => option.optionKey === 'summary');
+  assert.equal(candidate.disabled, false);
 });
 
 test('favorites summary counts records and attachments while excluding deleted cards', () => {

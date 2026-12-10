@@ -7,7 +7,7 @@ const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEc
 const source = fs.readFileSync(path.resolve(__dirname, '../entry/src/main/ets/model/Appearance.ets'), 'utf8');
 const exportsObject = {};
 vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText, { exports: exportsObject });
-const { MaterialChoice, normalizeMaterials, resolveMaterial, canFollow, materialFollowChain, styleRadiusScale, visualStyles,
+const { MaterialChoice, normalizeMaterials, resolveMaterial, canFollow, blockedMaterialSources, materialFollowChain, styleRadiusScale, visualStyles,
   summaryMaterialId, summaryMaterialIds, defaultInputAppearance, inputBorderPaint } = exportsObject;
 const material = (id, values = {}) => Object.assign(new MaterialChoice(), { id }, values);
 test('the seven Flutter input styles share their normal, focused, error and disabled outline rules', () => {
@@ -64,6 +64,15 @@ test('all cycles rejected including disabled components, missing targets allowed
   assert.equal(canFollow(chain,'c','a'),false); assert.equal(canFollow(chain,'a','a'),false);
   assert.equal(canFollow(chain,'c','missing'),true); assert.equal(canFollow(chain,'a',''),true);
   assert.doesNotThrow(()=>normalizeMaterials(chain));
+});
+test('the source menu keeps nonselectable direct, indirect and legacy cycle targets visible', () => {
+  const lab = summaryMaterialId('实验');
+  const values = [material('hero', { follow: 'search' }), material('daily', { follow: 'hero' }),
+    material('summary', { follow: lab }), material('card:old', { follow: 'missing' })];
+  const sources = ['', 'hero', 'daily', 'search', lab, 'summary', 'card:old', 'missing'];
+  const blocked = Array.from(blockedMaterialSources(values, 'search', sources));
+  assert.deepEqual(blocked, ['hero', 'daily', 'search', lab, 'summary']);
+  assert.deepEqual(blocked, sources.filter(id => !canFollow(values, 'search', id)));
 });
 test('per-section material IDs match Flutter and keep the trash summary independent', () => {
   const sections = ['灵感', '进行中', '实验', '收藏', '回收站'];
