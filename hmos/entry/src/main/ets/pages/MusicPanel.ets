@@ -1,4 +1,4 @@
-import { ReliefFrame, alpha } from '../model/Appearance';
+import { InputAppearance, ReliefFrame, alpha } from '../model/Appearance';
 import { RecessedGlassRelief } from './RecessedGlassRelief';
 import { NativeMusicTrack, WindowsMusicTrack } from '../model/MusicLibrary';
 import { MusicRecoveryChoice, MusicSpoolView, MusicUiCallbacks, MusicUiView } from '../model/MusicUi';
@@ -6,6 +6,7 @@ import { uiText } from '../model/UiStrings';
 import { KeyCode } from '@kit.InputKit';
 import { AppearanceSlider } from './AppearanceSlider';
 import { CollapsiblePanel } from './CollapsiblePanel';
+import { StyledSwitch } from './StyledSwitch';
 
 class MusicDragTicket {
   trackId: string = '';
@@ -29,6 +30,7 @@ export struct MusicPanelContent {
   @Prop locale: string = 'zh';
   @Prop ink: string = '#302D43';
   @Prop surface: string = '#FFFFFF';
+  @Prop paletteBackground: string = '#F9F8FC';
   @Prop muted: string = '#787181';
   @Prop accent: string = '#AE85AB';
   @Prop line: string = '#24302D43';
@@ -60,6 +62,10 @@ export struct MusicPanelContent {
   private t(value: string): string { return uiText(value, this.locale); }
   private family(): string { return this.fontFamily || 'HarmonyOS Sans'; }
   private round(base: number): number { return Math.max(0, base * this.radiusScale); }
+  private switchTheme(): InputAppearance {
+    return { style: this.style, depth: this.depth, dark: this.dark, radius: this.round(12),
+      surface: this.surface, line: this.line, accent: this.accent, relief: this.relief };
+  }
   private current(): NativeMusicTrack | undefined {
     return this.view.library.tracks.find((track: NativeMusicTrack): boolean => track.track_id === this.view.library.selected_track_id);
   }
@@ -398,16 +404,11 @@ export struct MusicPanelContent {
       }.width('100%').height(Math.min(240, this.view.library.tracks.length * 40)).onAreaChange((_old: Area, next: Area): void => this.listArea(next))
         .onScroll((): void => this.findTarget()).scrollBar(BarState.Off).enableScrollInteraction(!this.drag)
       if (this.view.library.windows_tracks.length > 0) { this.windowsPlaylist() }
-      Row({ space: 6 }) {
-        Column({ space: 2 }) {
-          Text(this.t('自动联网补全歌词')).fontFamily(this.family()).fontSize(10).fontColor(this.ink).width('100%')
-          Text(this.t('本地文件 → 内嵌 → LRCLIB')).fontFamily(this.family()).fontSize(9).fontColor(this.muted).width('100%')
-        }.layoutWeight(1)
-        Toggle({ type: ToggleType.Switch, isOn: this.view.library.online_lyrics }).selectedColor(this.accent)
-          .width(36).height(20).id('music-online-lyrics').enabled(this.canChange())
-          .accessibilityText(this.t('自动联网补全歌词'))
-          .onChange((checked: boolean): void => this.issue('lyrics_online', '', checked ? 1 : 0))
-      }.width('100%')
+      StyledSwitch({ controlId: 'music-online-lyrics', checked: this.view.library.online_lyrics, controlEnabled: this.canChange(),
+        theme: this.switchTheme(), ink: this.ink, muted: this.muted, paletteBackground: this.paletteBackground,
+        title: this.t('自动联网补全歌词'), detail: this.t('本地文件 → 内嵌 → LRCLIB'),
+        fontFamily: this.family(), titleSize: 10, detailSize: 9, tile: true, dense: true, motion: this.motion,
+        onChange: (checked: boolean): void => this.issue('lyrics_online', '', checked ? 1 : 0) })
       if (this.current()) {
         Text(this.t(this.hasCurrentLyrics() ? (this.current()?.lyric_source || '歌词文件') :
           this.view.library.online_lyrics ? '播放时自动读取歌词' : '尚未读取到歌词'))
@@ -508,8 +509,10 @@ export struct MusicPanelContent {
         }.width('100%')
         Row() {
           Text(this.t('底部显示歌词')).fontFamily(this.family()).fontSize(10).fontColor(this.muted).layoutWeight(1)
-          Toggle({ type: ToggleType.Switch, isOn: this.view.library.show_lyrics }).selectedColor(this.accent).width(36).height(20)
-            .id('music-lyrics-toggle').enabled(this.canChange()).onChange((checked: boolean): void => this.issue('lyrics_toggle', '', checked ? 1 : 0))
+          StyledSwitch({ controlId: 'music-lyrics-toggle', checked: this.view.library.show_lyrics, controlEnabled: this.canChange(),
+            theme: this.switchTheme(), ink: this.ink, muted: this.muted, paletteBackground: this.paletteBackground,
+            title: this.t('底部显示歌词'), motion: this.motion,
+            onChange: (checked: boolean): void => this.issue('lyrics_toggle', '', checked ? 1 : 0) })
         }.width('100%').margin({ top: 7 })
         Text(this.t(this.view.library.show_lyrics && !this.hasCurrentLyrics() ? '从播放列表菜单导入 LRC 歌词' : '播放列表与歌词自动保存'))
           .fontFamily(this.family()).fontSize(9).fontColor(this.muted).width('100%').margin({ top: 4 })

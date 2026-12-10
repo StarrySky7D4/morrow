@@ -77,6 +77,7 @@ import { VisualStyleSwatch } from './VisualStyleSwatch';
 import { StyledInputFrame } from './StyledInputFrame';
 import { TaskAddInput } from './TaskAddInput';
 import { StyledCheckbox } from './StyledCheckbox';
+import { StyledSwitch } from './StyledSwitch';
 import { GlassShadows } from './GlassShadows';
 import { GlassBorderPaint, GlassMaterialRim, GlassMaterialAnimator, GlassPaint, GlassPaintScene, GlassShadowPaint,
   blendGlassPaint, blendInputAppearance } from './GlassMaterialMotion';
@@ -7507,20 +7508,17 @@ struct Index {
         .enabled(this.themeControlsReady() && !this.themeView.preview).onClick((): void => this.removeTheme(entry))
     }.width('100%')
     if (this.themeView.active === entry.id) {
-      Row({ space: 10 }) {
-        Column({ space: 4 }) {
-          Text(this.t('主题材质与背景')).fontSize(11).fontColor(this.ink())
-          Text(this.t('关闭时沿用自选材质和背景。'))
-            .fontSize(10).fontColor(this.muted())
-        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-        Toggle({ type: ToggleType.Switch, isOn: entry.overrideMaterials }).id('theme-plugin-full-override')
-          .accessibilityText(this.t('主题材质与背景')).selectedColor(this.accent())
-          .enabled(this.themeControlsReady() && !this.themeView.preview).onChange((value: boolean): void => {
-            if (this.themeControlsReady() && value !== entry.overrideMaterials) {
-              this.themeWorkbench?.change('theme_override', entry, value);
-            }
-          })
-      }.width('100%')
+      StyledSwitch({ controlId: 'theme-plugin-full-override', checked: entry.overrideMaterials,
+        controlEnabled: this.themeControlsReady() && !this.themeView.preview,
+        theme: this.inputAppearance(), ink: this.ink(), muted: this.muted(), paletteBackground: this.baseColor(),
+        title: this.t('主题材质与背景'), detail: this.t('关闭时沿用自选材质和背景。'),
+        fontFamily: this.fontFamily, titleSize: 11, tile: true, motion: this.liquidMotionEnabled(),
+        onChange: (value: boolean): void => {
+          if (this.themeControlsReady() && !this.themeView.preview &&
+            this.themeView.active === entry.id && value !== entry.overrideMaterials) {
+            this.themeWorkbench?.change('theme_override', entry, value);
+          }
+        } })
       Button(this.t('停用主题'), { type: ButtonType.Normal })
         .id('theme-plugin-deactivate').width('100%').height(36).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
         .enabled(this.themeControlsReady() && !this.themeView.preview)
@@ -7726,11 +7724,12 @@ struct Index {
             .onClick(() => this.animateGlass((): void => { this.canvasBackground = bg; this.persistAppearance(); }))
         })
       }.width('100%').margin({ top: 2 })
-      Row() {
-        Column({ space: 4 }) { Text(this.t('液体玻璃效果')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.ink()); Text(this.t('独立于背景类型，四种画布均可开启')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()) }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-        Toggle({ type: ToggleType.Switch, isOn: this.canvasLiquid }).selectedColor(this.accent()).id('canvas-liquid-toggle')
-          .accessibilityText(this.t('液体玻璃效果')).onChange((v: boolean) => { this.canvasLiquid = v; this.persistAppearance(); })
-      }.width('100%').margin({ top: 16, bottom: 12 })
+      StyledSwitch({ controlId: 'canvas-liquid-toggle', checked: this.canvasLiquid,
+        theme: this.inputAppearance(), ink: this.ink(), muted: this.muted(), paletteBackground: this.baseColor(),
+        title: this.t('液体玻璃效果'), detail: this.t('独立于背景类型，四种画布均可开启'),
+        fontFamily: this.fontFamily, tile: true, motion: this.liquidMotionEnabled(),
+        onChange: (value: boolean): void => { this.canvasLiquid = value; this.persistAppearance(); } })
+        .margin({ top: 16, bottom: 12 })
       if (this.canvasBackground === '纯色') {
         Row() {
           ForEach(['#F9F8FC', '#E5DEF0', '#DDE9E2', '#F0E3D8'], (color: string) => {
@@ -7823,10 +7822,11 @@ struct Index {
         if (this.textureVideoView.hasAudio) {
           Row({ space: 8 }) {
             Text(this.t('播放背景声音')).fontSize(11).fontColor(this.ink()).layoutWeight(1)
-            Toggle({ type: ToggleType.Switch, isOn: this.textureVideoView.sound })
-              .id('texture-sound').accessibilityText(this.t('播放背景声音')).selectedColor(this.accent())
-              .enabled(this.canEditTexture() && !this.textureVideoView.busy)
-              .onChange((value: boolean): void => this.textureVideo?.setSound(value))
+            StyledSwitch({ controlId: 'texture-sound', checked: this.textureVideoView.sound,
+              controlEnabled: this.canEditTexture() && !this.textureVideoView.busy,
+              theme: this.inputAppearance(), ink: this.ink(), muted: this.muted(), paletteBackground: this.baseColor(),
+              title: this.t('播放背景声音'), motion: this.liquidMotionEnabled(),
+              onChange: (value: boolean): void => this.textureVideo?.setSound(value) })
           }.width('100%')
         }
       } else {
@@ -7873,7 +7873,8 @@ struct Index {
     MusicPanelContent({ view: this.musicView, callbacks: this.musicCallbacks, fontFamily: this.fontFamily,
       locale: this.locale, ink: this.ink(), muted: this.muted(), accent: this.accent(), line: this.line(), dark: this.dark, surface: this.surface(),
       style: this.visualStyle, depth: this.styleDepth, radiusScale: this.glassCorner(20) / 20, relief: this.glassPaint().relief,
-      motion: this.liquidMotionEnabled(), extraMenu: (): MenuElement[] => this.surfaceMenu('music', settingsHome) })
+      paletteBackground: this.baseColor(), motion: this.liquidMotionEnabled(),
+      extraMenu: (): MenuElement[] => this.surfaceMenu('music', settingsHome) })
       .padding(16).width('100%').borderRadius(this.glassCorner(22, 'panel:music'))
       .backdropBlur(this.backdropRadius(this.glassPaint('panel:music').blur))
       .linearGradient(this.glassPaint('panel:music').gradient).overlay(this.Rim('music', 22))
@@ -8254,17 +8255,16 @@ struct Index {
     Column({ space: 16 }) {
       this.MaterialPreview()
       this.MaterialSource(this.followIds(), this.materialDraft.id)
-      Row({ space: 12 }) {
-        Column({ space: 4 }) {
-          Text(this.t('使用自定义材质')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).fontColor(this.ink())
-          Text(this.t(this.materialDraft.id === 'footer' ? '关闭时保持透明浮层；开启后使用下方材质。自定义参数会保留。' :
-            '关闭后跟随主题，保留本项自定义参数'))
-            .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).lineHeight(18).fontColor(this.muted())
-        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-        Toggle({ type: ToggleType.Switch, isOn: this.materialDraft.enabled }).id('component-custom-toggle')
-          .accessibilityText(this.t('使用自定义材质')).selectedColor(this.accent()).enabled(this.materialDraft.follow.length === 0)
-          .onChange((v: boolean) => this.changeMaterial('enabled', v.toString()))
-      }.width('100%')
+      StyledSwitch({ controlId: 'component-custom-toggle', checked: this.materialDraft.enabled,
+        controlEnabled: this.materialDraft.follow.length === 0 && !this.materialSaving,
+        theme: this.inputAppearance(), ink: this.ink(), muted: this.muted(), paletteBackground: this.baseColor(),
+        title: this.t('使用自定义材质'),
+        detail: this.t(this.materialDraft.id === 'footer' ? '关闭时保持透明浮层；开启后使用下方材质。自定义参数会保留。' :
+          '关闭后跟随主题，保留本项自定义参数'),
+        fontFamily: this.fontFamily, titleSize: 14, detailSize: 12, tile: true, motion: this.liquidMotionEnabled(),
+        onChange: (value: boolean): void => {
+          if (!this.materialSaving && this.materialDraft.follow.length === 0) { this.changeMaterial('enabled', value.toString()); }
+        } })
       Column({ space: 8 }) {
         if (!this.tipSettingsRoute()) {
           Button(this.t('应用到此组件'), { type: ButtonType.Normal }).id('component-apply').width('100%').height(44)
