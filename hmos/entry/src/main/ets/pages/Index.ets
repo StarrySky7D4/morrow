@@ -155,9 +155,19 @@ interface PaneFocusOrigin { id: string; library: string; route: string; keyboard
 type ColorCompassTarget = 'theme' | 'solid' | 'canvas' | 'material';
 interface ColorCompassSession { target: ColorCompassTarget; route: string; material: string; }
 type StudioDialogKind = '' | 'drafts' | 'editor' | 'detail' | 'codex' | 'attachment' | 'import-decisions' |
-  'lyrics' | 'lyrics-search' | 'texture' | 'color-compass';
+  'lyrics' | 'lyrics-search' | 'texture' | 'color-compass' | 'task-rename';
 interface DetailTaskInput { incarnation: number; taskId: string; source: string; text: string; composing: boolean; }
-interface EditorTaskListContext { renameId: string; dirty: boolean; }
+interface TaskRenameForm {
+  fieldId: string;
+  token: string;
+  buttonPrefix: string;
+  value: () => string;
+  editable: () => boolean;
+  canSave: () => boolean;
+  change: (text: string, preview?: PreviewText) => void;
+  focus: () => void;
+  save: () => void;
+}
 interface SavedTaskDrag {
   card: CardView;
   task: TaskView;
@@ -235,6 +245,8 @@ struct Index {
   @State taskText: string = '';
   @State taskEditId: string = '';
   @State taskRenameOwner: string = '';
+  @State private taskRenameFocused: boolean = false;
+  private taskRenameSource: string = '';
   @State taskRenameText: string = '';
   @State private detailTaskCard: string = '';
   @State private detailPluginCard: string = '';
@@ -781,6 +793,7 @@ struct Index {
     if (this.importDecisionOpen) { return 'import-decisions'; }
     if (this.attachmentPreviewOpen) { return 'attachment'; }
     if (this.draftsOpen) { return 'drafts'; }
+    if (this.editorOpen ? this.taskEditId : this.detailId && this.detailTaskRename) { return 'task-rename'; }
     if (this.editorOpen) { return 'editor'; }
     if (this.detailId) { return 'detail'; }
     if (this.compactCodexOpen && this.viewportWidth < 1050 && !this.settingsOpen) { return 'codex'; }
@@ -801,6 +814,7 @@ struct Index {
         else { this.requestAttachmentPreviewClose(); }
         return true;
       case 'drafts': this.closeDrafts(); return true;
+      case 'task-rename': this.cancelTaskRename(); return true;
       case 'editor': this.closeEditor(); return true;
       case 'detail': this.closeDetail(); return true;
       case 'codex': this.dismissCompactCodex(); return true;
@@ -3473,7 +3487,7 @@ struct Index {
         const value = new DraftTextValue(); value.text = detailInput.text;
         await this.fieldPolicy.requireTextValue('todos', value, owned);
       } else if (cmd.action === 'task_add') {
-        if (!frozen || frozen.todos.text !== cmd.text) { throw new Error('待办输入已变化，完整输入已保留。'); }
+        if (!frozen || frozen.todos.text.trim() !== cmd.text) { throw new Error('待办输入已变化，完整输入已保留。'); }
         await this.fieldPolicy.requireTextValue('todos', frozen.todos, owned);
       } else if (cmd.action === 'task_rename') {
         if (!task || task !== cmd.task_id || rename.text.trim() !== cmd.text) { throw new Error('重命名输入已变化，完整输入已保留。'); }
@@ -3547,7 +3561,8 @@ struct Index {
           (cmd.action === 'create' && values.todos.text !== cmd.todos);
       }
       const todoRaw = this.editorDraft?.current.todos ?? this.editorValues.todos;
-      if (!detailInput && cmd.action === 'task_add' && this.taskText === cmd.text && todoRaw.text === cmd.text &&
+      const submittedTodo = this.submittedRaw?.todos.text;
+      if (!detailInput && cmd.action === 'task_add' && this.taskText === submittedTodo && todoRaw.text === submittedTodo &&
         todoRaw.composing_start === -1 && todoRaw.composing_end === -1 && unchangedRaw && !this.draftCaptureBlocked.has('todos')) {
         this.taskText = ''; this.draftTextChanged('todos', '');
       }
@@ -3555,7 +3570,7 @@ struct Index {
         this.taskRenameText.trim() === cmd.text && this.submittedRename &&
         this.submittedRenameEditor === this.attachmentEditorIdentity && this.submittedRenameEpoch === this.editorInputEpoch &&
         this.taskRenameValue.composing_start === -1 && this.taskRenameValue.composing_end === -1 &&
-        samePasteTarget(this.submittedRename, this.taskRenameValue)) { this.taskEditId = ''; this.taskRenameText = ''; }
+        samePasteTarget(this.submittedRename, this.taskRenameValue)) { this.finishEditorTaskRename(); }
       this.message = result.receipt_revision.length > 0 ? `已保存 · 操作修订 ${result.receipt_revision}` : '已刷新';
       const completionValues = this.editorDraft?.current;
       // Ordinary body/favorite/stage commands do not consume pending todo text.
@@ -4090,7 +4105,7 @@ struct Index {
     if (action === 'favorite') { cmd.flag = !c.favorite; }
     if (task) { cmd.task_id = task.id; }
     if (action === 'task_rename') {
-      if (!task || task.id !== this.taskEditId || this.taskRenameText.trim().length === 0) { return; }
+      if (!task || task.id !== this.taskEditId || c.source !== this.taskRenameSource || this.taskRenameText.trim().length === 0) { return; }
       cmd.text = this.taskRenameText.trim();
     }
     if (action === 'task_add') {
@@ -4099,7 +4114,7 @@ struct Index {
       if (this.draftCaptureIncomplete || raw.text !== this.taskText || raw.composing_start !== -1 || raw.composing_end !== -1) {
         this.message = '请先完成待办文字输入，再添加待办；草稿输入已保留。'; return;
       }
-      cmd.task_id = util.generateRandomUUID(true); cmd.text = this.taskText;
+      cmd.task_id = util.generateRandomUUID(true); cmd.text = this.taskText.trim();
     }
     if (this.editorOpen && (action === 'task_add' || action === 'task_rename')) {
       this.submit(cmd, undefined, c, this.editorViewOwner, this.editorInputEpoch);
@@ -4113,11 +4128,22 @@ struct Index {
   private renameTask(task: TaskView): void {
     if (!this.canEditTasks()) { return; }
     this.taskEditId = task.id; this.taskRenameText = task.text; this.taskRenameValue = new DraftTextValue();
+    this.taskRenameSource = this.current()?.source ?? '';
+    this.taskRenameFocused = false; this.message = '';
     this.taskRenameOwner = util.generateRandomUUID(true);
     this.taskRenameFocus = this.taskRenameOwner;
     this.taskRenameValue.text = task.text; this.editorInputEpoch++; this.refreshFieldCount('taskRename');
     const revision = (this.inputRevisions.get('taskRename') ?? 0) + 1; this.inputRevisions.set('taskRename', revision);
     this.directInput.bind('taskRename', 'todos', this.directOwner('taskRename'), revision, copyText(this.taskRenameValue));
+  }
+  private canAddEditorTask(owner: string): boolean {
+    const raw = this.editorValues.todos;
+    return this.ownsEditorView(owner) && this.canEditTasks() &&
+      (this.current()?.tasks.length ?? 128) < 128 && !!this.taskText.trim() &&
+      raw.text === this.taskText && raw.composing_start === -1 && raw.composing_end === -1 && this.inputReadyFor('task_add');
+  }
+  private addEditorTask(owner: string): void {
+    if (this.canAddEditorTask(owner)) { this.mutate('task_add'); }
   }
   private confirmTaskChange(task?: TaskView, snapshot?: CardView, owner: string = '', epoch: number = -1): void {
     if (snapshot && (!task || !this.canTaskAction(snapshot, task, owner, epoch))) { return; }
@@ -5150,7 +5176,53 @@ struct Index {
     if (!this.canTaskAction(c, task, '', epoch)) { return; }
     const incarnation = ++this.detailTaskIncarnation;
     this.taskRenameFocus = incarnation.toString();
+    this.taskRenameFocused = false; this.message = '';
     this.detailTaskRename = { incarnation, taskId: task.id, source: c.source, text: task.text, composing: false };
+  }
+  private activeTaskRenameToken(): string {
+    if (this.editorOpen) { return this.taskEditId ? this.taskRenameOwner : ''; }
+    return this.detailId && this.detailTaskRename ? this.detailTaskRename.incarnation.toString() : '';
+  }
+  private editorTaskRenameEditable(owner: string, token: string): boolean {
+    return this.ownsEditorView(owner) && this.activeTaskRenameToken() === token &&
+      this.current()?.source === this.taskRenameSource && !this.busy && !this.pending && !this.attachmentWorking && !this.pasteWorking;
+  }
+  private canSaveEditorTaskRename(owner: string, token: string): boolean {
+    const task = this.current()?.tasks.find((row: TaskView): boolean => row.id === this.taskEditId);
+    const text = this.taskRenameText.trim();
+    return !!task && this.editorTaskRenameEditable(owner, token) && this.canEditTasks(task.id) &&
+      !!text && text !== task.text && this.taskRenameValue.composing_start === -1 &&
+      this.taskRenameValue.composing_end === -1 && this.inputReadyFor('task_rename');
+  }
+  private saveEditorTaskRename(owner: string, token: string): void {
+    if (this.canSaveEditorTaskRename(owner, token)) {
+      this.mutate('task_rename', this.current()?.tasks.find((row: TaskView): boolean => row.id === this.taskEditId));
+    }
+  }
+  private finishEditorTaskRename(): void {
+    const task = this.taskEditId;
+    this.taskEditId = ''; this.taskRenameText = ''; this.taskRenameSource = '';
+    this.restoreTaskRenameFocus(task, this.editorViewOwner);
+  }
+  private cancelTaskRename(token: string = this.activeTaskRenameToken()): void {
+    if (!token || token !== this.activeTaskRenameToken() || this.busy || this.pending) { return; }
+    if (this.editorOpen) { this.finishEditorTaskRename(); }
+    else if (this.detailTaskRename) {
+      const task = this.detailTaskRename.taskId;
+      this.detailTaskRename = undefined;
+      this.restoreTaskRenameFocus(task, '');
+    }
+  }
+  private restoreTaskRenameFocus(task: string, owner: string): void {
+    const card = this.current()?.id;
+    const route: StudioDialogKind = owner ? 'editor' : 'detail';
+    this.taskRenameFocused = false; this.taskRenameFocus = '';
+    setTimeout((): void => {
+      if (!this.pageAlive || !this.foreground || this.topStudioDialog() !== route || this.studioClosing ||
+        this.current()?.id !== card || (owner ? !this.ownsEditorView(owner) : this.detailId !== card)) { return; }
+      try { this.getUIContext().getFocusController().requestFocus((owner ? 'editor-task-rename:' : 'detail-task-rename:') + task); }
+      catch (_) { /* The task row may have moved outside the viewport. */ }
+    }, 16);
   }
   private focusTaskRename(field: string, token: string, admitted: () => boolean): void {
     if (this.taskRenameFocus !== token) { return; }
@@ -5179,7 +5251,9 @@ struct Index {
   private finishDetailTaskInput(input: DetailTaskInput): void {
     if (!input.taskId && this.detailTaskAdd === input) {
       this.detailTaskAdd = { incarnation: ++this.detailTaskIncarnation, taskId: '', source: '', text: '', composing: false };
-    } else if (input.taskId && this.detailTaskRename === input) { this.detailTaskRename = undefined; }
+    } else if (input.taskId && this.detailTaskRename === input) {
+      this.detailTaskRename = undefined; this.restoreTaskRenameFocus(input.taskId, '');
+    }
   }
   private taskCommandForCard(c: CardView, action: string): Command {
     const cmd = new Command(); cmd.action = action; cmd.id = c.id; cmd.source = c.source;
@@ -5187,10 +5261,8 @@ struct Index {
     return cmd;
   }
   private async submitDetailTaskText(c: CardView, captured: DetailTaskInput, epoch: number): Promise<void> {
-    const input = captured.taskId ? this.detailTaskRename : this.detailTaskAdd;
-    if (!input || input.incarnation !== captured.incarnation || input.composing || !input.text.trim() ||
-      !this.taskCardCurrent(c, '', epoch) || !this.taskWriteReady(c, '') ||
-      (input.taskId ? input.source !== c.source : !!this.detailTaskRename || c.tasks.length >= 128)) { return; }
+    const input = this.activeDetailTaskInput(captured);
+    if (!input || !this.detailTaskCanSave(c, captured, epoch)) { return; }
     const cmd = this.taskCommandForCard(c, input.taskId ? 'task_rename' : 'task_add');
     cmd.task_id = input.taskId || util.generateRandomUUID(true); cmd.text = input.text.trim();
     await this.submit(cmd, undefined, c, '', epoch, input);
@@ -5384,7 +5456,8 @@ struct Index {
   }
   private detailTaskCanSave(c: CardView, input: DetailTaskInput, epoch: number): boolean {
     const active = this.activeDetailTaskInput(input);
-    return !!active && !active.composing && !!active.text.trim() && this.detailTaskInputEnabled(c, input, epoch);
+    if (!active || active.composing || !active.text.trim() || !this.detailTaskInputEnabled(c, input, epoch)) { return false; }
+    return !input.taskId || c.tasks.some((task: TaskView): boolean => task.id === input.taskId && task.text !== active.text.trim());
   }
   private taskProgress(c: CardView): string {
     const done = c.tasks.filter((task: TaskView): boolean => task.completion === 1).length;
@@ -5412,10 +5485,6 @@ struct Index {
         }.width('100%')
         if (c.content_kind === 'v2') { this.SavedTaskActions(c, task, owner, epoch) }
         this.TaskPendingDecision(c, task, owner, epoch)
-        if (!owner && this.detailTaskRename?.taskId === task.id) {
-          ForEach([this.detailTaskRename!], (input: DetailTaskInput) => { this.DetailTaskText(c, input, epoch) },
-            (input: DetailTaskInput): string => input.incarnation.toString())
-        }
       }.width('100%')
       if (this.savedTaskInsertion?.target === task.id && this.savedTaskDrag?.owner === owner) {
         this.ReorderGuide(owner ? 'editor-task-insert:' : 'detail-task-insert:', this.savedTaskInsertion!)
@@ -5456,29 +5525,105 @@ struct Index {
     }.width('100%')
   }
   @Builder
-  DetailTaskText(c: CardView, input: DetailTaskInput, epoch: number) {
-    Row({ space: 6 }) {
-      TextInput({ text: this.activeDetailTaskInput(input)?.text ?? '', placeholder: this.t(input.taskId ? '重命名' : '待办内容') })
-        .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.ink()).backgroundColor(this.glass()).layoutWeight(1)
-        .id(input.taskId ? 'detail-task-rename-input' : 'detail-task-add-input').enterKeyType(EnterKeyType.Done)
+  DetailTaskAddField(c: CardView, input: DetailTaskInput, epoch: number) {
+    Column({ space: 6 }) {
+      TextInput({ text: this.activeDetailTaskInput(input)?.text ?? '', placeholder: this.t('待办内容') })
+        .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.ink()).backgroundColor(this.glass()).width('100%')
+        .id('detail-task-add-input').enterKeyType(EnterKeyType.Done)
         .enableKeyboardOnFocus(false).enabled(this.detailTaskInputEnabled(c, input, epoch))
         .onChange((text: string, preview?: PreviewText): void => this.detailTaskTextChanged(c.id, input, text, preview))
         .onSubmit((): void => { this.submitDetailTaskText(c, input, epoch); })
-        .onAppear((): void => {
-          if (input.taskId) {
-            this.focusTaskRename('detail-task-rename-input', input.incarnation.toString(),
-              (): boolean => this.topStudioDialog() === 'detail' && !this.studioClosing && this.detailTaskInputEnabled(c, input, epoch));
-          }
-        })
-      if (input.taskId) {
-        Button(this.t('取消'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.muted()).backgroundColor(Color.Transparent)
-          .enabled(!this.busy && !this.pending && !this.fieldValidationWorking).id('detail-task-rename-cancel')
-          .onClick((): void => { if (this.detailTaskRename?.incarnation === input.incarnation) { this.detailTaskRename = undefined; } })
-      }
-      Button(this.t(input.taskId ? '保存' : '添加待办'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
-        .id(input.taskId ? 'detail-task-rename-save' : 'detail-task-add').enabled(this.detailTaskCanSave(c, input, epoch))
+      Button(this.t('添加待办'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
+        .alignSelf(ItemAlign.End).id('detail-task-add').enabled(this.detailTaskCanSave(c, input, epoch))
         .onClick((): void => { this.submitDetailTaskText(c, input, epoch); })
-    }.width('100%').padding({ left: input.taskId ? 28 : 0 })
+    }.width('100%')
+  }
+  @Builder
+  private TaskRenameInput(form: TaskRenameForm) {
+    TextInput({ text: form.value(), placeholder: this.t('待办内容'), controller: this.taskRenameController })
+      .id(form.fieldId).accessibilityText(this.t('待办内容'))
+      .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.ink())
+      .height(44).width('100%').backgroundColor(Color.Transparent).enableKeyboardOnFocus(false)
+      .enterKeyType(EnterKeyType.Done).enabled(form.editable())
+      .onChange((value: string, preview?: PreviewText): void => form.change(value, preview))
+      .onFocus((): void => {
+        if (this.activeTaskRenameToken() === form.token) { this.taskRenameFocused = true; form.focus(); }
+      })
+      .onBlur((): void => { if (this.activeTaskRenameToken() === form.token) { this.taskRenameFocused = false; } })
+      .onSubmit((): void => form.save())
+      .onAppear((): void => this.focusTaskRename(form.fieldId, form.token,
+        (): boolean => this.topStudioDialog() === 'task-rename' && !this.studioClosing && form.editable()))
+  }
+  @Builder
+  private TaskRenamePanel(form: TaskRenameForm) {
+    Scroll() {
+      Column({ space: 16 }) {
+        Text(this.t('重命名')).id('task-rename-title')
+          .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(20).fontWeight(FontWeight.Medium).fontColor(this.ink()).width('100%')
+        StyledInputFrame({ theme: this.inputAppearance(), focused: this.taskRenameFocused, controlEnabled: form.editable(),
+          content: (): void => { this.TaskRenameInput(form); } }).width('100%')
+        if (this.editorOpen) { this.FieldCounter('taskRename') }
+        if (this.message) {
+          Text(this.t(this.message)).fontSize(12).fontColor(this.muted()).width('100%').id('task-rename-status')
+        }
+        Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End,
+          space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(4) } }) {
+          Button(this.t('取消'), { type: ButtonType.Normal }).id(form.buttonPrefix + '-cancel')
+            .fontSize(12).height(38).fontColor(this.muted()).backgroundColor(Color.Transparent)
+            .enabled(!this.busy && !this.pending).onClick((): void => this.cancelTaskRename(form.token))
+          if (this.pending && !this.busy) {
+            Button(this.t('核对'), { type: ButtonType.Normal }).id('task-rename-retry')
+              .fontSize(12).height(38).fontColor(this.accent()).backgroundColor(Color.Transparent)
+              .onClick((): void => { this.retry(); })
+          }
+          Button(this.t('完成'), { type: ButtonType.Normal }).id(form.buttonPrefix + '-save')
+            .fontSize(12).height(38).fontColor(this.accent()).backgroundColor(Color.Transparent)
+            .enabled(form.canSave()).onClick((): void => form.save())
+        }.width('100%')
+      }.width('100%').padding(24)
+    }.height(LayoutPolicy.wrapContent).width(this.studioDialogWidth(360))
+      .constraintSize({ maxHeight: this.studioDialogHeight() }).scrollBar(BarState.Off)
+      .studioSurface().overlay(this.Rim('', 28, 'task-rename-panel'))
+      .onAreaChange((_, area: Area) => this.rememberSurface('task-rename-panel', 28, area))
+      .onClick((): void => {}).id('task-rename-panel')
+  }
+  @Builder
+  private TaskRenameDialogContent() {
+    if (this.editorOpen) {
+      ForEach([this.taskRenameOwner], (token: string) => {
+        this.EditorTaskRenamePanel(this.editorViewOwner, this.taskEditId, token)
+      }, (token: string): string => token)
+    } else if (this.detailTaskRename && this.current()) {
+      ForEach([this.current()!], (card: CardView) => {
+        ForEach([this.detailTaskRename!], (input: DetailTaskInput) => {
+          this.DetailTaskRenamePanel(card, input, this.editorInputEpoch)
+        }, (input: DetailTaskInput): string => input.incarnation.toString())
+      }, (card: CardView): string => card.source)
+    }
+  }
+  @Builder
+  private EditorTaskRenamePanel(owner: string, task: string, token: string) {
+    this.TaskRenamePanel({
+      fieldId: 'editor-task-rename-input', buttonPrefix: 'editor-task-rename', token: token,
+      value: (): string => this.taskRenameText,
+      editable: (): boolean => this.editorTaskRenameEditable(owner, token),
+      canSave: (): boolean => this.canSaveEditorTaskRename(owner, token),
+      change: (text: string, preview?: PreviewText): void => this.leaseTaskRenameChanged(owner, task, token, text, preview),
+      focus: (): void => this.leaseTaskRenameFocus(owner, task, token),
+      save: (): void => this.saveEditorTaskRename(owner, token)
+    })
+  }
+  @Builder
+  private DetailTaskRenamePanel(card: CardView, input: DetailTaskInput, epoch: number) {
+    this.TaskRenamePanel({
+      fieldId: 'detail-task-rename-input', buttonPrefix: 'detail-task-rename', token: input.incarnation.toString(),
+      value: (): string => this.activeDetailTaskInput(input)?.text ?? '',
+      editable: (): boolean => this.detailTaskInputEnabled(card, input, epoch),
+      canSave: (): boolean => this.detailTaskCanSave(card, input, epoch),
+      change: (text: string, preview?: PreviewText): void => this.detailTaskTextChanged(card.id, input, text, preview),
+      focus: (): void => {},
+      save: (): void => { this.submitDetailTaskText(card, input, epoch); }
+    })
   }
   @Builder
   DetailTaskPanel(c: CardView, epoch: number) {
@@ -5487,11 +5632,8 @@ struct Index {
       if (c.tasks.length) { Text(this.taskProgress(c)).fontSize(11).fontColor(this.muted()).width('100%') }
       ForEach(c.tasks, (task: TaskView) => { this.SavedTaskRow(c, task, '', epoch) }, (task: TaskView): string => task.id + ':' + task.completion)
       if (!c.deleted && c.content_kind === 'v2') {
-        if (this.detailTaskRename && !c.tasks.some((task: TaskView): boolean => task.id === this.detailTaskRename?.taskId)) {
-          this.DetailTaskText(c, this.detailTaskRename, epoch)
-        }
         if (this.detailTaskAdd) {
-          ForEach([this.detailTaskAdd], (input: DetailTaskInput) => { this.DetailTaskText(c, input, epoch) },
+          ForEach([this.detailTaskAdd], (input: DetailTaskInput) => { this.DetailTaskAddField(c, input, epoch) },
             (input: DetailTaskInput): string => input.incarnation.toString())
         }
         this.CardStageField(c, (): string => this.detailTaskStageValue(c), (): boolean => this.detailTaskReady(c, epoch),
@@ -9258,51 +9400,28 @@ struct Index {
               Text(this.t(this.current()?.stage ?? '')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted())
             }.width('100%')
             ForEach([this.current()!], (taskCard: CardView) => {
-            // Rebind the rows once the editor exits a rename or returns to unchanged text.
-            ForEach([{ renameId: this.taskEditId, dirty: this.dirty }],
-              (context: EditorTaskListContext) => {
-            ForEach(taskCard.tasks, (task: TaskView) => {
-              this.SavedTaskRow(taskCard, task, owner, this.editorInputEpoch)
-              if (context.renameId === task.id) {
-                ForEach([this.taskRenameOwner], (renameOwner: string) => {
-                Column({ space: 8 }) {
-                  TextInput({ text: this.taskRenameText, placeholder: this.t('重命名'), controller: this.taskRenameController }).fontFamily(this.fontFamily || 'HarmonyOS Sans')
-                    .fontSize(12).fontColor(this.ink()).backgroundColor(this.glass())
-                    .id('editor-task-rename-input').enableKeyboardOnFocus(false)
-                    .enabled(!this.pasteWorking && !this.attachmentWorking && !this.busy && this.pending.length === 0).onChange((s: string, preview?: PreviewText) => this.leaseTaskRenameChanged(owner, task.id, renameOwner, s, preview))
-                    .onFocus(() => this.leaseTaskRenameFocus(owner, task.id, renameOwner))
-                    .onAppear((): void => this.focusTaskRename('editor-task-rename-input', renameOwner,
-                      (): boolean => this.topStudioDialog() === 'editor' && !this.studioClosing &&
-                        this.ownsEditorView(owner) && renameOwner === this.taskRenameOwner &&
-                        this.taskEditId === task.id && !this.pasteWorking && !this.attachmentWorking && !this.busy && !this.pending.length))
-                  this.FieldCounter('taskRename')
-                  Row({ space: 8 }) {
-                    Blank()
-                    Button(this.t('取消')).fontSize(12).fontColor(this.muted()).backgroundColor(Color.Transparent)
-                      .id('editor-task-rename-cancel')
-                      .enabled(!this.pasteWorking && !this.attachmentWorking && !this.busy && this.pending.length === 0).onClick(() => { this.taskEditId = ''; this.taskRenameText = ''; })
-                    Button(this.t('保存')).fontSize(12).backgroundColor(this.accent())
-                      .id('editor-task-rename-save')
-                      .enabled(!this.pasteWorking && !this.attachmentWorking && !this.fieldValidationWorking && !this.busy && this.pending.length === 0 && !this.dirty && this.taskRenameText.trim().length > 0 && this.inputReadyFor('task_rename'))
-                      .onClick(() => this.mutate('task_rename', task))
-                  }.width('100%')
-                }.width('100%').padding({ left: 40, bottom: 8 })
-                }, (renameOwner: string): string => renameOwner)
-              }
-            }, (task: TaskView) => task.id + ':' + task.completion.toString() + ':' + task.text)
-            }, (context: EditorTaskListContext): string => context.renameId + ':' + context.dirty)
+              // Rebind actions when leaving rename or returning to unchanged card text.
+              ForEach([this.taskEditId + ':' + this.dirty], () => {
+                ForEach(taskCard.tasks, (task: TaskView) => {
+                  this.SavedTaskRow(taskCard, task, owner, this.editorInputEpoch)
+                }, (task: TaskView) => task.id + ':' + task.completion.toString() + ':' + task.text)
+              }, (state: string): string => state)
             }, (taskCard: CardView): string => taskCard.source)
             if (!this.current()?.deleted) {
-              Row({ space: 8 }) {
-                TextInput({ text: this.taskText, placeholder: this.t('添加一个小步骤…'), controller: this.taskController }).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).placeholderFont({ size: 12 }).fontColor(this.ink()).backgroundColor(this.glass())
-                  .enabled(this.editorTextEnabled('todos')).id('draft-todos')
+              Column({ space: 6 }) {
+                TextInput({ text: this.taskText, placeholder: this.t('待办内容'), controller: this.taskController })
+                  .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.ink()).backgroundColor(this.glass()).width('100%')
+                  .enabled(this.editorTextEnabled('todos')).id('draft-todos').enterKeyType(EnterKeyType.Done).enableKeyboardOnFocus(false)
                   .onKeyPreIme((event: KeyEvent): boolean => this.pasteFromKeyboard(owner, 'todos', event))
-              .onChange((s: string, preview?: PreviewText) => this.leaseTextChanged(owner, 'todos', s, preview))
-                  .onTextSelectionChange((start: number, end: number) => this.leaseSelectionChanged(owner, 'todos', start, end)).onFocus(() => this.leaseFocusChanged(owner, 'todos', true)).onBlur(() => this.leaseFocusChanged(owner, 'todos', false)).layoutWeight(1)
-                Button(this.t('+'), { type: ButtonType.Normal }).fontSize(21).fontColor(this.accent()).width(36).height(36).padding(0).backgroundColor('#147662BA').borderRadius(10)
-                  .id('editor-task-add').onClick(() => this.mutate('task_add')).enabled(this.canEditTasks())
-              }
-              this.FieldCounter('todos')
+                  .onChange((s: string, preview?: PreviewText) => this.leaseTextChanged(owner, 'todos', s, preview))
+                  .onSubmit((): void => this.addEditorTask(owner))
+                  .onTextSelectionChange((start: number, end: number) => this.leaseSelectionChanged(owner, 'todos', start, end))
+                  .onFocus(() => this.leaseFocusChanged(owner, 'todos', true)).onBlur(() => this.leaseFocusChanged(owner, 'todos', false))
+                this.FieldCounter('todos')
+                Button(this.t('添加待办'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
+                  .alignSelf(ItemAlign.End).id('editor-task-add').enabled(this.canAddEditorTask(owner))
+                  .onClick(() => this.addEditorTask(owner))
+              }.width('100%')
               if ((this.current()?.tasks.length ?? 0) > 0) {
                 Button(this.t('全部勾选并设置阶段'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent())
                   .backgroundColor(Color.Transparent).enabled(this.canEditTasks()).onClick(() => this.confirmTaskChange())
@@ -9643,6 +9762,11 @@ struct Index {
         }.padding(14).width('90%').backgroundColor(this.dark ? '#F5292634' : '#F5FFFFFF').borderRadius(this.round(12))
           .focusable(this.topStudioDialog() === '')
           .border({ width: this.styleEdgeWidth(), color: this.line() }).position({ x: '5%', y: Math.max(0, this.viewportHeight - 124) })
+      }
+      if (this.activeTaskRenameToken()) {
+        StudioDialogLayer({ animate: this.studioDialogsAnimate(), focusEnabled: this.topStudioDialog() === 'task-rename',
+          dimColor: this.studioBarrierColor(), content: (): void => { this.TaskRenameDialogContent(); },
+          onDismiss: (): void => this.cancelTaskRename() }).id('task-rename-dialog')
       }
       if (this.attachmentPreviewOpen) {
         StudioDialogLayer({ animate: !this.mediaFullscreen && this.studioDialogsAnimate(),

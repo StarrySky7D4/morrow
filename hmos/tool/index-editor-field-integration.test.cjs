@@ -136,6 +136,43 @@ test('task_add validates full raw text and does not consume later text or IME', 
     assert.equal(h.draft.current.todos.composing_start, 6); assert.equal(h.page.taskText, 'Task😀');
   } finally { await h.close(); }
 });
+test('the added-task control saves trimmed text and clears only its confirmed original input', async () => {
+  const h = harness({ todos: '  Keyboard task 🧪  ' }); try {
+    h.page.addEditorTask('another-editor');
+    assert.equal(h.business().length, 0);
+    h.page.addEditorTask(h.page.editorViewOwner);
+    await settle(); assert.equal(h.business().length, 1);
+    assert.equal(h.business()[0].command.text, 'Keyboard task 🧪');
+    assert.ok(h.events.some(e => e.kind === 'field-check' && e.request.text === '  Keyboard task 🧪  '));
+    assert.equal(h.draft.current.todos.text, '');
+    assert.equal(h.page.taskText, '');
+  } finally { await h.close(); }
+});
+test('the rename dialog rejects old tokens, unchanged text and a different card source', async () => {
+  const h = harness(); try {
+    const card = h.page.current(), task = card.tasks[0], owner = h.page.editorViewOwner;
+    h.page.renameTask(task);
+    const old = h.page.taskRenameOwner;
+    h.page.cancelTaskRename(old);
+    h.page.renameTask(task);
+    const token = h.page.taskRenameOwner;
+    h.page.cancelTaskRename(old);
+    h.page.saveEditorTaskRename(owner, token);
+    assert.equal(h.page.taskEditId, task.id);
+    h.page.taskRenameChanged('Updated task');
+    const source = card.source;
+    card.source = 'aabb';
+    h.page.saveEditorTaskRename(owner, token);
+    assert.equal(h.business().length, 0);
+    card.source = source;
+    h.page.saveEditorTaskRename(owner, old);
+    assert.equal(h.business().length, 0);
+    h.page.saveEditorTaskRename(owner, token);
+    await settle(); assert.equal(h.business().length, 1);
+    assert.equal(h.business()[0].command.task_id, task.id);
+    assert.equal(h.page.taskEditId, '');
+  } finally { await h.close(); }
+});
 test('task rename validates its untrimmed original while command retains established trimming', async () => {
   const h = harness({ todos: 'independent pending todo' }); try {
     h.page.renameTask(h.page.current().tasks[0]); h.page.taskRenameChanged(' e\u0301😀 '); h.page.mutate('task_rename', h.page.current().tasks[0]);

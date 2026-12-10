@@ -153,7 +153,9 @@ test('actual Index/lease and installed compiler identities are emitted', () => {
   assert.ok(experimentFields.includes('this.leaseTextChanged(owner, name, value, preview)'));
   assert.ok(experimentFields.includes('this.ExperimentInput(owner, name, label, maxLines)'));
   for (const field of ['hypothesis', 'conclusion']) assert.ok(source.includes("this.ExperimentField(owner, '" + field + "'"));
-  assert.ok(source.includes('this.leaseTaskRenameChanged(owner, task.id, renameOwner'));
+  const renamePanel = section('  private EditorTaskRenamePanel(', '  private DetailTaskRenamePanel(');
+  assert.ok(source.includes('this.EditorTaskRenamePanel(this.editorViewOwner, this.taskEditId, token)'));
+  assert.ok(renamePanel.includes('this.leaseTaskRenameChanged(owner, task, token, text, preview)'));
   assert.ok(source.includes('focusIntent: this.editorFocusIntent'));
 });
 

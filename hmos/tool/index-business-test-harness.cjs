@@ -49,6 +49,9 @@ for (const name of ['taskCardComplete', 'taskContextCurrent', 'canTaskAction', '
 names.push('sameTaskRows', 'taskCardCurrent', 'taskWriteReady', 'canSubmitTask', 'taskStages', 'taskExpectedRows', 'renderedTaskEpoch',
   'bindDetailTasks', 'detailTaskReady', 'beginDetailTaskRename', 'detailTaskTextChanged', 'detailTaskInputCurrent',
   'finishDetailTaskInput', 'taskCommandForCard', 'submitDetailTaskText', 'detailTaskStageValue', 'chooseDetailTaskStage',
+  'detailTaskInputEnabled', 'activeDetailTaskInput', 'detailTaskCanSave', 'activeTaskRenameToken', 'restoreTaskRenameFocus',
+  'finishEditorTaskRename', 'cancelTaskRename', 'editorTaskRenameEditable', 'canSaveEditorTaskRename', 'saveEditorTaskRename',
+  'canAddEditorTask', 'addEditorTask',
   'saveDetailTaskStage', 'confirmDetailTask', 'submitTaskOrder', 'copyTask', 'openTaskRename', 'moveSelectedTask',
   'removeSelectedTask', 'startSavedTaskDrag', 'ownsSavedTaskDrag', 'matchingSavedTaskDrag', 'savedTaskRowId',
   'savedTaskViewport', 'rememberSavedTaskRow', 'savedTaskInsertionAt', 'showSavedTaskInsertion', 'hoverSavedTasks',
@@ -335,8 +338,9 @@ function editorHarness(options = {}, profile = 'field') {
     page.cards[0].tasks = [{ id: field ? 'task-fixture' : 'original-v2-task-id', text: field ? 'Task' : 'Existing task', completion: 0 }];
   }
   // Current actual builder callback, with its original guard behavior.
-  const cancel = '.onClick(() => { this.taskEditId = \'\'; this.taskRenameText = \'\'; })';
-  assert.ok(source.includes(cancel)); page.cancelRenameFromActualBuilder = function () { this.taskEditId = ''; this.taskRenameText = ''; };
+  const cancel = '.onClick((): void => this.cancelTaskRename(form.token))';
+  assert.ok(source.includes(cancel));
+  page.cancelRenameFromActualBuilder = function () { this.cancelTaskRename(this.taskRenameOwner); };
   const revoke = page.revokeEditorView.bind(page), remount = page.remountEditorView.bind(page);
   page.revokeEditorView = parent => { const run = revoke(parent); page.editorLeaseRevoked(page.editorViewOwner); return run; };
   page.remountEditorView = parent => { const run = remount(parent); page.editorLeaseMounted(page.editorViewOwner); return run; };

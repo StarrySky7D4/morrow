@@ -244,6 +244,8 @@ test('detail rename checks the original TaskId and retries the exact request aft
  const {p}=h,s=h.snapshot();
  p.taskMenu(s.card,s.card.tasks[0],'',s.epoch).find(item=>item.value==='重命名').action();
  const input=p.detailTaskRename;assert.equal(input.taskId,'task-a');
+  await p.submitDetailTaskText(s.card,input,s.epoch);
+  assert.equal(h.wires.length,0);
  p.detailTaskTextChanged(s.card.id,input,'第一个同名待办');
  await p.submitDetailTaskText(s.card,input,s.epoch);
  assert.equal(p.pending,h.wires[0]);assert.equal(JSON.parse(p.pending).task_id,'task-a');
