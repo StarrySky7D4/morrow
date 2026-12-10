@@ -4,6 +4,7 @@ const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
 const vm = require('node:vm');
+const { load, KeyType, KeyCode } = require('./editor-field-test-harness.cjs');
 const ts = require(process.env.HMOS_TYPESCRIPT ||
   'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
 
@@ -32,10 +33,13 @@ class MockController {
   getStyledString() { return this.text; }
   getSelection() { return this.selection; }
   getCaretOffset() { return this.caret; }
+  setSelection(start, end) { this.selection = { start, end }; this.caret = end; }
+  setCaretOffset(caret) { this.setSelection(caret, caret); return true; }
+  scrollToVisible(range) { this.lastScroll = range; }
 }
 const context = { exports: {}, StyledString, Color: {}, LengthMetrics: { fp: value => value }, TextStyle: class {},
   LineHeightStyle: class {}, FontWeight: {}, StyledStringKey: { FONT: 0, LINE_HEIGHT: 5, IMAGE: 300, CUSTOM_SPAN: 400 },
-  RichEditorStyledStringController: MockController };
+  RichEditorStyledStringController: MockController, MenuPolicy: { HIDE: 1 }, ...load('DocumentSelection') };
 vm.runInNewContext(result.outputText, context);
 
 function mount(value, options = {}) {
@@ -113,4 +117,49 @@ test('closing the paste menu does not replace a live native selection with the r
   native.selection = { start: 10, end: 10 };
   field.selectionChanged(native.selection);
   assert.deepEqual(events, [['ready'], ['range', 10, 10]]);
+});
+
+function chord(keyCode, options = {}) {
+  const modifiers = options.modifiers ?? ['Ctrl', 'Shift'];
+  return { type: KeyType.Down, keyCode, metaKey: 0, isNumLockOn: false, ...options,
+    getModifierKeyState(keys) { return keys.every(key => modifiers.includes(key)); } };
+}
+
+test('document selection keeps the native selection anchor across opposite shortcuts', () => {
+  const original = 'one 😀\nsecond line';
+  const { field, native, events } = mount(original, { singleLine: false });
+  // Existing backward Shift+Left selection is anchored at offset 7.
+  native.selection = { start: 6, end: 7 }; native.caret = 6;
+  assert.equal(field.selectDocumentBoundary(chord(KeyCode.KEYCODE_MOVE_HOME)), true);
+  assert.deepEqual(native.getSelection(), { start: 0, end: 7 });
+  assert.equal(native.lastScroll.start, 0);
+  assert.equal(field.selectDocumentBoundary(chord(KeyCode.KEYCODE_NUMPAD_1)), true);
+  assert.deepEqual(native.getSelection(), { start: 7, end: original.length });
+  assert.equal(field.selectDocumentBoundary(chord(KeyCode.KEYCODE_NUMPAD_7)), true);
+  assert.deepEqual(native.getSelection(), { start: 0, end: 7 });
+  assert.equal(native.getStyledString().getString(), original);
+  assert.deepEqual(events, [['ready'], ['range', 0, 7], ['range', 7, original.length], ['range', 0, 7]]);
+});
+
+test('boundary shortcuts leave ordinary movement, Num Lock, IME and detached controls to the platform', () => {
+  const { field, native, events } = mount('word');
+  native.setCaretOffset(2);
+  for (const event of [
+    chord(KeyCode.KEYCODE_MOVE_HOME, { modifiers: ['Shift'] }),
+    chord(KeyCode.KEYCODE_MOVE_HOME, { modifiers: ['Ctrl', 'Shift', 'Alt'] }),
+    chord(KeyCode.KEYCODE_MOVE_END, { metaKey: 1 }),
+    chord(KeyCode.KEYCODE_MOVE_END, { type: KeyType.Up }),
+    chord(KeyCode.KEYCODE_NUMPAD_7, { isNumLockOn: true }),
+    chord(KeyCode.KEYCODE_NUMPAD_1, { isNumLockOn: undefined }),
+  ]) assert.equal(field.selectDocumentBoundary(event), false);
+  native.preview = { value: '候', offset: 2 };
+  assert.equal(field.selectDocumentBoundary(chord(KeyCode.KEYCODE_MOVE_HOME)), false);
+  native.preview = { value: '', offset: -1 };
+  field.editingEnabled = false;
+  assert.equal(field.selectDocumentBoundary(chord(KeyCode.KEYCODE_MOVE_HOME)), false);
+  field.editingEnabled = true;
+  field.aboutToDisappear();
+  assert.equal(field.selectDocumentBoundary(chord(KeyCode.KEYCODE_MOVE_HOME)), false);
+  assert.deepEqual(events, [['ready']]);
+  assert.deepEqual(native.selection, { start: 2, end: 2 });
 });

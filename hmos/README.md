@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-10 **v185 / dev175** 卡片文本和新卡待办支持从当前光标选到文档首尾。按 `Ctrl+Shift+Home/End`，或关闭 Num Lock 后使用小键盘 7/1，再输入即可替换选区。[v185 验证](reports/ui-source/v185/validation.md)
+
 2026-12-10 **v184 / dev174** 共用玻璃面板按 Flutter 的圆角轮廓和阴影偏移绘制，使用原生画笔保留样式的普通模糊、外侧模糊及硬阴影。[v184 验证](reports/ui-source/v184/validation.md)
 
 2026-12-10 **v183 / dev173** 富文本粘贴按 Windows HTML 剪贴板的片段边界生成正文，保留选中单元格的表格结构和完整的 HTML 原件。偏移无效时沿用纯文本回退。[v183 验证](reports/ui-source/v183/validation.md)

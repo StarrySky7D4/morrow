@@ -2,6 +2,7 @@ import { util } from '@kit.ArkTS';
 import { alpha } from '../model/Appearance';
 import { TextValue, copyText } from '../model/EditorDraft';
 import { samePasteTarget } from '../model/EditorPaste';
+import { DocumentSelection, documentSelectionKey, selectionToDocumentBoundary } from '../model/DocumentSelection';
 import { EditorTodosDraft, EditorTodoRow, EditorTodoTicket, EditorTodoDrag, EditorTodosView, EditorTodosStatus, EditorTodoFormatResult } from '../model/EditorTodos';
 import { CardDragBounds, CardDragPoint, DragInsertion, cardDragScrollDelta, cardDropSide, dragPayloadMatches } from '../model/CardOrder';
 import { uiText } from '../model/UiStrings';
@@ -454,6 +455,7 @@ struct EditorTodoRowInput {
   private expectedExtent: number = -1;
   private nativeBase: number = -1;
   private nativeExtent: number = -1;
+  private documentSelection?: DocumentSelection;
   private awaitingNativeSelection: boolean = false;
   private mountedOnce: boolean = false;
   private everFocused: boolean = false;
@@ -480,7 +482,9 @@ struct EditorTodoRowInput {
     const replaced = this.session.owner !== fresh.owner || this.session.id !== fresh.id || this.session.incarnation !== fresh.incarnation;
     const textChanged = this.text !== this.row.display_text;
     this.session = fresh; this.text = this.row.display_text;
-    if (replaced || textChanged) { this.expectedBase = -1; this.expectedExtent = -1; }
+    if (replaced || textChanged) {
+      this.expectedBase = -1; this.expectedExtent = -1; this.documentSelection = undefined;
+    }
     if (replaced) { this.nativeBase = -1; this.nativeExtent = -1; this.awaitingNativeSelection = false; }
     const serial: number = ++this.serial, value = copyText(this.row.value);
     if (this.row.pending || value.composing_start !== -1 || value.composing_end !== -1 || value.selection_base < 0 || value.selection_extent < 0) { return; }
@@ -510,6 +514,7 @@ struct EditorTodoRowInput {
     if (!this.editingEnabled) {
       this.onUncaptured(ticket, todoInputEvent(text, preview)); return;
     }
+    this.documentSelection = undefined;
     this.serial++; this.awaitingNativeSelection = true;
     this.text = text; this.expectedBase = -1; this.expectedExtent = -1;
     this.onInput(ticket, text, preview);
@@ -519,6 +524,8 @@ struct EditorTodoRowInput {
     // raw selection. A disabled focused row can still deliver a real event.
     if (!this.ownsIdentity(ticket) || !this.focused) { return; }
     this.serial++; this.awaitingNativeSelection = false; this.nativeBase = base; this.nativeExtent = extent;
+    const selection = this.documentSelection;
+    if (selection && (selection.start !== base || selection.end !== extent)) { this.documentSelection = undefined; }
     if (this.expectedBase >= 0 && this.expectedExtent >= 0 && base === this.expectedBase && extent === this.expectedExtent) {
       this.expectedBase = -1; this.expectedExtent = -1; return;
     }
@@ -532,10 +539,26 @@ struct EditorTodoRowInput {
     if (focused) { this.everFocused = true; }
     if (!focused) {
       this.focused = false; this.serial++; this.awaitingNativeSelection = false;
-      this.expectedBase = -1; this.expectedExtent = -1; return;
+      this.expectedBase = -1; this.expectedExtent = -1; this.documentSelection = undefined; return;
     }
     if (!this.editingEnabled) { return; }
     this.focused = true; this.onRowFocus(ticket);
+  }
+
+  private selectDocumentBoundary(ticket: EditorTodoTicket, event: KeyEvent): boolean {
+    const boundary = documentSelectionKey(event);
+    const value = this.row.value;
+    if (!boundary || !this.owns(ticket) || this.reordering || this.row.pending || this.text !== value.text ||
+      value.composing_start !== -1 || value.composing_end !== -1) { return false; }
+    const selection = selectionToDocumentBoundary(boundary, this.text.length, this.controller.getCaretOffset()?.index ?? -1,
+      this.nativeBase, this.nativeExtent, this.documentSelection);
+    if (!selection) { return false; }
+    this.serial++;
+    this.expectedBase = -1; this.expectedExtent = -1;
+    this.documentSelection = selection;
+    if (selection.start === selection.end) { this.controller.caretPosition(selection.start); }
+    else { this.controller.setTextSelection(selection.start, selection.end, { menuPolicy: MenuPolicy.HIDE }); }
+    return true;
   }
   @Builder
   private field(ticket: EditorTodoTicket) {
@@ -549,9 +572,12 @@ struct EditorTodoRowInput {
       .minLines(1).maxLines(3, { overflowMode: MaxLinesMode.SCROLL }).textOverflow(TextOverflow.None)
       .enablePreviewText(true).onChange((text: string, preview?: PreviewText): void => this.changeFor(ticket, text, preview))
       .onTextSelectionChange((base: number, extent: number): void => this.selectionFor(ticket, base, extent))
+      .onTouch((event: TouchEvent): void => { if (event.type === TouchType.Down) { this.documentSelection = undefined; } })
+      .onMouse((event: MouseEvent): void => { if (event.action === MouseAction.Press) { this.documentSelection = undefined; } })
       .onKeyPreIme((event: KeyEvent): boolean => {
         if (event.type !== KeyType.Down || !this.focused || this.awaitingNativeSelection || !this.ownsIdentity(ticket)) { return false; }
-        return this.onKeyDown(ticket, event, (): boolean => this.focused && this.ownsIdentity(ticket));
+        return this.onKeyDown(ticket, event, (): boolean => this.focused && this.ownsIdentity(ticket)) ||
+          this.selectDocumentBoundary(ticket, event);
       })
       .onFocus((): void => this.focusFor(ticket, true)).onBlur((): void => this.focusFor(ticket, false))
   }

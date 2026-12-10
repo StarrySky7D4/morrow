@@ -1,5 +1,6 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import { alpha } from '../model/Appearance';
+import { DocumentSelection, documentSelectionKey, selectionToDocumentBoundary } from '../model/DocumentSelection';
 
 @Component
 export struct EditorTextField {
@@ -34,8 +35,9 @@ export struct EditorTextField {
   private activePreview: boolean = false;
   private nextPreview: PreviewText | undefined = undefined;
   private nativePastePending: boolean = false;
+  private documentSelection?: DocumentSelection;
 
-  aboutToDisappear(): void { this.ready = false; this.nativePastePending = false; }
+  aboutToDisappear(): void { this.ready = false; this.nativePastePending = false; this.documentSelection = undefined; }
 
   private fontSize(): number { return this.singleLine ? 23 : 13; }
   private fontWeight(): FontWeight { return this.singleLine ? FontWeight.Medium : FontWeight.Normal; }
@@ -48,6 +50,7 @@ export struct EditorTextField {
       this.displayed = value;
       this.activePreview = false;
       this.nextPreview = undefined;
+      this.documentSelection = undefined;
       const style = new TextStyle({
         fontSize: LengthMetrics.fp(this.fontSize()), fontFamily: this.fontFamily, fontWeight: this.fontWeight(), fontColor: this.ink
       });
@@ -97,6 +100,7 @@ export struct EditorTextField {
   }
 
   private publishText(text: string, preview?: PreviewText): void {
+    this.documentSelection = undefined;
     this.displayed = text;
     this.activePreview = !!preview?.value.length;
     if (preview && preview.value.length > 0) {
@@ -130,6 +134,8 @@ export struct EditorTextField {
       const native = this.controller.getSelection();
       if (native.start !== undefined && native.end !== undefined && native.start >= 0 && native.end > native.start) { return; }
     }
+    const selection = this.documentSelection;
+    if (selection && (selection.start !== start || selection.end !== end)) { this.documentSelection = undefined; }
     this.onRange(start, end);
   }
 
@@ -150,6 +156,22 @@ export struct EditorTextField {
     this.onNativeInteraction();
   }
 
+  private selectDocumentBoundary(event: KeyEvent): boolean {
+    const boundary = documentSelectionKey(event);
+    if (!boundary || !this.ready || !this.editingEnabled || this.settingText || this.activePreview ||
+      this.controller.getPreviewText()?.value.length) { return false; }
+    const native = this.controller.getSelection();
+    const selection = selectionToDocumentBoundary(boundary, this.committed.length, this.controller.getCaretOffset(),
+      native.start ?? -1, native.end ?? -1, this.documentSelection);
+    if (!selection) { return false; }
+    this.documentSelection = selection;
+    if (selection.start === selection.end) { this.controller.setCaretOffset(selection.start); }
+    else { this.controller.setSelection(selection.start, selection.end, { menuPolicy: MenuPolicy.HIDE }); }
+    this.publishRange(this.controller.getSelection());
+    if (boundary === 'start' && selection.end > 0) { this.controller.scrollToVisible({ start: 0, end: 1 }); }
+    return true;
+  }
+
   build() {
     RichEditor({ controller: this.controller })
       .singleLine(this.singleLine).horizontalScrolling(this.singleLine)
@@ -163,8 +185,12 @@ export struct EditorTextField {
       .enableKeyboardOnFocus(false).enabled(this.editingEnabled).accessibilityText(this.label).id(this.fieldId)
       .onReady(() => this.nativeReady())
       .onPaste(() => { this.nativePastePending = this.ready; })
-      .onTouch((event: TouchEvent) => { if (event.type === TouchType.Down) { this.userInput(); } })
-      .onMouse((event: MouseEvent) => { if (event.action === MouseAction.Press) { this.userInput(); } })
+      .onTouch((event: TouchEvent) => {
+        if (event.type === TouchType.Down) { this.documentSelection = undefined; this.userInput(); }
+      })
+      .onMouse((event: MouseEvent) => {
+        if (event.action === MouseAction.Press) { this.documentSelection = undefined; this.userInput(); }
+      })
       .onKeyPreIme((event: KeyEvent) => {
         if (event.type !== KeyType.Down) { return false; }
         if (this.ready && this.onKeyDown(event)) {
@@ -172,11 +198,16 @@ export struct EditorTextField {
           return true;
         }
         this.userInput();
-        return false;
+        return this.selectDocumentBoundary(event);
       })
       .onSelectionChange((range: RichEditorRange) => this.selectionChanged(range))
       .onEditingChange((editing: boolean) => { if (!editing) { this.editingEnded(); } })
       .onFocus(() => this.onFieldFocus(true))
-      .onBlur(() => { this.nativePastePending = false; this.editingEnded(); this.onFieldFocus(false); })
+      .onBlur(() => {
+        this.nativePastePending = false;
+        this.documentSelection = undefined;
+        this.editingEnded();
+        this.onFieldFocus(false);
+      })
   }
 }

@@ -36,6 +36,7 @@ vm.runInNewContext(compiled.outputText, { exports: exportsObject, setTimeout, cl
     if (name === '@kit.ArkTS') return { util: { generateRandomUUID: () => crypto.randomUUID() } };
     if (name === '../model/EditorDraft') return draft;
     if (name === '../model/EditorPaste') return paste;
+    if (name === '../model/DocumentSelection') return load('DocumentSelection');
     if (name === '../model/EditorTodos') return model;
     if (name === '../model/CardOrder') return order;
     if (name === '../model/UiStrings') return { uiText: text => text };

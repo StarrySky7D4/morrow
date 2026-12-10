@@ -2,6 +2,8 @@
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 const assert = require('node:assert/strict');
 const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
+const KeyType = { Down: 0, Up: 1 };
+const KeyCode = { KEYCODE_MOVE_HOME: 2081, KEYCODE_MOVE_END: 2082, KEYCODE_NUMPAD_7: 2110, KEYCODE_NUMPAD_1: 2104 };
 const modules = new Map();
 function load(name) {
   if (modules.has(name)) return modules.get(name);
@@ -10,9 +12,11 @@ function load(name) {
   const compiled = ts.transpileModule(fs.readFileSync(source, 'utf8'), { fileName: source, reportDiagnostics: true,
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } });
   assert.equal((compiled.diagnostics || []).filter(x => x.category === ts.DiagnosticCategory.Error).length, 0);
-  vm.runInNewContext(compiled.outputText, { exports, require: name => name === '@kit.ArkTS' ?
-    { url: { URL: { parseURL: address => new URL(address) } } } : load(name.replace(/^\.\//, '')),
-    setTimeout, clearTimeout, encodeURIComponent });
+  vm.runInNewContext(compiled.outputText, { exports, require: name => {
+    if (name === '@kit.ArkTS') return { url: { URL: { parseURL: address => new URL(address) } } };
+    if (name === '@kit.InputKit') return { KeyCode };
+    return load(name.replace(/^\.\//, ''));
+  }, KeyType, setTimeout, clearTimeout, encodeURIComponent });
   return exports;
 }
 const policyModule = load('EditorFieldPolicy');
@@ -37,4 +41,4 @@ function createPolicy(options = {}) {
   });
   return { policy, requests, owner, owned: () => owner.current };
 }
-module.exports = { load, response, createPolicy, deferred, ...policyModule };
+module.exports = { load, response, createPolicy, deferred, KeyType, KeyCode, ...policyModule };
