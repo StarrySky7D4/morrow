@@ -44,7 +44,8 @@ vm.runInNewContext(compile(motionMethods, motionFile), { exports: motion, ...app
   curves: { cubicBezierCurve(...controls) { assert.deepEqual(controls, [.645, .045, .355, 1]); return { interpolate: t => t }; } } });
 const methods = ['themePalette', 'themeOverridesMaterials', 'surfaceShadow', 'surfaceHighlight', 'depthFor', 'material', 'modeFor', 'round', 'surface',
   'surfaceRadius', 'previewRadius', 'compassPreviewFor', 'tone', 'baseColor', 'ink',
-  'muted', 'accent', 'line', 'glassEdge', 'glassBorder', 'targetGlassBorder', 'materialBlur', 'gradient', 'materialGradient', 'hasLiquidRim', 'rimHitTest',
+  'muted', 'accent', 'line', 'glassEdge', 'glassBorder', 'targetGlassBorder', 'materialBlur', 'backdropRadius', 'gradient',
+  'materialGradient', 'hasLiquidRim', 'rimHitTest',
   'liquidMotionEnabled', 'dialogGradient', 'canvasBackgroundColorValue', 'studioDialogHeight', 'studioDialogWidth',
   'studioBarrierColor', 'inputAppearanceTarget', 'inputAppearance', 'editorFieldFocused', 'leaseFocusChanged', 'glassPaintTarget',
   'captureGlassPaint', 'finishGlassPaint', 'animateGlass', 'glassPaint', 'glassCorner'];
@@ -591,7 +592,7 @@ test('only the focused field of the current editor gets the accented border', ()
 });
 
 test('shared liquid canvas has a tint and blur behind content only on opaque backgrounds', () => {
-  const h = page();
+  const h = page(3);
   assert.match(source, /if \(!this\.themeOverridesMaterials\(\) && this\.canvasLiquid\) \{ this\.CanvasGlass\(\) \}[\s\S]*?SettingsPageTransition\(/);
   h.p.visualStyle = 'brutalist'; h.p.radius = 2; h.p.mode = '超透';
   for (const background of ['默认', '纯色', '纹理', '透明']) {
@@ -605,10 +606,20 @@ test('shared liquid canvas has a tint and blur behind content only on opaque bac
     });
     assert.deepEqual(plain(h.nodes.at(-1).props), { dark: false, radius: 20 });
     if (!transparent) {
-      assert.deepEqual(plain(h.nodes[1].attributes.backdropBlur), [5]);
+      assert.deepEqual(plain(h.nodes[1].attributes.backdropBlur), [(15 - .5) / .57735]);
       assert.deepEqual(plain(h.nodes[1].attributes.linearGradient[0].colors), [['#40FFFFFF', 0], ['#17FFFFFF', .5], ['#2eFFFFFF', 1]]);
       assert.deepEqual(plain(h.nodes[1].attributes.hitTestBehavior), ['none']);
     }
+  }
+});
+
+test('shared backdrop blur converts logical sigma at the renderer boundary', () => {
+  for (const density of [2.875, 3]) {
+    const { p, pxCalls } = page(density);
+    const values = [0, .1, 1, 5, 11.5, 22, 40];
+    assert.deepEqual(values.map(value => p.backdropRadius(value)), [0, 0,
+      ...values.slice(2).map(value => (value * density - .5) / .57735)]);
+    assert.deepEqual(pxCalls, values);
   }
 });
 

@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-10 **v186 / dev176** 将 Flutter 玻璃材质的逻辑像素 σ 换算为 ArkUI 所需的物理半径，覆盖共用玻璃、组件材质预览与非透明液体画布。两种模拟器密度下，5、12、22 与 40 vp 模糊样本均缩小了和 Flutter 参考图的差距。[v186 验证](../reports/ui-source/v186/validation.md)
+
 2026-12-10 **v185 / dev175** 对照 Flutter 编辑器快捷键，卡片文本和新卡待办的 `Ctrl+Shift+Home/End` 保留选区锚点。关闭 Num Lock 后，小键盘 7/1 可执行相同选择。输入和草稿同步继续使用现有 Rust 事务。[v185 验证](../reports/ui-source/v185/validation.md)
 
 2026-12-10 **v184 / dev174** 按 Flutter 的阴影绘制顺序，在原圆角轮廓外绘制位移后的形状，使用 6 vp 裁剪边界。对照原 Flutter 绘制器生成的参考图，工业风、粗野主义和黏土样例的边缘像素误差降低。[v184 验证](../reports/ui-source/v184/validation.md)

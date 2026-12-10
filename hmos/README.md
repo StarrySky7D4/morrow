@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-10 **v186 / dev176** 玻璃面板按屏幕密度换算 Flutter 的模糊强度。工作台、卡片、设置与弹窗使用同一换算，纹理经过面板后更接近 Flutter 的模糊范围。[v186 验证](reports/ui-source/v186/validation.md)
+
 2026-12-10 **v185 / dev175** 卡片文本和新卡待办支持从当前光标选到文档首尾。按 `Ctrl+Shift+Home/End`，或关闭 Num Lock 后使用小键盘 7/1，再输入即可替换选区。[v185 验证](reports/ui-source/v185/validation.md)
 
 2026-12-10 **v184 / dev174** 共用玻璃面板按 Flutter 的圆角轮廓和阴影偏移绘制，使用原生画笔保留样式的普通模糊、外侧模糊及硬阴影。[v184 验证](reports/ui-source/v184/validation.md)

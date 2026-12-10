@@ -4686,6 +4686,12 @@ struct Index {
     const m = this.material(id); return m && m.mode !== '跟随主题' ? m.mode : this.mode;
   }
   private materialBlur(id: string = ''): number { return this.material(id)?.blur ?? (this.modeFor(id) === '磨砂' ? 22 : this.modeFor(id) === '超透' ? 1 : 5); }
+  private backdropRadius(sigma: number): number {
+    // Flutter passes sigma in logical pixels. ArkUI converts its physical
+    // radius to sigma with radius * .57735 + .5 for a positive radius.
+    const sigmaPx = this.getUIContext().vp2px(sigma);
+    return Math.max(0, (sigmaPx - .5) / .57735);
+  }
   private gradient(id: string = '', readable: boolean = false): LinearGradientOptions {
     return this.materialGradient(this.material(id), this.modeFor(id), readable);
   }
@@ -6301,7 +6307,8 @@ struct Index {
       }.width('100%').constraintSize({ minHeight: this.sidebarHeight }).justifyContent(FlexAlign.SpaceBetween)
         .padding({ left: 16, right: 16, top: 26, bottom: 16 })
     }.scrollBar(BarState.Off).align(Alignment.TopStart).height('100%').width(this.viewportWidth >= 1050 ? 208 : 176)
-      .backgroundColor(this.glass()).backdropBlur(this.glassPaint('panel:navigation').blur).linearGradient(this.glassPaint('panel:navigation').gradient)
+      .backgroundColor(this.glass()).backdropBlur(this.backdropRadius(this.glassPaint('panel:navigation').blur))
+      .linearGradient(this.glassPaint('panel:navigation').gradient)
       .overlay(this.Rim('navigation', 26))
       .onAreaChange((_, area: Area) => {
         this.sidebarHeight = Number(area.height);
@@ -6344,7 +6351,7 @@ struct Index {
     }.alignItems(HorizontalAlign.Start).padding(14).width('100%').borderRadius(this.glassCorner(16, 'panel:corner-tips'))
       .backgroundColor(this.material('corner-tips') ? alpha(this.material('corner-tips')?.color || this.surface(),
         (this.material('corner-tips')?.opacity ?? 0) / 100) : alpha(this.accent(), .065))
-      .backdropBlur(this.material('corner-tips')?.blur ?? 0).overlay(this.Rim('corner-tips', 16))
+      .backdropBlur(this.backdropRadius(this.material('corner-tips')?.blur ?? 0)).overlay(this.Rim('corner-tips', 16))
       .onAreaChange((_, area: Area) => this.rememberSurface('corner-tips', 16, area))
       .border(this.material('corner-tips') ? this.glassBorder('corner-tips') : { width: 0, color: Color.Transparent })
       .id('component-menu-corner-tips').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'corner-tips'))
@@ -6398,7 +6405,8 @@ struct Index {
         }
       }.padding({ left: 12, right: 12 }).height(38).width(this.viewportWidth >= 760 ? 246 : undefined)
         .layoutWeight(this.viewportWidth >= 760 ? 0 : 1).borderRadius(this.glassCorner(12, 'panel:search')).backgroundColor(this.glass())
-        .backdropBlur(this.glassPaint('panel:search').blur).linearGradient(this.glassPaint('panel:search').gradient).overlay(this.Rim('search', 12))
+        .backdropBlur(this.backdropRadius(this.glassPaint('panel:search').blur))
+        .linearGradient(this.glassPaint('panel:search').gradient).overlay(this.Rim('search', 12))
         .onAreaChange((_, area: Area) => this.rememberSurface('search', 12, area))
         .border(this.glassBorder('search'))
         .id('component-menu-search').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'search'))
@@ -6470,7 +6478,8 @@ struct Index {
           .padding({ top: 5, bottom: 5 }).margin({ top: 20 }).onClick(() => this.newCard())
       }.alignItems(HorizontalAlign.Start).padding(25).width('100%')
     }.width('100%').height(this.themeView.presentation ? 254 : 214).borderRadius(this.glassCorner(23, 'panel:hero'))
-      .backgroundColor(this.glass()).backdropBlur(this.glassPaint('panel:hero').blur).linearGradient(this.glassPaint('panel:hero').gradient)
+      .backgroundColor(this.glass()).backdropBlur(this.backdropRadius(this.glassPaint('panel:hero').blur))
+      .linearGradient(this.glassPaint('panel:hero').gradient)
       .overlay(this.Rim('hero', 23))
       .onAreaChange((_, area: Area) => this.rememberSurface('hero', 23, area))
       .border(this.glassBorder('hero'))
@@ -6518,7 +6527,7 @@ struct Index {
         }.width('100%')
       }
     }.alignItems(HorizontalAlign.Start).padding(22).width('100%').backgroundColor(this.glass())
-      .backdropBlur(this.glassPaint('panel:' + id).blur).linearGradient(this.glassPaint('panel:' + id).gradient)
+      .backdropBlur(this.backdropRadius(this.glassPaint('panel:' + id).blur)).linearGradient(this.glassPaint('panel:' + id).gradient)
       .overlay(this.Rim(id))
       .onAreaChange((_, area: Area) => this.rememberSurface(id, 20, area))
       .borderRadius(this.glassCorner(20, 'panel:' + id)).border(this.glassBorder(id))
@@ -6634,7 +6643,8 @@ struct Index {
         Text(`待办  ${c.tasks.filter((t: TaskView) => t.completion === 1).length} / ${c.tasks.length}`).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()).margin({ top: 12 })
       }
     }.alignItems(HorizontalAlign.Start).padding({ left: 19, right: 13, top: 16, bottom: 17 }).width('100%')
-      .backgroundColor(this.glass()).backdropBlur(this.glassPaint('panel:card:' + c.id).blur).linearGradient(this.glassPaint('panel:card:' + c.id).gradient)
+      .backgroundColor(this.glass()).backdropBlur(this.backdropRadius(this.glassPaint('panel:card:' + c.id).blur))
+      .linearGradient(this.glassPaint('panel:card:' + c.id).gradient)
       .overlay(this.Rim('card:' + c.id, 19))
       .onAreaChange((_, area: Area) => this.rememberSurface('card:' + c.id, 19, area))
       .borderRadius(this.glassCorner(19, 'panel:card:' + c.id)).border(this.glassBorder('card:' + c.id))
@@ -6673,7 +6683,7 @@ struct Index {
               .id('query-retry').onClick(() => this.queries.retry())
           }
         }.width('100%').height(160).justifyContent(FlexAlign.Center).backgroundColor(this.glass())
-          .borderRadius(this.glassCorner(20, 'panel:query-status')).backdropBlur(this.glassPaint('panel:query-status').blur)
+          .borderRadius(this.glassCorner(20, 'panel:query-status')).backdropBlur(this.backdropRadius(this.glassPaint('panel:query-status').blur))
           .linearGradient(this.glassPaint('panel:query-status').gradient).border(this.glassBorder('query-status'))
       } else if (this.visibleCards().length === 0) {
         Column({ space: 12 }) {
@@ -6683,7 +6693,7 @@ struct Index {
             .fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent).id('workbench-show-all')
             .onClick(() => { this.clearWorkspaceSearch(); this.navigate('概览'); })
         }.width('100%').height(160).justifyContent(FlexAlign.Center).backgroundColor(this.glass()).borderRadius(this.glassCorner(20, 'panel:empty'))
-          .backdropBlur(this.glassPaint('panel:empty').blur).linearGradient(this.glassPaint('panel:empty').gradient)
+          .backdropBlur(this.backdropRadius(this.glassPaint('panel:empty').blur)).linearGradient(this.glassPaint('panel:empty').gradient)
           .overlay(this.Rim('empty', 20))
           .onAreaChange((_, area: Area) => this.rememberSurface('empty', 20, area))
           .border(this.glassBorder('empty'))
@@ -6702,7 +6712,7 @@ struct Index {
           .width(30).height(30).borderRadius(this.round(10)).backgroundColor('#147662BA').accessibilityText('记录想法')
           .id('quick-capture-save').enabled(this.canCaptureIdea()).onClick(() => { this.captureIdea(); })
       }.padding({ left: 16, right: 9, top: 8, bottom: 8 }).width('100%').backgroundColor(this.glass())
-        .backdropBlur(this.glassPaint('panel:quick').blur).linearGradient(this.glassPaint('panel:quick').gradient)
+        .backdropBlur(this.backdropRadius(this.glassPaint('panel:quick').blur)).linearGradient(this.glassPaint('panel:quick').gradient)
         .overlay(this.Rim('quick', 17))
         .onAreaChange((_, area: Area) => this.rememberSurface('quick', 17, area))
         .borderRadius(this.glassCorner(17, 'panel:quick')).border(this.glassBorder('quick'))
@@ -6754,7 +6764,7 @@ struct Index {
         rotateTips: this.workbenchShortcutAvailable() && !this.textureMotionReduced })
         .width('100%').margin({ top: 8 }).borderRadius(this.glassCorner(14, 'panel:footer'))
         .backgroundColor(this.material('footer') ? alpha(this.material('footer')?.color || this.surface(), (this.material('footer')?.opacity ?? 0) / 100) : Color.Transparent)
-        .backdropBlur(this.material('footer')?.blur ?? 0).overlay(this.Rim('footer', 14))
+        .backdropBlur(this.backdropRadius(this.material('footer')?.blur ?? 0)).overlay(this.Rim('footer', 14))
         .onAreaChange((_, area: Area) => this.rememberSurface('footer', 14, area))
         .border(this.material('footer') ? this.glassBorder('footer') : { width: 0, color: Color.Transparent })
         .id('component-menu-footer').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'footer'))
@@ -6930,7 +6940,8 @@ struct Index {
         }
       }
     }.alignItems(HorizontalAlign.Start).padding(18).width('100%').borderRadius(this.glassCorner(20, 'panel:card:' + c.id))
-      .backgroundColor(Color.Transparent).backdropBlur(this.glassPaint('panel:card:' + c.id).blur).linearGradient(this.glassPaint('panel:card:' + c.id).gradient)
+      .backgroundColor(Color.Transparent).backdropBlur(this.backdropRadius(this.glassPaint('panel:card:' + c.id).blur))
+      .linearGradient(this.glassPaint('panel:card:' + c.id).gradient)
       .border(this.glassBorder('card:' + c.id)).overlay(this.Rim('card:' + c.id))
       .onAreaChange((_, area: Area) => this.rememberSurface('card:' + c.id, 20, area))
       .id('card-context:' + c.id).focusable(true).onClick(() => this.openDetail(c))
@@ -7186,7 +7197,7 @@ struct Index {
       if (!this.themeOverridesMaterials()) { this.AppearanceCanvas(full) }
       this.AppearanceState()
     }.alignItems(HorizontalAlign.Start).padding(19).width('100%').borderRadius(this.glassCorner(22, 'panel:appearance'))
-      .backdropBlur(this.glassPaint('panel:appearance').blur).linearGradient(this.glassPaint('panel:appearance').gradient)
+      .backdropBlur(this.backdropRadius(this.glassPaint('panel:appearance').blur)).linearGradient(this.glassPaint('panel:appearance').gradient)
       .overlay(this.Rim('appearance', 22))
       .onAreaChange((_, area: Area) => this.rememberSurface('appearance', 22, area))
       .border(this.glassBorder('appearance'))
@@ -7214,7 +7225,7 @@ struct Index {
         Circle().width(76).height(76).fill('#D7E5D9').position({ right: 12, bottom: -10 })
         Column() { this.Glyph(() => this.mode === '磨砂' ? 0xf5c9 : this.mode === '超透' ? 0xf0695 : 0xe374,  19, () => this.ink()); ContentSlot(this.preview) }
           .justifyContent(FlexAlign.Center).width('38%').height(75).borderRadius(this.glassCorner(13))
-          .backdropBlur(this.glassPaint().blur).linearGradient(this.glassPaint().gradient).overlay(this.Rim('', 13, 'preview'))
+          .backdropBlur(this.backdropRadius(this.glassPaint().blur)).linearGradient(this.glassPaint().gradient).overlay(this.Rim('', 13, 'preview'))
           .onAreaChange((_, area: Area) => this.rememberSurface('preview', 13, area))
           .onAppear(() => { this.mounted = true; this.refreshPreview(); }).onDisAppear(() => { this.mounted = false; native.releasePreview(this.preview); })
       }.height(108).width('100%').borderRadius(this.round(14)).clip(true)
@@ -7434,7 +7445,7 @@ struct Index {
       }, (s: string) => s)
       Text(this.tipTexts.caption || this.t('慢一点，也是在向前。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).fontColor(this.muted()).width('100%')
     }.padding(19).width('100%').borderRadius(this.glassCorner(22, 'panel:daily'))
-      .backdropBlur(this.glassPaint('panel:daily').blur).linearGradient(this.glassPaint('panel:daily').gradient)
+      .backdropBlur(this.backdropRadius(this.glassPaint('panel:daily').blur)).linearGradient(this.glassPaint('panel:daily').gradient)
       .overlay(this.Rim('daily', 22))
       .onAreaChange((_, area: Area) => this.rememberSurface('daily', 22, area)).border(this.glassBorder('daily'))
       .id('component-menu-daily').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'daily', settingsHome))
@@ -7448,7 +7459,8 @@ struct Index {
       locale: this.locale, ink: this.ink(), muted: this.muted(), accent: this.accent(), line: this.line(), dark: this.dark, surface: this.surface(),
       style: this.visualStyle, depth: this.styleDepth, radiusScale: this.glassCorner(20) / 20, relief: this.glassPaint().relief,
       motion: this.liquidMotionEnabled(), extraMenu: (): MenuElement[] => this.surfaceMenu('music', settingsHome) })
-      .padding(16).width('100%').borderRadius(this.glassCorner(22, 'panel:music')).backdropBlur(this.glassPaint('panel:music').blur)
+      .padding(16).width('100%').borderRadius(this.glassCorner(22, 'panel:music'))
+      .backdropBlur(this.backdropRadius(this.glassPaint('panel:music').blur))
       .linearGradient(this.glassPaint('panel:music').gradient).overlay(this.Rim('music', 22))
       .onAreaChange((_, area: Area) => this.rememberSurface('music', 22, area))
       .border(this.glassBorder('music'))
@@ -7752,7 +7764,7 @@ struct Index {
           .id('tip-apply').enabled(this.canApplyTipSettings()).onClick(() => this.applyMaterial())
       }.width('100%')
     }.width('100%').padding(12).margin({ top: 10, bottom: 10 }).borderRadius(this.round(18))
-      .backdropBlur(this.glassPaint('readable').blur).linearGradient(this.glassPaint('readable').gradient)
+      .backdropBlur(this.backdropRadius(this.glassPaint('readable').blur)).linearGradient(this.glassPaint('readable').gradient)
   }
   @Builder
   private MaterialPreviewLabel() {
@@ -7771,7 +7783,7 @@ struct Index {
       } else {
         Column() { this.MaterialPreviewLabel() }
           .width('100%').height('100%').justifyContent(FlexAlign.Center)
-          .borderRadius(this.glassCorner(20, 'preview')).backdropBlur(this.glassPaint('preview').blur)
+          .borderRadius(this.glassCorner(20, 'preview')).backdropBlur(this.backdropRadius(this.glassPaint('preview').blur))
           .linearGradient(this.glassPaint('preview').gradient).border(this.glassPaint('preview').border)
           .overlay(this.DraftRim()).id('component-preview-glass')
           .onAreaChange((_, area: Area) => this.rememberSurface('material-preview', 0, area))
@@ -7839,7 +7851,7 @@ struct Index {
             .onClick(() => this.backSettings())
         }
       }.width('100%')
-    }.padding(24).width('100%').borderRadius(this.glassCorner(20)).backdropBlur(this.glassPaint().blur)
+    }.padding(24).width('100%').borderRadius(this.glassCorner(20)).backdropBlur(this.backdropRadius(this.glassPaint().blur))
       .linearGradient(this.glassPaint().gradient).border(this.glassBorder())
   }
   @Builder
@@ -7899,7 +7911,7 @@ struct Index {
       }.width('100%').alignItems(HorizontalAlign.Start)
         .enabled(this.editingOwnMaterial()).opacity(this.editingOwnMaterial() ? 1 : .45)
     }.alignItems(HorizontalAlign.Start).padding(24).width('100%').borderRadius(this.glassCorner(20))
-      .backdropBlur(this.glassPaint().blur).linearGradient(this.glassPaint().gradient).border(this.glassBorder())
+      .backdropBlur(this.backdropRadius(this.glassPaint().blur)).linearGradient(this.glassPaint().gradient).border(this.glassBorder())
   }
   @Builder
   private MaterialEditor() {
@@ -8041,7 +8053,7 @@ struct Index {
           .onClick(() => this.submitCompassHex(true))
       }.width('100%').flexShrink(0).margin({ top: 14 })
     }.height(LayoutPolicy.wrapContent).padding(24).width(this.studioDialogWidth(460))
-      .constraintSize({ maxHeight: this.studioDialogHeight() }).backdropBlur(this.glassPaint('dialog').blur)
+      .constraintSize({ maxHeight: this.studioDialogHeight() }).backdropBlur(this.backdropRadius(this.glassPaint('dialog').blur))
       .linearGradient(this.glassPaint('dialog').gradient).borderRadius(this.glassCorner(28, 'dialog')).border(this.glassBorder())
       .overlay(this.Rim('', 28, 'color-compass-panel'))
       .onAreaChange((_, area: Area) => this.rememberSurface('color-compass-panel', 28, area))
@@ -8077,7 +8089,7 @@ struct Index {
                   this.ThemeSettings()
                 }
               }.width('100%').padding(19).borderRadius(this.glassCorner(22, 'panel:appearance'))
-                .backdropBlur(this.glassPaint('panel:appearance').blur).linearGradient(this.glassPaint('panel:appearance').gradient)
+                .backdropBlur(this.backdropRadius(this.glassPaint('panel:appearance').blur)).linearGradient(this.glassPaint('panel:appearance').gradient)
                 .border(this.glassBorder('appearance'))
             } else if (this.settingsPage === '内容保护') {
               Column() {
@@ -8086,7 +8098,7 @@ struct Index {
                   fontFamily: this.fontFamily || 'HarmonyOS Sans',
                   appearanceForBackup: (): Promise<LibraryBackupAppearance | undefined> => this.appearanceForBackup() })
               }.width('100%').padding(19).borderRadius(this.glassCorner(22, 'panel:appearance'))
-                .backdropBlur(this.glassPaint('panel:appearance').blur).linearGradient(this.glassPaint('panel:appearance').gradient)
+                .backdropBlur(this.backdropRadius(this.glassPaint('panel:appearance').blur)).linearGradient(this.glassPaint('panel:appearance').gradient)
                 .border(this.glassBorder('appearance'))
             } else if (this.settingsPage === '组件与卡片') { this.MaterialList() }
             else if (this.settingsPage.startsWith('材质 /')) {
@@ -8213,7 +8225,8 @@ struct Index {
 
   @Styles
   studioSurface() {
-    .backdropBlur(this.glassPaint('dialog').blur).linearGradient(this.glassPaint('dialog').gradient).borderRadius(this.glassCorner(28, 'dialog'))
+    .backdropBlur(this.backdropRadius(this.glassPaint('dialog').blur)).linearGradient(this.glassPaint('dialog').gradient)
+    .borderRadius(this.glassCorner(28, 'dialog'))
     .border(this.glassBorder())
   }
 
@@ -8313,7 +8326,7 @@ struct Index {
     }.height(this.mediaFullscreen ? '100%' : LayoutPolicy.wrapContent).padding(this.mediaFullscreen ? 0 : 24)
       .width(this.mediaFullscreen ? this.viewportWidth : this.studioDialogWidth(460))
       .constraintSize({ maxHeight: this.mediaFullscreen ? this.viewportHeight : this.studioDialogHeight() })
-      .backdropBlur(this.mediaFullscreen ? 0 : this.glassPaint('dialog').blur)
+      .backdropBlur(this.mediaFullscreen ? 0 : this.backdropRadius(this.glassPaint('dialog').blur))
       .linearGradient(this.mediaFullscreen ? { colors: [[Color.Black, 0], [Color.Black, 1]] } : this.glassPaint('dialog').gradient)
       .borderRadius(this.mediaFullscreen ? 0 : this.glassCorner(28, 'dialog'))
       .border(this.mediaFullscreen ? { width: 0, color: Color.Transparent } : this.glassBorder())
@@ -8731,7 +8744,8 @@ struct Index {
       }.layoutWeight(1).width('100%').scrollBar(BarState.Off).align(Alignment.TopStart)
         .enabled(!this.draftActionBusy && !this.studioClosing).id('draft-list-scroll')
     }.padding(24).width(Math.min(620, this.viewportWidth - 40)).height(Math.min(560, this.viewportHeight - 48))
-      .backdropBlur(this.glassPaint('dialog').blur).linearGradient(this.glassPaint('dialog').gradient).borderRadius(this.glassCorner(24, 'dialog'))
+      .backdropBlur(this.backdropRadius(this.glassPaint('dialog').blur)).linearGradient(this.glassPaint('dialog').gradient)
+      .borderRadius(this.glassCorner(24, 'dialog'))
       .overlay(this.Rim('', 24, 'draft-list-panel'))
       .onAreaChange((_, area: Area) => this.rememberSurface('draft-list-panel', 24, area))
       .border(this.glassBorder()).onClick((): void => {}).id('draft-list-panel')
@@ -9114,7 +9128,8 @@ struct Index {
         .width('100%').align(Alignment.TopStart).scrollBar(BarState.Off).id('draft-review-scroll')
       this.DraftReviewFooter(record)
     }.height(LayoutPolicy.wrapContent).padding(24).width(this.studioDialogWidth(820)).constraintSize({ maxHeight: this.studioDialogHeight() })
-      .backdropBlur(this.glassPaint('dialog').blur).linearGradient(this.glassPaint('dialog').gradient).borderRadius(this.glassCorner(28, 'dialog'))
+      .backdropBlur(this.backdropRadius(this.glassPaint('dialog').blur)).linearGradient(this.glassPaint('dialog').gradient)
+      .borderRadius(this.glassCorner(28, 'dialog'))
       .overlay(this.Rim('', 28, 'draft-review-panel'))
       .border(this.glassBorder()).onAreaChange((_, area: Area) => this.rememberSurface('draft-review-panel', 28, area))
       .onClick((): void => {}).id('draft-review-panel')
@@ -9601,7 +9616,7 @@ struct Index {
     // The canvas uses the source's default window radius, independent of card style and radius.
     Stack() {
       if (this.canvasBackground !== '透明') {
-        Rect().width('100%').height('100%').fill(Color.Transparent).backdropBlur(5)
+        Rect().width('100%').height('100%').fill(Color.Transparent).backdropBlur(this.backdropRadius(5))
           .linearGradient(this.materialGradient(undefined, '液体玻璃')).hitTestBehavior(HitTestMode.None)
       }
       GlassRim({ dark: this.dark, radius: 20 })
