@@ -61,6 +61,8 @@ import { OnlineTextureSource, ResolvedTexture, TextureSelection, TextureSource, 
 import { TextureFiles } from '../model/TextureFiles';
 import { TextureVideo, TextureVideoEvents, TextureVideoView } from '../model/TextureVideo';
 import { TextureBackdrop } from './TextureBackdrop';
+import { CanvasBackdrop } from './CanvasBackdrop';
+import { canvasLiquidRadius } from '../model/CanvasRefraction';
 import { PlatformTextureVideo } from './PlatformTextureVideo';
 import { TextureLinkDialog } from './TextureLinkDialog';
 import { StudioDialogLayer } from './StudioDialogLayer';
@@ -494,6 +496,7 @@ struct Index {
   @State mediaPlaying: boolean = true;
   @State textureMotionReduced: boolean = false;
   @State textureCanvas: ResolvedTexture | undefined = undefined;
+  @State textureImageReady: number = -1;
   @State textureImporting: boolean = false;
   @State textureImportFailed: boolean = false;
   @State textureUnavailable: boolean = false;
@@ -4630,6 +4633,21 @@ struct Index {
   }
   private canvasTint(): string {
     return this.compassPreviewFor('canvas') || this.canvasColor || this.surface();
+  }
+  private canvasRefractionKey(): string {
+    if (!this.canvasLiquid || !this.foreground || this.themeOverridesMaterials()) { return ''; }
+    const base = this.canvasBackgroundColorValue();
+    if (this.canvasBackground === '默认') {
+      const theme = this.themePalette();
+      return JSON.stringify([this.canvasBackground, base, this.dark, this.accent(), theme?.secondary ?? '',
+        this.compassPreviewFor('theme') || this.themeColor, this.theme, this.toneGray, this.modeFor() === '超透']);
+    }
+    if (this.canvasBackground === '纹理') {
+      const texture = this.textureCanvas;
+      if (texture && (texture.kind !== 'image' || this.textureImageReady !== texture.token)) { return ''; }
+      return JSON.stringify([this.canvasBackground, base, this.dark, texture?.token ?? -1]);
+    }
+    return '';
   }
   private surface(): string {
     return this.themePalette()?.surface ?? (this.theme === '自定义'
@@ -9619,8 +9637,8 @@ struct Index {
         Rect().width('100%').height('100%').fill(Color.Transparent).backdropBlur(this.backdropRadius(5))
           .linearGradient(this.materialGradient(undefined, '液体玻璃')).hitTestBehavior(HitTestMode.None)
       }
-      GlassRim({ dark: this.dark, radius: 20 })
-    }.width('100%').height('100%').borderRadius(20).clip(true).hitTestBehavior(HitTestMode.None)
+      GlassRim({ dark: this.dark, radius: canvasLiquidRadius })
+    }.width('100%').height('100%').borderRadius(canvasLiquidRadius).clip(true).hitTestBehavior(HitTestMode.None)
   }
 
   @Builder
@@ -9682,31 +9700,40 @@ struct Index {
   }
 
   @Builder
+  private CanvasArtwork() {
+    if (this.themePalette() && (this.canvasBackground === '默认' || this.themeOverridesMaterials())) {
+      Rect().width('100%').height('100%').fill(Color.Transparent).linearGradient({ direction: GradientDirection.RightBottom,
+        colors: [[this.baseColor(), 0], [mix(this.baseColor(), this.themePalette()?.secondary ?? this.accent(), .05), 1]] })
+        .hitTestBehavior(HitTestMode.None).id('theme-plugin-canvas')
+    } else if (this.canvasBackground === '默认') {
+      AmbientBackdrop({ dark: this.dark, clear: this.modeFor() === '超透',
+        themeColor: this.themePalette()?.accent ?? (this.compassPreviewFor('theme') || this.themeColor),
+        toneGray: this.theme === '自定义' ? this.toneGray : undefined, accent: this.accent() })
+    }
+    if (!this.themeOverridesMaterials() && this.canvasBackground === '纹理') {
+      if (this.dark) { PaperBackdrop({ dark: true }) } else { PaperBackdrop({ dark: false }) }
+      if (this.textureCanvas) {
+        ForEach([this.textureCanvas], (view: ResolvedTexture) => {
+          TextureBackdrop({ uri: view.uri, kind: view.kind, online: view.online, token: view.token,
+            playing: this.textureShouldPlay(),
+            frame: this.textureVideoView.token === view.token && this.textureVideoView.frame,
+            videoRatio: this.textureVideoView.token === view.token ? this.textureVideoView.aspectRatio : 0,
+            onSurface: (id: string): void => this.textureVideo?.setSurface(view.token, id),
+            onSurfaceLost: (id: string): void => this.textureVideo?.clearSurface(view.token, id),
+            onImageReady: (token: number): void => {
+              if (this.textureCanvas?.token === token) { this.textureImageReady = token; }
+            },
+            onFailure: (): void => this.texturePlaybackFailed(view.token) })
+        }, (view: ResolvedTexture): string => view.token.toString())
+      }
+    }
+  }
+
+  @Builder
   private StudioRoot() {
     Stack() {
-      if (this.themePalette() && (this.canvasBackground === '默认' || this.themeOverridesMaterials())) {
-        Rect().width('100%').height('100%').fill(Color.Transparent).linearGradient({ direction: GradientDirection.RightBottom,
-          colors: [[this.baseColor(), 0], [mix(this.baseColor(), this.themePalette()?.secondary ?? this.accent(), .05), 1]] })
-          .hitTestBehavior(HitTestMode.None).id('theme-plugin-canvas')
-      } else if (this.canvasBackground === '默认') {
-        AmbientBackdrop({ dark: this.dark, clear: this.modeFor() === '超透',
-          themeColor: this.themePalette()?.accent ?? (this.compassPreviewFor('theme') || this.themeColor),
-          toneGray: this.theme === '自定义' ? this.toneGray : undefined, accent: this.accent() })
-      }
-      if (!this.themeOverridesMaterials() && this.canvasBackground === '纹理') {
-        if (this.dark) { PaperBackdrop({ dark: true }) } else { PaperBackdrop({ dark: false }) }
-        if (this.textureCanvas) {
-          ForEach([this.textureCanvas], (view: ResolvedTexture) => {
-            TextureBackdrop({ uri: view.uri, kind: view.kind, online: view.online, token: view.token,
-              playing: this.textureShouldPlay(),
-              frame: this.textureVideoView.token === view.token && this.textureVideoView.frame,
-              videoRatio: this.textureVideoView.token === view.token ? this.textureVideoView.aspectRatio : 0,
-              onSurface: (id: string): void => this.textureVideo?.setSurface(view.token, id),
-              onSurfaceLost: (id: string): void => this.textureVideo?.clearSurface(view.token, id),
-              onFailure: (): void => this.texturePlaybackFailed(view.token) })
-          }, (view: ResolvedTexture): string => view.token.toString())
-        }
-      }
+      CanvasBackdrop({ sampleKey: this.canvasRefractionKey(), fill: this.canvasBackgroundColorValue(),
+        content: (): void => { this.CanvasArtwork(); } })
       if (!this.themeOverridesMaterials() && this.canvasBackground === '透明') {
         Rect().width('100%').height('100%').fill(Color.Transparent).backgroundColor(alpha(this.canvasTint(), this.canvasOpacity / 100))
           .animation({ duration: this.studioDialogsAnimate() ? 280 : 0 }).backdropBlur(this.canvasBlur)
@@ -9833,7 +9860,7 @@ struct Index {
           content: (): void => { this.ColorCompassPanel(); }, onDismiss: (): void => { this.closeColorCompass(); },
           onExitComplete: (): void => { this.finishStudioExit('color-compass'); } }).id('color-compass-dialog')
       }
-    }.width('100%').height('100%').backgroundColor(this.canvasBackgroundColorValue())
+    }.width('100%').height('100%')
       .keyboardShortcut(FunctionKey.ESC, [], () => this.escapeForegroundFromShortcut())
       .onAreaChange((_, area: Area) => {
         this.viewportWidth = Number(area.width);

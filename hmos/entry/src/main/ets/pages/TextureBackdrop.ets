@@ -26,6 +26,7 @@ export struct TextureBackdrop {
   @Prop @Watch('fitSurface') videoRatio: number = 0;
   onSurface: (id: string) => void = (_id: string): void => {};
   onSurfaceLost: (id: string) => void = (_id: string): void => {};
+  onImageReady: (token: number) => void = (_token: number): void => {};
   onFailure: () => void = (): void => {};
   private alive: boolean = false;
   private widthPx: number = 0;
@@ -65,6 +66,9 @@ export struct TextureBackdrop {
           onFailure: (): void => { if (this.alive) { this.onFailure(); } } })
       } else {
         Image(this.uri).width('100%').height('100%').objectFit(ImageFit.Cover).autoResize(true)
+          .onComplete(event => {
+            if (this.alive && event?.loadingStatus === 1) { this.onImageReady(this.token); }
+          })
           .onError((): void => { if (this.alive) { this.onFailure(); } })
       }
     }.width('100%').height('100%').clip(true).hitTestBehavior(HitTestMode.None).accessibilityLevel('no')

@@ -33,6 +33,9 @@ function builder(name) {
     .replace(/}\s*\.width\(/, '}\n    actualContainer.width(');
 }
 const appearance = {}; vm.runInNewContext(compile(fs.readFileSync(modelFile, 'utf8'), modelFile), { exports: appearance });
+const canvasRefraction = {};
+const canvasRefractionFile = path.join(path.dirname(modelFile), 'CanvasRefraction.ets');
+vm.runInNewContext(compile(fs.readFileSync(canvasRefractionFile, 'utf8'), canvasRefractionFile), { exports: canvasRefraction });
 const motionFile = path.join(path.dirname(file), 'GlassMaterialMotion.ets');
 const motionSource = fs.readFileSync(motionFile, 'utf8');
 const motionMethods = motionSource.slice(motionSource.indexOf('const duration'))
@@ -46,7 +49,7 @@ const methods = ['themePalette', 'themeOverridesMaterials', 'surfaceShadow', 'su
   'surfaceRadius', 'previewRadius', 'compassPreviewFor', 'tone', 'baseColor', 'ink',
   'muted', 'accent', 'line', 'glassEdge', 'glassBorder', 'targetGlassBorder', 'materialBlur', 'backdropRadius', 'gradient',
   'materialGradient', 'hasLiquidRim', 'rimHitTest',
-  'liquidMotionEnabled', 'dialogGradient', 'canvasBackgroundColorValue', 'studioDialogHeight', 'studioDialogWidth',
+  'liquidMotionEnabled', 'dialogGradient', 'canvasBackgroundColorValue', 'canvasRefractionKey', 'studioDialogHeight', 'studioDialogWidth',
   'studioBarrierColor', 'inputAppearanceTarget', 'inputAppearance', 'editorFieldFocused', 'leaseFocusChanged', 'glassPaintTarget',
   'captureGlassPaint', 'finishGlassPaint', 'animateGlass', 'glassPaint', 'glassCorner'];
 const builders = ['Rim', 'DraftRim', 'MusicPanel', 'CanvasGlass', 'Editor'];
@@ -58,7 +61,7 @@ function page(density = 1) {
     return new Proxy({}, { get: (_, name) => (...args) => { node.attributes[name] = args; return new Proxy({}, handler(node)); } });
   }
   function handler(node) { return { get: (_, name) => (...args) => { node.attributes[name] = args; return new Proxy({}, handler(node)); } }; }
-  vm.runInNewContext(code, { exports, ...appearance, ...motion, Color: { Transparent: 'transparent' }, HitTestMode: { None: 'none', Transparent: 'transparent' }, GradientDirection: { RightBottom: 'right-bottom' },
+  vm.runInNewContext(code, { exports, ...appearance, ...motion, ...canvasRefraction, Color: { Transparent: 'transparent' }, HitTestMode: { None: 'none', Transparent: 'transparent' }, GradientDirection: { RightBottom: 'right-bottom' },
     Stack: () => component('Stack'), Column: () => component('Column'), Rect: () => component('Rect'),
     RecessedGlassRelief: props => component('RecessedGlassRelief', props),
     GlassRim: props => component('GlassRim', props), GlassMaterialRim: props => component('GlassMaterialRim', props),
@@ -621,6 +624,33 @@ test('shared backdrop blur converts logical sigma at the renderer boundary', () 
       ...values.slice(2).map(value => (value * density - .5) / .57735)]);
     assert.deepEqual(pxCalls, values);
   }
+});
+
+test('canvas refraction follows the current static background and settled image token', () => {
+  const { p } = page();
+  assert.equal(p.canvasRefractionKey(), '');
+  p.canvasLiquid = true;
+  const ambient = p.canvasRefractionKey();
+  assert.ok(ambient);
+  p.mode = '超透';
+  assert.notEqual(p.canvasRefractionKey(), ambient);
+  p.canvasBackground = '纹理';
+  assert.ok(p.canvasRefractionKey(), 'procedural paper is available');
+  p.textureCanvas = { token: 2, kind: 'image' };
+  p.textureImageReady = 1;
+  assert.equal(p.canvasRefractionKey(), '', 'a previous image cannot authorize its replacement');
+  p.textureImageReady = 2;
+  assert.ok(p.canvasRefractionKey());
+  p.foreground = false;
+  assert.equal(p.canvasRefractionKey(), '');
+  p.foreground = true;
+  p.textureCanvas = { token: 2, kind: 'video' };
+  assert.equal(p.canvasRefractionKey(), '', 'moving sources cannot be sampled as a static image');
+  p.canvasBackground = '透明';
+  assert.equal(p.canvasRefractionKey(), '');
+  p.canvasBackground = '默认';
+  p.themeOverridesMaterials = () => true;
+  assert.equal(p.canvasRefractionKey(), '');
 });
 
 test('frosted outline uses the same default and chosen solid canvas colors as the backdrop', () => {

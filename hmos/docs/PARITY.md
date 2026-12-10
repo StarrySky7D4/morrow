@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-10 **v187 / dev177** 全局液体画布使用 ArkGraphics2D 在原模糊前重采样应用自己的静态背景。圆角边缘按 Flutter 的距离、法线和光源计算，中央继续显示原图层。双模拟器验证正式绘制组件的条纹位移。[v187 验证](../reports/ui-source/v187/validation.md)
+
 2026-12-10 **v186 / dev176** 将 Flutter 玻璃材质的逻辑像素 σ 换算为 ArkUI 所需的物理半径，覆盖共用玻璃、组件材质预览与非透明液体画布。两种模拟器密度下，5、12、22 与 40 vp 模糊样本均缩小了和 Flutter 参考图的差距。[v186 验证](../reports/ui-source/v186/validation.md)
 
 2026-12-10 **v185 / dev175** 对照 Flutter 编辑器快捷键，卡片文本和新卡待办的 `Ctrl+Shift+Home/End` 保留选区锚点。关闭 Num Lock 后，小键盘 7/1 可执行相同选择。输入和草稿同步继续使用现有 Rust 事务。[v185 验证](../reports/ui-source/v185/validation.md)
