@@ -252,17 +252,17 @@ impl WorkbenchState {
             initialize_manager(registry, &mut package)
         };
         let initialized = initialize();
-        let mut state = Self::with_manager(host, initialized, package)?;
+        let mut state = Self::with_manager(host, initialized.map(Some), package)?;
         state.agent_catalog = Some(agent_catalog::Slot::new(root.join("plugin-manager/agent-wrappers")));
         Ok(state)
     }
     fn with_manager(
         mut host: storage::Storage,
-        initialized: Result<Manager>,
+        initialized: Result<Option<Manager>>,
         package: Option<Package>,
     ) -> Result<Self> {
         let (mut manager, mut plugin_warning) = match initialized {
-            Ok(manager) => (Some(manager), None),
+            Ok(manager) => (manager, None),
             Err(error) => (
                 None,
                 Some(format!("插件管理暂不可用，已有内容仍可读取。{error}")),
@@ -966,30 +966,35 @@ impl Workbench {
 #[cfg(not(target_arch = "wasm32"))]
 impl Workbench {
     pub fn open(path: &Path, package: Option<Package>) -> Result<Self> {
-        Ok(Self {
-            #[cfg(windows)]
-            oauth_accounts: Default::default(),
-            upload_plans: Default::default(),
-            history_deliveries: Default::default(),
-            http_tasks: Default::default(),
-            state: io_tasks::StateSlot::new(WorkbenchState::open(path, package)?),
-            channel_tasks: Default::default(),
-            #[cfg(windows)]
-            product_session_wire: Default::default(),
-        })
+        Ok(Self::from_native_state(WorkbenchState::open(path, package)?))
     }
     pub fn open_managed(root: &Path, package: Option<Package>) -> Result<Self> {
-        Ok(Self {
+        Ok(Self::from_native_state(WorkbenchState::open_managed(root, package)?))
+    }
+
+    /// The Android platform holds the app-private owner lock until this host is dropped.
+    #[cfg(target_os = "android")]
+    pub fn open_android_preview(session: morrow_core::audit::android::AndroidAuditSession) -> Result<Self> {
+        let state = WorkbenchState::with_manager(
+            storage::Storage::open_android(session),
+            Ok(None),
+            None,
+        )?;
+        Ok(Self::from_native_state(state))
+    }
+
+    fn from_native_state(state: WorkbenchState) -> Self {
+        Self {
             #[cfg(windows)]
             oauth_accounts: Default::default(),
             upload_plans: Default::default(),
             history_deliveries: Default::default(),
             http_tasks: Default::default(),
-            state: io_tasks::StateSlot::new(WorkbenchState::open_managed(root, package)?),
+            state: io_tasks::StateSlot::new(state),
             channel_tasks: Default::default(),
             #[cfg(windows)]
             product_session_wire: Default::default(),
-        })
+        }
     }
     pub(crate) fn local_state(&self) -> Result<&WorkbenchState> {
         self.state.local()

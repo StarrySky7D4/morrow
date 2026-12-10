@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart';
 import 'package:morrow_core_client/morrow_core_client.dart';
 import 'package:morrow_core_client/native_bridge.dart';
 
+import 'android_workbench_preview.dart';
 import 'main.dart' as application;
 
 Future<void> main(List<String> arguments) async {
@@ -28,6 +29,15 @@ Future<void> main(List<String> arguments) async {
     throw StateError('The bundled Android Rust core ABI check failed.');
   }
   debugPrint('Morrow Android bundled Rust core ABI verified.');
+
+  if (const bool.fromEnvironment('MORROW_ANDROID_WORKBENCH')) {
+    runApp(
+      const AndroidWorkbenchPreview(
+        qualify: bool.fromEnvironment('MORROW_ANDROID_AUDIT_QUALIFICATION'),
+      ),
+    );
+    return;
+  }
 
   if (const bool.fromEnvironment('MORROW_ANDROID_AUDIT_QUALIFICATION')) {
     WidgetsFlutterBinding.ensureInitialized();

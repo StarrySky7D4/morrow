@@ -172,6 +172,42 @@ pub fn respond(host: &mut Workbench, bytes: &[u8]) -> Result<Vec<u8>> {
     }
 }
 
+/// The Android preview uses the shared envelopes and projections. Writable
+/// commands and privileged control frames require a separate execution owner.
+#[cfg(target_os = "android")]
+pub fn respond_android_preview(host: &mut Workbench, bytes: &[u8]) -> Result<Vec<u8>> {
+    struct AndroidPreview<'a>(&'a mut Workbench);
+    impl ResponseTarget for AndroidPreview<'_> {
+        fn response_budget(&self, action: wire::Action) -> usize {
+            self.0.response_budget(action)
+        }
+        fn writable(&self) -> bool {
+            false
+        }
+        fn warning(&self) -> Option<&str> {
+            self.0.maintenance_warning()
+        }
+        fn dispatch(
+            &mut self,
+            request: wire::request::Reader<'_>,
+            response: wire::response::Builder<'_>,
+        ) -> Result<()> {
+            match request.get_action()? {
+                wire::Action::PageVersioned
+                | wire::Action::ReadVersioned
+                | wire::Action::ReadPreferences
+                | wire::Action::PendingPreferences
+                | wire::Action::ReadPreferencesPart
+                | wire::Action::AbortPreferences
+                | wire::Action::ReadUiLocale
+                | wire::Action::ReadUiFont => self.0.dispatch(request, response),
+                _ => Err("Android 工作台预览只支持读取内容和外观设置。".into()),
+            }
+        }
+    }
+    respond_target(&mut AndroidPreview(host), bytes)
+}
+
 /// The selected device Blob is separate from the bounded control frame.
 /// Reuse the normal reply/error envelope and the authoritative registry owner.
 pub fn respond_theme_package(

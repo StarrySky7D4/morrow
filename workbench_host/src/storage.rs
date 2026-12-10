@@ -4,16 +4,27 @@ use crate::Result;
 #[cfg(target_os = "windows")]
 use morrow_audit::session::{OpenMode, Session, SessionError};
 use morrow_core::dispatch::HostRuntime;
+#[cfg(target_os = "android")]
+use morrow_core::audit::android::AndroidAuditSession;
 use std::{
     ops::{Deref, DerefMut},
     path::Path,
 };
 
+#[cfg(target_os = "android")]
+enum AndroidOwner {
+    Audited(AndroidAuditSession),
+    #[cfg(test)]
+    Fixture(HostRuntime),
+}
+
 pub struct Storage {
     #[cfg(target_os = "windows")]
     session: Session,
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "android")))]
     host: HostRuntime,
+    #[cfg(target_os = "android")]
+    android: AndroidOwner,
     warning: Option<String>,
     #[cfg(all(test, feature = "fault-injection"))]
     fail_next_seal: bool,
@@ -25,10 +36,27 @@ impl Storage {
     // provider. Production open stays unsupported; maintenance still fails.
     #[cfg(all(test, not(target_os = "windows")))]
     pub(crate) fn test_from_runtime(host: HostRuntime) -> Self {
-        Self { host, warning: None,
+        Self {
+            #[cfg(not(target_os = "android"))]
+            host,
+            #[cfg(target_os = "android")]
+            android: AndroidOwner::Fixture(host),
+            warning: None,
             #[cfg(feature = "fault-injection")]
             fail_next_seal: false,
         }
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn open_android(session: AndroidAuditSession) -> Self {
+        let mut storage = Self {
+            android: AndroidOwner::Audited(session),
+            warning: None,
+            #[cfg(all(test, feature = "fault-injection"))]
+            fail_next_seal: false,
+        };
+        let _ = storage.flush_pending();
+        storage
     }
 
     #[cfg(target_os = "windows")]
@@ -138,7 +166,20 @@ impl Storage {
         }
         Ok(())
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "android")]
+    fn flush_impl(&mut self) -> Result<()> {
+        match &mut self.android {
+            AndroidOwner::Audited(session) => {
+                if session.flush(16)?.more_pending {
+                    return Err("bounded maintenance has more pending work".into());
+                }
+                Ok(())
+            }
+            #[cfg(test)]
+            AndroidOwner::Fixture(_) => Err("Protected storage unavailable".into()),
+        }
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "android")))]
     fn flush_impl(&mut self) -> Result<()> {
         Err("Protected storage unavailable".into())
     }
@@ -150,7 +191,13 @@ impl Deref for Storage {
         {
             self.session.runtime_ref()
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "android")]
+        match &self.android {
+            AndroidOwner::Audited(session) => session.runtime_ref(),
+            #[cfg(test)]
+            AndroidOwner::Fixture(host) => host,
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "android")))]
         {
             &self.host
         }
@@ -162,7 +209,13 @@ impl DerefMut for Storage {
         {
             self.session.runtime()
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "android")]
+        match &mut self.android {
+            AndroidOwner::Audited(session) => session.runtime(),
+            #[cfg(test)]
+            AndroidOwner::Fixture(host) => host,
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "android")))]
         {
             &mut self.host
         }

@@ -39,7 +39,20 @@ adb -s emulator-5580 shell am start -S -W -n dev.starrysky7d4.daemon.preview/dev
 
 验证包使用独立的 `no_backup/rust-audit-qualification-2` 和专用 Keystore 别名。Kotlin 用 Android Keystore 的 AES-GCM 密钥保护 Ed25519 种子，并持有 `FileChannel` 独占锁直至 Rust 完成封存并关闭数据库。种子由 Kotlin 直接交给 JNI，Flutter 通道只接收验证结果。首次模拟器尝试中，Rust 标准库文件锁返回 I/O 错误，现场保留在首个验证目录。[Rust Android 文件锁记录](https://github.com/rust-lang/rust/issues/148325)
 
-API 36 x86_64 AVD 已验证首次创建一张合成卡、提交一个操作、封存一个事件、冷启动后核对同一条记录，待封存队列为零。暂时移开加密密钥文件时拒绝打开，数据库摘要保持一致，恢复密钥后重开通过。独立 Android 进程持有锁时，应用拒绝第二个所有者，数据库摘要保持一致，释放后原库可重开。日常预览继续使用既有卡库；受保护宿主接入共享工作台协议和既有资料迁移仍待完成。
+API 36 x86_64 AVD 已验证首次创建一张合成卡、提交一个操作、封存一个事件、冷启动后核对同一条记录，待封存队列为零。暂时移开加密密钥文件时拒绝打开，数据库摘要保持一致，恢复密钥后重开通过。独立 Android 进程持有锁时，应用拒绝第二个所有者，数据库摘要保持一致，释放后原库可重开。
+
+### Android 只读工作台预览
+
+```powershell
+./tool/build_android.ps1 -Architecture android-x64 -WithRustCore -AndroidWorkbench
+./tool/build_android.ps1 -Architecture android-x64 -WithRustCore -AndroidWorkbench -AuditQualification
+```
+
+第一个命令启用共享工作台界面。用户可在应用内创建 `no_backup/rust-workbench-audited`，之后启动时打开该库。第二个命令生成调试验证包，从独立的 `no_backup/rust-workbench-qualification-2` 和专用 Keystore 别名读取一张经过封存的合成卡片。
+
+Android 在单一宿主线程上复用工作台的 Cap’n Proto 消息、卡片读取和外观配置读取。Kotlin 在整个 Rust 会话期间持有资料库锁。共享界面目前以只读方式运行，插件执行与旧 SharedPreferences 卡库迁移属于后续工作。日常调试包继续通过原入口读取旧卡库。
+
+2026-12-11 在 API 36、4 KiB、x86_64 模拟器上完成调试 APK 签名校验、首次创建及冷启动重开。共享界面在两次启动中都显示了同一张已封存的合成卡片，卡片详情可打开。宿主拒绝了更改界面语言的请求，语言设置保持原值。应用运行期间，独立 SQLite 进程无法取得排他锁。普通工作台预览也完成了手动创建空库和冷启动重开。前后核对旧 SharedPreferences 文件的 SHA-256 一致。
 
 ## test.58 ARM64 调试预览（2026-12-10）
 

@@ -1,6 +1,9 @@
 #![cfg(target_os = "android")]
 #![deny(unsafe_code)]
 
+#[cfg(feature = "embedded-workbench")]
+mod workbench;
+
 use jni::{
     EnvUnowned,
     errors::{Error, ThrowRuntimeExAndDefault},

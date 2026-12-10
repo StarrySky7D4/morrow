@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.util.Log
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import io.flutter.embedding.engine.FlutterEngine
@@ -16,9 +17,43 @@ class MainActivity : FlutterActivity() {
     private val exportRequest = 4107
     private var pendingExport: Pair<File, MethodChannel.Result>? = null
     private val fileWorker = Executors.newSingleThreadExecutor()
+    private val workbench = AndroidWorkbenchNative()
+    private var workbenchChannel: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        workbenchChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.morrow/android-workbench")
+            .also { channel ->
+                channel.setMethodCallHandler { call, result ->
+                    fileWorker.execute {
+                        try {
+                            val reply = when (call.method) {
+                                "exists", "start" -> {
+                                    val qualify = call.argument<Boolean>("qualify") == true
+                                    check(!qualify || (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0)
+                                    if (call.method == "exists") {
+                                        workbench.exists(noBackupFilesDir, qualify)
+                                    } else {
+                                        workbench.start(noBackupFilesDir, call.argument<Boolean>("create") == true, qualify)
+                                        null
+                                    }
+                                }
+                                "exchange" -> workbench.exchange(call.arguments as ByteArray)
+                                "close" -> workbench.close().let { null }
+                                else -> {
+                                    result.notImplemented()
+                                    return@execute
+                                }
+                            }
+                            result.success(reply)
+                        } catch (error: Exception) {
+                            result.error("workbench_failed", "Android 工作台操作失败。", error.message)
+                        } catch (_: UnsatisfiedLinkError) {
+                            result.error("workbench_unavailable", "Android 工作台宿主不可用。", null)
+                        }
+                    }
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.morrow/android-audit")
             .setMethodCallHandler { call, result ->
                 val qualify = call.method == "qualify"
@@ -127,6 +162,12 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         pendingExport?.second?.error("cancelled", "文件操作已取消，请重试。", null)
         pendingExport = null
+        workbenchChannel?.setMethodCallHandler(null)
+        fileWorker.execute {
+            runCatching { workbench.close() }.onFailure {
+                Log.e("MorrowWorkbench", "Android workbench shutdown failed", it)
+            }
+        }
         fileWorker.shutdown()
         super.onDestroy()
     }

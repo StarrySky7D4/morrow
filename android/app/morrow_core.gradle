@@ -29,6 +29,9 @@ abstract class BuildMorrowAndroidCore extends DefaultTask {
     @Input
     abstract Property<Boolean> getAuditQualification()
 
+    @Input
+    abstract Property<Boolean> getEmbeddedWorkbench()
+
     @OutputDirectory
     abstract DirectoryProperty getJniLibraries()
 
@@ -59,8 +62,11 @@ abstract class BuildMorrowAndroidCore extends DefaultTask {
             def arguments = ['cargo', 'rustc', '--manifest-path', "${crate}/Cargo.toml".toString(),
                 '--locked', '--lib', '--release', '--target', target, '--target-dir', cargoTarget.absolutePath]
             if (offline.get()) arguments.add('--offline')
-            if (crate == 'android_host' && auditQualification.get()) {
-                arguments.addAll(['--features', 'audit-qualification'])
+            if (crate == 'android_host') {
+                def features = []
+                if (auditQualification.get()) features.add('audit-qualification')
+                if (embeddedWorkbench.get()) features.add('embedded-workbench')
+                if (features) arguments.addAll(['--features', features.join(',')])
             }
             execOperations.exec {
                 workingDir sourceDirectory.get().asFile
@@ -107,6 +113,7 @@ androidComponents.onVariants(androidComponents.selector().all()) { variant ->
         abi.set(abiName)
         offline.set(gradle.startParameter.offline)
         auditQualification.set(providers.gradleProperty('morrowAuditQualification').map { it == 'true' }.orElse(false))
+        embeddedWorkbench.set(providers.gradleProperty('morrowAndroidWorkbench').map { it == 'true' }.orElse(false))
         jniLibraries.set(layout.buildDirectory.dir("generated/morrow-core/${variant.name}/${abiName}"))
         // Let Cargo own incremental invalidation for its source and dependency graph.
         outputs.upToDateWhen { false }

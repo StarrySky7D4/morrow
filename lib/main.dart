@@ -138,12 +138,14 @@ class MorrowApp extends StatefulWidget {
     this.themePlugins,
     this.tipPreferences,
     this.cardOrderPreferences,
+    this.pluginManagementAvailable = true,
   });
   final CardOrderPreferences? cardOrderPreferences;
   final TipPreferences? tipPreferences;
   final ThemePluginController? themePlugins;
   final Locale? initialLocale;
   final String? libraryDirectory;
+  final bool pluginManagementAvailable;
 
   /// Signals the first laid-out workbench, after restoration and localization.
   final VoidCallback? onFirstFrame;
@@ -665,6 +667,7 @@ class _MorrowAppState extends State<MorrowApp> {
       ),
       home: Studio(
         libraryDirectory: widget.libraryDirectory,
+        pluginManagementAvailable: widget.pluginManagementAvailable,
         desktopCaption: widget.nativeBackground != null && isWindowsDesktop,
         palette: palette,
         onTheme: (value) =>
@@ -897,11 +900,13 @@ class Studio extends StatefulWidget {
     this.libraryDirectory,
     this.desktopCaption = false,
     this.onSurfaces,
+    this.pluginManagementAvailable = true,
   });
   final ValueChanged<SurfaceSettings>? onSurfaces;
   final WorkbenchBackend? workbench;
   final String? libraryDirectory;
   final bool desktopCaption;
+  final bool pluginManagementAvailable;
   final Palette palette;
   final ValueChanged<StudioTheme> onTheme;
   final ValueChanged<GlassMode> onMode;
@@ -3342,16 +3347,19 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         runSpacing: 12,
         children: [
           Text(
-            l.mainReadOnlySettings,
+            widget.pluginManagementAvailable
+                ? l.mainReadOnlySettings
+                : l.mainDraftHandoffRecoveryReadOnly,
             style: TextStyle(color: p.ink, height: 1.5),
           ),
-          TextButton.icon(
-            key: const ValueKey('readonly-plugin-settings'),
-            style: TextButton.styleFrom(splashFactory: NoSplash.splashFactory),
-            onPressed: openPluginSettings,
-            icon: const Icon(Icons.extension_outlined),
-            label: Text(l.mainPluginSettings),
-          ),
+          if (widget.pluginManagementAvailable)
+            TextButton.icon(
+              key: const ValueKey('readonly-plugin-settings'),
+              style: TextButton.styleFrom(splashFactory: NoSplash.splashFactory),
+              onPressed: openPluginSettings,
+              icon: const Icon(Icons.extension_outlined),
+              label: Text(l.mainPluginSettings),
+            ),
         ],
       ),
     ),
@@ -3364,9 +3372,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         appearanceControls(showExpand: showExpand),
-        if (backend is WorkbenchPluginControl ||
-            backend is ExternalPluginControl ||
-            backend is WorkbenchProtectionBackup) ...[
+        if (widget.pluginManagementAvailable &&
+            (backend is WorkbenchPluginControl ||
+                backend is ExternalPluginControl ||
+                backend is WorkbenchProtectionBackup)) ...[
           const SizedBox(height: 20),
           Glass(
             p: p,
