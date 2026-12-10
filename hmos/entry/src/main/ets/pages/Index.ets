@@ -1952,6 +1952,14 @@ struct Index {
       const plan: ClipboardPastePlan = await this.prepareClipboardPlan(input, files, name, owner, spools);
       if (!owner() || !this.clipboardInput.isCurrent(input)) { throw new Error('剪贴板或插入位置已变化，未开始导入。'); }
       if (!plan.text && plan.attachments.length === 0) { throw new Error(plan.warnings.join('\n') || '剪贴板中没有可读取的内容。'); }
+      if (draft.dirty || draft.saving) {
+        // Confirm earlier input before the paste coordinator freezes its generation.
+        // A selection-only autosave can otherwise finish during text preflight.
+        await draft.flush();
+        if (!owner() || !this.clipboardInput.isCurrent(input)) {
+          throw new Error('保留草稿期间剪贴板或插入位置已变化，未开始导入。');
+        }
+      }
       await this.clipboardInput.dispose(input); input = undefined;
       const coordinator = new ClipboardPaste({
         read: (): ClipboardPasteBoundary => this.clipboardBoundary(draft, editor, name, owner),

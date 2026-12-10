@@ -245,6 +245,56 @@ test('text selection insertion uses actual Index + draft methods for every edita
     } finally { h.close(); }
   }
 });
+test('the same selection being saved during clipboard preflight does not cancel the paste', async () => {
+  const checking = deferred(), checked = deferred();
+  const h = harness([rich], { fieldEffect: async ({ request }) => {
+    if (request.text === 'before convertedter') { checking.resolve(); await checked.promise; }
+  } });
+  try {
+    h.page.draftSelectionChanged('description', 7, 9);
+    assert.equal(h.draft.dirty, true);
+    const pending = h.paste();
+    await checking.promise;
+    // Complete the same raw save an autosave can finish while the native count is pending.
+    await h.draft.flush();
+    assert.equal(h.draft.confirmed.generation, '2');
+    assert.equal(h.draft.confirmed.values.description.selection_extent, 9);
+    checked.resolve();
+    const result = await pending;
+    assert.equal(result.values.description.text, 'before convertedter');
+    assert.equal(result.values.description.selection_extent, 'before converted'.length);
+    const imports = h.events.filter(event => event.kind === 'native-import');
+    assert.equal(imports.length, 1);
+    assert.equal(imports[0].request.expected_generation, '2');
+    assert.equal(h.draft.confirmed.assets.length, 1);
+  } finally { checked.resolve(); h.close(); }
+});
+test('paste rechecks the selection and clipboard after saving earlier input', async () => {
+  for (const change of ['selection', 'clipboard']) {
+    const retained = deferred(), resume = deferred(), h = harness([rich]);
+    const flush = h.draft.flush.bind(h.draft);
+    h.draft.flush = async () => {
+      const confirmed = await flush();
+      retained.resolve();
+      await resume.promise;
+      return confirmed;
+    };
+    try {
+      h.page.draftSelectionChanged('description', 7, 9);
+      const pending = h.paste();
+      await retained.promise;
+      if (change === 'selection') { h.page.draftSelectionChanged('description', 0, 0); }
+      else { h.clipboard.state.count++; }
+      resume.resolve();
+      const result = await pending;
+      assert.equal(result.values.description.text, 'before after', change);
+      assert.equal(result.values.assets.length, 0, change);
+      assert.equal(h.events.some(event => event.kind === 'native-import'), false, change);
+      assert.match(result.message, /保留草稿期间剪贴板或插入位置已变化/);
+      assert.equal((await h.files.files.recover()).length, 0, change);
+    } finally { resume.resolve(); h.close(); }
+  }
+});
 test('native body table paste replaces the verified selection and retains exact TSV without reading the board', async () => {
   const tsv = 'Name\tCount\r\nOrchid\t12', table = '| Name | Count |\n| --- | --- |\n| Orchid | 12 |';
   const gate = deferred(), entered = deferred();
