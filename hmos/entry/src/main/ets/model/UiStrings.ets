@@ -1,6 +1,13 @@
 // Generated from the active Flutter ARB catalogs; protocol values remain Chinese.
 const messages: Record<string, Record<string, string>> = {
   "en": {
+    "退役已存草稿": "Retire saved draft",
+    "退役后可在草稿历史查看文字。附件副本将释放，如需保留请先导出草稿。": "The text will remain in draft history. To keep the attachment copies, export the draft before retiring it.",
+    "正在退役已存草稿…": "Retiring the saved draft…",
+    "退役结果待核对。": "Retirement needs verification.",
+    "核对原退役": "Check original retirement",
+    "草稿已退役，可在草稿历史查看。": "The draft was retired and is available in draft history.",
+    "退役未完成，请在列表中重新核对。": "Retirement was incomplete. Check the draft in the list.",
     "色彩罗盘": "Color wheel",
     "明度": "Brightness",
     "外观已更新，请重新打开色彩罗盘。": "Appearance has changed. Reopen the color wheel.",
@@ -1123,6 +1130,13 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "View lyrics"
   },
   "ja": {
+    "退役已存草稿": "保存済み下書きを終了",
+    "退役后可在草稿历史查看文字。附件副本将释放，如需保留请先导出草稿。": "本文は下書きの履歴で確認できます。添付ファイルのコピーを残す場合は、終了する前に下書きをエクスポートしてください。",
+    "正在退役已存草稿…": "保存済みの下書きを終了しています…",
+    "退役结果待核对。": "終了結果の確認が必要です。",
+    "核对原退役": "元の終了処理を確認",
+    "草稿已退役，可在草稿历史查看。": "下書きを終了しました。下書きの履歴で確認できます。",
+    "退役未完成，请在列表中重新核对。": "終了処理が完了しませんでした。一覧で下書きを確認してください。",
     "色彩罗盘": "カラーホイール",
     "明度": "明るさ",
     "外观已更新，请重新打开色彩罗盘。": "外観が変わりました。カラーホイールを開き直してください。",
@@ -2245,6 +2259,13 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "歌詞を表示"
   },
   "ko": {
+    "退役已存草稿": "저장된 초안 종료",
+    "退役后可在草稿历史查看文字。附件副本将释放，如需保留请先导出草稿。": "본문은 초안 기록에서 확인할 수 있습니다. 첨부 파일 사본을 보관하려면 종료하기 전에 초안을 내보내세요.",
+    "正在退役已存草稿…": "저장된 초안을 종료하는 중…",
+    "退役结果待核对。": "종료 결과를 확인해야 합니다.",
+    "核对原退役": "기존 종료 작업 확인",
+    "草稿已退役，可在草稿历史查看。": "초안이 종료되었습니다. 초안 기록에서 확인할 수 있습니다.",
+    "退役未完成，请在列表中重新核对。": "종료가 완료되지 않았습니다. 목록에서 초안을 확인하세요.",
     "色彩罗盘": "색상환",
     "明度": "밝기",
     "外观已更新，请重新打开色彩罗盘。": "모양이 변경되었습니다. 색상환을 다시 여세요.",
@@ -3367,6 +3388,13 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "가사 보기"
   },
   "de": {
+    "退役已存草稿": "Gespeicherten Entwurf abschließen",
+    "退役后可在草稿历史查看文字。附件副本将释放，如需保留请先导出草稿。": "Der Text bleibt im Entwurfsverlauf verfügbar. Um Anhangskopien zu behalten, exportiere den Entwurf vor dem Abschließen.",
+    "正在退役已存草稿…": "Gespeicherter Entwurf wird abgeschlossen…",
+    "退役结果待核对。": "Der Abschluss muss überprüft werden.",
+    "核对原退役": "Ursprünglichen Abschluss prüfen",
+    "草稿已退役，可在草稿历史查看。": "Der Entwurf wurde abgeschlossen und ist im Entwurfsverlauf verfügbar.",
+    "退役未完成，请在列表中重新核对。": "Der Abschluss ist unvollständig. Prüfe den Entwurf in der Liste.",
     "色彩罗盘": "Farbkreis",
     "明度": "Helligkeit",
     "外观已更新，请重新打开色彩罗盘。": "Das Erscheinungsbild wurde geändert. Öffne den Farbkreis erneut.",
@@ -4489,6 +4517,13 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "Liedtext ansehen"
   },
   "fr": {
+    "退役已存草稿": "Retirer le brouillon enregistré",
+    "退役后可在草稿历史查看文字。附件副本将释放，如需保留请先导出草稿。": "Le texte reste accessible dans l’historique des brouillons. Pour conserver les copies des pièces jointes, exportez le brouillon avant de le retirer.",
+    "正在退役已存草稿…": "Retrait du brouillon enregistré…",
+    "退役结果待核对。": "Le résultat du retrait doit être vérifié.",
+    "核对原退役": "Vérifier le retrait initial",
+    "草稿已退役，可在草稿历史查看。": "Le brouillon a été retiré et reste accessible dans l’historique.",
+    "退役未完成，请在列表中重新核对。": "Le retrait est incomplet. Vérifiez le brouillon dans la liste.",
     "色彩罗盘": "Cercle chromatique",
     "明度": "Luminosité",
     "外观已更新，请重新打开色彩罗盘。": "L’apparence a changé. Rouvrez le cercle chromatique.",
@@ -5611,6 +5646,13 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "Voir les paroles"
   },
   "es": {
+    "退役已存草稿": "Retirar borrador guardado",
+    "退役后可在草稿历史查看文字。附件副本将释放，如需保留请先导出草稿。": "El texto seguirá disponible en el historial de borradores. Para conservar las copias de los adjuntos, exporta el borrador antes de retirarlo.",
+    "正在退役已存草稿…": "Retirando el borrador guardado…",
+    "退役结果待核对。": "Hay que verificar el resultado del retiro.",
+    "核对原退役": "Verificar el retiro original",
+    "草稿已退役，可在草稿历史查看。": "El borrador se ha retirado y está en el historial.",
+    "退役未完成，请在列表中重新核对。": "El retiro quedó incompleto. Comprueba el borrador en la lista.",
     "色彩罗盘": "Rueda de color",
     "明度": "Brillo",
     "外观已更新，请重新打开色彩罗盘。": "La apariencia ha cambiado. Vuelve a abrir la rueda de color.",
@@ -6733,6 +6775,13 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "Ver letras"
   },
   "pt": {
+    "退役已存草稿": "Retirar rascunho salvo",
+    "退役后可在草稿历史查看文字。附件副本将释放，如需保留请先导出草稿。": "O texto continuará disponível no histórico de rascunhos. Para manter as cópias dos anexos, exporte o rascunho antes de retirá-lo.",
+    "正在退役已存草稿…": "Retirando o rascunho salvo…",
+    "退役结果待核对。": "É preciso verificar o resultado da retirada.",
+    "核对原退役": "Verificar a retirada original",
+    "草稿已退役，可在草稿历史查看。": "O rascunho foi retirado e está disponível no histórico.",
+    "退役未完成，请在列表中重新核对。": "A retirada está incompleta. Confira o rascunho na lista.",
     "色彩罗盘": "Círculo cromático",
     "明度": "Brilho",
     "外观已更新，请重新打开色彩罗盘。": "A aparência mudou. Abra novamente o círculo cromático.",
@@ -7855,6 +7904,13 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "Ver letras"
   },
   "ru": {
+    "退役已存草稿": "Завершить сохранённый черновик",
+    "退役后可在草稿历史查看文字。附件副本将释放，如需保留请先导出草稿。": "Текст останется в истории черновиков. Чтобы сохранить копии вложений, экспортируйте черновик перед завершением.",
+    "正在退役已存草稿…": "Завершение сохранённого черновика…",
+    "退役结果待核对。": "Необходимо проверить результат завершения.",
+    "核对原退役": "Проверить исходное завершение",
+    "草稿已退役，可在草稿历史查看。": "Черновик завершён и доступен в истории.",
+    "退役未完成，请在列表中重新核对。": "Завершение не выполнено. Проверьте черновик в списке.",
     "色彩罗盘": "Цветовой круг",
     "明度": "Яркость",
     "外观已更新，请重新打开色彩罗盘。": "Оформление изменено. Откройте цветовой круг заново.",

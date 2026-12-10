@@ -38,6 +38,7 @@ import { ClipboardFormat, ClipboardInput, ClipboardSnapshot, ClipboardSource } f
 import { ClipboardPaste, ClipboardPasteAttachment, ClipboardPastePlan, ClipboardPasteBoundary,
   ClipboardPasteIdentity, ClipboardPasteReceipt } from '../model/ClipboardPaste';
 import { writeLocalPlainText } from '../model/PlainClipboard';
+import { DraftReviewRetirement } from '../model/DraftReviewRetirement';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { uiText } from '../model/UiStrings';
 import { resolveUiLocale, uiLanguageChoices, uiLanguageNames } from '../model/UiLocale';
@@ -351,6 +352,7 @@ struct Index {
   @State draftsReturnToWorkbench: boolean = false;
   @State draftWorking: boolean = false;
   @State draftReview: DraftRecord | undefined = undefined;
+  @State private draftReviewRetirements: DraftReviewRetirement[] = [];
   @State draftActionBusy: boolean = false;
   @State draftDrawerStatus: string = '';
   @State draftHistoryOpen: boolean = false;
@@ -1236,7 +1238,8 @@ struct Index {
     catch (_) { this.draftDrawerStatus = '草稿列表未能刷新。'; }
   }
   private async inspectDraft(record: DraftRecord, resume: boolean = false): Promise<void> {
-    if (!this.draftActionsAvailable() || !this.activeDraftSnapshot(record)) { return; }
+    if (!this.draftActionsAvailable() || !this.activeDraftSnapshot(record) ||
+      resume && this.pendingReviewRetirement(record)) { return; }
     const cmd = new Command(); cmd.action = 'draft_read';
     cmd.id = record.scope.card_id; cmd.draft_id = record.scope.draft_id;
     this.draftActionBusy = true; this.draftDrawerStatus = '正在读取草稿…';
@@ -1256,6 +1259,84 @@ struct Index {
     } catch (_) {
       if (this.pageAlive && this.draftsOpen) { this.draftDrawerStatus = '草稿读取失败，请重试。'; }
     } finally { this.draftActionBusy = false; }
+  }
+  private pendingReviewRetirement(record: DraftRecord): DraftReviewRetirement | undefined {
+    return this.draftReviewRetirements.find((attempt: DraftReviewRetirement): boolean => attempt.matches(this.libraryScope, record));
+  }
+  private canRetireReviewedDraft(record: DraftRecord): boolean {
+    return this.draftActionsAvailable() && this.ready && !this.busy && !this.editorOpen && !this.editorDraft &&
+      !!this.draftReview && this.sameDraftSnapshot(record, this.draftReview) && !this.pendingReviewRetirement(record);
+  }
+  private confirmReviewedDraftRetirement(record: DraftRecord): void {
+    if (!this.canRetireReviewedDraft(record)) { return; }
+    const library = this.libraryScope;
+    const label = this.t('退役已存草稿');
+    this.getUIContext().showAlertDialog({ title: label,
+      message: (record.values.title.text || this.t('还没起名字的想法')) + '\n\n' +
+        this.t('退役后可在草稿历史查看文字。附件副本将释放，如需保留请先导出草稿。'),
+      primaryButton: { value: this.t('取消'), action: () => {} },
+      secondaryButton: { value: label, action: () => this.retireReviewedDraft(record, library) } });
+  }
+  private async retireReviewedDraft(record: DraftRecord, library: string): Promise<void> {
+    if (this.libraryScope !== library || !this.canRetireReviewedDraft(record)) { return; }
+    const read = new Command(); read.action = 'draft_read';
+    read.id = record.scope.card_id; read.draft_id = record.scope.draft_id;
+    this.draftActionBusy = true; this.draftDrawerStatus = '正在读取草稿…';
+    let attempt: DraftReviewRetirement | undefined;
+    try {
+      const current = await workbench.send(JSON.stringify(read));
+      if (!this.pageAlive || !this.foreground || !this.draftsOpen || this.libraryScope !== library ||
+        this.editorOpen || this.editorDraft || this.busy || this.studioClosing ||
+        !this.draftReview || !this.sameDraftSnapshot(record, this.draftReview)) {
+        if (this.pageAlive && this.libraryScope === library) { this.draftDrawerStatus = ''; }
+        return;
+      }
+      if (!current.ok || !Array.isArray(current.drafts)) { throw new Error(current.error); }
+      const observed = current.drafts[0];
+      if (current.drafts.length !== 1 || !observed || !this.sameDraftSnapshot(record, observed)) {
+        await this.refreshChangedDraft();
+        return;
+      }
+      validateRecord(observed, true);
+      attempt = new DraftReviewRetirement(observed, library, util.generateRandomUUID(true));
+      this.draftReviewRetirements = this.draftReviewRetirements.concat([attempt]);
+      this.draftDrawerStatus = '正在退役已存草稿…';
+      await attempt.start(wire => workbench.send(wire));
+      await this.finishReviewedDraftRetirement(attempt, true);
+    } catch (error) {
+      if (attempt && error instanceof DraftSaveFailure && error.knownRejected) {
+        await this.finishReviewedDraftRetirement(attempt, false);
+      } else if (this.pageAlive && this.libraryScope === library) {
+        this.draftDrawerStatus = attempt ? '退役结果待核对。' : '草稿读取失败，请重试。';
+      }
+    } finally { this.draftActionBusy = false; }
+  }
+  private async inspectReviewedDraftRetirement(attempt: DraftReviewRetirement): Promise<void> {
+    const isPending = (): boolean =>
+      this.pendingReviewRetirement(attempt.record)?.operation === attempt.operation && this.libraryScope === attempt.library;
+    if (!this.draftActionsAvailable() || !isPending()) { return; }
+    this.draftActionBusy = true; this.draftDrawerStatus = '正在读取草稿…';
+    try {
+      const retired = await attempt.inspect(wire => workbench.send(wire), () => this.pageAlive && this.foreground &&
+        this.draftsOpen && isPending());
+      await this.finishReviewedDraftRetirement(attempt, retired);
+    } catch (_) {
+      if (this.pageAlive && this.libraryScope === attempt.library) { this.draftDrawerStatus = '退役结果待核对。'; }
+    } finally { this.draftActionBusy = false; }
+  }
+  private async finishReviewedDraftRetirement(attempt: DraftReviewRetirement, retired: boolean): Promise<void> {
+    this.draftReviewRetirements = this.draftReviewRetirements.filter(
+      (value: DraftReviewRetirement): boolean => value.library !== attempt.library || value.operation !== attempt.operation);
+    if (!this.pageAlive || this.libraryScope !== attempt.library) { return; }
+    if (this.draftReview && attempt.matches(this.libraryScope, this.draftReview)) { this.draftReview = undefined; }
+    if (retired) {
+      this.draftRecords = this.draftRecords.filter((record: DraftRecord): boolean => !attempt.matches(this.libraryScope, record));
+      if (this.captureRequest?.draftId === attempt.record.scope.draft_id) { this.captureRequest = undefined; }
+    }
+    const status = retired ? '草稿已退役，可在草稿历史查看。' : '退役未完成，请在列表中重新核对。';
+    this.draftDrawerStatus = status;
+    try { await this.loadDrafts(); }
+    catch (_) { this.draftDrawerStatus = this.t(status) + '\n' + this.t('草稿列表未能刷新。'); }
   }
   private canExportDraft(record: DraftRecord): boolean {
     return this.draftActionsAvailable() && !!this.attachmentFiles && this.activeDraftSnapshot(record);
@@ -8828,6 +8909,14 @@ struct Index {
       Scroll() {
         Column({ space: 12 }) {
           this.BusinessNotice()
+          ForEach(this.draftReviewRetirements.filter((attempt: DraftReviewRetirement): boolean => attempt.library === this.libraryScope),
+            (attempt: DraftReviewRetirement) => {
+              Row({ space: 8 }) {
+                Text(attempt.record.values.title.text || this.t('还没起名字的想法')).fontSize(12).fontColor(this.ink())
+                  .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+                this.ReviewRetirementCheck(attempt, 'draft-list-retirement:' + attempt.record.scope.draft_id)
+              }.width('100%')
+            }, (attempt: DraftReviewRetirement): string => attempt.operation)
           if (this.businessListError.length > 0) { Text(this.businessListError).fontSize(11).fontColor(this.muted()) }
           if (this.businessIntents.length > 0) {
             Text('原保存请求').fontSize(14).fontColor(this.ink()).width('100%')
@@ -8877,7 +8966,8 @@ struct Index {
                 Button(this.t('导出草稿'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
                   .enabled(this.canExportDraft(record)).onClick(() => this.exportDraft(record)).id('draft-export:' + record.scope.draft_id)
                 Button(this.t('恢复编辑'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
-                  .enabled(this.draftActionsAvailable() && this.activeDraftSnapshot(record)).onClick(() => this.inspectDraft(record, true))
+                  .enabled(this.draftActionsAvailable() && this.activeDraftSnapshot(record) && !this.pendingReviewRetirement(record))
+                  .onClick(() => this.inspectDraft(record, true))
               }.width('100%')
             }.alignItems(HorizontalAlign.Start).width('100%').padding(16).backgroundColor('#0B7662BA').borderRadius(this.round(14))
               .id('draft-row:' + record.scope.draft_id)
@@ -9278,6 +9368,12 @@ struct Index {
   }
 
   @Builder
+  private ReviewRetirementCheck(attempt: DraftReviewRetirement, id: string) {
+    Button(this.t('核对原退役'), { type: ButtonType.Normal }).fontSize(12).height(40)
+      .fontColor(this.accent()).backgroundColor(Color.Transparent).enabled(this.draftActionsAvailable())
+      .onClick(() => this.inspectReviewedDraftRetirement(attempt)).id(id)
+  }
+  @Builder
   private DraftReviewFooter(record: DraftRecord) {
     Column() {
       if (this.draftDrawerStatus) {
@@ -9290,9 +9386,17 @@ struct Index {
         Button(this.t('导出草稿'), { type: ButtonType.Normal }).fontSize(12).height(40)
           .fontColor(this.accent()).backgroundColor(Color.Transparent).enabled(this.canExportDraft(record))
           .onClick(() => this.exportDraft(record)).id('draft-review-export')
+        if (this.pendingReviewRetirement(record)) {
+          this.ReviewRetirementCheck(this.pendingReviewRetirement(record)!, 'draft-review-retirement-check')
+        } else {
+          Button(this.t('退役已存草稿'), { type: ButtonType.Normal }).fontSize(12).height(40)
+            .fontColor(this.muted()).backgroundColor(Color.Transparent).enabled(this.canRetireReviewedDraft(record))
+            .onClick(() => this.confirmReviewedDraftRetirement(record)).id('draft-review-retire')
+        }
         Button(this.t('恢复编辑'), { type: ButtonType.Normal }).fontSize(12).height(40)
           .fontColor(this.accent()).backgroundColor(alpha(this.accent(), .14)).borderRadius(this.round(12))
-          .enabled(this.draftActionsAvailable()).onClick(() => this.inspectDraft(record, true)).id('draft-review-resume')
+          .enabled(this.draftActionsAvailable() && !this.pendingReviewRetirement(record))
+          .onClick(() => this.inspectDraft(record, true)).id('draft-review-resume')
       }.width('100%').id('draft-review-actions')
     }.width('100%').flexShrink(0)
   }
