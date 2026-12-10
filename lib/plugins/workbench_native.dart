@@ -839,8 +839,11 @@ class RustWorkbench
 
   /// Connect the shared controller to an already opened device-local host.
   /// Startup failure closes that owner; it never retries or initializes a library.
-  static Future<RustWorkbench> connect(WorkbenchChannel channel) async {
-    final result = RustWorkbench._(channel, null);
+  static Future<RustWorkbench> connect(
+    WorkbenchChannel channel, {
+    Directory? cache,
+  }) async {
+    final result = RustWorkbench._(channel, cache);
     try {
       await result._call(
         host.Action.pageVersioned,

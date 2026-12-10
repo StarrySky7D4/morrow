@@ -102,6 +102,8 @@ impl WorkbenchState {
     }
     pub(crate) fn plan_tasks_migration(&mut self, id: &str) -> Result<MigrationPlan> {
         self.prepare_write()?;
+        #[cfg(target_os = "android")]
+        self.require_android_migration_drafts_closed(id)?;
         let source = self.authorized_read(id)?;
         let plan = tasks_migration::Plan::prepare(
             &source,
@@ -112,6 +114,15 @@ impl WorkbenchState {
             card_id: id.into(),
             source_revision: source.summary().revision,
         })
+    }
+    #[cfg(target_os = "android")]
+    fn require_android_migration_drafts_closed(&self, id: &str) -> Result<()> {
+        if self.all_draft_metadata()?.iter().any(|slot| {
+            slot.active && slot.request.as_ref().is_some_and(|request| request.card_id == id)
+        }) {
+            return Err("Retire the saved draft before upgrading its checklist.".into());
+        }
+        Ok(())
     }
     pub(super) fn captured_task(&mut self, invocation: &Invocation) -> Result<Evidence> {
         #[cfg(target_os = "android")]
@@ -208,6 +219,8 @@ impl WorkbenchState {
                 repeated: true,
             });
         }
+        #[cfg(target_os = "android")]
+        self.require_android_migration_drafts_closed(id)?;
         let source = self.authorized_read(id)?;
         if source.summary().revision != source_revision {
             return Err("migration source revision conflict".into());

@@ -57,7 +57,7 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
         create: !exists && (create || widget.qualify),
         qualify: widget.qualify,
       );
-      opened = await RustWorkbench.connect(channel);
+      opened = await RustWorkbench.connect(channel, cache: channel.draftCache);
       if (widget.qualify) {
         await _verifySettingsReadOnly(opened);
         await _verifyCardWrites(opened);
@@ -395,6 +395,8 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
 
   Future<void> _close(RustWorkbench host) async {
     try {
+      final drafts = await host.prepareEditorDraftClose();
+      await host.finishEditorDraftClose(drafts);
       await host.close();
     } catch (error) {
       debugPrint('Morrow Android workbench shutdown: $error');

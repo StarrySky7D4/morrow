@@ -101,6 +101,7 @@ pub extern "system" fn Java_dev_morrow_morrow_1studio_AndroidWorkbenchNative_exc
     mut env: EnvUnowned<'local>,
     _receiver: JObject<'local>,
     frame: JByteArray<'local>,
+    draft_cache: JString<'local>,
 ) -> JByteArray<'local> {
     env.with_env(|env| -> Result<JByteArray<'local>, Error> {
         let result = if frame.len(env)? <= 128 * 1024 {
@@ -108,7 +109,7 @@ pub extern "system" fn Java_dev_morrow_morrow_1studio_AndroidWorkbenchNative_exc
             OWNER.with(|owner| -> sealing::Result<Vec<u8>> {
                 let mut owner = owner.borrow_mut();
                 let host = owner.as_mut().ok_or("Android workbench is closed")?;
-                respond_android_preview(host, &bytes)
+                respond_android_preview(host, &bytes, Path::new(&draft_cache.to_string()))
             })
         } else {
             Err("Android workbench request exceeds its size limit".into())

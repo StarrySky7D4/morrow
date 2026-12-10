@@ -12,9 +12,11 @@ class EditorDraftRecoveryDialog extends StatefulWidget {
     super.key,
     required this.runtime,
     required this.isCurrent,
+    this.canExport = true,
   });
   final WorkbenchEditorDraftRecovery runtime;
   final bool Function() isCurrent;
+  final bool canExport;
   @override
   State<EditorDraftRecoveryDialog> createState() =>
       _EditorDraftRecoveryDialogState();
@@ -155,6 +157,7 @@ class _EditorDraftRecoveryDialogState extends State<EditorDraftRecoveryDialog> {
                             widget.runtime.editorDrafts
                                 as EditorDraftHistoryControl,
                         isCurrent: widget.isCurrent,
+                        canExport: widget.canExport,
                       ),
                     );
                   },

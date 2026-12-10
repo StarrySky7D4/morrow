@@ -15,9 +15,10 @@ internal class AndroidWorkbenchNative(private val context: Context) {
     private var lease: AndroidAuditKey.Lease? = null
     private val runner = AndroidIsolatedRunner(context)
     private var qualifyRunner = false
+    private var draftCache: File? = null
 
     private external fun startHost(directory: String, seed: ByteArray, create: Boolean, qualify: Boolean, canRunGuest: Boolean)
-    private external fun exchangeHost(frame: ByteArray): ByteArray
+    private external fun exchangeHost(frame: ByteArray, draftCache: String): ByteArray
     private external fun legacyCardStatus(card: String, operation: String): String
     private external fun stageFile(card: String, name: String, kind: String, path: String, bytes: Long): String
     private external fun exportFile(card: String, attachment: String, path: String): ByteArray
@@ -42,15 +43,22 @@ internal class AndroidWorkbenchNative(private val context: Context) {
     fun exists(noBackupFilesDir: File, qualify: Boolean): Boolean =
         File(noBackupFilesDir, library(qualify).directory).exists()
 
-    fun start(noBackupFilesDir: File, create: Boolean, qualify: Boolean) {
+    fun start(noBackupFilesDir: File, create: Boolean, qualify: Boolean): String {
         check(lease == null) { "Android 内容库正在使用。" }
         System.loadLibrary("morrow_android_host")
         val acquired = AndroidAuditKey.acquire(noBackupFilesDir, create, library(qualify))
         try {
+            val previews = File(context.cacheDir, PREVIEW_DIRECTORY).canonicalFile
+            require(previews.parentFile == context.cacheDir.canonicalFile &&
+                (previews.isDirectory || previews.mkdirs()))
+            val cache = File(previews, "drafts-${UUID.randomUUID()}")
+            check(cache.mkdir()) { "无法创建草稿临时目录。" }
+            draftCache = cache
             val material = acquired.material
             startHost(material.directory, material.seed, material.create, qualify, Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
             lease = acquired
             qualifyRunner = qualify
+            return cache.path
         } catch (error: Throwable) {
             runCatching { acquired.close() }.exceptionOrNull()?.let(error::addSuppressed)
             throw error
@@ -61,7 +69,7 @@ internal class AndroidWorkbenchNative(private val context: Context) {
 
     fun exchange(frame: ByteArray): ByteArray {
         check(lease != null) { "Android 内容库尚未打开。" }
-        return exchangeHost(frame)
+        return exchangeHost(frame, checkNotNull(draftCache).path)
     }
 
     fun inspectLegacyCard(card: String, operation: String): String {
@@ -101,6 +109,7 @@ internal class AndroidWorkbenchNative(private val context: Context) {
         val acquired = lease ?: return
         lease = null
         qualifyRunner = false
+        draftCache = null
         acquired.use { finishHost() }
     }
 

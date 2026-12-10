@@ -1353,6 +1353,36 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (widget.androidWorkbenchPreview && state == AppLifecycleState.hidden) {
+      final runtime = _draftRuntimeFor(widget.workbench);
+      if (runtime != null) unawaited(_checkpointAndroidDrafts(runtime));
+    }
+  }
+
+  Future<void> _checkpointAndroidDrafts(
+    WorkbenchEditorDraftRuntime runtime,
+  ) async {
+    final workspace = runtime.editorDraftWorkspace;
+    if (workspace.disposed || workspace.preparingClose) return;
+    try {
+      workspace.captureViews();
+    } catch (_) {
+      // Capture records incomplete input on the original session for review.
+    }
+    await Future.wait([
+      for (final session in workspace.sessions)
+        if (session.dirty &&
+            !session.disposed &&
+            !session.autoSavePaused &&
+            !session.unknown &&
+            !session.conflicted &&
+            !session.captureBlocked)
+          session.flush().then<void>((_) {}, onError: (Object _) {}),
+    ]);
+  }
+
+  @override
   void didUpdateWidget(Studio oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(widget.workbench, oldWidget.workbench) ||
@@ -2329,11 +2359,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       else
         Expanded(child: searchField()),
       const SizedBox(width: 8),
-      if (!widget.androidWorkbenchPreview &&
-          (widget.workbench is WorkbenchEditorDraftRecovery ||
-              widget.workbench is WorkbenchEditorDraftHandoffProposalSupport ||
-              (widget.workbench is WorkbenchEditorRecovery &&
-                  widget.workbench is WorkbenchEditorDraftImportSupport)))
+      if (widget.workbench is WorkbenchEditorDraftRecovery ||
+          widget.workbench is WorkbenchEditorDraftHandoffProposalSupport ||
+          (widget.workbench is WorkbenchEditorRecovery &&
+              widget.workbench is WorkbenchEditorDraftImportSupport))
         PopupMenuButton<String>(
           key: const ValueKey('editor-recovery-open'),
           tooltip: l.mainEditorRecoveryTitle,
@@ -2383,7 +2412,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           onPressed: reviewEditorRecovery,
           icon: Icon(Icons.history_rounded, size: 19, color: p.muted),
         )
-      else if (!widget.androidWorkbenchPreview && widget.workbench is WorkbenchEditorDraftImportSupport)
+      else if (widget.workbench is WorkbenchEditorDraftImportSupport)
         IconButton(
           key: const ValueKey('draft-import-recovery-open'),
           tooltip: l.mainDraftImportRecoveryTitle,
@@ -4534,8 +4563,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   }
 
   WorkbenchEditorDraftRuntime? _draftRuntimeFor(WorkbenchBackend? backend) {
-    return !widget.androidWorkbenchPreview &&
-            backend is WorkbenchEditorDraftRuntime
+    return backend is WorkbenchEditorDraftRuntime
         ? backend as WorkbenchEditorDraftRuntime
         : null;
   }
@@ -4886,8 +4914,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     bool current() => mounted && identical(widget.workbench, backend);
     final route = DialogRoute<EditorDraftReview>(
       context: context,
-      builder: (_) =>
-          EditorDraftRecoveryDialog(runtime: runtime, isCurrent: current),
+      builder: (_) => EditorDraftRecoveryDialog(
+        runtime: runtime,
+        isCurrent: current,
+        canExport: !widget.androidWorkbenchPreview,
+      ),
     );
     _draftJournalRoute = route;
     final review = await Navigator.of(context, rootNavigator: true).push(route);
@@ -4910,6 +4941,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       builder: (_) => NewIdeaDialog(
         savedDraft: review,
         recoveryRuntime: runtime,
+        canExportSavedDraft: !widget.androidWorkbenchPreview,
         canResumeSavedDraft: retained != null ||
             (backend is WorkbenchEditorDraftResumeSupport &&
                 review.hasOriginalCommitOperation),
@@ -5135,6 +5167,20 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     Idea? upgraded;
     _pluginBusyOwner = backend;
     try {
+      if (backend is WorkbenchEditorDraftSupport) {
+        final drafts = await (backend as WorkbenchEditorDraftSupport)
+            .editorDrafts
+            .list();
+        if (!mounted || !identical(widget.workbench, backend)) return;
+        if (drafts.any((draft) => draft.cardId == idea.id && draft.active)) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(zh
+                ? '请先在「已保存的草稿」中结束该卡片的草稿，再升级任务清单。'
+                : 'Retire the saved draft for this card before upgrading its checklist.')),
+          );
+          return;
+        }
+      }
       final plan = await content.planMigration(idea.id);
       if (plan.sourceRevision != idea.contentRevision) {
         throw StateError('Card changed before the upgrade');
@@ -5681,6 +5727,7 @@ class NewIdeaDialog extends StatefulWidget {
     this.savedDraft,
     this.recoveryRuntime,
     this.canResumeSavedDraft = false,
+    this.canExportSavedDraft = true,
     this.autofocusTitle = true,
     this.targetId,
     this.initialFavorite = false,
@@ -5698,6 +5745,7 @@ class NewIdeaDialog extends StatefulWidget {
   final EditorDraftReview? savedDraft;
   final WorkbenchEditorDraftRecovery? recoveryRuntime;
   final bool canResumeSavedDraft;
+  final bool canExportSavedDraft;
   final bool autofocusTitle;
   final String initialCategory;
   final Future<PastedContent> Function()? readClipboard;
@@ -6792,7 +6840,7 @@ class _NewIdeaDialogState extends State<NewIdeaDialog> {
           ),
         ),
         actions: [
-          if (_readOnly && widget.recoveryRuntime != null)
+          if (_readOnly && widget.recoveryRuntime != null && widget.canExportSavedDraft)
             OutlinedButton(
               key: const ValueKey('idea-export-draft'),
               onPressed: importing ? null : _exportSavedDraft,

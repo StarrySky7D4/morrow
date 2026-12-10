@@ -22,6 +22,17 @@ impl WorkbenchState {
         Ok(())
     }
     pub fn plugin_status(&self) -> PluginStatus {
+        #[cfg(target_os = "android")]
+        if let Some(guest) = &self.android_guest {
+            return PluginStatus {
+                revision: 0,
+                digest: guest.connection.package_digest().map_or_else(Vec::new, |digest| digest.to_vec()),
+                enabled: true,
+                approved: true,
+                available: self.host.connection_phase(&guest.connection)
+                    == Ok(morrow_core::lifecycle::InstancePhase::Ready),
+            };
+        }
         let selection = self.manager.as_ref().and_then(|m| {
             self.bundle
                 .as_ref()

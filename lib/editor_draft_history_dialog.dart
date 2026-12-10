@@ -13,10 +13,12 @@ class EditorDraftHistoryDialog extends StatefulWidget {
     required this.control,
     required this.history,
     required this.isCurrent,
+    this.canExport = true,
   });
   final EditorDraftControl control;
   final EditorDraftHistoryControl history;
   final bool Function() isCurrent;
+  final bool canExport;
   @override
   State<EditorDraftHistoryDialog> createState() =>
       _EditorDraftHistoryDialogState();
@@ -366,10 +368,11 @@ class _EditorDraftHistoryDialogState extends State<EditorDraftHistoryDialog> {
                 : _maintain,
             child: Text(l.mainDraftHistoryMaintain),
           ),
-        TextButton(
-          onPressed: _busy || selected == null ? null : _export,
-          child: Text(l.mainDraftHistoryExport),
-        ),
+        if (widget.canExport)
+          TextButton(
+            onPressed: _busy || selected == null ? null : _export,
+            child: Text(l.mainDraftHistoryExport),
+          ),
         TextButton(
           key: const ValueKey('draft-history-archive'),
           onPressed:

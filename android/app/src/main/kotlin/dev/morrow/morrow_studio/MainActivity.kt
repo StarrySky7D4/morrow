@@ -35,7 +35,6 @@ class MainActivity : FlutterActivity() {
                                         workbench.exists(noBackupFilesDir, qualify)
                                     } else {
                                         workbench.start(noBackupFilesDir, call.argument<Boolean>("create") == true, qualify)
-                                        null
                                     }
                                 }
                                 "exchange" -> workbench.exchange(call.arguments as ByteArray)
@@ -108,15 +107,20 @@ class MainActivity : FlutterActivity() {
                     val file = File(requireNotNull(call.argument<String>("path"))).canonicalFile
                     val root = File(filesDir, "textures").canonicalFile
                     val previews = File(cacheDir, AndroidWorkbenchNative.PREVIEW_DIRECTORY).canonicalFile
+                    val parent = file.parentFile
+                    val draftAsset = parent != null && parent.parentFile == previews &&
+                        parent.name.startsWith("drafts-") &&
+                        file.name.matches(Regex("draft-(?:[0-9]+-[0-9]+\\.[a-z0-9]*|review-[0-9]+\\.bin)"))
                     require(file.isFile && (file.path.startsWith(root.path + File.separator) ||
-                        (previews.parentFile == cacheDir.canonicalFile && file.parentFile == previews))) {
+                        (previews.parentFile == cacheDir.canonicalFile &&
+                            (parent == previews || draftAsset)))) {
                         "已保存的附件不存在，请重新导入。"
                     }
                     val name = call.argument<String>("name")
                         ?.substringAfterLast('/')?.substringAfterLast('\\')
                         ?.takeIf { it.isNotBlank() } ?: file.name
                     val mime = MimeTypeMap.getSingleton()
-                        .getMimeTypeFromExtension(file.extension.lowercase())
+                        .getMimeTypeFromExtension(name.substringAfterLast('.', file.extension).lowercase())
                         ?: "application/octet-stream"
                     if (call.method == "open") {
                         val uri = FileProvider.getUriForFile(

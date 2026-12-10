@@ -175,8 +175,12 @@ pub fn respond(host: &mut Workbench, bytes: &[u8]) -> Result<Vec<u8>> {
 /// Android admits the device-local card and studio routes. Guest tasks run in
 /// the isolated executor and the audited owner remains the only writer.
 #[cfg(target_os = "android")]
-pub fn respond_android_preview(host: &mut Workbench, bytes: &[u8]) -> Result<Vec<u8>> {
-    struct AndroidPreview<'a>(&'a mut Workbench);
+pub fn respond_android_preview(
+    host: &mut Workbench,
+    bytes: &[u8],
+    draft_cache: &std::path::Path,
+) -> Result<Vec<u8>> {
+    struct AndroidPreview<'a>(&'a mut Workbench, &'a std::path::Path);
     impl ResponseTarget for AndroidPreview<'_> {
         fn response_budget(&self, action: wire::Action) -> usize {
             self.0.response_budget(action)
@@ -192,7 +196,22 @@ pub fn respond_android_preview(host: &mut Workbench, bytes: &[u8]) -> Result<Vec
             request: wire::request::Reader<'_>,
             response: wire::response::Builder<'_>,
         ) -> Result<()> {
-            match request.get_action()? {
+            let action = request.get_action()?;
+            let selected = text(request.get_selected_path())?;
+            if crate::editor_draft_api::is_action(action)
+                || crate::editor_draft_staging_api::is_action(action)
+            {
+                android_draft_path(action, &selected, self.1)?;
+                self.0.dispatch(request, response)?;
+                if requires_writable_state(action) {
+                    let _ = self.0.local_state_mut()?.host.flush_pending();
+                }
+                return Ok(());
+            }
+            if !selected.is_empty() {
+                return Err("Android workbench only uses app-owned draft file paths".into());
+            }
+            match action {
                 wire::Action::Read
                 | wire::Action::PageVersioned
                 | wire::Action::ReadVersioned
@@ -204,6 +223,8 @@ pub fn respond_android_preview(host: &mut Workbench, bytes: &[u8]) -> Result<Vec
                 | wire::Action::AbortCaptureUpload
                 | wire::Action::FinishPaste
                 | wire::Action::InspectEditorRecoveries
+                | wire::Action::InspectEditorCommit
+                | wire::Action::PluginState
                 | wire::Action::ReadPreferences
                 | wire::Action::PendingPreferences
                 | wire::Action::ReadPreferencesPart
@@ -230,7 +251,36 @@ pub fn respond_android_preview(host: &mut Workbench, bytes: &[u8]) -> Result<Vec
             }
         }
     }
-    respond_target(&mut AndroidPreview(host), bytes)
+    respond_target(&mut AndroidPreview(host, draft_cache), bytes)
+}
+
+#[cfg(target_os = "android")]
+fn android_draft_path(
+    action: wire::Action,
+    selected: &str,
+    cache: &std::path::Path,
+) -> Result<()> {
+    use wire::Action;
+    let input = matches!(action, Action::ImportEditorDraftAsset | Action::CompleteEditorDraftImport);
+    let output = matches!(
+        action,
+        Action::ExportEditorDraftAsset | Action::ExportEditorDraftCapture
+            | Action::ExportEditorDraftImport | Action::ExportEditorDraftHistory
+    );
+    // A repeated Complete may use the original confirmed import without a file.
+    if selected.is_empty() && !output && action != Action::ImportEditorDraftAsset {
+        return Ok(());
+    }
+    let path = std::path::Path::new(selected);
+    if (!input && !output) || !path.is_absolute() || path.parent() != Some(cache) {
+        return Err("Android draft file is outside its private cache".into());
+    }
+    if input && (path.canonicalize()? != path || !path.is_file()) {
+        return Err("Android draft input is not a private cached file".into());
+    }
+    // Output routes create their target exclusively. A pre-existing file or
+    // symlink cannot redirect or replace content.
+    Ok(())
 }
 
 /// The selected device Blob is separate from the bounded control frame.
