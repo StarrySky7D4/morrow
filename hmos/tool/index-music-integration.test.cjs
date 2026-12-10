@@ -27,7 +27,7 @@ function page(f) {
   } }, { filename });
   const p = new exports.ActualIndexMusic();
   Object.assign(p, { pageAlive: true, foreground: true, music: f.controller, musicView: f.controller.view(), musicEpoch: 0,
-    workspaceOffsets: new Map(), workspaceRestoreEpoch: 0,
+    workspaceOffsets: new Map(), workspaceRestoreEpoch: 0, libraryScope: '',
     finishGlassPaint() {},
     appearanceView: { state: 'ready', busy: false },
     async prepareLibraryAppearance() { events.push(['prepare-appearance']); },

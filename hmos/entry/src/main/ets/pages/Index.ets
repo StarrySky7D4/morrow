@@ -84,8 +84,8 @@ import { GlassBorderPaint, GlassMaterialRim, GlassMaterialAnimator, GlassPaint, 
 import { RecessedGlassRelief } from './RecessedGlassRelief';
 import { AmbientBackdrop, IdeaOrb, GlassRim, PaperBackdrop } from './StudioArtwork';
 import { common, wantConstant } from '@kit.AbilityKit';
-import { NodeContent, LazyVWaterFlowLayout, LazyVWaterFlowLayoutAttribute, ColorMetrics, FrameCallback, LengthMetrics,
-  KeyboardAvoidMode, window } from '@kit.ArkUI';
+import { NodeContent, LazyColumnLayout, LazyColumnLayoutAttribute, LazyVWaterFlowLayout, LazyVWaterFlowLayoutAttribute,
+  AnimatorResult, ColorMetrics, FrameCallback, LengthMetrics, KeyboardAvoidMode, window } from '@kit.ArkUI';
 import { KeyCode } from '@kit.InputKit';
 import { util } from '@kit.ArkTS';
 import native from 'libmorrow.so';
@@ -225,6 +225,49 @@ struct WorkspaceCardSlot {
     ForEach([this.value.card], (card: CardView) => {
       this.content(card, this.value)
     }, (card: CardView) => card.revision)
+  }
+}
+
+@Component
+struct WorkspaceQueryProgress {
+  @Prop accent: string = '';
+  @Prop @Watch('updateMotion') animate: boolean = false;
+  @State private segmentX: number = 34;
+  private animator: AnimatorResult | undefined = undefined;
+
+  aboutToAppear(): void { this.updateMotion(); }
+  aboutToDisappear(): void { this.stopMotion(); }
+
+  private stopMotion(): void {
+    const animator = this.animator;
+    this.animator = undefined;
+    if (animator) {
+      try { animator.cancel(); } catch (_) { /* The view has already detached. */ }
+    }
+  }
+
+  private updateMotion(): void {
+    this.stopMotion();
+    this.segmentX = 34;
+    if (!this.animate) { return; }
+    try {
+      const animator = this.getUIContext().createAnimator({
+        duration: 1500, easing: 'linear', delay: 0, begin: -32, end: 100,
+        fill: 'none', direction: 'normal', iterations: -1
+      });
+      this.animator = animator;
+      animator.onFrame = (value: number): void => {
+        if (this.animator === animator) { this.segmentX = value; }
+      };
+      animator.play();
+    } catch (_) { this.stopMotion(); }
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Start }) {
+      Row().width(32).height(4).backgroundColor(this.accent).borderRadius(2).translate({ x: this.segmentX })
+    }.width(100).height(4).backgroundColor(alpha(this.accent, .18)).borderRadius(2).clip(true)
+      .accessibilityLevel('no')
   }
 }
 
@@ -667,12 +710,20 @@ struct Index {
   private detailOffset: number = 0;
   private detailBeforePluginOffset: number = 0;
   private workspaceCards: CardDataSource = new CardDataSource();
+  private workspaceResultScope: string = '';
   private updateWorkspaceCards(): void {
     if (this.heldCard && !this.ownsCardDrag(this.heldCard)) { this.endCardDrag(); }
-    this.workspaceCards.replace(this.section, this.visibleCards());
+    const cards = this.visibleCards();
+    const scope = this.libraryScope + ':' + this.section;
+    // Keep only the current grid mounted during a blocking query. Membership
+    // for ordering, menus and attachment reads comes from the live query.
+    if (!this.workspaceQueryPending() || this.workspaceResultScope !== scope) {
+      this.workspaceResultScope = scope;
+      this.workspaceCards.replace(this.section, cards);
+    }
     const page = cardOrderPage(this.section);
     if (page) { this.cardOrder.setView(page, this.pageCards().map((c: CardView): string => c.id),
-      this.visibleCards().map((c: CardView): string => c.id), this.cardViewToken()); }
+      cards.map((c: CardView): string => c.id), this.cardViewToken()); }
     else { this.cardOrder.setView('', [], [], ''); }
     if (this.section === '收藏') { this.refreshWorkspaceCovers(); }
   }
@@ -688,15 +739,23 @@ struct Index {
       return reply.ids;
     }, (state: QueryState): void => this.acceptWorkspaceQuery(state));
   private acceptWorkspaceQuery(state: QueryState): void {
-    if (state.phase === 'loading' && !state.refreshing && !this.queryNeedsRestore) {
-      // Read the old offset before the native scroller can clamp it to the loading panel.
-      if (this.queryPhase === 'ready' || this.queryRefreshing) { this.rememberWorkspace(); }
-      this.cancelWorkspaceRestore();
-      this.queryNeedsRestore = true;
+    if (state.phase === 'loading' && !state.refreshing) {
+      if (this.keyboardMenuAnchor.startsWith('card:') || this.keyboardMenuAnchor.startsWith('workbench-menu:card:')) {
+        this.keyboardMenuAnchor = '';
+      }
+      if (!this.queryNeedsRestore) {
+        // Read the old offset before the native scroller can clamp it to the loading panel.
+        if (this.queryPhase === 'ready' || this.queryRefreshing) { this.rememberWorkspace(); }
+        this.cancelWorkspaceRestore();
+        this.queryNeedsRestore = true;
+      }
     }
     this.queryIds = state.ids; this.queryPhase = state.phase; this.queryRefreshing = state.refreshing;
     this.updateWorkspaceCards();
     if (state.phase === 'ready' && this.queryNeedsRestore) { this.restoreWorkspace(); }
+  }
+  private workspaceQueryPending(): boolean {
+    return this.section !== '回收站' && this.queryPhase === 'loading' && !this.queryRefreshing;
   }
   private workspaceContentChanged(): void {
     this.contentGeneration++; this.updateWorkspaceCards(); this.workspaceConditionsChanged(); this.updateMarkdown();
@@ -735,7 +794,7 @@ struct Index {
   private restoringWorkspace: boolean = false;
   private rememberWorkspace(): void {
     if (this.restoringWorkspace || this.settingsOpen || this.settingsTransitionBusy || this.queryNeedsRestore ||
-      (this.queryPhase === 'loading' && !this.queryRefreshing)) { return; }
+      this.workspaceQueryPending()) { return; }
     const y = Math.max(0, this.workspaceScroller.currentOffset().yOffset);
     this.workspaceOffsets.delete(this.section);
     this.workspaceOffsets.set(this.section, y);
@@ -1228,6 +1287,8 @@ struct Index {
         this.workspaceOffsets.clear();
         this.queryNeedsRestore = false;
         this.libraryScope = scope;
+        this.workspaceCards.replace(this.section, []);
+        this.queries.invalidate();
       }
       await this.prepareLibraryAppearance();
       if (!this.pageAlive) { return; }
@@ -7072,7 +7133,8 @@ struct Index {
     ReorderLine(prefix + insertion.side + ':' + insertion.target, insertion.side, this.accent())
   }
   private cardMenu(c: CardView): MenuElement[] {
-    const current = (): boolean => this.workbenchShortcutAvailable() &&
+    const current = (): boolean => this.workbenchShortcutAvailable() && !this.workspaceQueryPending() &&
+      this.workspaceCards.indexOf(this.section, c.id) !== -1 &&
       this.cards.find((card: CardView): boolean => card.id === c.id)?.source === c.source;
     const canChange = (): boolean => current() && this.canChangeCard(c);
     const items: MenuElement[] = [this.menuItem('查看详情', current, () => this.openDetail(c))];
@@ -7151,41 +7213,45 @@ struct Index {
     }.width('100%').padding({ bottom: 16 })
   }
   @Builder
+  WorkspaceStatus() {
+    if (this.workspaceQueryPending() || this.queryPhase === 'failed') {
+      Column({ space: 12 }) {
+        if (this.queryPhase === 'loading') {
+          WorkspaceQueryProgress({ accent: this.accent(),
+            animate: this.foreground && !this.searchComposing && !this.textureMotionReduced })
+          Text(this.t('正在筛选…')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.muted())
+            .id('query-loading')
+        } else {
+          Text(this.t('尚未确认筛选结果')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.muted())
+            .id('query-error')
+          Button(this.t('重试筛选'), { type: ButtonType.Normal }).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+            .fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
+            .id('query-retry').onClick(() => this.queries.retry())
+        }
+      }.width('100%').height(160).justifyContent(FlexAlign.Center).backgroundColor(this.glass())
+        .borderRadius(this.glassCorner(20, 'panel:query-status')).backdropBlur(this.backdropRadius(this.glassPaint('panel:query-status').blur))
+        .linearGradient(this.glassPaint('panel:query-status').gradient).border(this.glassBorder('query-status'))
+    } else if (this.visibleCards().length === 0) {
+      Column({ space: 12 }) {
+        this.Glyph(() => 0xf013c, 24, () => this.muted())
+        Text(this.t('这里还没有匹配的想法')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.muted()).id('query-empty')
+        Button(this.t('查看全部'), { type: ButtonType.Normal }).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+          .fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent).id('workbench-show-all')
+          .onClick(() => { this.clearWorkspaceSearch(); this.navigate('概览'); })
+      }.width('100%').height(160).justifyContent(FlexAlign.Center).backgroundColor(this.glass()).borderRadius(this.glassCorner(20, 'panel:empty'))
+        .backdropBlur(this.backdropRadius(this.glassPaint('panel:empty').blur)).linearGradient(this.glassPaint('panel:empty').gradient)
+        .overlay(this.Rim('empty', 20))
+        .onAreaChange((_, area: Area) => this.rememberSurface('empty', 20, area))
+        .border(this.glassBorder('empty'))
+        .id('component-menu-empty').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'empty'))
+        .bindContextMenuByResponseType(this.surfaceMenu('empty'), ResponseType.RightClick)
+        .bindMenu(this.keyboardMenuAnchor === 'empty', this.surfaceMenu('empty'),
+          { onDisappear: () => this.keyboardMenuDismissed('empty') })
+    }
+  }
+  @Builder
   WorkspaceFooter() {
     Column() {
-      if ((this.queryPhase === 'loading' && !this.queryRefreshing) || this.queryPhase === 'failed') {
-        Column({ space: 12 }) {
-          if (this.queryPhase === 'loading') {
-            LoadingProgress().width(24).height(24).color(this.accent()).enableLoading(!this.searchComposing)
-            Text(this.t('正在筛选…')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.muted())
-              .id('query-loading')
-          } else {
-            Text(this.t('尚未确认筛选结果')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.muted())
-              .id('query-error')
-            Button(this.t('重试筛选'), { type: ButtonType.Normal }).fontFamily(this.fontFamily || 'HarmonyOS Sans')
-              .fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
-              .id('query-retry').onClick(() => this.queries.retry())
-          }
-        }.width('100%').height(160).justifyContent(FlexAlign.Center).backgroundColor(this.glass())
-          .borderRadius(this.glassCorner(20, 'panel:query-status')).backdropBlur(this.backdropRadius(this.glassPaint('panel:query-status').blur))
-          .linearGradient(this.glassPaint('panel:query-status').gradient).border(this.glassBorder('query-status'))
-      } else if (this.visibleCards().length === 0) {
-        Column({ space: 12 }) {
-          this.Glyph(() => 0xf013c, 24, () => this.muted())
-          Text(this.t('这里还没有匹配的想法')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.muted()).id('query-empty')
-          Button(this.t('查看全部'), { type: ButtonType.Normal }).fontFamily(this.fontFamily || 'HarmonyOS Sans')
-            .fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent).id('workbench-show-all')
-            .onClick(() => { this.clearWorkspaceSearch(); this.navigate('概览'); })
-        }.width('100%').height(160).justifyContent(FlexAlign.Center).backgroundColor(this.glass()).borderRadius(this.glassCorner(20, 'panel:empty'))
-          .backdropBlur(this.backdropRadius(this.glassPaint('panel:empty').blur)).linearGradient(this.glassPaint('panel:empty').gradient)
-          .overlay(this.Rim('empty', 20))
-          .onAreaChange((_, area: Area) => this.rememberSurface('empty', 20, area))
-          .border(this.glassBorder('empty'))
-          .id('component-menu-empty').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'empty'))
-          .bindContextMenuByResponseType(this.surfaceMenu('empty'), ResponseType.RightClick)
-          .bindMenu(this.keyboardMenuAnchor === 'empty', this.surfaceMenu('empty'),
-            { onDisappear: () => this.keyboardMenuDismissed('empty') })
-      }
       Row({ space: 12 }) {
         this.Glyph(() => 0xf00d,  17, () => this.muted())
         TextInput({ text: this.capture, placeholder: this.t('脑海中闪过了什么？') }).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).placeholderFont({ size: 11 }).fontColor(this.ink()).placeholderColor(this.muted())
@@ -7216,25 +7282,30 @@ struct Index {
   Workspace() {
     Column() {
       Scroll(this.workspaceScroller) {
-        // Keep one viewport. Native lazy layout measures visible cards and
-        // nearby prefetch; the header/footer cannot sit in a parent Column.
-        LazyVWaterFlowLayout() {
-          LazyForEach(this.workspaceCards, (item: WorkspaceCard) => {
-            Stack() {
-              WorkspaceCardSlot({ value: item, content: this.WorkspaceCardContent.bind(this) })
-              if (this.cardInsertion?.target === item.card.id) {
-                this.ReorderGuide('card-insert:', this.cardInsertion!)
-              }
-            }.width('100%').opacity(this.dragSource === item.card.id ? .55 : 1).id('workspace-card:' + item.card.id)
-              .draggable(!item.card.deleted && this.canOrderCards())
-              .onDragStart((): DragItemInfo => this.beginCardDrag(item.card))
-              .onDragEnd((): void => this.endCardDrag())
-              .onVisibleAreaChange([0], (visible: boolean): void => this.rememberCardNode(item, visible))
-              .onDisAppear((): void => this.rememberCardNode(item, false))
-          }, (item: WorkspaceCard) => item.key)
-        }.columnsTemplate((this.section === '概览' && this.contentWidth >= 460) || (this.section === '进行中' && this.contentWidth >= 660) ? '1fr 1fr' : '1fr')
-          .columnsGap(LengthMetrics.vp(14)).rowsGap(LengthMetrics.vp(14))
-          .header(this.WorkspaceHeader).footer(this.WorkspaceFooter).width('100%')
+        LazyColumnLayout() {
+          this.WorkspaceHeader()
+          this.WorkspaceStatus()
+          LazyVWaterFlowLayout() {
+            LazyForEach(this.workspaceCards, (item: WorkspaceCard) => {
+              Stack() {
+                WorkspaceCardSlot({ value: item, content: this.WorkspaceCardContent.bind(this) })
+                if (this.cardInsertion?.target === item.card.id) {
+                  this.ReorderGuide('card-insert:', this.cardInsertion!)
+                }
+              }.width('100%').opacity(this.dragSource === item.card.id ? .55 : 1).id('workspace-card:' + item.card.id)
+                .draggable(!item.card.deleted && this.canOrderCards())
+                .onDragStart((): DragItemInfo => this.beginCardDrag(item.card))
+                .onDragEnd((): void => this.endCardDrag())
+                .onVisibleAreaChange([0], (visible: boolean): void => this.rememberCardNode(item, visible))
+                .onDisAppear((): void => this.rememberCardNode(item, false))
+            }, (item: WorkspaceCard) => item.key)
+          }.columnsTemplate((this.section === '概览' && this.contentWidth >= 460) || (this.section === '进行中' && this.contentWidth >= 660) ? '1fr 1fr' : '1fr')
+            .columnsGap(LengthMetrics.vp(14)).rowsGap(LengthMetrics.vp(14)).width('100%')
+            .visibility(this.workspaceQueryPending() ? Visibility.None : Visibility.Visible)
+            .enabled(!this.workspaceQueryPending())
+            .accessibilityLevel(this.workspaceQueryPending() ? 'no-hide-descendants' : 'auto')
+          this.WorkspaceFooter()
+        }.width('100%')
       }.scrollBar(BarState.Off).width('100%').layoutWeight(1).clip(true).align(Alignment.TopStart).id('workspace-scroll')
         .onAppear(() => this.restoreWorkspace()).onDidScroll((): void => this.workspaceScrolled())
         // Scrolling and the drop target outlive the lazy source card.

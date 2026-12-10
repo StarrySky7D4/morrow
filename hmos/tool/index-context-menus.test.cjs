@@ -10,7 +10,7 @@ const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEc
 const methods = [
   'topStudioDialog', 'foregroundSurfaceAvailable', 'workbenchShortcutAvailable', 'contextMenuAvailable', 'showKeyboardMenu',
   'keyboardMenuDismissed', 'workbenchMenuOpen', 'menuItem', 'canUseSurfaceAction', 'setDailyCompletion', 'dailyTaskMenu',
-  'surfaceMenu', 'cardMenu', 'workspaceSearchChanged', 'clearWorkspaceSearch', 'canCaptureIdea',
+  'surfaceMenu', 'cardMenu', 'workspaceQueryPending', 'workspaceSearchChanged', 'clearWorkspaceSearch', 'canCaptureIdea',
   'beginMaterial', 'finishMaterial', 'backSettings', 'materialTitle',
   'escapeForegroundFromShortcut', 'themeOverridesMaterials', 'material', 'materialIds', 'materialSource', 'materialSourceOptions', 'previewMaterials',
   'previewMaterial', 'applyMaterial', 'changeMaterial', 'setMaterialValue', 'editingOwnMaterial', 'statLabel', 'statCount', 'loadTipDraft', 'dailyTipIds'
@@ -32,6 +32,7 @@ function page(patch = {}) {
     pageAlive: true, ready: true, foreground: true, busy: false, pending: '', settingsOpen: false, settingsPage: '设置',
     editorOpen: false, detailId: '', draftsOpen: false, attachmentPreviewOpen: false, textureLinkOpen: false,
     keyboardMenuAnchor: '', businessWorking: false, section: '概览', search: '', capture: '', daily: [],
+    queryPhase: 'ready', queryRefreshing: false, workspaceCards: { indexOf: () => 0 },
     cards: [], materials: [], mode: '磨砂', glassOpacity: 76, locale: 'zh', tipTexts: new TipTexts(), tipRowAreas: new Map(), tipEpoch: 0,
     musicView: { lyricsOpen: false, canWrite: true, library: { show_lyrics: false } },
     t: name => name, label: name => name, businessPending: () => false,
@@ -284,4 +285,16 @@ test('a card menu keeps revision and delete-state checks when the commands are r
   assert.ok(!trashMenu.some(entry => entry.value === '编辑'));
   item(trashMenu, '撤销删除（8秒内）').action();
   assert.deepEqual(actions.at(-1), ['restore', 'card']);
+});
+
+test('a pending or changed result disables the menu of an old workbench card', () => {
+  const card = { id: 'card', title: 'Example', source: 'old', category: '灵感', deleted: false };
+  const { view, actions } = page({ cards: [card] });
+  const open = item(view.cardMenu(card), '查看详情');
+  view.queryPhase = 'loading';
+  open.action();
+  view.queryPhase = 'ready';
+  view.workspaceCards.indexOf = () => -1;
+  open.action();
+  assert.deepEqual(actions, []);
 });

@@ -4,14 +4,17 @@
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm'), assert = require('node:assert/strict');
 const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
 const sourcePath = path.resolve(__dirname,'../entry/src/main/ets/pages/Index.ets'), source = fs.readFileSync(sourcePath,'utf8');
+const indexDeclaration = source.match(/^struct Index \{/m);
+assert.ok(indexDeclaration, 'actual Index declaration');
+const indexSource = source.slice(indexDeclaration.index);
 const modelRoot = path.resolve(__dirname,'../entry/src/main/ets/model');
 const modelSources = new Map(['Appearance','AppearancePreferences','LibraryAppearance','TextureSource','TextureVideo','UiStrings','UiLocale','WorkspaceTips'].map(name=>[name,fs.readFileSync(path.join(modelRoot,name+'.ets'),'utf8')]));
 function member(name, property=false) {
-  const pattern=new RegExp('^  (?:@State\\s+|@Watch\\([^)]*\\)\\s+)*(?:private\\s+)?(?:async\\s+)?'+name+'(?=\\(|\\s*:)','m'),match=pattern.exec(source);
+  const pattern=new RegExp('^  (?:@State\\s+|@Watch\\([^)]*\\)\\s+)*(?:private\\s+)?(?:async\\s+)?'+name+'(?=\\(|\\s*:)','m'),match=pattern.exec(indexSource);
   assert.ok(match,'actual Index member exists: '+name);const prefix='class Actual {\n';
-  const parsed=ts.createSourceFile('actual.ts',prefix+source.slice(match.index)+'\n}',ts.ScriptTarget.ES2020,true,ts.ScriptKind.TS);
+  const parsed=ts.createSourceFile('actual.ts',prefix+indexSource.slice(match.index)+'\n}',ts.ScriptTarget.ES2020,true,ts.ScriptKind.TS);
   const node=parsed.statements[0]?.members?.[0];assert.ok(node&&(property?ts.isPropertyDeclaration(node):ts.isMethodDeclaration(node)),'actual boundary '+name);
-  assert.equal(node.name.getText(parsed),name);return source.slice(match.index,match.index+node.end-prefix.length).replace(/@State\s+|@Watch\([^)]*\)\s+/g,'');
+  assert.equal(node.name.getText(parsed),name);return indexSource.slice(match.index,match.index+node.end-prefix.length).replace(/@State\s+|@Watch\([^)]*\)\s+/g,'');
 }
 function compile(input,filename) {
   const result=ts.transpileModule(input,{fileName:filename,reportDiagnostics:true,
@@ -113,7 +116,8 @@ function harness(options={}) {
     finishGlassPaint(){},animateGlass(update){update();},
     directInput:controller,inputPolicy:controller,fieldPolicy:controller,todoDragPosition(){},closeAttachmentPreview(){},
     mediaPlayback:{pauseForBackground(){}},exitMediaFullscreen(){},bindInputRules(){},refreshFieldCounts(){},
-    markdown:controller,inlineImages:controller,queries:controller,cardOrder:controller,
+    markdown:controller,inlineImages:controller,queries:{...controller,invalidate(){}},cardOrder:controller,
+    workspaceCards:{replace(){}},
     muted:()=> '#777777',accent:()=> '#7662BA',surface:()=> '#FFFFFF',ink:()=> '#302D43',
     openSettings(name){ this.settingsPage=name; this.settingsOpen=true; }}); return result; }
   page=newPage();
