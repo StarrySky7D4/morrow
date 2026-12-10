@@ -12,8 +12,7 @@ extension _CardOrder on _StudioState {
   bool get canOrderCards =>
       canSelectCardSort &&
       menuWritable &&
-      (!(widget.workbench?.writable ?? false) ||
-          _queries.phase == QueryPhase.ready);
+      (!_usesHostQueries || _queries.phase == QueryPhase.ready);
   Object get cardOrderRevision => (
     section,
     filter,

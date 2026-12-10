@@ -2,9 +2,10 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
-import 'main.dart' show MorrowApp;
+import 'main.dart' show Idea, MorrowApp;
 import 'plugins/studio_storage.dart';
 import 'plugins/workbench_channel_android.dart';
+import 'plugins/workbench_backend.dart';
 import 'plugins/workbench_native.dart';
 
 class AndroidWorkbenchPreview extends StatefulWidget {
@@ -45,9 +46,9 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
         qualify: widget.qualify,
       );
       opened = await RustWorkbench.connect(channel);
-      final storage = await RustStudioStorage.open(opened);
       if (widget.qualify) {
-        await _verifyReadOnly(opened);
+        await _verifySettingsReadOnly(opened);
+        await _verifyCardWrites(opened);
         final lyrics = await opened.studio.parseLyrics('[00:01.25]Android');
         if (lyrics.length != 1 ||
             lyrics.single.time != const Duration(milliseconds: 1250) ||
@@ -56,9 +57,10 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
         }
         debugPrint('Morrow Android isolated studio lyrics verified.');
         debugPrint(
-          'Morrow Android shared workbench ${exists ? 'reopened' : 'created'} and rejected a write.',
+          'Morrow Android audited card writes ${exists ? 'reopened' : 'created'} and verified.',
         );
       }
+      final storage = await RustStudioStorage.open(opened);
       if (!mounted) return;
       _host = opened;
       _storage = storage;
@@ -72,18 +74,78 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
     }
   }
 
-  Future<void> _verifyReadOnly(RustWorkbench host) async {
+  Future<void> _verifySettingsReadOnly(RustWorkbench host) async {
     final current = await host.readUiLocale();
     try {
       await host.saveUiLocale(current == 'en' ? 'system' : 'en');
     } catch (error) {
-      if (error.toString().contains('Android 工作台预览只支持读取内容和外观设置。') &&
+      if (error.toString().contains('Android 工作台暂不支持此操作。') &&
           await host.readUiLocale() == current) {
         return;
       }
       rethrow;
     }
     throw StateError('Android workbench accepted a write during qualification');
+  }
+
+  Future<void> _verifyCardWrites(RustWorkbench host) async {
+    const id = 'android-workbench-write-v1';
+    const create = 'android-workbench-write-v1-create';
+    const edit = 'android-workbench-write-v1-edit';
+    const title = 'Android 卡片写入验证';
+    const editedTitle = 'Android 卡片编辑已封存';
+    Idea fixture(String name) => Idea(
+      name,
+      '通过隔离插件计算并由可信宿主提交。',
+      '灵感',
+      Idea.icons.first,
+      const Color(0xff2563eb),
+      id: id,
+    );
+    final existing = (await host.loadWorkspaceContent())
+        .where((idea) => idea.id == id)
+        .firstOrNull;
+    if (existing == null || existing.contentRevision == BigInt.one) {
+      for (var attempt = 0; attempt < 2; attempt++) {
+        final created = await host.apply(
+          PluginAction.create,
+          fixture(title),
+          operation: create,
+        );
+        if (created.contentRevision != BigInt.one || created.title != title) {
+          throw StateError('Android create receipt did not match');
+        }
+      }
+      for (var attempt = 0; attempt < 2; attempt++) {
+        final edited = await host.apply(
+          PluginAction.edit,
+          fixture(editedTitle),
+          operation: edit,
+          sourceRevision: BigInt.one,
+        );
+        if (edited.contentRevision != BigInt.two ||
+            edited.title != editedTitle) {
+          throw StateError('Android edit receipt did not match');
+        }
+      }
+    }
+    try {
+      await host.apply(
+        PluginAction.edit,
+        fixture('stale'),
+        operation: '$edit-stale',
+        sourceRevision: BigInt.one,
+      );
+      throw StateError('Android accepted a stale edit');
+    } catch (error) {
+      if (!error.toString().contains('revision conflict')) rethrow;
+    }
+    final saved = (await host.loadWorkspaceContent()).singleWhere(
+      (idea) => idea.id == id,
+    );
+    if (saved.contentRevision != BigInt.two || saved.title != editedTitle) {
+      throw StateError('Android stored edit did not match');
+    }
   }
 
   Future<void> _close(RustWorkbench host) async {
@@ -108,6 +170,7 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
         workbench: host,
         initialWarning: host.maintenanceWarning,
         pluginManagementAvailable: false,
+        textCardPreview: true,
       );
     }
     return MaterialApp(

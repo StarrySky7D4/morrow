@@ -172,70 +172,54 @@ pub fn respond(host: &mut Workbench, bytes: &[u8]) -> Result<Vec<u8>> {
     }
 }
 
-/// Android uses the shared envelopes and routes only pure studio tasks to the
-/// isolated executor. That executor receives no persistent content authority.
+/// Android admits the device-local card and studio routes. Guest tasks run in
+/// the isolated executor and the audited owner remains the only writer.
 #[cfg(target_os = "android")]
-pub fn respond_android_preview(
-    host: &mut Workbench,
-    bytes: &[u8],
-    mut execute: impl FnMut(&[u8]) -> Result<Vec<u8>>,
-) -> Result<Vec<u8>> {
-    use crate::{STUDIO_HANDLER, STUDIO_INPUT, STUDIO_OUTPUT};
-    use morrow_core::task::{Invocation, Transform, TransformResult};
-
-    type IsolatedExecutor<'a> = &'a mut dyn FnMut(&[u8]) -> Result<Vec<u8>>;
-    struct AndroidPreview<'a> {
-        host: &'a mut Workbench,
-        execute: IsolatedExecutor<'a>,
-    }
+pub fn respond_android_preview(host: &mut Workbench, bytes: &[u8]) -> Result<Vec<u8>> {
+    struct AndroidPreview<'a>(&'a mut Workbench);
     impl ResponseTarget for AndroidPreview<'_> {
         fn response_budget(&self, action: wire::Action) -> usize {
-            self.host.response_budget(action)
+            self.0.response_budget(action)
         }
         fn writable(&self) -> bool {
-            false
+            self.0.writable()
         }
         fn warning(&self) -> Option<&str> {
-            self.host.maintenance_warning()
+            self.0.maintenance_warning()
         }
         fn dispatch(
             &mut self,
             request: wire::request::Reader<'_>,
-            mut response: wire::response::Builder<'_>,
+            response: wire::response::Builder<'_>,
         ) -> Result<()> {
             match request.get_action()? {
-                wire::Action::PageVersioned
+                wire::Action::Read
+                | wire::Action::PageVersioned
                 | wire::Action::ReadVersioned
                 | wire::Action::ReadPreferences
                 | wire::Action::PendingPreferences
                 | wire::Action::ReadPreferencesPart
                 | wire::Action::AbortPreferences
                 | wire::Action::ReadUiLocale
-                | wire::Action::ReadUiFont => self.host.dispatch(request, response),
-                wire::Action::Service => {
-                    let state = self.host.local_state_mut()?;
-                    state.counter = state.counter.checked_add(1).ok_or("task counter exhausted")?;
-                    let task = Invocation::new_transform(
-                        &format!("studio-{}", state.counter),
-                        Transform {
-                            handler: STUDIO_HANDLER.into(),
-                            input_type: STUDIO_INPUT.into(),
-                            output_type: STUDIO_OUTPUT.into(),
-                            input: request.get_payload()?.to_vec(),
-                        },
-                    )?;
-                    let completed = (self.execute)(task.bytes())?;
-                    match task.verify_transform_result(&completed)? {
-                        TransformResult::Output(output) => response.set_payload(&output.bytes),
-                        TransformResult::Failure(failure) => return Err(failure.message.into()),
-                    }
+                | wire::Action::ReadUiFont
+                | wire::Action::Service => self.0.dispatch(request, response),
+                wire::Action::Capture
+                    if text(request.get_capture_scope())?.is_empty()
+                        && text(request.get_capture_parent())?.is_empty() =>
+                {
+                    self.0.dispatch(request, response)
+                }
+                wire::Action::Mutate => {
+                    self.0.dispatch(request, response)?;
+                    // A committed operation remains committed if sealing needs retry.
+                    let _ = self.0.local_state_mut()?.host.flush_pending();
                     Ok(())
                 }
-                _ => Err("Android 工作台预览只支持读取内容和外观设置。".into()),
+                _ => Err("Android 工作台暂不支持此操作。".into()),
             }
         }
     }
-    respond_target(&mut AndroidPreview { host, execute: &mut execute }, bytes)
+    respond_target(&mut AndroidPreview(host), bytes)
 }
 
 /// The selected device Blob is separate from the bounded control frame.

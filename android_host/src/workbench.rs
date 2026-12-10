@@ -18,18 +18,31 @@ thread_local! {
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_morrow_morrow_1studio_AndroidWorkbenchNative_startHost<'local>(
     mut env: EnvUnowned<'local>,
-    _receiver: JObject<'local>,
+    receiver: JObject<'local>,
     directory: JString<'local>,
     seed: JByteArray<'local>,
     create: jboolean,
     qualify: jboolean,
+    can_run_guest: jboolean,
 ) {
     env.with_env(|env| -> Result<(), Error> {
         let mut signed = Zeroizing::new([0i8; 32]);
         let result = if seed.len(env)? == 32 {
             seed.get_region(env, 0, &mut signed[..])?;
             let secret = Zeroizing::new(signed.map(|byte| byte as u8));
-            open(Path::new(&directory.to_string()), &secret, create, qualify)
+            let vm = env.get_java_vm()?;
+            let owner = env.new_global_ref(&receiver)?;
+            let transport = move |task: &[u8]| {
+                vm.attach_current_thread(|env| run_workbench_task(env, owner.as_obj(), task))
+            };
+            open(
+                Path::new(&directory.to_string()),
+                &secret,
+                create,
+                qualify,
+                can_run_guest,
+                transport,
+            )
         } else {
             Err("Android seed length is invalid".into())
         };
@@ -44,7 +57,14 @@ pub extern "system" fn Java_dev_morrow_morrow_1studio_AndroidWorkbenchNative_sta
     .resolve::<ThrowRuntimeExAndDefault>();
 }
 
-fn open(root: &Path, seed: &[u8; 32], create: bool, qualify: bool) -> sealing::Result<()> {
+fn open(
+    root: &Path,
+    seed: &[u8; 32],
+    create: bool,
+    qualify: bool,
+    can_run_guest: bool,
+    transport: impl FnMut(&[u8]) -> sealing::Result<Vec<u8>> + Send + 'static,
+) -> sealing::Result<()> {
     if qualify && !cfg!(feature = "audit-qualification") {
         return Err("Android workbench qualification is disabled".into());
     }
@@ -59,7 +79,16 @@ fn open(root: &Path, seed: &[u8; 32], create: bool, qualify: bool) -> sealing::R
         if qualify {
             verify_fixture(&mut session, create)?;
         }
-        *owner = Some(Workbench::open_android_preview(session)?);
+        let package = can_run_guest
+            .then(|| {
+                morrow_workbench_host::builtin_package::build(include_bytes!(env!(
+                    "MORROW_ANDROID_GUEST"
+                )))
+            })
+            .transpose()?;
+        *owner = Some(Workbench::open_android_preview(
+            session, package, transport,
+        )?);
         Ok(())
     })
 }
@@ -70,7 +99,7 @@ pub extern "system" fn Java_dev_morrow_morrow_1studio_AndroidWorkbenchNative_exc
     'local,
 >(
     mut env: EnvUnowned<'local>,
-    receiver: JObject<'local>,
+    _receiver: JObject<'local>,
     frame: JByteArray<'local>,
 ) -> JByteArray<'local> {
     env.with_env(|env| -> Result<JByteArray<'local>, Error> {
@@ -79,7 +108,7 @@ pub extern "system" fn Java_dev_morrow_morrow_1studio_AndroidWorkbenchNative_exc
             OWNER.with(|owner| -> sealing::Result<Vec<u8>> {
                 let mut owner = owner.borrow_mut();
                 let host = owner.as_mut().ok_or("Android workbench is closed")?;
-                respond_android_preview(host, &bytes, |task| run_studio_task(env, &receiver, task))
+                respond_android_preview(host, &bytes)
             })
         } else {
             Err("Android workbench request exceeds its size limit".into())
@@ -98,7 +127,7 @@ pub extern "system" fn Java_dev_morrow_morrow_1studio_AndroidWorkbenchNative_exc
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
-fn run_studio_task(
+fn run_workbench_task(
     env: &mut Env<'_>,
     receiver: &JObject<'_>,
     task: &[u8],
@@ -107,7 +136,7 @@ fn run_studio_task(
     let digest = env.new_string(env!("MORROW_ANDROID_GUEST_SHA256"))?;
     let reply = env.call_method(
         receiver,
-        jni::jni_str!("runStudioTask"),
+        jni::jni_str!("runWorkbenchTask"),
         jni::jni_sig!("([BLjava/lang/String;)[B"),
         &[JValue::Object(&task), JValue::Object(&digest)],
     );
@@ -120,7 +149,7 @@ fn run_studio_task(
         Err(error) => return Err(error.into()),
     };
     let reply = JByteArray::cast_local(env, reply)?;
-    if reply.is_null() || !(1..=128 * 1024).contains(&reply.len(env)?) {
+    if reply.is_null() || !(9..=128 * 1024 + 8).contains(&reply.len(env)?) {
         return Err("Android 独立插件服务未返回有效结果。".into());
     }
     Ok(env.convert_byte_array(&reply)?)
@@ -188,6 +217,8 @@ fn verify_fixture(session: &mut AndroidAuditSession, create: bool) -> sealing::R
                 "Android workbench qualification seal did not confirm the synthetic card".into(),
             );
         }
+    } else if session.flush(16)?.more_pending {
+        return Err("Android qualification audit still has pending work".into());
     }
     let store = session.runtime_ref().store_local();
     store.integrity_check()?;
@@ -199,6 +230,39 @@ fn verify_fixture(session: &mut AndroidAuditSession, create: bool) -> sealing::R
         || store.pending_usage()? != (0, 0)
     {
         return Err("Android workbench qualification evidence does not match".into());
+    }
+    const WRITE_ID: &str = "android-workbench-write-v1";
+    if let Some(card) = store.card(WRITE_ID)? {
+        let current_revision = card.summary().revision;
+        let operations = [
+            "android-workbench-write-v1-create",
+            "android-workbench-write-v1-edit",
+        ];
+        if !(1..=operations.len() as u64).contains(&current_revision) {
+            return Err("Android qualification card has an unexpected revision".into());
+        }
+        for (index, operation) in operations
+            .into_iter()
+            .take(current_revision as usize)
+            .enumerate()
+        {
+            let (commit, receipt) = store
+                .operation_commit(WRITE_ID, operation)?
+                .ok_or("missing Android card commit")?;
+            let evidence = store.operation_evidence(WRITE_ID, operation)?;
+            let [evidence] = evidence.as_slice() else {
+                return Err(
+                    "Android card commit did not retain one guest observation batch".into(),
+                );
+            };
+            let projected = morrow_workbench_host::projection::verify_commit(&commit, evidence)?;
+            if receipt.revision != index as u64 + 1
+                || (receipt.revision == current_revision
+                    && projected.card.encode() != card.encode())
+            {
+                return Err("Android card commit and persisted card disagree".into());
+            }
+        }
     }
     Ok(())
 }

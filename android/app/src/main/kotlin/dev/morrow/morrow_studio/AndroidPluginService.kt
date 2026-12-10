@@ -45,10 +45,10 @@ class AndroidPluginService : Service() {
                 System.loadLibrary("morrow_android_runner")
                 executeTask(digest, task)
             } catch (error: Exception) {
-                Log.w("MorrowAndroidRunner", "Isolated studio task rejected", error)
+                Log.w("MorrowAndroidRunner", "Isolated workbench task rejected", error)
                 null
             } catch (error: LinkageError) {
-                Log.w("MorrowAndroidRunner", "Isolated studio engine unavailable", error)
+                Log.w("MorrowAndroidRunner", "Isolated workbench engine unavailable", error)
                 null
             }
             val response = Message.obtain().apply {

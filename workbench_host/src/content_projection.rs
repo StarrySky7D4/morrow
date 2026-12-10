@@ -106,17 +106,11 @@ impl WorkbenchState {
                 }
                 self.grant(&id, GrantKind::CreateContent)?;
                 let start = self.start;
-                let result = self.host.create_content_with_evidence(
-                    self.pool
-                        .root(self.plugin.as_ref().ok_or("plugin unavailable")?)?
-                        .connection(),
-                    &operation,
-                    &card,
-                    evidence,
-                    || now(start),
-                );
+                let result = self.with_content_connection(|host, connection| {
+                    Ok(host.create_content_with_evidence(connection, &operation, &card, evidence, || now(start))?)
+                });
                 self.revoke(&id, GrantKind::CreateContent)?;
-                Ok(result?)
+                result
             }
             StoredAction::SetContent(value) => {
                 let attachments = value
@@ -153,16 +147,11 @@ impl WorkbenchState {
                 }
                 self.grant(&id, GrantKind::EditContent)?;
                 let start = self.start;
-                let result = self.host.edit_content_with_evidence(
-                    self.pool
-                        .root(self.plugin.as_ref().ok_or("plugin unavailable")?)?
-                        .connection(),
-                    &change,
-                    evidence,
-                    || now(start),
-                );
+                let result = self.with_content_connection(|host, connection| {
+                    Ok(host.edit_content_with_evidence(connection, &change, evidence, || now(start))?)
+                });
                 self.revoke(&id, GrantKind::EditContent)?;
-                Ok(result?)
+                result
             }
             _ => Err("unsupported projected command".into()),
         }

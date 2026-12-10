@@ -20,6 +20,9 @@ const STUDIO_HANDLER: &str = "studio.command";
 const STUDIO_INPUT: &str = "morrow.studio.request.v1";
 const STUDIO_OUTPUT: &str = "morrow.studio.response.v1";
 mod platform;
+pub mod builtin_package;
+#[cfg(target_os = "android")]
+mod android;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod product_gate;
 #[cfg(not(target_arch = "wasm32"))]
@@ -182,6 +185,8 @@ pub(crate) struct WorkbenchState {
     #[cfg(not(target_arch = "wasm32"))]
     local_channel_owner: Option<channel_binding::OwnerBinding>,
     host: storage::Storage,
+    #[cfg(target_os = "android")]
+    android_guest: Option<android::AndroidGuest>,
     plugin: Option<Session>,
     pool: Pool,
     manager: Option<Manager>,
@@ -307,6 +312,8 @@ impl WorkbenchState {
             #[cfg(not(target_arch = "wasm32"))]
             local_channel_owner: None,
             host,
+            #[cfg(target_os = "android")]
+            android_guest: None,
             plugin,
             pool,
             manager,
@@ -366,13 +373,24 @@ impl WorkbenchState {
         }
         let closed = self.pool.close_all(&mut self.host);
         self.plugin = None;
+        #[cfg(target_os = "android")]
+        let android_closed = self.android_guest.take()
+            .map(|guest| self.host.disconnect(&guest.connection)).transpose();
         self.capture_scopes.clear();
         // Disconnecting instances must not prevent a pending durable audit flush attempt.
         let flushed = self.host.flush_pending();
         closed?;
+        #[cfg(target_os = "android")]
+        android_closed?;
         flushed
     }
     pub fn writable(&self) -> bool {
+        #[cfg(target_os = "android")]
+        if let Some(guest) = &self.android_guest {
+            return self.host.warning().is_none()
+                && self.host.connection_phase(&guest.connection)
+                    == Ok(morrow_core::lifecycle::InstancePhase::Ready);
+        }
         let host = &self.host;
         self.host.warning().is_none()
             && self.plugin_status().approved
@@ -405,6 +423,10 @@ impl WorkbenchState {
     }
     fn grant(&mut self, id: &str, kind: GrantKind) -> Result<()> {
         let time = now(self.start);
+        #[cfg(target_os = "android")]
+        if let Some(guest) = &mut self.android_guest {
+            return Ok(self.host.grant(&mut guest.connection, kind, id, time.saturating_add(5000), time)?);
+        }
         self.pool.grant_root(
             &mut self.host,
             self.plugin.as_ref().ok_or("plugin unavailable")?,
@@ -416,6 +438,10 @@ impl WorkbenchState {
         Ok(())
     }
     fn revoke(&mut self, id: &str, kind: GrantKind) -> Result<()> {
+        #[cfg(target_os = "android")]
+        if let Some(guest) = &mut self.android_guest {
+            return Ok(self.host.revoke(&mut guest.connection, kind, id)?);
+        }
         self.pool.revoke_root(
             &mut self.host,
             self.plugin.as_ref().ok_or("plugin unavailable")?,
@@ -446,6 +472,12 @@ impl WorkbenchState {
                 input: codec::encode_request(&input)?,
             },
         )?;
+        #[cfg(target_os = "android")]
+        if let Some(guest) = &mut self.android_guest {
+            let package = self.bundle.as_ref().ok_or("Android workbench package unavailable")?;
+            let (bytes, evidence) = guest.run(package, &task, capture)?;
+            return Ok((codec::decode_response(&bytes)?, evidence));
+        }
         let start = self.start;
         let result = if capture {
             self.pool
@@ -517,15 +549,22 @@ impl WorkbenchState {
     fn authorized_read(&mut self, id: &str) -> Result<CardRecord> {
         self.grant(id, GrantKind::ReadContent)?;
         let start = self.start;
-        let result = self.host.read_content(
-            self.pool
-                .root(self.plugin.as_ref().ok_or("plugin unavailable")?)?
-                .connection(),
-            id,
-            || now(start),
-        );
+        let result = self.with_content_connection(|host, connection| {
+            Ok(host.read_content(connection, id, || now(start))?)
+        });
         self.revoke(id, GrantKind::ReadContent)?;
-        Ok(result?)
+        result
+    }
+    fn with_content_connection<T>(
+        &mut self,
+        operation: impl FnOnce(&mut storage::Storage, &morrow_core::dispatch::Connection) -> Result<T>,
+    ) -> Result<T> {
+        #[cfg(target_os = "android")]
+        if let Some(guest) = &self.android_guest {
+            return operation(&mut self.host, &guest.connection);
+        }
+        let instance = self.pool.root(self.plugin.as_ref().ok_or("plugin unavailable")?)?;
+        operation(&mut self.host, instance.connection())
     }
     /// Called only with a platform-selected stream, never a guest path. A staged
     /// attachment is scoped to the destination card and survives failed commits.
@@ -718,6 +757,11 @@ impl WorkbenchState {
                 input,
             },
         )?;
+        #[cfg(target_os = "android")]
+        if let Some(guest) = &mut self.android_guest {
+            let package = self.bundle.as_ref().ok_or("Android workbench package unavailable")?;
+            return Ok(guest.run(package, &task, false)?.0);
+        }
         let start = self.start;
         let result = self.pool.run_task(
             self.manager.as_ref().ok_or("plugin manager unavailable")?,
@@ -751,6 +795,10 @@ impl Drop for WorkbenchState {
         }
         let _ = self.pool.close_all(&mut self.host);
         self.plugin = None;
+        #[cfg(target_os = "android")]
+        if let Some(guest) = self.android_guest.take() {
+            let _ = self.host.disconnect(&guest.connection);
+        }
         self.capture_scopes.clear();
     }
 }
@@ -972,12 +1020,21 @@ impl Workbench {
 
     /// The Android platform holds the app-private owner lock until this host is dropped.
     #[cfg(target_os = "android")]
-    pub fn open_android_preview(session: morrow_core::audit::android::AndroidAuditSession) -> Result<Self> {
-        let state = WorkbenchState::with_manager(
+    pub fn open_android_preview(
+        session: morrow_core::audit::android::AndroidAuditSession,
+        package: Option<Package>,
+        transport: impl FnMut(&[u8]) -> Result<Vec<u8>> + Send + 'static,
+    ) -> Result<Self> {
+        let mut state = WorkbenchState::with_manager(
             storage::Storage::open_android(session),
             Ok(None),
-            None,
+            package,
         )?;
+        if let Some(package) = &state.bundle {
+            let approved = [GrantKind::ReadContent, GrantKind::CreateContent, GrantKind::EditContent].into();
+            let connection = state.host.connect_package_approved(package, &approved)?;
+            state.android_guest = Some(android::AndroidGuest::new(connection, transport));
+        }
         Ok(Self::from_native_state(state))
     }
 

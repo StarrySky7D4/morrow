@@ -3229,11 +3229,16 @@ class RustWorkbench
     Idea idea, {
     String text = '',
     bool flag = false,
+    String? operation,
+    BigInt? sourceRevision,
   }) async {
     if (idea.contentOwner != null && !identical(idea.contentOwner, this)) {
       throw const FormatException('Content belongs to another workbench');
     }
     if (idea.versioned != null) {
+      if (operation != null || sourceRevision != null) {
+        throw ArgumentError('Use the versioned content API for a fixed operation');
+      }
       return _applyVersionedWorkspaceAction(
         this,
         action,
@@ -3273,10 +3278,10 @@ class RustWorkbench
       configure: (r) {
         r.id = idea.id;
         r.operation =
-            'ui-${DateTime.now().microsecondsSinceEpoch}-${_sequence++}';
+            operation ?? 'ui-${DateTime.now().microsecondsSinceEpoch}-${_sequence++}';
         r.revisionBigInt = action == PluginAction.create
             ? BigInt.zero
-            : _revisions[idea.id] ?? BigInt.zero;
+            : sourceRevision ?? _revisions[idea.id] ?? BigInt.zero;
         r.payload = bytes;
       },
     );

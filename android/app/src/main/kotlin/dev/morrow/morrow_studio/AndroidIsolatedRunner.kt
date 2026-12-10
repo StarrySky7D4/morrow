@@ -20,6 +20,7 @@ internal object AndroidRunnerMessage {
     const val RUN = 1
     const val FINISHED = 2
     const val MAX_FRAME_BYTES = 128 * 1024
+    const val MAX_RESULT_BYTES = MAX_FRAME_BYTES + 8
     const val GENERATION = "generation"
     const val DIGEST = "digest"
     const val FRAME = "frame"
@@ -30,7 +31,7 @@ internal object AndroidRunnerMessage {
 /** A fresh callback and isolated instance carry exactly one read-only task. */
 internal class AndroidIsolatedRunner(private val context: Context) {
     fun run(task: ByteArray, digest: String, qualify: Boolean): ByteArray {
-        check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) { "Isolated studio tasks require API 29" }
+        check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) { "Isolated workbench tasks require API 29" }
         require(task.size in 1..AndroidRunnerMessage.MAX_FRAME_BYTES)
         return if (qualify) {
             AndroidRunnerQualification.open(context.cacheDir).use {
@@ -52,11 +53,11 @@ internal class AndroidIsolatedRunner(private val context: Context) {
                 message.data.getString(AndroidRunnerMessage.DIGEST) == digest
             ) {
                 val completion = message.data.getByteArray(AndroidRunnerMessage.FRAME)
-                if (completion != null && completion.size in 1..AndroidRunnerMessage.MAX_FRAME_BYTES) {
-                    Log.i("MorrowAndroidRunner", "Studio task completed with host UID ${Process.myUid()} and isolated UID ${message.sendingUid}")
+                if (completion != null && completion.size in 9..AndroidRunnerMessage.MAX_RESULT_BYTES) {
+                    Log.i("MorrowAndroidRunner", "Workbench task completed with host UID ${Process.myUid()} and isolated UID ${message.sendingUid}")
                     answer.complete(completion)
                 } else {
-                    answer.completeExceptionally(IllegalStateException("Isolated studio task returned no completion"))
+                    answer.completeExceptionally(IllegalStateException("Isolated workbench task returned no completion"))
                 }
             }
             true
@@ -89,7 +90,7 @@ internal class AndroidIsolatedRunner(private val context: Context) {
             override fun onNullBinding(name: ComponentName) = disconnected()
 
             private fun disconnected() {
-                answer.completeExceptionally(IllegalStateException("Isolated studio service disconnected"))
+                answer.completeExceptionally(IllegalStateException("Isolated workbench service disconnected"))
             }
         }
         try {
@@ -97,7 +98,7 @@ internal class AndroidIsolatedRunner(private val context: Context) {
                 Intent(context, AndroidPluginService::class.java), Context.BIND_AUTO_CREATE,
                 generation, context.mainExecutor, connection,
             )
-            check(accepted) { "Isolated studio service binding rejected" }
+            check(accepted) { "Isolated workbench service binding rejected" }
             return answer.get(15, TimeUnit.SECONDS)
         } finally {
             answer.cancel(false)

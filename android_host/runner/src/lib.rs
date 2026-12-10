@@ -52,6 +52,11 @@ fn execute(input: &[u8]) -> Result<Vec<u8>, &'static str> {
     if task.report.outcome != Ok(0) || task.report.host_calls != 0 {
         return Err("Android isolated guest failed");
     }
-    task.completion
-        .ok_or("Android isolated guest did not complete")
+    let completion = task
+        .completion
+        .ok_or("Android isolated guest did not complete")?;
+    let mut frame = Vec::with_capacity(8 + completion.len());
+    frame.extend_from_slice(&task.report.fuel_remaining.to_le_bytes());
+    frame.extend_from_slice(&completion);
+    Ok(frame)
 }
