@@ -1,57 +1,81 @@
-// Edge relief derived from Flutter appearance.dart / NeumorphicSurfacePainter.
-// The outer shadow lives on the panel; this canvas never fills its transparent interior.
+import { AnimatorResult, curves } from '@kit.ArkUI';
+import { blendReliefFrame, ReliefFrame, reliefFrame, sameReliefFrame } from '../model/Appearance';
+import { RecessedGlassRelief } from './RecessedGlassRelief';
+
+const paintOutset: number = 6;
+const easing = curves.cubicBezierCurve(.215, .61, .355, 1);
+
+// Flutter NeumorphicSurface changes signed depth without replacing the control.
 @Component
 export struct SurfaceRelief {
-  @Prop @Watch('draw') style: string = 'flat';
-  @Prop @Watch('draw') depth: number = 1;
-  @Prop @Watch('draw') dark: boolean = false;
-  @Prop @Watch('draw') radius: number = 20;
-  private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
-  private resizeTimer: number = -1;
-  private resized(): void {
-    // Canvas dimensions update after the enclosing panel's area callback.
-    if (this.resizeTimer !== -1) { clearTimeout(this.resizeTimer); }
-    this.resizeTimer = setTimeout(() => { this.resizeTimer = -1; this.draw(); }, 16);
+  @Prop panelWidth: number = 0;
+  @Prop panelHeight: number = 0;
+  @Prop @Watch('sync') frame: ReliefFrame = reliefFrame('flat', 0, false, '#FFFFFF');
+  @Prop @Watch('sync') radius: number = 0;
+  @Prop @Watch('sync') animate: boolean = true;
+  @State private displayed: ReliefFrame = reliefFrame('flat', 0, false, '#FFFFFF');
+  @State private corner: number = 0;
+  private target: ReliefFrame = reliefFrame('flat', 0, false, '#FFFFFF');
+  private targetRadius: number = 0;
+  private alive: boolean = false;
+  private revision: number = 0;
+  private animator: AnimatorResult | undefined = undefined;
+
+  aboutToAppear(): void { this.alive = true; this.target = this.frame; this.targetRadius = this.radius; this.finish(); }
+  aboutToDisappear(): void { this.alive = false; this.cancel(); }
+
+  private cancel(): void {
+    this.revision++;
+    const animator = this.animator;
+    this.animator = undefined;
+    if (animator) { try { animator.cancel(); } catch (_) {} }
   }
-  aboutToDisappear(): void { if (this.resizeTimer !== -1) { clearTimeout(this.resizeTimer); } }
-  private path(inset: number): void {
-    const c = this.ctx; const x = inset; const y = inset;
-    const w = c.width - 2 * inset; const h = c.height - 2 * inset;
-    const r = Math.max(0, Math.min(this.radius - inset, w / 2, h / 2));
-    c.beginPath(); c.moveTo(x + r, y); c.lineTo(x + w - r, y);
-    c.arcTo(x + w, y, x + w, y + r, r); c.lineTo(x + w, y + h - r);
-    c.arcTo(x + w, y + h, x + w - r, y + h, r); c.lineTo(x + r, y + h);
-    c.arcTo(x, y + h, x, y + h - r, r); c.lineTo(x, y + r);
-    c.arcTo(x, y, x + r, y, r); c.closePath();
+
+  private finish(): void { this.displayed = this.target; this.corner = this.targetRadius; }
+
+  private sync(): void {
+    if (!this.alive) { return; }
+    const changed = !sameReliefFrame(this.frame, this.target) || this.radius !== this.targetRadius;
+    if (!changed && (this.animate || !this.animator)) { return; }
+    const from = this.displayed, corner = this.corner;
+    this.target = this.frame; this.targetRadius = this.radius;
+    this.cancel();
+    const revision = this.revision;
+    if (!this.animate || (from.depth === 0 && this.target.depth === 0)) { this.finish(); return; }
+    try {
+      const animator = this.getUIContext().createAnimator({
+        duration: 160, easing: 'linear', delay: 0, fill: 'forwards', direction: 'normal', iterations: 1, begin: 0, end: 1,
+      });
+      this.animator = animator;
+      animator.onFrame = (progress: number): void => {
+        if (!this.alive || revision !== this.revision) { return; }
+        const t = easing.interpolate(progress);
+        this.displayed = blendReliefFrame(from, this.target, t);
+        this.corner = corner + (this.targetRadius - corner) * t;
+      };
+      const done = (): void => {
+        if (this.alive && revision === this.revision) { this.animator = undefined; this.finish(); }
+      };
+      animator.onFinish = done;
+      animator.onCancel = done;
+      animator.play();
+    } catch (_) { this.cancel(); this.finish(); }
   }
-  private draw(): void {
-    const c = this.ctx; const w = c.width; const h = c.height;
-    c.clearRect(0, 0, w, h);
-    if (w < 8 || h < 8 || this.style === 'flat') { return; }
-    const d = Math.max(0, Math.min(2, this.depth));
-    const opacity = Math.min(1, d);
-    if (this.style === 'neumorphism' || this.style === 'clay') {
-      const layers = this.style === 'clay' ? 6 : 4;
-      for (let i = layers; i >= 1; i--) {
-        const g = c.createLinearGradient(0, 0, w, h);
-        g.addColorStop(0, `rgba(255,255,255,${(this.dark ? .08 : .3) * opacity / i})`);
-        g.addColorStop(.45, 'rgba(255,255,255,0)');
-        g.addColorStop(1, `rgba(62,52,78,${(this.dark ? .3 : .18) * opacity / i})`);
-        c.strokeStyle = g; c.lineWidth = Math.max(.5, d * i);
-        this.path(d * i / 2 + .5); c.stroke();
-      }
-    } else if (this.style === 'industrial') {
-      const g = c.createLinearGradient(0, 0, 0, h);
-      g.addColorStop(0, `rgba(255,255,255,${(this.dark ? .1 : .58) * opacity})`);
-      g.addColorStop(1, `rgba(48,45,67,${.28 * opacity})`);
-      c.strokeStyle = g; c.lineWidth = 1; this.path(2 * d + .5); c.stroke();
-    } else if (this.style === 'paper' && d > 0) {
-      c.strokeStyle = `rgba(48,45,67,${.12 * opacity})`; c.lineWidth = 1;
-      c.beginPath(); c.moveTo(3, h - 2 * d); c.lineTo(w - 3, h - 2 * d); c.stroke();
-    }
+
+  private paintFrame(): ReliefFrame {
+    const frame = this.displayed;
+    return { depth: Math.abs(frame.depth), darkness: frame.darkness, surface: frame.surface, weights: frame.weights };
   }
+
   build() {
-    Canvas(this.ctx).width('100%').height('100%').onReady(() => this.draw())
-      .onAreaChange(() => this.resized()).hitTestBehavior(HitTestMode.None)
+    Stack() {
+      if (this.panelWidth > 0 && this.panelHeight > 0 && this.displayed.depth !== 0 && this.displayed.weights[0] < .999) {
+        RecessedGlassRelief({ frame: this.paintFrame(), depthMultiplier: this.displayed.depth > 0 ? 1 : -1,
+          radius: this.corner, paintOutset })
+          .width(this.panelWidth + 2 * paintOutset).height(this.panelHeight + 2 * paintOutset)
+          .position({ x: -paintOutset, y: -paintOutset }).clip(true)
+      }
+    }.width(this.panelWidth).height(this.panelHeight).clip(false)
+      .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
   }
 }

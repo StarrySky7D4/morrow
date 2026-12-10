@@ -71,12 +71,13 @@ import { PlatformTextureVideo } from './PlatformTextureVideo';
 import { TextureLinkDialog } from './TextureLinkDialog';
 import { StudioDialogLayer } from './StudioDialogLayer';
 import { SurfaceRelief } from './SurfaceRelief';
+import { VisualStyleSwatch } from './VisualStyleSwatch';
 import { StyledInputFrame } from './StyledInputFrame';
 import { TaskAddInput } from './TaskAddInput';
 import { StyledCheckbox } from './StyledCheckbox';
 import { GlassShadows } from './GlassShadows';
 import { GlassBorderPaint, GlassMaterialRim, GlassMaterialAnimator, GlassPaint, GlassPaintScene, GlassShadowPaint,
-  blendGlassPaint, blendInputAppearance, glassShadowOptions } from './GlassMaterialMotion';
+  blendGlassPaint, blendInputAppearance } from './GlassMaterialMotion';
 import { RecessedGlassRelief } from './RecessedGlassRelief';
 import { AmbientBackdrop, IdeaOrb, GlassRim, PaperBackdrop } from './StudioArtwork';
 import { common, wantConstant } from '@kit.AbilityKit';
@@ -502,6 +503,7 @@ struct Index {
   @State styleDepth: number = 1;
   @State stylePickerOpen: boolean = false;
   @State private styleSwatchesVisible: boolean = false;
+  @State private railStyleSwatchesVisible: boolean = false;
   @State surfaceAreas: Record<string, number[]> = {};
   @State private glassProgress: number = 1;
   private glassFrom: GlassPaintScene | undefined = undefined;
@@ -7359,6 +7361,9 @@ struct Index {
           .accessibilityText(this.t(mode)).accessibilitySelected(this.mode === mode).focusBox(this.appearanceFocusBox())
           .backgroundColor(this.mode === mode ? alpha(this.accent(), .14) : alpha(this.surface(), .12))
           .border({ width: 1, color: this.mode === mode ? alpha(this.accent(), .5) : this.line(), radius: this.round(10) })
+          .overlay(this.AppearanceControlRelief((full ? 'mode-' : 'rail-mode-') + index.toString(),
+            this.mode === mode ? -.9 : .6, this.round(10)))
+          .onAreaChange((_, area: Area) => this.rememberSurface((full ? 'control:mode-' : 'control:rail-mode-') + index.toString(), 0, area))
           .onClick(() => this.animateGlass((): void => { this.mode = mode; this.persistAppearance(); }))
       })
     }.width('100%')
@@ -7368,6 +7373,13 @@ struct Index {
     const name = this.t(visualStyleLabels[Math.max(0, index)]) + (index > 1 ? ' · ' + this.t('实验性') : '');
     const theme = this.themeView.presentation?.entry.name;
     return theme ? theme + ' + ' + name : name;
+  }
+  @Builder
+  private AppearanceControlRelief(id: string, depth: number, radius: number) {
+    SurfaceRelief({ panelWidth: this.surfaceAreas['control:' + id + ':0']?.[0] ?? 0,
+      panelHeight: this.surfaceAreas['control:' + id + ':0']?.[1] ?? 0, radius,
+      frame: reliefFrame(this.visualStyle, this.styleDepth * depth, this.dark, this.surface()),
+      animate: this.animateWorkspacePanels() })
   }
   private chooseVisualStyle(style: string, full: boolean): void {
     try { this.getUIContext().getFocusController().requestFocus(full ? 'visual-style-toggle' : 'rail-visual-style-toggle'); }
@@ -7393,9 +7405,10 @@ struct Index {
         }.width('100%')
       }.padding({ top: 13, bottom: 13, left: 12, right: 12 }).width('100%').height(LayoutPolicy.wrapContent)
         .backgroundColor(Color.Transparent).borderRadius(this.round(13))
-        .border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(13) })
         .id(full ? 'visual-style-toggle' : 'rail-visual-style-toggle').accessibilityText(this.t('界面风格') + ' · ' + this.visualStyleTitle())
         .focusOnTouch(true).focusBox(this.appearanceFocusBox())
+        .overlay(this.AppearanceControlRelief(full ? 'style-toggle' : 'rail-style-toggle', this.stylePickerOpen ? -.55 : .55, this.round(13)))
+        .onAreaChange((_, area: Area) => this.rememberSurface(full ? 'control:style-toggle' : 'control:rail-style-toggle', 0, area))
         .onClick(() => { this.stylePickerOpen = !this.stylePickerOpen; })
       CollapsiblePanel({ expanded: this.stylePickerOpen, vertical: true, animate: this.animateWorkspacePanels(),
         panelId: full ? 'visual-style-options' : 'rail-visual-style-options', content: (): void => { this.VisualStyleOptions(full); } })
@@ -7408,7 +7421,9 @@ struct Index {
           .onClick(() => { this.styleDepth = 1; this.persistAppearance(); })
       }
     }.width('100%').margin({ top: 23 }).onAreaChange((_, area: Area) => {
-      if (full) { this.styleSwatchesVisible = Number(area.width) >= 314; }
+      const visible = Number(area.width) >= 314;
+      if (full) { this.styleSwatchesVisible = visible; }
+      else { this.railStyleSwatchesVisible = visible; }
     })
   }
   @Builder
@@ -7418,14 +7433,10 @@ struct Index {
       ForEach(visualStyles, (style: string, i: number) => {
         Button({ type: ButtonType.Normal }) {
           Row({ space: 12 }) {
-            if (full && this.styleSwatchesVisible) {
-              Stack() {
-                Text('Aa').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(18).fontColor(this.ink())
-                SurfaceRelief({ style: style, depth: this.styleDepth, dark: this.dark, radius: 13 * styleRadiusScale(style) })
-              }.width(58).height(50).backgroundColor(alpha(this.surface(), .6)).borderRadius(13 * styleRadiusScale(style))
-                .border({ width: style === 'brutalist' ? 1.8 : 1, color: style === 'brutalist' ? this.ink() : this.line() })
-                .shadow(glassShadowOptions(this.surfaceShadow('', style), this.getUIContext())).hitTestBehavior(HitTestMode.None)
-                .accessibilityLevel('no').id('visual-style-swatch-' + style)
+            if (full ? this.styleSwatchesVisible : this.railStyleSwatchesVisible) {
+              VisualStyleSwatch({ style, outerRadius: this.round(12), palette: { background: this.baseColor(),
+                surface: this.surface(), ink: this.ink(), muted: this.muted(), accent: this.accent(), line: this.line(),
+                dark: this.dark, inheritedRadius: this.round(8) } })
             }
             Column({ space: 4 }) {
               Text(this.t(visualStyleLabels[i])).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontWeight(600).fontColor(this.ink())
@@ -7441,6 +7452,9 @@ struct Index {
           .borderRadius(this.round(13)).border({ width: 1, color: this.visualStyle === style ? alpha(this.accent(), .4) : this.line(), radius: this.round(13) })
           .id((full ? 'visual-style-' : 'rail-visual-style-') + style).accessibilitySelected(this.visualStyle === style)
           .focusBox(this.appearanceFocusBox())
+          .overlay(this.AppearanceControlRelief((full ? 'style-' : 'rail-style-') + style,
+            this.visualStyle === style ? -1 : .7, this.round(13)))
+          .onAreaChange((_, area: Area) => this.rememberSurface((full ? 'control:style-' : 'control:rail-style-') + style, 0, area))
           .onClick(() => this.chooseVisualStyle(style, full))
       }, (style: string): string => style)
     }.width('100%')
@@ -7602,9 +7616,18 @@ struct Index {
           ForEach(this.themePalette() ? ['白色', '深色'] : ['白色', '自定义', '深色'], (theme: string) => {
             Button({ type: ButtonType.Normal }) {
               Column({ space: 7 }) {
-                Text(this.appearanceTone() === theme ? '✓' : '').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(15).fontColor(theme === '深色' ? '#FFFFFF' : '#746095').textAlign(TextAlign.Center)
-                  .width(40).height(40).backgroundColor(theme === '白色' ? '#FAFAFC' : theme === '自定义' ? '#CFD1DA' : '#302E3E')
-                  .borderRadius(20).border({ width: 1.5, color: this.appearanceTone() === theme ? this.accent() : '#22888899' })
+                Stack() {
+                  Circle().width(31).height(31).fill(theme === '白色' ? '#FAFAFC' : theme === '自定义' ? '#CFD1DA' : '#302E3E')
+                    .stroke('#22888899').strokeWidth(1)
+                  if (this.appearanceTone() === theme) {
+                    this.Glyph(() => 0xe156, 15, () => theme === '深色' ? '#FFFFFF' : '#746095')
+                  }
+                  SurfaceRelief({ panelWidth: 40, panelHeight: 40, radius: 24, animate: this.animateWorkspacePanels(),
+                    frame: reliefFrame(this.visualStyle, this.styleDepth * (this.appearanceTone() === theme ? -1 : .65),
+                      this.dark, this.surface()) })
+                }.width(40).height(40).borderRadius(20)
+                  .border({ width: 1.5, color: this.appearanceTone() === theme ? this.accent() : Color.Transparent })
+                  .id('appearance-tone-chip:' + theme)
                 Text(this.t(theme)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10)
                   .fontColor(this.appearanceTone() === theme ? this.accent() : this.muted())
               }.width('100%')
@@ -7656,17 +7679,22 @@ struct Index {
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
         ForEach(['默认', '纯色', '纹理', '透明'], (bg: string, index: number) => {
           Button({ type: ButtonType.Normal }) {
-            Row({ space: 6 }) {
-              this.Glyph(() => bg === '默认' ? 0xf7ba : bg === '纹理' ? 0xf7bc : bg === '透明' ? 0xf156 : 0xe3fa, 15,
+            Row({ space: 7 }) {
+              this.Glyph(() => bg === '默认' ? 0xf7ba : bg === '纹理' ? 0xf7bc : bg === '透明' ? 0xf156 : 0xe3fa, 14,
                 () => this.canvasBackground === bg ? this.accent() : this.muted())
-              Text(this.t(bg)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11)
-                .fontColor(this.canvasBackground === bg ? this.accent() : this.muted())
+              Text(this.t(bg)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10)
+                .fontColor(this.canvasBackground === bg ? this.accent() : this.muted()).textAlign(TextAlign.Center)
             }.justifyContent(FlexAlign.Center).width('100%')
-          }.width('48%').height(38).padding(0).margin({ top: 8 }).borderRadius(this.round(10))
+          }.width('48%').height(LayoutPolicy.wrapContent).constraintSize({ minHeight: 38 })
+            .padding({ left: 6, right: 6, top: 8, bottom: 8 }).margin({ top: 8 }).borderRadius(this.round(10))
             .id((full ? 'appearance-background-' : 'rail-background-') + index.toString())
             .accessibilityText(this.t(bg)).accessibilitySelected(this.canvasBackground === bg).focusBox(this.appearanceFocusBox())
             .backgroundColor(this.canvasBackground === bg ? alpha(this.accent(), .14) : Color.Transparent)
-            .border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(10) })
+            .border({ width: 1, color: this.canvasBackground === bg ? alpha(this.accent(), .5) : this.line(), radius: this.round(10) })
+            .overlay(this.AppearanceControlRelief((full ? 'background-' : 'rail-background-') + index.toString(),
+              this.canvasBackground === bg ? -.9 : .6, this.round(10)))
+            .onAreaChange((_, area: Area) =>
+              this.rememberSurface((full ? 'control:background-' : 'control:rail-background-') + index.toString(), 0, area))
             .onClick(() => this.animateGlass((): void => { this.canvasBackground = bg; this.persistAppearance(); }))
         })
       }.width('100%').margin({ top: 2 })

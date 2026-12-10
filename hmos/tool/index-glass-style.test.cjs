@@ -855,3 +855,51 @@ test('actual candidate material preview passes its own mode instead of the saved
   p.previewMode = () => '超透'; p.DraftRim();
   assert.equal(nodes.find(n => n.type === 'GlassShadows').props.shadows[0].radius, 14);
 });
+
+test('style samples keep the seven Flutter glyphs, outlines and casts', () => {
+  const file = path.resolve(__dirname, '../entry/src/main/ets/pages/VisualStyleSwatch.ets');
+  const text = fs.readFileSync(file, 'utf8');
+  const module = {};
+  vm.runInNewContext(compile(text.slice(text.indexOf('export interface'), text.indexOf('@Component')), file),
+    { exports: module, ...appearance });
+  const tokens = { background: '#F9F8FC', surface: '#FFFFFF', ink: '#302D43', muted: '#777184',
+    accent: '#7662BA', line: '#13302D43', dark: false, inheritedRadius: 8 };
+  const style = name => module.styleSwatchPaint(name, tokens);
+  assert.deepEqual(plain(appearance.visualStyles.map(name => [style(name).icon, style(name).radius, style(name).border])),
+    [[0xe0b7, 8, 1], [0xf157, 8, 0], [0xee93, 0, 1], [0xe163, 13, 0], [0xf02c3, 7, 1], [0xe1ae, 0, 2], [0xf36e, 2, 1.5]]);
+  assert.deepEqual(plain(style('neumorphism').shadows.map(s => [s.offsetX, s.offsetY, s.radius])), [[3, 3, 5], [-3, -3, 5]]);
+  assert.notEqual(style('fluent').fill, style('fluent').end);
+  assert.equal(style('industrial').line, tokens.muted);
+  assert.equal(style('brutalist').shadows[0].color, tokens.accent);
+});
+
+test('signed control relief reverses from the displayed depth and respects reduced motion', () => {
+  const file = path.resolve(__dirname, '../entry/src/main/ets/pages/SurfaceRelief.ets');
+  const text = fs.readFileSync(file, 'utf8');
+  const methods = text.slice(text.indexOf('const paintOutset'), text.indexOf('\n  build()'))
+    .replace('@Component\nexport struct', 'export class').replace(/@(?:Prop|State|Watch\('[^']+'\)) /g, '');
+  const module = {}, frames = [];
+  vm.runInNewContext(compile(methods + '\n}', file), { exports: module, ...appearance,
+    curves: { cubicBezierCurve(...controls) { assert.deepEqual(controls, [.215, .61, .355, 1]); return { interpolate: t => t }; } } });
+  const view = new module.SurfaceRelief();
+  view.getUIContext = () => ({ createAnimator(config) {
+    const result = { config, play() {}, cancel() { this.onCancel(); } };
+    frames.push(result);
+    return result;
+  } });
+  const relief = depth => appearance.reliefFrame('neumorphism', depth, false, '#FFFFFF');
+  view.frame = relief(.55); view.radius = 13; view.aboutToAppear();
+  view.frame = relief(-.55); view.sync();
+  assert.equal(frames[0].config.duration, 160);
+  frames[0].onFrame(.75);
+  assert.ok(view.displayed.depth < 0);
+  const current = view.displayed.depth;
+  view.frame = relief(.7); view.sync();
+  assert.equal(view.displayed.depth, current);
+  frames[0].onFrame(1); assert.equal(view.displayed.depth, current);
+  frames[1].onFrame(.2);
+  view.animate = false; view.sync();
+  assert.equal(view.displayed.depth, .7);
+  frames[1].onFrame(.95); assert.equal(view.displayed.depth, .7);
+  view.aboutToDisappear();
+});

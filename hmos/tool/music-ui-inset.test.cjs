@@ -166,3 +166,14 @@ test('actual shared inset rejects raised, zero and corrupt multipliers without r
     const h = paint('clay', false, { depthMultiplier }); assert.deepEqual(ops(h), ['clearRect']);
   }
 });
+
+test('a control with exterior paint space draws raised clay relief at its inset bounds', () => {
+  const h = paint('clay', false, { depthMultiplier: .7, paintOutset: 6 });
+  assert.deepEqual(ops(h), ['clearRect', 'save', 'stroke', 'restore', 'stroke', 'stroke']);
+  const [cast, outline] = strokes(h);
+  assert.equal(cast.filter, 'blur(2.5vp)');
+  close(cast.path[0][1], 20.7);
+  close(cast.path[0][2], 7.05);
+  close(outline.path[0][2], 6.8);
+  assert.equal(h.canvas.filter, 'none');
+});
