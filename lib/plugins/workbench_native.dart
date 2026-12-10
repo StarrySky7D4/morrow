@@ -209,6 +209,7 @@ class RustWorkbench
         WorkbenchEditorDraftSupport,
         WorkbenchEditorDraftRuntime,
         WorkbenchEditorDraftRecovery,
+        WorkbenchEditorDraftDocumentExport,
         WorkbenchEditorDraftResumeSupport,
         WorkbenchEditorDraftMaintenance,
         WorkbenchEditorDraftHandoffSupport,
@@ -398,6 +399,21 @@ class RustWorkbench
     EditorDraftReview review,
     String selectedDirectory,
   ) => _exportEditorDraft(this, review, selectedDirectory);
+
+  @override
+  bool get supportsDraftDocumentExport => channel is WorkbenchDraftDocuments;
+
+  @override
+  Future<bool> exportDraftDocument(
+    EditorDraftReview review, {
+    required bool Function() isCurrent,
+  }) => _exportDraftDocument(this, review, isCurrent);
+
+  @override
+  Future<bool> exportDraftHistoryDocument(
+    EditorDraftRecord record, {
+    required bool Function() isCurrent,
+  }) => _exportDraftHistoryDocument(this, record, isCurrent);
 
   @override
   EditorDraftCommitAttempt beginEditorDraftCommit(

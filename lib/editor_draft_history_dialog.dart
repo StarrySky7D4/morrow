@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:morrow_i18n/morrow_i18n.dart';
 import 'plugins/editor_draft.dart';
+import 'plugins/editor_draft_review.dart';
 
 /// Maintenance is limited to already retired records. Active owners and their
 /// attachments are managed by the original editor retirement flow.
@@ -13,12 +14,12 @@ class EditorDraftHistoryDialog extends StatefulWidget {
     required this.control,
     required this.history,
     required this.isCurrent,
-    this.canExport = true,
+    this.documents,
   });
   final EditorDraftControl control;
   final EditorDraftHistoryControl history;
   final bool Function() isCurrent;
-  final bool canExport;
+  final WorkbenchEditorDraftDocumentExport? documents;
   @override
   State<EditorDraftHistoryDialog> createState() =>
       _EditorDraftHistoryDialogState();
@@ -34,7 +35,8 @@ class _EditorDraftHistoryDialogState extends State<EditorDraftHistoryDialog> {
       widget.history is EditorDraftArchiveMaintenanceControl
       ? widget.history as EditorDraftArchiveMaintenanceControl
       : null;
-  String _cursor = '', _archiveOperation = '', _exportedPath = '';
+  String _cursor = '', _archiveOperation = '';
+  String? _exportedPath;
   bool _busy = false, _failed = false, _archiveSubmitted = false;
   Object? lastError;
   bool get current => mounted && widget.isCurrent();
@@ -138,7 +140,7 @@ class _EditorDraftHistoryDialogState extends State<EditorDraftHistoryDialog> {
       _maintenance = maintenance;
       _maintenanceSubmitted = false;
       _archiveSubmitted = false;
-      _exportedPath = '';
+      _exportedPath = null;
     });
   });
 
@@ -207,6 +209,14 @@ class _EditorDraftHistoryDialogState extends State<EditorDraftHistoryDialog> {
   Future<void> _export() => _run(() async {
     final original = _selected;
     if (original == null) return;
+    if (widget.documents case final documents?) {
+      final saved = await documents.exportDraftHistoryDocument(
+        original,
+        isCurrent: () => current,
+      );
+      if (saved && current) setState(() => _exportedPath = '');
+      return;
+    }
     final target = await getSaveLocation(
       suggestedName: 'morrow-draft-history.json',
       acceptedTypeGroups: const [
@@ -242,8 +252,10 @@ class _EditorDraftHistoryDialogState extends State<EditorDraftHistoryDialog> {
             if (_failed) Text(l.mainDraftHandoffRecoveryFailed),
             if (_archiveSubmitted && _archiveOperation.isEmpty)
               Text(l.mainDraftHistoryUnconfirmed),
-            if (_exportedPath.isNotEmpty)
-              SelectableText('${l.mainDraftJournalExported}\n$_exportedPath'),
+            if (_exportedPath case final path?)
+              SelectableText(path.isEmpty
+                  ? l.mainDraftJournalExported
+                  : '${l.mainDraftJournalExported}\n$path'),
             Expanded(
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -368,11 +380,10 @@ class _EditorDraftHistoryDialogState extends State<EditorDraftHistoryDialog> {
                 : _maintain,
             child: Text(l.mainDraftHistoryMaintain),
           ),
-        if (widget.canExport)
-          TextButton(
-            onPressed: _busy || selected == null ? null : _export,
-            child: Text(l.mainDraftHistoryExport),
-          ),
+        TextButton(
+          onPressed: _busy || selected == null ? null : _export,
+          child: Text(l.mainDraftHistoryExport),
+        ),
         TextButton(
           key: const ValueKey('draft-history-archive'),
           onPressed:

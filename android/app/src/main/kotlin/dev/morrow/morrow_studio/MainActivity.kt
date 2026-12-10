@@ -15,7 +15,12 @@ import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
     private val exportRequest = 4107
-    private var pendingExport: Pair<File, MethodChannel.Result>? = null
+    private data class DocumentExport(
+        val source: File,
+        val bundle: Boolean,
+        val result: MethodChannel.Result,
+    )
+    private var pendingExport: DocumentExport? = null
     private val fileWorker = Executors.newSingleThreadExecutor()
     private val workbench by lazy { AndroidWorkbenchNative(applicationContext) }
     private var workbenchChannel: MethodChannel? = null
@@ -99,12 +104,21 @@ class MainActivity : FlutterActivity() {
             }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.morrow/files")
             .setMethodCallHandler { call, result ->
-                if (call.method != "open" && call.method != "export") {
+                if (call.method != "open" && call.method != "export" && call.method != "exportDraft") {
                     result.notImplemented()
                     return@setMethodCallHandler
                 }
                 try {
-                    val file = File(requireNotNull(call.argument<String>("path"))).canonicalFile
+                    val requested = File(requireNotNull(call.argument<String>("path")))
+                    val file = requested.canonicalFile
+                    if (call.method == "exportDraft") {
+                        val bundle = requireNotNull(call.argument<Boolean>("bundle"))
+                        require(file == requested.absoluteFile && workbench.ownsDraftDocument(file, bundle))
+                        val name = if (bundle) "morrow-draft-recovery.zip" else "morrow-draft-history.json"
+                        val mime = if (bundle) "application/zip" else "application/json"
+                        chooseExport(DocumentExport(file, bundle, result), name, mime)
+                        return@setMethodCallHandler
+                    }
                     val root = File(filesDir, "textures").canonicalFile
                     val previews = File(cacheDir, AndroidWorkbenchNative.PREVIEW_DIRECTORY).canonicalFile
                     val parent = file.parentFile
@@ -132,20 +146,8 @@ class MainActivity : FlutterActivity() {
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         })
                         result.success(true)
-                    } else if (pendingExport != null) {
-                        result.error("busy", "请先完成当前另存操作。", null)
                     } else {
-                        pendingExport = file to result
-                        try {
-                            startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                                addCategory(Intent.CATEGORY_OPENABLE)
-                                type = mime
-                                putExtra(Intent.EXTRA_TITLE, name)
-                            }, exportRequest)
-                        } catch (error: Exception) {
-                            pendingExport = null
-                            throw error
-                        }
+                        chooseExport(DocumentExport(file, false, result), name, mime)
                     }
                 } catch (error: android.content.ActivityNotFoundException) {
                     result.error("no_app", "没有可打开此文件的应用，请先另存附件。", null)
@@ -153,6 +155,24 @@ class MainActivity : FlutterActivity() {
                     result.error("file_error", "文件操作失败，请检查附件或存储空间。", null)
                 }
             }
+    }
+
+    private fun chooseExport(export: DocumentExport, name: String, mime: String) {
+        if (pendingExport != null) {
+            export.result.error("busy", "请先完成当前另存操作。", null)
+            return
+        }
+        pendingExport = export
+        try {
+            startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = mime
+                putExtra(Intent.EXTRA_TITLE, name)
+            }, exportRequest)
+        } catch (error: Exception) {
+            pendingExport = null
+            throw error
+        }
     }
 
     @Deprecated("Required for the document picker result")
@@ -163,7 +183,7 @@ class MainActivity : FlutterActivity() {
         pendingExport = null
         val destination = data?.data
         if (resultCode != Activity.RESULT_OK || destination == null) {
-            pending.second.success(false)
+            pending.result.success(false)
             return
         }
         // Large CAD/media attachments must not block the Android UI thread.
@@ -171,18 +191,22 @@ class MainActivity : FlutterActivity() {
             try {
                 val output = contentResolver.openOutputStream(destination, "wt")
                     ?: error("Cannot write destination")
-                output.use { sink -> pending.first.inputStream().use { it.copyTo(sink) } }
-                runOnUiThread { pending.second.success(true) }
+                if (pending.bundle) {
+                    writeDraftBundle(pending.source, output)
+                } else {
+                    output.use { sink -> pending.source.inputStream().use { it.copyTo(sink) } }
+                }
+                runOnUiThread { pending.result.success(true) }
             } catch (error: Exception) {
                 runOnUiThread {
-                    pending.second.error("export_failed", "另存失败，请检查目标位置与可用空间。", null)
+                    pending.result.error("export_failed", "另存失败，请检查目标位置与可用空间。", null)
                 }
             }
         }
     }
 
     override fun onDestroy() {
-        pendingExport?.second?.error("cancelled", "文件操作已取消，请重试。", null)
+        pendingExport?.result?.error("cancelled", "文件操作已取消，请重试。", null)
         pendingExport = null
         workbenchChannel?.setMethodCallHandler(null)
         fileWorker.execute {

@@ -12,10 +12,11 @@ import 'workbench_channel.dart';
 import 'workbench_device_files.dart';
 
 final class AndroidWorkbenchChannel
-    implements WorkbenchChannel, WorkbenchDeviceFiles {
+    implements WorkbenchChannel, WorkbenchDeviceFiles, WorkbenchDraftDocuments {
   AndroidWorkbenchChannel._(this.draftCache);
 
   static const _native = MethodChannel('dev.morrow/android-workbench');
+  static const _files = MethodChannel('dev.morrow/files');
   final Directory draftCache;
   final _output = StreamController<List<int>>();
   final _exit = Completer<int>();
@@ -148,6 +149,16 @@ final class AndroidWorkbenchChannel
       return status!;
     }
     throw const FormatException('Invalid Android legacy import status');
+  }
+
+  @override
+  Future<bool> saveDraftDocument(String path, {required bool bundle}) async {
+    if (_closing != null) throw StateError('Android workbench is closed');
+    final saved = await _files.invokeMethod<bool>('exportDraft', {
+      'path': path,
+      'bundle': bundle,
+    });
+    return saved == true;
   }
 
   @override

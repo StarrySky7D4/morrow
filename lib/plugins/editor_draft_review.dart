@@ -17,7 +17,8 @@ final class EditorDraftReview {
   final EditorDraftCommitEvidence? commit;
 
   // A fresh editor must reserve the previous editor's business operation.
-  bool get hasOriginalCommitOperation => record.request.commitOperation.isNotEmpty;
+  bool get hasOriginalCommitOperation =>
+      record.request.commitOperation.isNotEmpty;
 }
 
 abstract interface class WorkbenchEditorDraftRecovery {
@@ -27,6 +28,20 @@ abstract interface class WorkbenchEditorDraftRecovery {
     EditorDraftReview review,
     String selectedDirectory,
   );
+}
+
+/// Platform document pickers can save a verified copy without exposing a
+/// writable filesystem path to the workbench.
+abstract interface class WorkbenchEditorDraftDocumentExport {
+  bool get supportsDraftDocumentExport;
+  Future<bool> exportDraftDocument(
+    EditorDraftReview review, {
+    required bool Function() isCurrent,
+  });
+  Future<bool> exportDraftHistoryDocument(
+    EditorDraftRecord record, {
+    required bool Function() isCurrent,
+  });
 }
 
 abstract interface class WorkbenchEditorDraftMaintenance {

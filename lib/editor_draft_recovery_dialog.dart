@@ -12,11 +12,9 @@ class EditorDraftRecoveryDialog extends StatefulWidget {
     super.key,
     required this.runtime,
     required this.isCurrent,
-    this.canExport = true,
   });
   final WorkbenchEditorDraftRecovery runtime;
   final bool Function() isCurrent;
-  final bool canExport;
   @override
   State<EditorDraftRecoveryDialog> createState() =>
       _EditorDraftRecoveryDialogState();
@@ -102,6 +100,10 @@ class _EditorDraftRecoveryDialogState extends State<EditorDraftRecoveryDialog> {
   @override
   Widget build(BuildContext context) {
     final l = L10n.of(context);
+    final runtime = widget.runtime;
+    final documents = runtime is WorkbenchEditorDraftDocumentExport
+        ? runtime as WorkbenchEditorDraftDocumentExport
+        : null;
     return AlertDialog(
       title: Text(l.mainDraftJournalTitle),
       content: SizedBox(
@@ -157,7 +159,9 @@ class _EditorDraftRecoveryDialogState extends State<EditorDraftRecoveryDialog> {
                             widget.runtime.editorDrafts
                                 as EditorDraftHistoryControl,
                         isCurrent: widget.isCurrent,
-                        canExport: widget.canExport,
+                        documents: documents?.supportsDraftDocumentExport == true
+                            ? documents
+                            : null,
                       ),
                     );
                   },

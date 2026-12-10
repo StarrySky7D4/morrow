@@ -16,6 +16,10 @@ abstract interface class WorkbenchDeviceFiles {
   void releaseDevicePreviews();
 }
 
+abstract interface class WorkbenchDraftDocuments {
+  Future<bool> saveDraftDocument(String path, {required bool bundle});
+}
+
 class DeviceFilePreview {
   const DeviceFilePreview(this.source, this.bytes, this.sha256);
   final TextureSource source;

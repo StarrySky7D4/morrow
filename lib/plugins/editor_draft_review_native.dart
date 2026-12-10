@@ -126,8 +126,9 @@ Future<EditorDraftReview> _inspectEditorDraft(
 Future<String> _exportEditorDraft(
   RustWorkbench host,
   EditorDraftReview review,
-  String selectedDirectory,
-) async {
+  String selectedDirectory, {
+  Directory? privateBundle,
+}) async {
   final expected = review.record;
   final observed = await host.editorDrafts.read(
     expected.request.cardId,
@@ -141,13 +142,39 @@ Future<String> _exportEditorDraft(
   if (!await selected.exists()) {
     throw StateError('Selected export directory is unavailable');
   }
-  final output = Directory(
-    '${selected.absolute.path}/morrow-draft-${DateTime.now().microsecondsSinceEpoch}-${host._sequence++}',
-  );
-  if (await output.exists()) {
-    throw StateError('Recovery export directory already exists');
+  final output =
+      privateBundle ??
+      Directory(
+        '${selected.absolute.path}/morrow-draft-${DateTime.now().microsecondsSinceEpoch}-${host._sequence++}',
+      );
+  if (privateBundle == null) {
+    if (await output.exists()) {
+      throw StateError('Recovery export directory already exists');
+    }
+    await output.create();
   }
-  await output.create();
+  // Android's host may export only to direct children of its session cache.
+  // Move those exports into the private bundle after the host finishes writing.
+  Future<File> exportHostFile(
+    String name,
+    Future<void> Function(String) export,
+  ) async {
+    final destination = '${output.path}/$name';
+    if (privateBundle == null) {
+      await export(destination);
+      return File(destination);
+    }
+    final staged = File(
+      '${selected.path}/draft-export-${host._sequence++}.part',
+    );
+    try {
+      await export(staged.path);
+      return await staged.rename(destination);
+    } finally {
+      await _removeDraftExport(staged);
+    }
+  }
+
   final entries = <Map<String, Object>>[];
   Future<void> write(String name, List<int> bytes) async {
     final file = File('${output.path}/$name');
@@ -168,14 +195,16 @@ Future<String> _exportEditorDraft(
   await write('request.capnp', EditorDraftCodec.encodeWrite(record.request));
   if (record.request.captureScope.isNotEmpty) {
     // Re-export from the same host generation instead of trusting a cached path.
-    final destination = '${output.path}/capture.pb';
-    await (host.editorDrafts as EditorDraftCaptureExport).exportCapture(
-      record.request.cardId,
-      record.request.draftId,
-      record.generation,
-      destination,
+    final file = await exportHostFile(
+      'capture.pb',
+      (destination) =>
+          (host.editorDrafts as EditorDraftCaptureExport).exportCapture(
+            record.request.cardId,
+            record.request.draftId,
+            record.generation,
+            destination,
+          ),
     );
-    final file = File(destination);
     entries.add({
       'file': 'capture.pb',
       'bytes': await file.length(),
@@ -186,13 +215,15 @@ Future<String> _exportEditorDraft(
   for (var i = 0; i < record.assets.length; i++) {
     final asset = record.assets[i];
     final name = 'asset-$i.bin';
-    final file = File('${output.path}/$name');
-    await host.editorDrafts.exportAsset(
-      record.request.cardId,
-      record.request.draftId,
-      record.generation,
-      asset.selection.assetId,
-      file.path,
+    final file = await exportHostFile(
+      name,
+      (destination) => host.editorDrafts.exportAsset(
+        record.request.cardId,
+        record.request.draftId,
+        record.generation,
+        asset.selection.assetId,
+        destination,
+      ),
     );
     final digest = (await sha256.bind(file.openRead()).first).bytes;
     final length = await file.length();
@@ -273,4 +304,62 @@ Future<String> _exportEditorDraft(
     flush: true,
   );
   return output.path;
+}
+
+Future<void> _removeDraftExport(FileSystemEntity entity) async {
+  try {
+    await entity.delete(recursive: entity is Directory);
+  } on FileSystemException {
+    // These are private temporary files. Android can reclaim the cache.
+  }
+}
+
+Future<bool> _exportDraftDocument(
+  RustWorkbench host,
+  EditorDraftReview review,
+  bool Function() isCurrent,
+) async {
+  final channel = host.channel;
+  if (channel is! WorkbenchDraftDocuments || !isCurrent()) return false;
+  final bundle = await host.cache.createTemp('draft-bundle-');
+  try {
+    await _exportEditorDraft(
+      host,
+      review,
+      host.cache.path,
+      privateBundle: bundle,
+    );
+    if (!isCurrent() || host._closingProcess != null) return false;
+    return await (channel as WorkbenchDraftDocuments).saveDraftDocument(
+      bundle.path,
+      bundle: true,
+    );
+  } finally {
+    await _removeDraftExport(bundle);
+  }
+}
+
+Future<bool> _exportDraftHistoryDocument(
+  RustWorkbench host,
+  EditorDraftRecord record,
+  bool Function() isCurrent,
+) async {
+  final channel = host.channel;
+  if (channel is! WorkbenchDraftDocuments || !isCurrent()) return false;
+  final history = File(
+    '${host.cache.path}/draft-history-${host._sequence++}.json',
+  );
+  try {
+    await (host.editorDrafts as EditorDraftHistoryControl).exportHistory(
+      record,
+      history.path,
+    );
+    if (!isCurrent() || host._closingProcess != null) return false;
+    return await (channel as WorkbenchDraftDocuments).saveDraftDocument(
+      history.path,
+      bundle: false,
+    );
+  } finally {
+    await _removeDraftExport(history);
+  }
 }

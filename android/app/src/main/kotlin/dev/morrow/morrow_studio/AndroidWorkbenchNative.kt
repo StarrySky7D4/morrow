@@ -15,7 +15,7 @@ internal class AndroidWorkbenchNative(private val context: Context) {
     private var lease: AndroidAuditKey.Lease? = null
     private val runner = AndroidIsolatedRunner(context)
     private var qualifyRunner = false
-    private var draftCache: File? = null
+    @Volatile private var draftCache: File? = null
 
     private external fun startHost(directory: String, seed: ByteArray, create: Boolean, qualify: Boolean, canRunGuest: Boolean)
     private external fun exchangeHost(frame: ByteArray, draftCache: String): ByteArray
@@ -70,6 +70,15 @@ internal class AndroidWorkbenchNative(private val context: Context) {
     fun exchange(frame: ByteArray): ByteArray {
         check(lease != null) { "Android 内容库尚未打开。" }
         return exchangeHost(frame, checkNotNull(draftCache).path)
+    }
+
+    fun ownsDraftDocument(file: File, bundle: Boolean): Boolean {
+        val cache = draftCache ?: return false
+        return file.parentFile == cache && if (bundle) {
+            file.isDirectory && file.name.matches(Regex("draft-bundle-[A-Za-z0-9_-]+"))
+        } else {
+            file.isFile && file.name.matches(Regex("draft-history-[0-9]+\\.json"))
+        }
     }
 
     fun inspectLegacyCard(card: String, operation: String): String {

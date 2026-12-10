@@ -4917,7 +4917,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       builder: (_) => EditorDraftRecoveryDialog(
         runtime: runtime,
         isCurrent: current,
-        canExport: !widget.androidWorkbenchPreview,
       ),
     );
     _draftJournalRoute = route;
@@ -4941,7 +4940,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       builder: (_) => NewIdeaDialog(
         savedDraft: review,
         recoveryRuntime: runtime,
-        canExportSavedDraft: !widget.androidWorkbenchPreview,
         canResumeSavedDraft: retained != null ||
             (backend is WorkbenchEditorDraftResumeSupport &&
                 review.hasOriginalCommitOperation),
@@ -5727,7 +5725,6 @@ class NewIdeaDialog extends StatefulWidget {
     this.savedDraft,
     this.recoveryRuntime,
     this.canResumeSavedDraft = false,
-    this.canExportSavedDraft = true,
     this.autofocusTitle = true,
     this.targetId,
     this.initialFavorite = false,
@@ -5745,7 +5742,6 @@ class NewIdeaDialog extends StatefulWidget {
   final EditorDraftReview? savedDraft;
   final WorkbenchEditorDraftRecovery? recoveryRuntime;
   final bool canResumeSavedDraft;
-  final bool canExportSavedDraft;
   final bool autofocusTitle;
   final String initialCategory;
   final Future<PastedContent> Function()? readClipboard;
@@ -6000,15 +5996,26 @@ class _NewIdeaDialogState extends State<NewIdeaDialog> {
       return;
     }
     setState(() => importing = true);
+    bool current() => mounted && (widget.isCurrent?.call() ?? true);
     try {
-      final selected = await getDirectoryPath();
-      if (selected == null || !mounted || !(widget.isCurrent?.call() ?? true)) {
-        return;
+      String? destination;
+      final documents = runtime is WorkbenchEditorDraftDocumentExport
+          ? runtime as WorkbenchEditorDraftDocumentExport
+          : null;
+      if (documents?.supportsDraftDocumentExport == true) {
+        if (!await documents!.exportDraftDocument(review, isCurrent: current)) {
+          return;
+        }
+      } else {
+        final selected = await getDirectoryPath();
+        if (selected == null || !current()) return;
+        destination = await runtime.exportEditorDraft(review, selected);
       }
-      final destination = await runtime.exportEditorDraft(review, selected);
-      if (mounted && (widget.isCurrent?.call() ?? true)) {
+      if (current()) {
         setState(() {
-          pasteNotice = '${l.mainDraftJournalExported}\n$destination';
+          pasteNotice = destination == null
+              ? l.mainDraftJournalExported
+              : '${l.mainDraftJournalExported}\n$destination';
           saveError = '';
         });
       }
@@ -6840,7 +6847,7 @@ class _NewIdeaDialogState extends State<NewIdeaDialog> {
           ),
         ),
         actions: [
-          if (_readOnly && widget.recoveryRuntime != null && widget.canExportSavedDraft)
+          if (_readOnly && widget.recoveryRuntime != null)
             OutlinedButton(
               key: const ValueKey('idea-export-draft'),
               onPressed: importing ? null : _exportSavedDraft,
