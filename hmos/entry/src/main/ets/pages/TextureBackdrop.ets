@@ -27,6 +27,7 @@ export struct TextureBackdrop {
   onSurface: (id: string) => void = (_id: string): void => {};
   onSurfaceLost: (id: string) => void = (_id: string): void => {};
   onImageReady: (token: number) => void = (_token: number): void => {};
+  onGifFrame: (token: number) => void = (_token: number): void => {};
   onFailure: () => void = (): void => {};
   private alive: boolean = false;
   private widthPx: number = 0;
@@ -63,6 +64,7 @@ export struct TextureBackdrop {
           })
       } else if (this.kind === 'gif') {
         TextureGif({ uri: this.uri, online: this.online, playing: this.playing,
+          onFrame: (): void => { if (this.alive) { this.onGifFrame(this.token); } },
           onFailure: (): void => { if (this.alive) { this.onFailure(); } } })
       } else {
         Image(this.uri).width('100%').height('100%').objectFit(ImageFit.Cover).autoResize(true)

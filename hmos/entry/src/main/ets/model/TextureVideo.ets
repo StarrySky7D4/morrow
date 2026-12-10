@@ -28,6 +28,7 @@ export class TextureVideoView {
   token: number = 0;
   ready: boolean = false;
   frame: boolean = false;
+  playing: boolean = false;
   aspectRatio: number = 0;
   hasAudio: boolean = false;
   sound: boolean = false;
@@ -130,6 +131,7 @@ export class TextureVideo {
     if (session && this.current(session) && !session.faulty) {
       view.ready = session.ready;
       view.frame = session.frame;
+      view.playing = session.ready && session.player.isPlaying();
       view.aspectRatio = session.aspectRatio;
       view.hasAudio = session.ready && session.player.hasAudio();
     }

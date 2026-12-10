@@ -8,6 +8,7 @@ export struct TextureGif {
   @Prop online: boolean = false;
   @Prop @Watch('syncPlayback') playing: boolean = false;
   @State frame: image.PixelMap | undefined = undefined;
+  onFrame: () => void = (): void => {};
   onFailure: () => void = (): void => {};
 
   private frames: TextureGifFrames = new TextureGifFrames();
@@ -59,6 +60,7 @@ export struct TextureGif {
     this.releaseFrame(this.retired);
     this.retired = this.frame;
     this.frame = frame;
+    this.onFrame();
     this.index = index;
     this.remaining = Math.max(16, this.frames.delays[index] || 100);
     this.schedule();

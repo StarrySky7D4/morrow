@@ -1,5 +1,54 @@
 export const canvasLiquidRadius: number = 20;
 export const dialogRefractionSourceId: string = 'studio-dialog-underlay';
+const motionSampleInterval: number = 64;
+
+export class RefractionMotion {
+  private readonly listeners = new Set<() => void>();
+  private videoPlaying: boolean = false;
+  private changed: boolean = false;
+  private timer: number = -1;
+  private lastFrame: number = 0;
+  readonly animated: () => boolean;
+
+  constructor(animated: () => boolean) { this.animated = animated; }
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    this.schedule();
+    return (): void => {
+      this.listeners.delete(listener);
+      if (this.listeners.size === 0 && this.timer !== -1) {
+        clearTimeout(this.timer);
+        this.timer = -1;
+        this.changed = false;
+      }
+    };
+  }
+
+  video(playing: boolean): void {
+    if (this.videoPlaying === playing) { return; }
+    this.videoPlaying = playing;
+    this.frameChanged();
+  }
+
+  frameChanged(): void {
+    if (this.listeners.size === 0) { return; }
+    this.changed = true;
+    this.schedule();
+  }
+
+  private schedule(): void {
+    const playing = this.videoPlaying && this.animated();
+    if (this.timer !== -1 || this.listeners.size === 0 || (!this.changed && !playing)) { return; }
+    this.timer = setTimeout((): void => {
+      this.timer = -1;
+      this.lastFrame = Date.now();
+      this.changed = false;
+      if (this.animated()) { this.listeners.forEach((listener: () => void): void => listener()); }
+      this.schedule();
+    }, Math.max(0, motionSampleInterval - (Date.now() - this.lastFrame)));
+  }
+}
 
 export interface RefractionPoint {
   x: number;
@@ -10,6 +59,7 @@ export interface RefractionMesh {
   positions: RefractionPoint[];
   samples: RefractionPoint[];
   indices: number[];
+  coverage: number[];
 }
 
 export interface RefractionLightFrame {
@@ -88,6 +138,7 @@ export function refractionMesh(width: number, height: number, corner: number, de
   const positions: RefractionPoint[] = [];
   const samples: RefractionPoint[] = [];
   const indices: number[] = [];
+  const coverage: number[] = [];
   const lightLength = Math.hypot(light.x + .001, light.y + .001) || 1;
   const lightX = (light.x + .001) / lightLength, lightY = (light.y + .001) / lightLength;
   for (let row = 0; row < ys.length; row++) {
@@ -105,6 +156,7 @@ export function refractionMesh(width: number, height: number, corner: number, de
       const facing = Math.max(0, nx * lightX + ny * lightY);
       const bend = depth * edge * edge * (1 + .24 * light.press + .10 * facing);
       positions.push({ x: x / width, y: y / height });
+      coverage.push(Math.min(1, 3 * edge));
       samples.push({ x: Math.max(.001, Math.min(.999, (x - nx * bend) / width)),
         y: Math.max(.001, Math.min(.999, (y - ny * bend) / height)) });
       if (row + 1 === ys.length || col + 1 === xs.length) { continue; }
@@ -115,5 +167,5 @@ export function refractionMesh(width: number, height: number, corner: number, de
       indices.push(a, a + 1, b, b, a + 1, b + 1);
     }
   }
-  return { positions, samples, indices };
+  return { positions, samples, indices, coverage };
 }

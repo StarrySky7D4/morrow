@@ -1,9 +1,11 @@
 import { common2D, drawing } from '@kit.ArkGraphics2D';
 import { image } from '@kit.ImageKit';
-import { canvasLiquidRadius, RefractionBounds, RefractionLightFrame, refractionMesh, restingRefractionLight } from '../model/CanvasRefraction';
+import { canvasLiquidRadius, RefractionBounds, RefractionLightFrame, RefractionMotion,
+  refractionMesh, restingRefractionLight } from '../model/CanvasRefraction';
 
 const sourceId: string = 'canvas-refraction-source';
 const samplePixelLimit: number = 2_000_000;
+const animatedCanvasPixelLimit: number = 420_000;
 
 export interface BackdropRefractionFrame {
   width: number;
@@ -12,6 +14,7 @@ export interface BackdropRefractionFrame {
   depth: number;
   sample?: RefractionBounds;
   dim?: number;
+  animated?: boolean;
 }
 
 export class BackdropRefractionPainter extends DrawModifier {
@@ -22,19 +25,38 @@ export class BackdropRefractionPainter extends DrawModifier {
   private positions: common2D.Point[] = [];
   private samples: common2D.Point[] = [];
   private indices: number[] = [];
+  private colors: number[] | null = null;
   private pixelWidth: number = 0;
   private pixelHeight: number = 0;
 
   setSource(map: image.PixelMap, frame: BackdropRefractionFrame): void {
     const pixels = map.getImageInfoSync().size;
+    const prior = this.frame;
+    const sameMesh = prior && prior.width === frame.width && prior.height === frame.height &&
+      prior.radius === frame.radius && prior.depth === frame.depth && prior.animated === frame.animated &&
+      prior.sample?.x === frame.sample?.x && prior.sample?.y === frame.sample?.y &&
+      prior.sample?.width === frame.sample?.width && prior.sample?.height === frame.sample?.height &&
+      this.pixelWidth === pixels.width && this.pixelHeight === pixels.height;
     const shader = drawing.ShaderEffect.createImageShader(map, drawing.TileMode.CLAMP, drawing.TileMode.CLAMP,
       new drawing.SamplingOptions(drawing.FilterMode.FILTER_MODE_LINEAR));
-    this.shade = frame.dim ? drawing.ColorFilter.createBlendModeColorFilter(frame.dim, drawing.BlendMode.SRC_OVER) : undefined;
+    if (prior?.dim !== frame.dim || prior?.animated !== frame.animated) {
+      this.shade = undefined;
+      if (frame.dim) {
+        const brightness = 1 - (frame.dim >>> 24) / 255;
+        // A black barrier darkens the sample without adding opacity to the fading vertices.
+        this.shade = frame.animated ? drawing.ColorFilter.createMatrixColorFilter([
+          brightness, 0, 0, 0, 0,
+          0, brightness, 0, 0, 0,
+          0, 0, brightness, 0, 0,
+          0, 0, 0, 1, 0
+        ]) : drawing.ColorFilter.createBlendModeColorFilter(frame.dim, drawing.BlendMode.SRC_OVER);
+      }
+    }
     this.pixelWidth = pixels.width;
     this.pixelHeight = pixels.height;
     this.frame = frame;
     this.shader = shader;
-    this.updateMesh();
+    if (sameMesh) { this.invalidate(); } else { this.updateMesh(); }
   }
 
   setLight(x: number, y: number, press: number): void {
@@ -54,6 +76,8 @@ export class BackdropRefractionPainter extends DrawModifier {
     this.samples = mesh.samples.map((p): common2D.Point =>
       ({ x: (left + p.x * width) * this.pixelWidth, y: (top + p.y * height) * this.pixelHeight }));
     this.indices = mesh.indices;
+    // Fade into the live image as displacement approaches zero, including when the next frame is already visible.
+    this.colors = frame.animated ? mesh.coverage.map(alpha => Math.round(255 * alpha) * 0x1000000 + 0xffffff) : null;
     this.invalidate();
   }
 
@@ -65,6 +89,7 @@ export class BackdropRefractionPainter extends DrawModifier {
     this.positions = [];
     this.samples = [];
     this.indices = [];
+    this.colors = null;
     this.invalidate();
   }
 
@@ -86,7 +111,8 @@ export class BackdropRefractionPainter extends DrawModifier {
       canvas.scale(width, height);
       canvas.attachBrush(brush);
       canvas.drawVertices(drawing.VertexMode.TRIANGLES_VERTEXMODE, this.positions.length, this.positions,
-        this.samples, null, this.indices.length, this.indices, drawing.BlendMode.SRC);
+        this.samples, this.colors, this.indices.length, this.indices,
+        this.colors ? drawing.BlendMode.MODULATE : drawing.BlendMode.SRC);
     } catch (_) {
       // The source is still drawn under the refraction layer.
     } finally {
@@ -101,6 +127,7 @@ export struct CanvasBackdrop {
   @Prop @Watch('sourceChanged') sampleKey: string = '';
   @Prop fill: ResourceColor = Color.Transparent;
   @BuilderParam content: () => void;
+  motion?: RefractionMotion;
   private readonly painter: BackdropRefractionPainter = new BackdropRefractionPainter();
   private map?: image.PixelMap;
   private alive: boolean = false;
@@ -109,6 +136,8 @@ export struct CanvasBackdrop {
   private generation: number = 0;
   private capturing: boolean = false;
   private scheduled: number = -1;
+  private refreshQueued: boolean = false;
+  private unsubscribeMotion?: () => void;
 
   aboutToAppear(): void { this.alive = true; }
 
@@ -130,12 +159,24 @@ export struct CanvasBackdrop {
     if (map) { map.release().catch((): void => {}); }
   }
 
-  private sourceChanged(): void {
-    this.generation++;
+  private clearFrame(): void {
     this.painter.clear();
     this.disposeMap(this.map);
     this.map = undefined;
+  }
+
+  private sourceChanged(): void {
+    this.generation++;
+    this.refreshQueued = false;
+    this.clearFrame();
+    this.unsubscribeMotion?.();
+    this.unsubscribeMotion = this.canCapture() ? this.motion?.subscribe((): void => this.refresh()) : undefined;
     this.schedule();
+  }
+
+  private refresh(): void {
+    if (!this.canCapture()) { return; }
+    if (this.capturing) { this.refreshQueued = true; } else { this.schedule(); }
   }
 
   private canCapture(): boolean {
@@ -154,23 +195,30 @@ export struct CanvasBackdrop {
     const generation = this.generation;
     const width = this.canvasWidth, height = this.canvasHeight;
     this.capturing = true;
+    const animated = this.motion?.animated() ?? false;
     let map: image.PixelMap | undefined = undefined;
     try {
       const context = this.getUIContext();
       const density = context.vp2px(1);
-      const scale = Math.min(1, Math.sqrt(samplePixelLimit / (width * height * density * density)));
+      const limit = animated ? animatedCanvasPixelLimit : samplePixelLimit;
+      const scale = Math.min(1, Math.sqrt(limit / (width * height * density * density)));
       map = await context.getComponentSnapshot().get(sourceId, { scale, waitUntilRenderFinished: true });
       if (generation === this.generation && this.canCapture()) {
-        this.painter.setSource(map, { width, height, radius: canvasLiquidRadius, depth: 4 });
+        const prior = this.map;
+        this.painter.setSource(map, { width, height, radius: canvasLiquidRadius, depth: 4, animated });
         this.map = map;
         map = undefined;
+        this.disposeMap(prior);
       }
     } catch (_) {
-      // If the compositor declines a snapshot, the live backdrop remains visible.
+      if (animated && generation === this.generation) { this.clearFrame(); }
     } finally {
       this.disposeMap(map);
       this.capturing = false;
-      if (generation !== this.generation) { this.schedule(); }
+      if (generation !== this.generation || this.refreshQueued) {
+        this.refreshQueued = false;
+        this.schedule();
+      }
     }
   }
 

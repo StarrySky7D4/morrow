@@ -16,12 +16,13 @@ function evaluate(source, context = {}) {
   vm.runInNewContext(result.outputText, { exports, ...context });
   return exports;
 }
-const model = evaluate(readFileSync(path.join(ets, 'model/CanvasRefraction.ets'), 'utf8'));
+const modelSource = readFileSync(path.join(ets, 'model/CanvasRefraction.ets'), 'utf8');
+const model = evaluate(modelSource);
 const nextTick = () => new Promise(resolve => setImmediate(resolve));
 
 test('the canvas edge samples inward with the Flutter light and preserves its live center', () => {
   const width = 440, height = 700;
-  const { positions, samples, indices } =
+  const { positions, samples, indices, coverage } =
     model.refractionMesh(width, height, model.canvasLiquidRadius, 4, model.restingRefractionLight);
   const row = 38 / height;
   const at = x => samples[positions.findIndex(p => p.x === x && p.y === row)].x * width;
@@ -29,6 +30,10 @@ test('the canvas edge samples inward with the Flutter light and preserves its li
   assert.ok(Math.abs(at(0) - 4 * (1 + .1 * facing)) < 1e-9);
   assert.equal(at(1), width - 4);
   assert.equal(at(38 / width), 38);
+  const alphaAt = x => coverage[positions.findIndex(p => p.x === x / width && p.y === row)];
+  assert.equal(alphaAt(0), 1);
+  assert.ok(alphaAt(16) > 0 && alphaAt(16) < 1);
+  assert.equal(alphaAt(18), 0);
   assert.ok(positions.length < 2000, 'a wide uninterrupted center does not need a dense mesh');
   const center = { x: .5, y: .5 };
   for (let i = 0; i < indices.length; i += 3) {
@@ -38,6 +43,40 @@ test('the canvas edge samples inward with the Flutter light and preserves its li
     assert.equal(sign(a, b) >= 0 && sign(b, c) >= 0 && sign(c, a) >= 0 ||
       sign(a, b) <= 0 && sign(b, c) <= 0 && sign(c, a) <= 0, false, 'the live center must be uncovered');
   }
+});
+
+test('media frame pulses coalesce and a paused video publishes its final frame', () => {
+  const scheduled = new Map(), received = [];
+  let now = 1000, serial = 0;
+  const { RefractionMotion } = evaluate(modelSource, {
+    Date: { now: () => now },
+    setTimeout(fn, delay) { scheduled.set(++serial, { fn, delay }); return serial; },
+    clearTimeout(id) { scheduled.delete(id); }
+  });
+  const tick = () => {
+    assert.equal(scheduled.size, 1);
+    const [id, { fn, delay }] = scheduled.entries().next().value;
+    scheduled.delete(id);
+    now += delay;
+    fn();
+  };
+  const motion = new RefractionMotion(() => true);
+  const stop = motion.subscribe(() => received.push(now));
+  motion.frameChanged();
+  motion.frameChanged();
+  tick();
+  assert.deepEqual(received, [1000]);
+  assert.equal(scheduled.size, 0, 'an unchanged GIF uses no sampling timer');
+  motion.video(true);
+  tick();
+  assert.deepEqual(received, [1000, 1064]);
+  motion.video(false);
+  tick();
+  assert.deepEqual(received, [1000, 1064, 1128]);
+  assert.equal(scheduled.size, 0);
+  motion.video(true);
+  stop();
+  assert.equal(scheduled.size, 0);
 });
 
 test('dialog crop uses the underlay origin and keeps fractional panel coordinates', () => {
@@ -83,8 +122,10 @@ test('canvas snapshot capture serializes updates and releases retired images', a
     .replace(/@(?:Prop|Watch\('[^']+'\)|BuilderParam) /g, '') + '}';
   const callbacks = new Map(), requests = [], released = [];
   let serial = 0;
-  const { CanvasBackdrop } = evaluate(methods, { ...model, Color: {}, DrawModifier: class { invalidate() {} },
-    drawing: { ShaderEffect: { createImageShader: map => map }, TileMode: {}, SamplingOptions: class {}, FilterMode: {} },
+  const { CanvasBackdrop, BackdropRefractionPainter } = evaluate(methods, {
+    ...model, Color: {}, DrawModifier: class { invalidate() {} },
+    drawing: { ShaderEffect: { createImageShader: map => map }, TileMode: {}, SamplingOptions: class {}, FilterMode: {},
+      ColorFilter: { createMatrixColorFilter: matrix => matrix } },
     setTimeout(fn) { callbacks.set(++serial, fn); return serial; }, clearTimeout(id) { callbacks.delete(id); } });
   const runScheduled = () => {
     assert.equal(callbacks.size, 1);
@@ -94,7 +135,13 @@ test('canvas snapshot capture serializes updates and releases retired images', a
   };
   const image = id => ({ id, getImageInfoSync: () => ({ size: { width: 660, height: 900 } }),
     async release() { released.push(id); } });
+  const painter = new BackdropRefractionPainter();
+  painter.setSource(image('test-shade'), { width: 440, height: 690, radius: 28, depth: 9, dim: 0x33000000, animated: true });
+  assert.deepEqual(Array.from(painter.shade),
+    [.8, 0, 0, 0, 0, 0, .8, 0, 0, 0, 0, 0, .8, 0, 0, 0, 0, 0, 1, 0]);
   const backdrop = new CanvasBackdrop();
+  let refresh;
+  backdrop.motion = { animated: () => true, subscribe(fn) { refresh = fn; return () => { refresh = undefined; }; } };
   backdrop.getUIContext = () => ({ vp2px: x => x * 3, getComponentSnapshot: () => ({
     get(id, options) { return new Promise(resolve => requests.push({ id, options, resolve })); }
   }) });
@@ -117,13 +164,23 @@ test('canvas snapshot capture serializes updates and releases retired images', a
   requests[1].resolve(fresh);
   await nextTick();
   assert.equal(backdrop.map, fresh);
-  backdrop.sourceChanged();
+  refresh();
+  runScheduled();
+  refresh();
+  assert.equal(callbacks.size, 0, 'a GIF frame during capture queues only one update');
+  const following = image('following');
+  requests[2].resolve(following);
+  await nextTick();
+  assert.equal(backdrop.map, following);
   assert.deepEqual(released, ['stale', 'fresh']);
+  backdrop.sourceChanged();
+  assert.deepEqual(released, ['stale', 'fresh', 'following']);
   runScheduled();
   backdrop.aboutToDisappear();
-  requests[2].resolve(image('detached'));
+  requests[3].resolve(image('detached'));
   await nextTick();
-  assert.deepEqual(released, ['stale', 'fresh', 'detached']);
+  assert.deepEqual(released, ['stale', 'fresh', 'following', 'detached']);
+  assert.equal(refresh, undefined);
   assert.equal(callbacks.size, 0);
 });
 
@@ -150,6 +207,8 @@ test('dialog snapshot ignores a moved or closed panel and retires the sampled im
   };
   const candidate = id => ({ async release() { released.push(id); } });
   const dialog = new DialogRefraction();
+  let refresh;
+  dialog.motion = { animated: () => true, subscribe(fn) { refresh = fn; return () => { refresh = undefined; }; } };
   dialog.sceneKey = 'workbench';
   dialog.sourceId = 'studio-primary-scene';
   dialog.targetId = 'task-rename-panel';
@@ -179,13 +238,19 @@ test('dialog snapshot ignores a moved or closed panel and retires the sampled im
   await nextTick();
   assert.equal(dialog.patch.x, panelX / 2.875);
   assert.equal(dialog.painter.frame.sample.x, .375 / 651);
+  refresh();
+  runScheduled();
+  requests[2].resolve(candidate('refresh'));
+  await nextTick();
+  assert.deepEqual(patchStates, [true], 'a frame replacement does not invalidate the upper dialog layout');
   dialog.sceneKey = 'updated';
   dialog.sourceChanged();
   runScheduled();
   dialog.aboutToDisappear();
-  requests[2].resolve(candidate('closed'));
+  requests[3].resolve(candidate('closed'));
   await nextTick();
-  assert.deepEqual(released, ['moved', 'current', 'closed']);
+  assert.deepEqual(released, ['moved', 'current', 'refresh', 'closed']);
+  assert.equal(refresh, undefined);
   assert.equal(dialog.patch, undefined);
   assert.equal(callbacks.size, 0);
   assert.deepEqual(patchStates, [true, false]);

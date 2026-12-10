@@ -104,6 +104,7 @@ function harness(options={}) {
   vm.runInNewContext(pageCode,globals,{filename:sourcePath});
   function newPage() { const result=new globals.exports.ActualIndexAppearance();
   Object.assign(result,{foreground:true,followSystemLanguage:true,systemLanguage:options.systemLanguage ?? 'zh-Hans',
+    refractionMotion:{video() {}},
     musicEpoch:0,editorInputEpoch:0,editorOpen:false,workspaceRestoreTimer:-1,
     getUIContext:()=>({getHostContext:()=>host,getFont:()=>({registerFont(){events.push({kind:'font-register'});}}),
       setKeyboardAvoidMode(mode){events.push({kind:'keyboard-avoid-mode',mode});}}),

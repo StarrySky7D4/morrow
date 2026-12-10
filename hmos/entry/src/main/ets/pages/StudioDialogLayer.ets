@@ -1,5 +1,5 @@
 import { AnimatorResult, curves } from '@kit.ArkUI';
-import { DialogRefractionLight, dialogRefractionSourceId } from '../model/CanvasRefraction';
+import { DialogRefractionLight, dialogRefractionSourceId, RefractionMotion } from '../model/CanvasRefraction';
 import { DialogRefraction } from './DialogRefraction';
 
 @Component
@@ -13,6 +13,7 @@ export struct StudioDialogLayer {
   @Prop refractionSource: string = '';
   @Prop refractionRadius: number = 28;
   refractionLight?: DialogRefractionLight;
+  refractionMotion?: RefractionMotion;
   @BuilderParam content: () => void;
   onDismiss: () => void = (): void => {};
   onExitComplete: () => void = (): void => {};
@@ -104,7 +105,8 @@ export struct StudioDialogLayer {
       if (this.progress === 1 && !this.closing && this.refractionKey && this.refractionTarget && this.panelLayout) {
         DialogRefraction({ sceneKey: this.refractionKey + this.panelLayout, targetId: this.refractionTarget,
           sourceId: this.refractionSource || dialogRefractionSourceId, radius: this.refractionRadius,
-          dimColor: this.dimColor, light: this.refractionLight, onPatchChanged: this.onRefractionChanged })
+          dimColor: this.dimColor, light: this.refractionLight, motion: this.refractionMotion,
+          onPatchChanged: this.onRefractionChanged })
       }
       // Match the panel's bounds so that the backdrop handles only outside taps.
       Stack() { this.content() }

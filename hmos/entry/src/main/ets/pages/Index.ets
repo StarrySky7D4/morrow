@@ -62,7 +62,7 @@ import { TextureFiles } from '../model/TextureFiles';
 import { TextureVideo, TextureVideoEvents, TextureVideoView } from '../model/TextureVideo';
 import { TextureBackdrop } from './TextureBackdrop';
 import { CanvasBackdrop } from './CanvasBackdrop';
-import { canvasLiquidRadius, DialogRefractionLight, dialogRefractionSourceId } from '../model/CanvasRefraction';
+import { canvasLiquidRadius, DialogRefractionLight, dialogRefractionSourceId, RefractionMotion } from '../model/CanvasRefraction';
 import { PlatformTextureVideo } from './PlatformTextureVideo';
 import { TextureLinkDialog } from './TextureLinkDialog';
 import { StudioDialogLayer } from './StudioDialogLayer';
@@ -491,6 +491,8 @@ struct Index {
   private glassTarget: GlassPaintScene | undefined = undefined;
   private readonly glassAnimator: GlassMaterialAnimator = new GlassMaterialAnimator();
   private readonly dialogOptics = new DialogRefractionLight();
+  private readonly refractionMotion = new RefractionMotion(
+    (): boolean => this.textureCanvas?.kind === 'gif' || this.textureCanvas?.kind === 'video');
   @State private dialogRefractionVersions: number[] = [0, 0, 0, 0, 0, 0, 0];
   @State theme: string = '白色';
   @State themeColor: string = '';
@@ -766,7 +768,10 @@ struct Index {
           new PlatformTextureVideo(source, surface, events),
         beforeSound: (): Promise<void> => this.beforeTextureSound(),
         changed: (): void => {
-          if (this.pageAlive && this.textureVideo) { this.textureVideoView = this.textureVideo.view(); }
+          if (this.pageAlive && this.textureVideo) {
+            this.textureVideoView = this.textureVideo.view();
+            this.refractionMotion.video(this.textureVideoView.frame && this.textureVideoView.playing && this.textureShouldPlay());
+          }
         }
       });
     }
@@ -942,6 +947,7 @@ struct Index {
       try { accessibility.offAnimationReduceStateChange(this.textureMotionChanged); } catch (_) {}
     }
     this.textureVideo?.setSound(false);
+    this.refractionMotion.video(false);
     this.textureVideo?.use(undefined);
     this.textureCanvas = undefined;
     this.textureKey = '';
@@ -4644,6 +4650,10 @@ struct Index {
   private canvasTint(): string {
     return this.compassPreviewFor('canvas') || this.canvasColor || this.surface();
   }
+  private textureRefractionReady(texture: ResolvedTexture): boolean {
+    if (texture.kind === 'video') { return this.textureVideoView.token === texture.token && this.textureVideoView.frame; }
+    return this.textureImageReady === texture.token;
+  }
   private canvasRefractionKey(): string {
     if (!this.canvasLiquid || !this.foreground || this.themeOverridesMaterials()) { return ''; }
     const base = this.canvasBackgroundColorValue();
@@ -4654,7 +4664,7 @@ struct Index {
     }
     if (this.canvasBackground === '纹理') {
       const texture = this.textureCanvas;
-      if (texture && (texture.kind !== 'image' || this.textureImageReady !== texture.token)) { return ''; }
+      if (texture && !this.textureRefractionReady(texture)) { return ''; }
       return JSON.stringify([this.canvasBackground, base, this.dark, texture?.token ?? -1]);
     }
     return '';
@@ -8172,7 +8182,7 @@ struct Index {
     if (!this.pageAlive || !this.foreground || !this.ready || this.settingsTransitionBusy ||
       this.glassProgress < 1 || this.glassPaint('dialog').liquid <= .001) { return ''; }
     const texture = this.canvasBackground === '纹理' && !this.themeOverridesMaterials() ? this.textureCanvas : undefined;
-    if (texture && (texture.kind !== 'image' || this.textureImageReady !== texture.token)) { return ''; }
+    if (texture && !this.textureRefractionReady(texture)) { return ''; }
     return JSON.stringify([this.cardViewToken(), this.dark, this.accent(), this.locale, this.fontFamily, this.visualStyle,
       this.canvasBackground, this.canvasBackgroundColorValue(), this.canvasTint(), this.canvasBlur, this.canvasOpacity,
       this.canvasRefractionKey(), texture?.token ?? -1, this.viewportWidth, this.viewportHeight,
@@ -9756,6 +9766,11 @@ struct Index {
             onImageReady: (token: number): void => {
               if (this.textureCanvas?.token === token) { this.textureImageReady = token; }
             },
+            onGifFrame: (token: number): void => {
+              if (this.textureCanvas?.token !== token) { return; }
+              if (this.textureImageReady !== token) { this.textureImageReady = token; }
+              this.refractionMotion.frameChanged();
+            },
             onFailure: (): void => this.texturePlaybackFailed(view.token) })
         }, (view: ResolvedTexture): string => view.token.toString())
       }
@@ -9766,6 +9781,7 @@ struct Index {
   private StudioUnderlay() {
     Stack() {
       CanvasBackdrop({ sampleKey: this.canvasRefractionKey(), fill: this.canvasBackgroundColorValue(),
+        motion: this.refractionMotion,
         content: (): void => { this.CanvasArtwork(); } })
       if (!this.themeOverridesMaterials() && this.canvasBackground === '透明') {
         Rect().width('100%').height('100%').fill(Color.Transparent).backgroundColor(alpha(this.canvasTint(), this.canvasOpacity / 100))
@@ -9814,7 +9830,8 @@ struct Index {
           focusEnabled: this.topStudioDialog() === 'drafts',
           refractionKey: this.dialogRefractionKey(), refractionTarget: this.draftRefractionTarget(),
           refractionRadius: this.glassCorner(this.draftRefractionTarget() === 'draft-list-panel' ? 24 : 28, 'dialog'),
-          refractionLight: this.dialogOptics, onRefractionChanged: (): void => this.dialogRefractionChanged(StudioDialogStage.Primary),
+          refractionLight: this.dialogOptics, refractionMotion: this.refractionMotion,
+          onRefractionChanged: (): void => this.dialogRefractionChanged(StudioDialogStage.Primary),
           dimColor: this.studioBarrierColor(), content: (): void => { this.DraftsSurface(); },
           onDismiss: (): void => { this.closeDrafts(); },
           onExitComplete: (): void => { this.finishStudioExit('drafts'); } }).id('draft-list-dialog')
@@ -9825,6 +9842,7 @@ struct Index {
           dimColor: this.quickCapturePhase === 'saving' ? '#00000000' : this.studioBarrierColor(),
           refractionKey: this.quickCapturePhase === 'saving' ? '' : this.dialogRefractionKey(),
           refractionTarget: 'studio-editor', refractionRadius: this.glassCorner(28, 'dialog'), refractionLight: this.dialogOptics,
+          refractionMotion: this.refractionMotion,
           onRefractionChanged: (): void => this.dialogRefractionChanged(StudioDialogStage.Primary),
           content: (): void => { this.StudioEditorBody(); },
           onDismiss: (): void => { this.closeEditor(); },
@@ -9834,6 +9852,7 @@ struct Index {
           focusEnabled: this.topStudioDialog() === 'detail',
           refractionKey: this.dialogRefractionKey(), refractionTarget: 'card-detail',
           refractionRadius: this.glassCorner(28, 'dialog'), refractionLight: this.dialogOptics,
+          refractionMotion: this.refractionMotion,
           onRefractionChanged: (): void => this.dialogRefractionChanged(StudioDialogStage.Primary),
           dimColor: this.studioBarrierColor(), content: (): void => { this.StudioDetailBody(); },
           onDismiss: (): void => { this.closeDetail(); },
@@ -9871,7 +9890,8 @@ struct Index {
           refractionKey: this.dialogRefractionKey(StudioDialogStage.TaskRename),
           refractionTarget: 'task-rename-panel',
           refractionSource: 'studio-primary-scene', refractionRadius: this.glassCorner(28, 'dialog'),
-          refractionLight: this.dialogOptics, onRefractionChanged: (): void => this.dialogRefractionChanged(StudioDialogStage.TaskRename),
+          refractionLight: this.dialogOptics, refractionMotion: this.refractionMotion,
+          onRefractionChanged: (): void => this.dialogRefractionChanged(StudioDialogStage.TaskRename),
           dimColor: this.studioBarrierColor(), content: (): void => { this.TaskRenameDialogContent(); },
           onDismiss: (): void => this.cancelTaskRename() }).id('task-rename-dialog')
       }
@@ -9889,7 +9909,8 @@ struct Index {
           refractionKey: this.mediaFullscreen ? '' : this.dialogRefractionKey(StudioDialogStage.Attachment),
           refractionTarget: 'attachment-preview-panel',
           refractionSource: 'studio-task-scene', refractionRadius: this.glassCorner(28, 'dialog'),
-          refractionLight: this.dialogOptics, onRefractionChanged: (): void => this.dialogRefractionChanged(StudioDialogStage.Attachment),
+          refractionLight: this.dialogOptics, refractionMotion: this.refractionMotion,
+          onRefractionChanged: (): void => this.dialogRefractionChanged(StudioDialogStage.Attachment),
           dimColor: this.mediaFullscreen ? '#FF000000' : this.studioBarrierColor(),
           content: (): void => { this.AttachmentPreviewPanel(); },
           onDismiss: (): void => {
@@ -9911,7 +9932,8 @@ struct Index {
           refractionKey: this.dialogRefractionKey(StudioDialogStage.ImportDecisions),
           refractionTarget: 'import-decisions-panel',
           refractionSource: 'studio-attachment-scene', refractionRadius: this.glassCorner(28, 'dialog'),
-          refractionLight: this.dialogOptics, onRefractionChanged: (): void => this.dialogRefractionChanged(StudioDialogStage.ImportDecisions),
+          refractionLight: this.dialogOptics, refractionMotion: this.refractionMotion,
+          onRefractionChanged: (): void => this.dialogRefractionChanged(StudioDialogStage.ImportDecisions),
           dimColor: this.studioBarrierColor(), content: (): void => { this.ImportDecisionPanel(); },
           onDismiss: (): void => { this.closeImportDecisions(); },
           onExitComplete: (): void => { this.finishStudioExit('import-decisions'); } }).id('import-decisions-dialog')
@@ -9929,7 +9951,8 @@ struct Index {
           refractionKey: this.dialogRefractionKey(StudioDialogStage.Lyrics),
           refractionTarget: 'music-lyrics-panel',
           refractionSource: 'studio-import-scene', refractionRadius: this.glassCorner(28, 'dialog'),
-          refractionLight: this.dialogOptics, onRefractionChanged: (): void => this.dialogRefractionChanged(StudioDialogStage.Lyrics),
+          refractionLight: this.dialogOptics, refractionMotion: this.refractionMotion,
+          onRefractionChanged: (): void => this.dialogRefractionChanged(StudioDialogStage.Lyrics),
           dimColor: this.studioBarrierColor(), content: (): void => { this.MusicLyricsPanel('music-lyrics-panel'); },
           onDismiss: (): void => { this.requestMusicLyricsClose(); },
           onExitComplete: (): void => { this.finishStudioExit('lyrics'); } }).id('music-lyrics-dialog')
@@ -9947,7 +9970,8 @@ struct Index {
           refractionKey: this.dialogRefractionKey(StudioDialogStage.LyricsSearch),
           refractionTarget: 'music-lyrics-search-panel',
           refractionSource: 'studio-lyrics-scene', refractionRadius: this.glassCorner(28, 'dialog'),
-          refractionLight: this.dialogOptics, onRefractionChanged: (): void => this.dialogRefractionChanged(StudioDialogStage.LyricsSearch),
+          refractionLight: this.dialogOptics, refractionMotion: this.refractionMotion,
+          onRefractionChanged: (): void => this.dialogRefractionChanged(StudioDialogStage.LyricsSearch),
           dimColor: this.studioBarrierColor(), content: (): void => { this.MusicLyricsPanel('music-lyrics-search-panel'); },
           onDismiss: (): void => { this.requestMusicLyricsSearchClose(); },
           onExitComplete: (): void => { this.finishStudioExit('lyrics-search'); } }).id('music-lyrics-search-dialog')
@@ -9965,7 +9989,8 @@ struct Index {
           refractionKey: this.dialogRefractionKey(StudioDialogStage.Texture),
           refractionTarget: 'texture-link-surface',
           refractionSource: 'studio-lyrics-search-scene', refractionRadius: this.glassCorner(28, 'dialog'),
-          refractionLight: this.dialogOptics, onRefractionChanged: (): void => this.dialogRefractionChanged(StudioDialogStage.Texture),
+          refractionLight: this.dialogOptics, refractionMotion: this.refractionMotion,
+          onRefractionChanged: (): void => this.dialogRefractionChanged(StudioDialogStage.Texture),
           dimColor: this.studioBarrierColor(), content: (): void => { this.TextureLinkContents(); },
           onDismiss: (): void => { this.closeTextureLink(); },
           onExitComplete: (): void => { this.finishStudioExit('texture'); } }).id('texture-link-dialog')
@@ -9983,7 +10008,7 @@ struct Index {
           refractionKey: this.dialogRefractionKey(StudioDialogStage.ColorCompass),
           refractionTarget: 'color-compass-panel',
           refractionSource: 'studio-texture-scene', refractionRadius: this.glassCorner(28, 'dialog'),
-          refractionLight: this.dialogOptics,
+          refractionLight: this.dialogOptics, refractionMotion: this.refractionMotion,
           content: (): void => { this.ColorCompassPanel(); }, onDismiss: (): void => { this.closeColorCompass(); },
           onExitComplete: (): void => { this.finishStudioExit('color-compass'); } }).id('color-compass-dialog')
       }

@@ -49,7 +49,8 @@ const methods = ['themePalette', 'themeOverridesMaterials', 'surfaceShadow', 'su
   'surfaceRadius', 'previewRadius', 'compassPreviewFor', 'tone', 'baseColor', 'ink',
   'muted', 'accent', 'line', 'glassEdge', 'glassBorder', 'targetGlassBorder', 'materialBlur', 'backdropRadius', 'gradient',
   'materialGradient', 'hasLiquidRim', 'rimHitTest',
-  'liquidMotionEnabled', 'dialogGradient', 'canvasBackgroundColorValue', 'canvasRefractionKey', 'studioDialogHeight', 'studioDialogWidth',
+  'liquidMotionEnabled', 'dialogGradient', 'canvasBackgroundColorValue', 'textureRefractionReady', 'canvasRefractionKey',
+  'studioDialogHeight', 'studioDialogWidth',
   'studioBarrierColor', 'inputAppearanceTarget', 'inputAppearance', 'editorFieldFocused', 'leaseFocusChanged', 'glassPaintTarget',
   'captureGlassPaint', 'finishGlassPaint', 'animateGlass', 'glassPaint', 'glassCorner'];
 const builders = ['Rim', 'DraftRim', 'MusicPanel', 'CanvasGlass', 'Editor'];
@@ -626,7 +627,7 @@ test('shared backdrop blur converts logical sigma at the renderer boundary', () 
   }
 });
 
-test('canvas refraction follows the current static background and settled image token', () => {
+test('canvas refraction follows decoded images and the current presented GIF or video frame', () => {
   const { p } = page();
   assert.equal(p.canvasRefractionKey(), '');
   p.canvasLiquid = true;
@@ -644,8 +645,19 @@ test('canvas refraction follows the current static background and settled image 
   p.foreground = false;
   assert.equal(p.canvasRefractionKey(), '');
   p.foreground = true;
-  p.textureCanvas = { token: 2, kind: 'video' };
-  assert.equal(p.canvasRefractionKey(), '', 'moving sources cannot be sampled as a static image');
+  p.textureCanvas = { token: 3, kind: 'gif' };
+  assert.equal(p.canvasRefractionKey(), '', 'the GIF has not presented its first frame');
+  p.textureImageReady = 3;
+  const gif = p.canvasRefractionKey();
+  assert.ok(gif);
+  p.textureCanvas = { token: 4, kind: 'video' };
+  p.textureVideoView = { token: 2, frame: true };
+  assert.equal(p.canvasRefractionKey(), '', 'a retired video cannot authorize a replacement');
+  p.textureVideoView = { token: 4, frame: false };
+  assert.equal(p.canvasRefractionKey(), '', 'the current video has not presented a frame');
+  p.textureVideoView.frame = true;
+  assert.ok(p.canvasRefractionKey());
+  assert.notEqual(p.canvasRefractionKey(), gif);
   p.canvasBackground = '透明';
   assert.equal(p.canvasRefractionKey(), '');
   p.canvasBackground = '默认';
