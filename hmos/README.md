@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-10 **v183 / dev173** 富文本粘贴按 Windows HTML 剪贴板的片段边界生成正文，保留选中单元格的表格结构和完整的 HTML 原件。偏移无效时沿用纯文本回退。[v183 验证](reports/ui-source/v183/validation.md)
+
 2026-12-10 **v182 / dev172** 待办改名使用独立对话框，自动聚焦当前任务。已保存卡片的待办输入可用 Enter 添加，键盘聚焦时保持软键盘收起。[v182 验证](reports/ui-source/v182/validation.md)
 
 2026-12-10 **v181 / dev171** 卡片编辑器在保存待办后接续该操作产生的新修订，可以继续编辑同一张卡。已保留的草稿沿用原 ID，继续保留输入和附件。[v181 验证](reports/ui-source/v181/validation.md)

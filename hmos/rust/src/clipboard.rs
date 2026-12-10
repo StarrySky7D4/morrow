@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::{Read, Write},
 };
 
@@ -29,6 +29,9 @@ const MAX_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_OUTPUT_GRAPHEMES: usize = 20_000;
 const MAX_OUTPUT_BYTES: usize = 512 * 1024;
 const SS_NS: &str = "urn:schemas-microsoft-com:office:spreadsheet";
+const HTML_FRAGMENT_MARKERS: [&str; 2] = ["StartFragment", "EndFragment"];
+const CF_HTML_MARKERS: [&str; 2] = ["morrow-cf-html-start", "morrow-cf-html-end"];
+const CF_HTML_RANGE_ERROR: &str = "ClipboardHtmlFragmentRange";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -336,7 +339,99 @@ fn arkui_code_paragraph(paragraph: scraper::ElementRef<'_>) -> bool {
     native_style && font_family.eq_ignore_ascii_case("monospace")
 }
 
-fn html(source: &str, hash: &str) -> Result<(Vec<Node>, Vec<Image>)> {
+fn cf_html_context(source: &[u8]) -> Result<Option<String>> {
+    // CF_HTML offsets are counted from the first byte, including a BOM if
+    // present. The optional final NUL belongs to the Windows clipboard buffer.
+    let bare = source.strip_prefix(b"\xef\xbb\xbf").unwrap_or(source);
+    if !bare.starts_with(b"Version:") {
+        return Ok(None);
+    }
+    let text = std::str::from_utf8(source)
+        .map_err(|_| "ClipboardUtf8Required")?
+        .trim_end_matches('\0');
+    let header_start = source.len() - bare.len();
+    let mut header_end = header_start;
+    let mut offsets = [None; 4];
+    for line in text[header_start..].split_inclusive(['\r', '\n']) {
+        let [start_html, _, start_fragment, _] = offsets;
+        let context_start = start_html.filter(|offset| *offset != -1).or(start_fragment);
+        if context_start
+            .and_then(|offset| usize::try_from(offset).ok())
+            .is_some_and(|offset| header_end >= offset)
+        {
+            break;
+        }
+        let field = line.trim_end_matches(['\r', '\n']);
+        if !field.is_empty() {
+            let Some((name, value)) = field.split_once(':') else {
+                break;
+            };
+            let index = match name {
+                "StartHTML" => 0,
+                "EndHTML" => 1,
+                "StartFragment" => 2,
+                "EndFragment" => 3,
+                "Version" | "SourceURL" | "StartSelection" | "EndSelection" => {
+                    header_end += line.len();
+                    continue;
+                }
+                _ => break,
+            };
+            let offset = value
+                .trim_ascii()
+                .parse::<i64>()
+                .map_err(|_| CF_HTML_RANGE_ERROR)?;
+            if offsets[index].replace(offset).is_some() {
+                return Err(CF_HTML_RANGE_ERROR.into());
+            }
+        }
+        header_end += line.len();
+    }
+    if offsets.iter().all(Option::is_none) {
+        return Ok(None);
+    }
+    let [Some(start_html), Some(end_html), Some(start), Some(end)] = offsets else {
+        return Err(CF_HTML_RANGE_ERROR.into());
+    };
+    if text.contains('\0') {
+        return Err("ClipboardNulRejected".into());
+    }
+    source_utf16_limit(&text[header_start..], MAX_TEXT_SOURCE_UTF16)?;
+    let (start_html, end_html) = if (start_html, end_html) == (-1, -1) {
+        (start, end)
+    } else {
+        (start_html, end_html)
+    };
+    let as_offset = |value| usize::try_from(value).map_err(|_| CF_HTML_RANGE_ERROR);
+    let (start_html, start, end, end_html) = (
+        as_offset(start_html)?,
+        as_offset(start)?,
+        as_offset(end)?,
+        as_offset(end_html)?,
+    );
+    if start_html < header_end {
+        return Err(CF_HTML_RANGE_ERROR.into());
+    }
+    let before = text.get(start_html..start).ok_or(CF_HTML_RANGE_ERROR)?;
+    let fragment = text.get(start..end).ok_or(CF_HTML_RANGE_ERROR)?;
+    text.get(end..end_html).ok_or(CF_HTML_RANGE_ERROR)?;
+
+    // Keep the prefix so the HTML parser can restore table/list ancestors.
+    // The parser closes any open ancestors at EOF, so the unselected suffix
+    // cannot be moved into the selection during malformed-tag recovery.
+    let [start_marker, end_marker] = CF_HTML_MARKERS;
+    if CF_HTML_MARKERS
+        .iter()
+        .any(|marker| before.contains(marker) || fragment.contains(marker))
+    {
+        return Err(CF_HTML_RANGE_ERROR.into());
+    }
+    Ok(Some(format!(
+        "{before}<!--{start_marker}-->{fragment}<!--{end_marker}-->"
+    )))
+}
+
+fn html(source: &[u8], hash: &str) -> Result<(Vec<Node>, Vec<Image>)> {
     // html5ever implements real HTML5 parsing, including entity decoding,
     // implied table nodes and malformed-tag recovery. The DOM is inert.
     use html5ever::{QualName, local_name, ns, tendril::TendrilSink};
@@ -351,6 +446,16 @@ fn html(source: &str, hash: &str) -> Result<(Vec<Node>, Vec<Image>)> {
         }
         Ok(())
     }
+    let context = cf_html_context(source)?;
+    let source = match context.as_deref() {
+        Some(context) => Cow::Borrowed(context),
+        None => text_source(source, MAX_TEXT_SOURCE_UTF16)?,
+    };
+    let [start_marker, end_marker] = if context.is_some() {
+        CF_HTML_MARKERS
+    } else {
+        HTML_FRAGMENT_MARKERS
+    };
     let mut parser = html5ever::parse_fragment(
         scraper::HtmlTreeSink::new(scraper::Html::new_fragment()),
         Default::default(),
@@ -378,12 +483,55 @@ fn html(source: &str, hash: &str) -> Result<(Vec<Node>, Vec<Image>)> {
     }];
     let mut images = Vec::new();
     let root = doc.root_element();
+    let mut markers = root.descendants().filter_map(|node| {
+        let scraper::Node::Comment(comment) = node.value() else {
+            return None;
+        };
+        let label = comment.trim();
+        (label == start_marker || label == end_marker).then_some((node, label))
+    });
+    let selected = match (markers.next(), markers.next(), markers.next()) {
+        (Some((start, first)), Some((end, last)), None)
+            if first == start_marker && last == end_marker =>
+        {
+            // Include the selected nodes' ancestors so partial table and list
+            // fragments keep their structure without importing other rows.
+            let mut selected = HashSet::new();
+            for node in root
+                .descendants()
+                .skip_while(|node| node.id() != start.id())
+                .skip(1)
+                .take_while(|node| node.id() != end.id())
+                .filter(|node| {
+                    matches!(
+                        node.value(),
+                        scraper::Node::Element(_) | scraper::Node::Text(_)
+                    )
+                })
+            {
+                for ancestor in std::iter::once(node).chain(node.ancestors()) {
+                    if !selected.insert(ancestor.id()) {
+                        break;
+                    }
+                }
+            }
+            Some(selected)
+        }
+        (_, None, None) if context.is_none() => None,
+        _ => return Err(CF_HTML_RANGE_ERROR.into()),
+    };
     let mut pending = root
         .children()
         .rev()
         .map(|n| (n, 0usize, 1usize))
         .collect::<Vec<_>>();
     while let Some((node, parent, depth)) = pending.pop() {
+        if selected
+            .as_ref()
+            .is_some_and(|ids| !ids.contains(&node.id()))
+        {
+            continue;
+        }
         if depth > MAX_DEPTH {
             return Err("ClipboardDepthLimit".into());
         }
@@ -953,10 +1101,7 @@ fn normalized(request: &ConvertRequest, source: &[u8]) -> Result<Converted> {
             vec![],
         ),
         "html" => {
-            let (nodes, images) = html(
-                &text_source(source, MAX_TEXT_SOURCE_UTF16)?,
-                &request.expected_sha256,
-            )?;
+            let (nodes, images) = html(source, &request.expected_sha256)?;
             let (markdown, warnings) = capture::html(&nodes).map_err(err)?;
             (
                 if description {
@@ -1119,6 +1264,135 @@ mod tests {
         );
         assert!(reply.ok && reply.images.is_empty() && !reply.paste_text.contains("alert"));
         assert!(!serde_json::to_string(&reply).unwrap().contains("ticket"));
+    }
+
+    fn cf_html_fixture(
+        bom: &str,
+        before: &str,
+        fragment: &str,
+        after: &str,
+        newline: &str,
+    ) -> String {
+        let header = |start_html: i64, end_html: i64, start: usize, end: usize| {
+            format!(
+                "{bom}Version:1.0{newline}StartHTML:{start_html:010}{newline}EndHTML:{end_html:010}{newline}\
+                 StartFragment:{start:010}{newline}EndFragment:{end:010}{newline}\
+                 SourceURL:https://fixture.invalid/source{newline}"
+            )
+        };
+        let start_html = header(0, 0, 0, 0).len();
+        let start = start_html + before.len();
+        let end = start + fragment.len();
+        let (start_html, end_html) = if before.is_empty() && after.is_empty() {
+            (-1, -1)
+        } else {
+            (start_html as i64, (end + after.len()) as i64)
+        };
+        format!(
+            "{}{before}{fragment}{after}",
+            header(start_html, end_html, start, end)
+        )
+    }
+
+    #[test]
+    fn cf_html_offsets_keep_the_selected_table_and_its_ancestors() {
+        let fragment = "<tr><th>项目</th><th>值</th></tr><tr><td>交付 😀</td><td>已完成</td></tr>";
+        for (bom, newline) in [("", "\r\n"), ("\u{feff}", "\n"), ("", "\r")] {
+            let source = cf_html_fixture(
+                bom,
+                "<html><body><p>选区之前 😀</p><table><tr><td>未选</td></tr><!--StartFragment-->",
+                fragment,
+                "<!--EndFragment--><tr><td>未选</td></tr></table><p>选区之后</p></body></html>",
+                newline,
+            );
+            let reply = run("html", &source);
+            assert_eq!(
+                reply.paste_text,
+                "| 项目 | 值 |\n| --- | --- |\n| 交付 😀 | 已完成 |"
+            );
+            assert_eq!(reply.source_byte_length, source.len().to_string());
+            assert_eq!(reply.source_sha256, hex(&Sha256::digest(source.as_bytes())));
+        }
+    }
+
+    #[test]
+    fn cf_html_offsets_work_without_comments_or_context() {
+        let selected = cf_html_fixture("", "<p><b>之前", "选中 😀", "之后</b></p>", "\n");
+        assert_eq!(run("html", &selected).paste_text, "**选中 😀**");
+        let source = cf_html_fixture("", "", "<p>独立选区 😀</p>", "", "\r\n") + "\0";
+        let reply = run("html", &source);
+        assert_eq!(reply.paste_text, "独立选区 😀");
+        assert_eq!(reply.source_byte_length, source.len().to_string());
+        assert_eq!(reply.source_sha256, hex(&Sha256::digest(source.as_bytes())));
+    }
+
+    #[test]
+    fn direct_html_comments_keep_only_selected_list_items() {
+        let source = "<ul><li>Before</li><!-- StartFragment --><li>First</li><li>Second</li>\
+                      <!--EndFragment--><li>After</li></ul>";
+        assert_eq!(run("html", source).paste_text, "- First\n- Second");
+        let mut utf16 = vec![0xff, 0xfe];
+        utf16.extend(source.encode_utf16().flat_map(u16::to_le_bytes));
+        let reply = convert(
+            &request("html", "description", &utf16),
+            &mut utf16.as_slice(),
+        )
+        .unwrap();
+        assert_eq!(reply.paste_text, "- First\n- Second");
+        assert_eq!(
+            run(
+                "html",
+                "Version: notes<p>Regular HTML<!--StartFragment--></p>"
+            )
+            .paste_text,
+            "Version: notes\n\nRegular HTML"
+        );
+    }
+
+    #[test]
+    fn cf_html_rejects_invalid_offsets_and_incomplete_boundaries() {
+        let source = cf_html_fixture("", "<p>之前", "选中", "之后</p>", "\n");
+        let start = source.find("选中").unwrap();
+        for offset in [start + 1, source.len() + 1, 1] {
+            let changed = source.replace(
+                &format!("StartFragment:{start:010}"),
+                &format!("StartFragment:{offset:010}"),
+            );
+            fail("html", &changed, CF_HTML_RANGE_ERROR);
+        }
+        let missing = source.replacen("EndFragment:", "NoFragmentX:", 1);
+        fail("html", &missing, CF_HTML_RANGE_ERROR);
+        let inside_attribute =
+            cf_html_fixture("", "<p title='", "selection", "'>content</p>", "\n");
+        fail("html", &inside_attribute, CF_HTML_RANGE_ERROR);
+    }
+
+    #[test]
+    fn cf_html_inline_images_follow_the_selected_fragment_and_original_hash() {
+        let source = cf_html_fixture(
+            "",
+            "<p><img src='data:image/png,not-a-png'></p>",
+            &image_html(1),
+            "<p><img src='data:image/png,not-a-png'></p>",
+            "\n",
+        );
+        let reply = run("html", &source);
+        assert_eq!(reply.images.len(), 1);
+        let extraction = serde_json::json!({
+            "format": "html",
+            "section": "description",
+            "expected_sha256": reply.source_sha256,
+            "local_id": reply.images[0].local_id,
+        })
+        .to_string();
+        assert_eq!(
+            extract_bytes(&extraction, &mut source.as_bytes(), 1024).unwrap(),
+            PNG
+        );
+        assert_eq!(
+            extract_bytes(&extraction, &mut format!("{source} ").as_bytes(), 1024).unwrap_err(),
+            "ClipboardSourceHashMismatch"
+        );
     }
     #[test]
     fn arkui_selection_retains_code_whitespace_and_inline_prose() {
