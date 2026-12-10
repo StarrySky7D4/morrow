@@ -22,6 +22,8 @@ mod draft_bridge;
 mod draft_export;
 mod editor_draft_history;
 mod attachment_bridge;
+#[cfg(any(unix, test))]
+mod attachment_docx;
 mod codex_attachment;
 mod library_protection;
 mod library_catalog;
@@ -1275,6 +1277,23 @@ pub unsafe extern "C" fn morrow_hmos_attachment_pdf_search(input: *const c_char,
     })();
     c_reply(match result {
         Ok(search) => serde_json::json!({"ok": true, "search": search}),
+        Err(error) => serde_json::json!({"ok": false, "error": error}),
+    })
+}
+/// Read a portion of the verified application-owned DOCX off the UI thread.
+#[cfg(unix)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn morrow_hmos_attachment_docx(input: *const c_char, owned_fd: i32) -> *mut c_char {
+    let file = unsafe { take_file(owned_fd) };
+    let result = (|| -> Result<attachment_docx::DocxView> {
+        let file = file?;
+        if input.is_null() { return Err("NullRequest".into()); }
+        let input = unsafe { CStr::from_ptr(input) }.to_str().map_err(|_| "InvalidUtf8")?;
+        if input.len() > LIMIT { return Err("RequestTooLarge".into()); }
+        attachment_docx::read(file, input)
+    })();
+    c_reply(match result {
+        Ok(page) => serde_json::json!({"ok": true, "page": page}),
         Err(error) => serde_json::json!({"ok": false, "error": error}),
     })
 }

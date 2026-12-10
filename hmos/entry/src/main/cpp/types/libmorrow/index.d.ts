@@ -20,6 +20,7 @@ export const exportFile: (input: string, destinationFd: number) => Promise<strin
 export const librarySnapshot: (input: string, destinationFd: number, appearance: string) => Promise<string>;
 export const codexPdf: (input: string, verifiedPdfFd: number) => Promise<string>;
 export const attachmentPdfSearch: (input: string, verifiedPdfFd: number) => Promise<string>;
+export const attachmentDocx: (input: string, verifiedDocxFd: number) => Promise<string>;
 /** Hash-bound inert conversion from an immutable private source spool. */
 export const clipboardConvert: (input: string, sourceFd: number) => Promise<string>;
 /** Rechecks the complete source and writes one declared image through owned FD duplicates. */

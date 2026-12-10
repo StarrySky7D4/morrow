@@ -3,6 +3,8 @@ use crate::{Engine, Reply, Request, Result, err};
 use encoding_rs::{DecoderResult, Encoding, UTF_8, UTF_16BE, UTF_16LE};
 use roxmltree::{Document, Node, ParsingOptions};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::fs::File;
 use std::io::{Read, Seek};
 use zip::ZipArchive;
 
@@ -110,7 +112,7 @@ fn stream_text(mut reader: impl Read, page: &mut PageBuilder) -> Result<()> {
     }
 }
 
-fn xml(source: &str) -> Result<Document<'_>> {
+pub(crate) fn xml(source: &str) -> Result<Document<'_>> {
     Document::parse_with_options(
         source,
         ParsingOptions {
@@ -133,26 +135,44 @@ fn runs<'a, 'input: 'a>(node: Node<'a, 'input>) -> impl Iterator<Item = &'a str>
     elements(node, "t").filter_map(|value| value.text())
 }
 
-struct Office<R: Read + Seek> {
+pub(crate) struct Office<R: Read + Seek> {
     archive: ZipArchive<R>,
     remaining: usize,
 }
 
 impl<R: Read + Seek> Office<R> {
-    fn new(reader: R) -> Result<Self> {
+    pub(crate) fn new(reader: R) -> Result<Self> {
         Ok(Self {
             archive: ZipArchive::new(reader).map_err(|_| "CodexAttachmentOfficeInvalid")?,
             remaining: XML_BUDGET,
         })
     }
 
-    fn part(&mut self, name: &str) -> Result<String> {
+    pub(crate) fn part(&mut self, name: &str) -> Result<String> {
+        let bytes = self.read_part(name, self.remaining)?;
+        self.remaining -= bytes.len();
+        let (codec, skip) = encoding(&bytes);
+        codec
+            .decode_without_bom_handling_and_without_replacement(&bytes[skip..])
+            .map(|decoded| decoded.into_owned())
+            .ok_or_else(|| "CodexAttachmentTextInvalid".into())
+    }
+
+    pub(crate) fn optional_part(&mut self, name: &str) -> Result<String> {
+        if self.archive.index_for_name(name).is_some() {
+            self.part(name)
+        } else {
+            Ok("<empty/>".into())
+        }
+    }
+
+    pub(crate) fn read_part(&mut self, name: &str, limit: usize) -> Result<Vec<u8>> {
         let mut file = self
             .archive
             .by_name(name)
             .map_err(|_| "CodexAttachmentOfficePartMissing")?;
         let size = usize::try_from(file.size()).map_err(|_| "CodexAttachmentExpandedLimit")?;
-        if size > self.remaining {
+        if size > limit {
             return Err("CodexAttachmentExpandedLimit".into());
         }
         let mut bytes = Vec::new();
@@ -163,12 +183,7 @@ impl<R: Read + Seek> Office<R> {
         if bytes.len() != size {
             return Err("CodexAttachmentOfficeInvalid".into());
         }
-        self.remaining -= size;
-        let (codec, skip) = encoding(&bytes);
-        codec
-            .decode_without_bom_handling_and_without_replacement(&bytes[skip..])
-            .map(|decoded| decoded.into_owned())
-            .ok_or_else(|| "CodexAttachmentTextInvalid".into())
+        Ok(bytes)
     }
 
     fn numbered_parts(&self, prefix: &str) -> Result<Vec<String>> {
@@ -282,6 +297,25 @@ impl<R: Read + Seek> Office<R> {
         }
         Ok(())
     }
+}
+
+pub(crate) fn verified_bytes(mut file: File, byte_length: u64, digest: &str) -> Result<Vec<u8>> {
+    if byte_length == 0 || byte_length > ATTACHMENT_LIMIT {
+        return Err("CodexAttachmentTooLarge".into());
+    }
+    let metadata = file.metadata().map_err(err)?;
+    if !metadata.is_file() || metadata.len() != byte_length {
+        return Err("CodexAttachmentChanged".into());
+    }
+    file.rewind().map_err(err)?;
+    let limit = byte_length + 1;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(limit as usize).map_err(err)?;
+    file.take(limit).read_to_end(&mut bytes).map_err(err)?;
+    if bytes.len() as u64 != byte_length || format!("{:x}", Sha256::digest(&bytes)) != digest {
+        return Err("CodexAttachmentChanged".into());
+    }
+    Ok(bytes)
 }
 
 fn extension(name: &str) -> String {

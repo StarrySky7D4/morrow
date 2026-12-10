@@ -313,6 +313,10 @@ test('table columns account for alignment metadata and every cell in ragged rows
   assert.deepEqual(plain(api.markdownTableColumns(table)), [0, 1, 2, 3]);
   table.rows = [table.rows[0]];
   assert.deepEqual(plain(api.markdownTableColumns(table)), [0, 1, 2]);
+  table.rows[0].cells[0].span = 2;
+  assert.deepEqual(plain(api.markdownTableCells(table.rows[0], 3)), [
+    { column: 0, span: 2, runs: [] }, { column: 2, span: 1, runs: [] }
+  ]);
 });
 
 test('quote sections keep nested children, separate adjacent quotes and preserve the reading order', () => {

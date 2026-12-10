@@ -1,7 +1,7 @@
 import { SelectionContainer, SelectionContainerAttribute, SelectionContainerController,
   SelectionContainerTextJoinStyle } from '@kit.ArkUI';
 import { MarkdownDoc, MarkdownBlock, MarkdownQuote, MarkdownSection, MarkdownRun, MarkdownRow, MarkdownAttachment,
-  markdownRunGroups, markdownSections, markdownTableColumns, resolveMarkdownImage } from '../model/Markdown';
+  MarkdownCellLayout, markdownRunGroups, markdownSections, markdownTableCells, markdownTableColumns, resolveMarkdownImage } from '../model/Markdown';
 import { VerifiedImageView } from '../model/VerifiedImages';
 import { alpha } from '../model/Appearance';
 import { uiText } from '../model/UiStrings';
@@ -90,7 +90,8 @@ export struct MarkdownPreview {
           .fontStyle(run.italic ? FontStyle.Italic : FontStyle.Normal)
           .fontColor(run.href.length > 0 || run.code ? this.accent : this.ink)
           .textBackgroundStyle({ color: run.code ? alpha(this.ink, .045) : Color.Transparent, radius: 3 })
-          .decoration({ type: run.strike ? TextDecorationType.LineThrough : run.href ? TextDecorationType.Underline : TextDecorationType.None })
+          .decoration({ type: run.strike ? TextDecorationType.LineThrough : run.href || run.underline ?
+            TextDecorationType.Underline : TextDecorationType.None })
           .onClick(() => { if (run.href && !run.href.startsWith('attachment:')) { this.openLink(run.href); } })
       })
     }.fontSize(size).lineHeight(size * 1.8).width('100%').textAlign(alignment)
@@ -139,13 +140,13 @@ export struct MarkdownPreview {
         Column() {
           ForEach(block.rows, (row: MarkdownRow, rowIndex: number) => {
             Flex({ alignItems: ItemAlign.Stretch }) {
-              ForEach(columns, (column: number) => {
+              ForEach(markdownTableCells(row, columns.length), (cell: MarkdownCellLayout) => {
                 Column({ space: 8 }) {
-                  this.Content(row.cells[column]?.runs ?? [], 13, row.header, this.cellAlign(block.alignments[column]))
-                }.layoutWeight(1).padding(9).alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.Center)
+                  this.Content(cell.runs, 13, row.header, this.cellAlign(block.alignments[cell.column]))
+                }.layoutWeight(cell.span).padding(9).alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.Center)
                   .border({ width: { right: 1, bottom: 1 }, color: this.line })
-                  .id('markdown-table-cell:' + rowIndex.toString() + ':' + column.toString())
-              }, (column: number): string => column.toString())
+                  .id('markdown-table-cell:' + rowIndex.toString() + ':' + cell.column.toString())
+              }, (cell: MarkdownCellLayout): string => cell.column.toString())
             }.width('100%').id('markdown-table-row:' + rowIndex.toString())
           })
         }.alignItems(HorizontalAlign.Start)
@@ -196,7 +197,7 @@ export struct MarkdownPreview {
               .id('markdown-code-text:' + index.toString())
           }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).scrollBarColor(this.line)
             .width('100%').height(LayoutPolicy.wrapContent).align(Alignment.TopStart).id('markdown-code-scroll:' + index.toString())
-        } else { this.Content(block.runs, this.blockFontSize(block), block.kind === 'heading') }
+        } else { this.Content(block.runs, this.blockFontSize(block), block.kind === 'heading', this.cellAlign(block.alignments[0])) }
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         .padding(block.kind === 'code' ? 8 : legacyQuote > 0 ? 12 : 0)
         .backgroundColor(block.kind === 'code' ? alpha(this.ink, .045) : legacyQuote > 0 ? alpha(this.accent, .065) : Color.Transparent)

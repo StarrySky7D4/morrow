@@ -1,5 +1,5 @@
 //! Render one approved attachment page without an OS PDF service.
-use crate::{Result, codex_attachment::ATTACHMENT_LIMIT, err};
+use crate::{Result, codex_attachment::verified_bytes};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use hayro::hayro_interpret::font::{Glyph, GlyphRun};
 use hayro::hayro_interpret::hayro_cmap::{BfString, WritingMode};
@@ -14,9 +14,7 @@ use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings};
 use image::{RgbaImage, codecs::jpeg::JpegEncoder, imageops};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::fs::File;
-use std::io::{Read, Seek};
 
 const MAX_SIDE: f32 = 1600.0;
 const MAX_PREVIEW_TEXT: usize = 2800;
@@ -118,25 +116,6 @@ pub(crate) fn search(file: File, input: &str) -> Result<PdfSearchResult> {
     let bytes = verified_bytes(file, request.byte_length, &request.sha256)?;
     let pdf = Pdf::new(bytes).map_err(|_| "CodexAttachmentPdfUnreadable")?;
     search_pages(&pdf, &query, MAX_SEARCH_HITS)
-}
-
-fn verified_bytes(mut file: File, byte_length: u64, digest: &str) -> Result<Vec<u8>> {
-    if byte_length == 0 || byte_length > ATTACHMENT_LIMIT {
-        return Err("CodexAttachmentTooLarge".into());
-    }
-    let metadata = file.metadata().map_err(err)?;
-    if !metadata.is_file() || metadata.len() != byte_length {
-        return Err("CodexAttachmentChanged".into());
-    }
-    file.rewind().map_err(err)?;
-    let limit = byte_length + 1;
-    let mut bytes = Vec::new();
-    bytes.try_reserve_exact(limit as usize).map_err(err)?;
-    file.take(limit).read_to_end(&mut bytes).map_err(err)?;
-    if bytes.len() as u64 != byte_length || format!("{:x}", Sha256::digest(&bytes)) != digest {
-        return Err("CodexAttachmentChanged".into());
-    }
-    Ok(bytes)
 }
 
 fn render_page(
@@ -480,6 +459,7 @@ impl Device<'_> for TextPreview {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
     use std::{fmt::Write as _, io::Write as _};
 
     fn fixture_pdf() -> Vec<u8> {

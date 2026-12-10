@@ -49,7 +49,10 @@ test('old generic media and PDF records gain filename-based previews without cha
     assert.equal(asset.media_type, 'application/octet-stream');
   }
   assert.equal(actual.attachmentKind('old.PDF'), 'file');
-  assert.equal(actual.attachmentPreviewable({ name: 'ordinary.docx', kind: 'file' }), false);
+  assert.equal(actual.attachmentKind('ordinary.DOCX'), 'file');
+  assert.equal(actual.attachmentPreviewKind({ name: 'ordinary.DOCX', kind: 'file' }), 'docx');
+  assert.equal(actual.attachmentPreviewable({ name: 'ordinary.docx', kind: 'file' }), true);
+  assert.equal(actual.attachmentPreviewable({ name: 'legacy.doc', kind: 'file' }), false);
   assert.equal(actual.attachmentPreviewKind({ name: 'document.aiff', kind: 'image' }), 'image');
 });
 

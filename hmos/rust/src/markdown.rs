@@ -58,6 +58,8 @@ pub struct MarkdownRow {
 #[derive(Debug, Default, Serialize)]
 pub struct MarkdownCell {
     pub runs: Vec<MarkdownRun>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub span: Option<usize>,
 }
 #[derive(Debug, Default, Serialize)]
 pub struct MarkdownRun {
@@ -65,6 +67,8 @@ pub struct MarkdownRun {
     pub bold: bool,
     pub italic: bool,
     pub strike: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub underline: Option<bool>,
     pub code: bool,
     pub href: String,
     pub image: bool,
@@ -76,6 +80,7 @@ impl MarkdownRun {
             && self.bold == other.bold
             && self.italic == other.italic
             && self.strike == other.strike
+            && self.underline == other.underline
             && self.code == other.code
             && self.href == other.href
     }
@@ -721,7 +726,10 @@ mod tests {
         let overhead = serde_json::to_vec(&baseline).unwrap().len() - 1;
         let marks = "\u{0301}".repeat((MAX_JSON_BYTES - overhead - 1) / 2);
         let doc = project(&format!("{prefix}> y{marks}")).unwrap();
-        assert_eq!(doc.blocks.last().unwrap().runs[0].text.len(), marks.len() + 1);
+        assert_eq!(
+            doc.blocks.last().unwrap().runs[0].text.len(),
+            marks.len() + 1
+        );
         assert_eq!(doc.quotes.len(), 1_351);
         assert!(serde_json::to_vec(&doc).unwrap().len() > MAX_JSON_BYTES);
     }

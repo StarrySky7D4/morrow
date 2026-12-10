@@ -1121,6 +1121,42 @@ test('scanned PDF pages use the original raster and only return the budgeted ima
   }
 });
 
+test('local Word preview binds a read-only document source and accepts only embedded image references', async () => {
+  const markdown = load('Markdown');
+  const picture = 'docx-' + 'e'.repeat(64);
+  const inline = { text: 'Diagram', image: true, href: 'attachment:' + picture };
+  const block = new markdown.MarkdownBlock();
+  block.runs = [Object.assign(new markdown.MarkdownRun(), { text: 'Heading\nBody' }),
+    Object.assign(new markdown.MarkdownRun(), inline)];
+  const document = new markdown.MarkdownDoc(); document.blocks = [block];
+  const page = { document, images: [{ id: picture, uri: 'data:image/png;base64,YWJj' }], next_offset: 4, omitted: false };
+  const calls = [];
+  const { readAttachmentDocx, docxPageText } = load('DocxAttachment', {
+    './Markdown': markdown, './AttachmentFiles': { ATTACHMENT_EXPORT_LIMIT: 200 * 1024 * 1024 },
+    './VerifiedImages': { VerifiedImageView: class {} },
+    'libmorrow.so': { default: { async attachmentDocx(wire, fd) {
+      assert.equal(fd, 81);
+      assert.deepEqual(JSON.parse(wire), { byte_length: 1024, sha256: asset.sha256, offset: 3 });
+      calls.push('read'); return JSON.stringify({ ok: true, page });
+    } } },
+    '@kit.CoreFileKit': { fileIo: { OpenMode: { READ_ONLY: 0, NOFOLLOW: 65536 },
+      async open(name, flags) { assert.equal(name, '/private/dialog/original.docx'); assert.equal(flags, 65536);
+        calls.push('open'); return { fd: 81 }; },
+      async close() { calls.push('close'); },
+    } },
+  });
+  const preview = { name: 'original.docx', purpose: 'dialog', path: '/private/dialog/original.docx',
+    byte_length: '1024', sha256: asset.sha256 };
+  const view = await readAttachmentDocx(preview, 3);
+  assert.equal(view.nextOffset, 4);
+  assert.equal(view.images[0].uri, page.images[0].uri);
+  assert.equal(docxPageText(view.document), 'Heading\nBodyDiagram');
+  block.runs[1].href = 'https://example.com/image.png';
+  await assert.rejects(readAttachmentDocx(preview, 3), /DocxAttachmentUnreadable/);
+  await assert.rejects(readAttachmentDocx({ ...preview, purpose: 'inline' }, 3), /DocxAttachmentUnreadable/);
+  assert.deepEqual(calls, ['open', 'read', 'close', 'open', 'read', 'close']);
+});
+
 test('PDF text layers skip recognition and a rejected OCR call preserves the budgeted scan', async () => {
   const embedded = opticalAttachment({ text: 'digital text', recognize: async () => assert.fail('OCR read a digital page') });
   assert.equal((await embedded.read()).text, 'digital text');

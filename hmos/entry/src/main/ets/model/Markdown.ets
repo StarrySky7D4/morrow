@@ -3,12 +3,14 @@ export class MarkdownRun {
   bold: boolean = false;
   italic: boolean = false;
   strike: boolean = false;
+  underline?: boolean;
   code: boolean = false;
   href: string = '';
   image: boolean = false;
 }
-export class MarkdownCell { runs: MarkdownRun[] = []; }
+export class MarkdownCell { runs: MarkdownRun[] = []; span?: number; }
 export class MarkdownRow { header: boolean = false; cells: MarkdownCell[] = []; }
+export interface MarkdownCellLayout { column: number; span: number; runs: MarkdownRun[]; }
 export class MarkdownBlock {
   kind: string = 'paragraph';
   runs: MarkdownRun[] = [];
@@ -205,16 +207,30 @@ export function markdownRunGroups(runs: MarkdownRun[]): MarkdownRun[][] {
 
 export function markdownTableColumns(block: MarkdownBlock): number[] {
   let count = block.alignments.length;
-  for (const row of block.rows) { count = Math.max(count, row.cells.length); }
+  for (const row of block.rows) {
+    count = Math.max(count, row.cells.reduce((columns: number, cell: MarkdownCell): number => columns + (cell.span ?? 1), 0));
+  }
   const columns: number[] = [];
   for (let column = 0; column < count; column++) { columns.push(column); }
   return columns;
 }
 
+export function markdownTableCells(row: MarkdownRow, columns: number): MarkdownCellLayout[] {
+  const cells: MarkdownCellLayout[] = [];
+  let column = 0;
+  for (const cell of row.cells) {
+    const span = cell.span ?? 1;
+    cells.push({ column, span, runs: cell.runs });
+    column += span;
+  }
+  for (; column < columns; column++) { cells.push({ column, span: 1, runs: [] }); }
+  return cells;
+}
+
 function copyRun(run: MarkdownRun): MarkdownRun {
   const result = new MarkdownRun(); result.text = run.text; result.bold = run.bold;
   result.italic = run.italic; result.strike = run.strike; result.code = run.code;
-  result.href = run.href; result.image = run.image; return result;
+  result.href = run.href; result.image = run.image; result.underline = run.underline; return result;
 }
 export function copyMarkdownDoc(doc: MarkdownDoc): MarkdownDoc {
   const result = new MarkdownDoc();
@@ -233,7 +249,7 @@ export function copyMarkdownDoc(doc: MarkdownDoc): MarkdownDoc {
     value.rows = block.rows.map((row: MarkdownRow): MarkdownRow => {
       const copied = new MarkdownRow(); copied.header = row.header;
       copied.cells = row.cells.map((cell: MarkdownCell): MarkdownCell => {
-        const copiedCell = new MarkdownCell(); copiedCell.runs = cell.runs.map(copyRun);
+        const copiedCell = new MarkdownCell(); copiedCell.runs = cell.runs.map(copyRun); copiedCell.span = cell.span;
         return copiedCell;
       });
       return copied;
@@ -248,7 +264,7 @@ function validRuns(runs: MarkdownRun[]): boolean {
     if (!run || typeof run.text !== 'string' || typeof run.href !== 'string' ||
       typeof run.bold !== 'boolean' || typeof run.italic !== 'boolean' ||
       typeof run.strike !== 'boolean' || typeof run.code !== 'boolean' ||
-      typeof run.image !== 'boolean') { return false; }
+      typeof run.image !== 'boolean' || (run.underline !== undefined && typeof run.underline !== 'boolean')) { return false; }
   }
   return true;
 }
@@ -288,7 +304,12 @@ export function validMarkdownDoc(doc: MarkdownDoc): boolean {
     }
     for (const row of block.rows) {
       if (!row || typeof row.header !== 'boolean' || !Array.isArray(row.cells)) { return false; }
-      for (const cell of row.cells) { if (!cell || !validRuns(cell.runs)) { return false; } }
+      let columns = 0;
+      for (const cell of row.cells) {
+        if (!cell || !validRuns(cell.runs) || (cell.span !== undefined && (!natural(cell.span) || cell.span < 1))) { return false; }
+        columns += cell.span ?? 1;
+        if (columns > 80) { return false; }
+      }
     }
   }
   return validQuoteRanges(doc.quotes, doc.blocks.length);

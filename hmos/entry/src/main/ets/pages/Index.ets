@@ -7,6 +7,7 @@ import { MarkdownDoc, MarkdownPreviewCoordinator, MarkdownAttachment, collectMar
 import { MarkdownPreview } from './MarkdownPreview';
 import { AttachmentImagePreview } from './AttachmentImagePreview';
 import { AttachmentPdfPreview, pdfPageControlsHeight } from './AttachmentPdfPreview';
+import { AttachmentDocxPreview } from './AttachmentDocxPreview';
 import { AttachmentMediaPreview, createAttachmentPlayer } from './AttachmentMediaPreview';
 import { AttachmentPlayback, PlaybackSource, PlaybackView } from '../model/AttachmentPlayback';
 import { MusicWorkbench } from '../model/MusicWorkbench';
@@ -3109,7 +3110,7 @@ struct Index {
       if (!this.pageAlive || epoch !== this.attachmentPreviewEpoch || (c ? this.detailId !== c.id : this.editorDraft !== draft) ||
         this.attachmentReadRequest(asset, c, review) !== original) { return; }
       this.attachmentPreview = verified; candidate = undefined;
-      if (['pdf', 'audio', 'video'].includes(kind) && !attachmentOpenBlocked(asset.name)) {
+      if (['pdf', 'docx', 'audio', 'video'].includes(kind) && !attachmentOpenBlocked(asset.name)) {
         this.attachmentPreviewFallback = async (): Promise<void> => {
           if (c ? this.detailId !== c.id : this.editorDraft !== draft) { return; }
           try { if (this.attachmentReadRequest(asset, c, review) !== original) { return; } }
@@ -3139,7 +3140,7 @@ struct Index {
     return this.pageAlive && this.foreground && !this.busy && !this.attachmentWorking &&
       this.attachmentPreviewOpen && !this.attachmentPreviewExiting() && !this.mediaFullscreen &&
       !!this.attachmentPreview && !!this.attachmentPreviewFallback && !this.fileOpenState.retained && !this.fileOpenState.busy &&
-      (this.attachmentPreviewKind === 'pdf' ||
+      (this.attachmentPreviewIsDocument() ||
         this.mediaView.phase === 'failed' && this.mediaView.token === this.attachmentPreview.token);
   }
   private requestAttachmentFallback(): void {
@@ -8512,8 +8513,9 @@ struct Index {
     return Math.max(32, this.studioDialogHeight() - 244);
   }
   private attachmentPreviewIsMedia(): boolean { return ['audio', 'video'].includes(this.attachmentPreviewKind); }
+  private attachmentPreviewIsDocument(): boolean { return ['pdf', 'docx'].includes(this.attachmentPreviewKind); }
   private attachmentPreviewWidth(): number {
-    return this.studioDialogWidth(this.attachmentPreviewKind === 'pdf' ? 820 : 460);
+    return this.studioDialogWidth(this.attachmentPreviewIsDocument() ? 820 : 460);
   }
   private attachmentPreviewContentWidth(): number {
     if (this.mediaFullscreen) { return Math.max(1, this.viewportWidth); }
@@ -8532,7 +8534,7 @@ struct Index {
   }
   private attachmentPreviewPreferredHeight(): number {
     if (this.mediaFullscreen) { return this.viewportHeight; }
-    const canvas = this.attachmentPreviewKind === 'pdf' ? Math.max(160, this.studioDialogHeight() - 252) : 320;
+    const canvas = this.attachmentPreviewIsDocument() ? Math.max(160, this.studioDialogHeight() - 252) : 320;
     return canvas + this.attachmentImageControlHeight();
   }
   private resizeAttachmentPreview(height: number): void {
@@ -8674,6 +8676,12 @@ struct Index {
             foreground: this.foreground && !this.attachmentPreviewExiting(), motionEnabled: !this.textureMotionReduced,
             contentWidth: this.attachmentPreviewContentWidth(), contentHeight: this.attachmentPreviewCanvasHeight(),
             ink: this.ink(), muted: this.muted(), accent: this.accent(), family: this.fontFamily || 'HarmonyOS Sans', locale: this.locale })
+        } else if (this.attachmentPreviewKind === 'docx') {
+          AttachmentDocxPreview({ preview: this.attachmentPreview, loading: this.attachmentPreviewLoading,
+            failure: this.attachmentPreviewFailure, foreground: this.foreground && !this.attachmentPreviewExiting(),
+            contentWidth: this.attachmentPreviewContentWidth(), contentHeight: this.attachmentPreviewCanvasHeight(),
+            ink: this.ink(), muted: this.muted(), accent: this.accent(), line: this.line(),
+            family: this.fontFamily || 'HarmonyOS Sans', locale: this.locale })
         } else {
           AttachmentImagePreview({ preview: this.attachmentPreview, loading: this.attachmentPreviewLoading, failure: this.attachmentPreviewFailure,
             foreground: this.foreground && !this.attachmentPreviewExiting(), motionEnabled: !this.textureMotionReduced,
@@ -8705,7 +8713,7 @@ struct Index {
           }
           Divider().color(this.line()).margin({ top: 20, bottom: 16 })
           Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End, space: { main: LengthMetrics.vp(8) } }) {
-            if (this.attachmentPreviewKind === 'pdf' || this.mediaView.phase === 'failed' && this.attachmentPreviewFallback) {
+            if (this.attachmentPreviewIsDocument() || this.mediaView.phase === 'failed' && this.attachmentPreviewFallback) {
               Button(this.t('使用默认应用打开'), { type: ButtonType.Normal }).fontFamily(this.fontFamily || 'HarmonyOS Sans')
                 .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40)
                 .id('attachment-preview-system-open').enabled(this.canOpenPreviewExternally())
@@ -8770,7 +8778,7 @@ struct Index {
           else if (attachmentOpenBlocked(asset.name)) { this.saveAttachmentCopy(asset, card, review); }
           else { this.openSystemAttachment(asset, true, card, review); }
         })
-      if (!attachmentPreviewable(asset) && !attachmentOpenBlocked(asset.name)) {
+      if ((!attachmentPreviewable(asset) || attachmentPreviewKind(asset) === 'docx') && !attachmentOpenBlocked(asset.name)) {
         Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf4a1, 18, () => this.accent()) }
           .backgroundColor(Color.Transparent).padding(0).width(44).height(44).borderRadius(this.round(10))
           .id('attachment-system-preview:' + asset.id).accessibilityText(this.t('点击预览') + ' · ' + asset.name)

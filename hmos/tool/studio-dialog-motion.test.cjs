@@ -87,7 +87,8 @@ test('reducing motion during exit resolves it once and destruction cancels stale
 
 const pageMethods = [
   'studioDialogsAnimate', 'beginStudioExit', 'finishStudioExit', 'revokeEditorView',
-  'studioDialogWidth', 'studioDialogHeight', 'attachmentPreviewIsMedia', 'attachmentPreviewWidth', 'attachmentPreviewContentWidth',
+  'studioDialogWidth', 'studioDialogHeight', 'attachmentPreviewIsMedia', 'attachmentPreviewIsDocument',
+  'attachmentPreviewWidth', 'attachmentPreviewContentWidth',
   'attachmentPreviewCanvasHeight', 'attachmentImageControlHeight', 'attachmentPreviewPreferredHeight', 'resizeAttachmentPreview',
   'previewAttachment', 'attachmentTileActionId', 'attachmentPreviewExiting', 'requestAttachmentPreviewClose',
   'closeAttachmentPreview', 'attachmentPreviewCloseLabel', 'restoreAttachmentFocus',
@@ -350,16 +351,18 @@ test('media fallback waits for dialog exit and verified preview release before o
   assert.equal(page.attachmentPreviewOpen, false);
 });
 
-test('a verified PDF can open in the default application without a media error', () => {
-  const { page } = attachment();
-  page.attachmentWorking = false;
-  page.attachmentPreviewKind = 'pdf';
-  page.mediaView = { phase: 'idle' };
-  page.fileOpenState = { retained: false, busy: false };
-  page.attachmentPreviewFallback = async () => {};
-  assert.equal(page.canOpenPreviewExternally(), true);
-  page.fileOpenState.retained = true;
-  assert.equal(page.canOpenPreviewExternally(), false);
+test('verified PDF and DOCX previews keep the default application route available', () => {
+  for (const kind of ['pdf', 'docx']) {
+    const { page } = attachment();
+    page.attachmentWorking = false;
+    page.attachmentPreviewKind = kind;
+    page.mediaView = { phase: 'idle' };
+    page.fileOpenState = { retained: false, busy: false };
+    page.attachmentPreviewFallback = async () => {};
+    assert.equal(page.canOpenPreviewExternally(), true);
+    page.fileOpenState.retained = true;
+    assert.equal(page.canOpenPreviewExternally(), false);
+  }
 });
 
 test('media fallback does not carry an ambiguous or stale preview through to another app', async () => {
