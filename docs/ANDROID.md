@@ -15,6 +15,10 @@ Windows 上恢复构建环境时，先检查 Flutter 保存的 `jdk-dir`。本�
 
 当前 Android 从 `lib/main.dart` 启动，卡库由 `SharedPreferences` 保存。Windows 的 Rust 宿主由 `lib/plugins/bootstrap_native.dart` 接入，Codex 卡片还依赖可写工作台、编辑器、插件包和受控 IO。追赶顺序沿用 [AND-01–06 路线](ANDROID_PLUGIN_RUNTIME.md)，先完成发布提交的 ARM64 构建和设备启动，再按 AND-01/02 验证 Android 随包 Rust 核心与唯一内容库，最后以 Windows 预览已验收的模型选择、长输入、流式回复、引用附件和会话恢复为功能对照。
 
+### 预取 Android 媒体库
+
+如果 Gradle 卡在 `default-arm64-v8a.jar` 的下载，先在项目根目录使用 PowerShell 7.4 或更新版本运行 `pwsh -File tool/prepare_android_media.ps1`，再重跑原构建命令。脚本通过已登录的 GitHub CLI 获取上游 v1.1.7 的四个 ABI 资产，校验 SHA-256 后写入 Gradle 使用的 `build/media_kit_libs_android_video/v1.1.7`。已有四个 JAR 时，可传入 `-SourceDirectory` 从本地补齐缓存。清理 `build` 目录后需重新准备缓存。适用的 Pub 版本固定为 `media_kit_libs_android_video` 1.3.8。[上游发布](https://github.com/media-kit/libmpv-android-video-build/releases/tag/v1.1.7)
+
 ## 历史构建记录与操作方法
 
 2026-09-15 补充：本文保留旧 Android 构建与设备记录，不表示新 Rust 插件架构已经接入。新架构的隔离 Service、Cap’n Proto 传输、共享对象、后台恢复及 API 分级任务见 [Android 插件执行域方案](ANDROID_PLUGIN_RUNTIME.md)。实际最低系统版本须按构建配置和能力分别核对。
