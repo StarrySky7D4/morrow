@@ -71,6 +71,7 @@ function harness(options = {}) {
   const wb = load('Workbench'), originalSend = wb.workbench.send.bind(wb.workbench);
   wb.workbench.send = wire => { calls.push(wire); events.push({ kind: 'admit', wire, action: JSON.parse(wire).action }); return originalSend(wire); };
   const context = vm.createContext({ exports: {}, ...m, DraftValues: m.Values, DraftTextValue: m.TextValue, Command: wb.Command,
+    FrameCallback: class {},
     workbench: wb.workbench, util: { generateRandomUUID: () => 'actual-recovery-owner-' + (++uuid) }, ...timerAPI });
   vm.runInContext(pageCode, context, { filename: sourcePath }); page = new context.exports.ActualIndexRecovery();
   Object.assign(page, { cards: [], selected: '', detailId: '', title: '', description: '', hypothesis: '', conclusion: '', category: '灵感',
@@ -91,7 +92,10 @@ function harness(options = {}) {
     previewBody: false, message: '', section: '概览', filter: '全部', sort: '默认顺序',
     // Rendering/framework seams do not grant input, save, recovery or lease qualification.
     updateMarkdown: () => {}, updateInlineImages: () => {}, refreshPreview: () => {}, workspaceConditionsChanged: () => {},
-    loadImports: async () => {}, getUIContext: () => ({ showAlertDialog: () => events.push({ kind: 'alert' }) }) });
+    loadImports: async () => {}, getUIContext: () => ({
+      showAlertDialog: () => events.push({ kind: 'alert' }),
+      postFrameCallback: frame => { timerAPI.setTimeout(() => { frame.onFrame(0); frame.onIdle(2_000_000); }); }
+    }) });
   const segmenter = new Intl.Segmenter('und', { granularity: 'grapheme' });
   page.fieldPolicy = new m.EditorFieldPolicy(async wire => {
     const p = JSON.parse(wire), count = [...segmenter.segment(p.text)].length, limit = m.editorFieldLimit(p.field);

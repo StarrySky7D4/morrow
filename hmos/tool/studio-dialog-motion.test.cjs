@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const { member } = require('./index-appearance-test-harness.cjs');
+const { member, source: pageSource } = require('./index-appearance-test-harness.cjs');
 const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
 
 function compile(source) {
@@ -94,7 +94,34 @@ const pageMethods = [
   'canOpenFailedAttachment', 'requestAttachmentFallback', 'openAttachmentAfterPreview',
 ];
 const pageExports = {};
-vm.runInNewContext(compile(`export class ActualPage {\n${pageMethods.map(name => member(name)).join('\n')}\n}`), { exports: pageExports });
+const taskFocusFrame = pageSource.match(/^class TaskRenameFocusFrame extends FrameCallback \{\r?\n[\s\S]*?^\}/m)?.[0];
+assert.ok(taskFocusFrame);
+vm.runInNewContext(compile(`${taskFocusFrame}\nexport class ActualPage {
+${pageMethods.map(name => member(name)).join('\n')}
+${member('restoreTaskRenameFocus')}
+}`), { exports: pageExports, FrameCallback: class {} });
+
+test('closing task rename restores the opener after rendering only on the original card', () => {
+  const frames = [], focused = [];
+  const page = Object.assign(new pageExports.ActualPage(), {
+    pageAlive: true, foreground: true, detailId: 'card', studioClosing: '',
+    current() { return { id: this.detailId }; },
+    topStudioDialog() { return 'detail'; },
+    getUIContext: () => ({
+      postFrameCallback: frame => frames.push(frame),
+      getFocusController: () => ({ requestFocus: id => focused.push(id) })
+    })
+  });
+  page.restoreTaskRenameFocus('task', '');
+  frames[0].onFrame(1);
+  assert.deepEqual(focused, []);
+  frames[0].onIdle(1);
+  assert.deepEqual(focused, ['detail-task-rename:task']);
+  page.restoreTaskRenameFocus('other-task', '');
+  page.detailId = 'other-card';
+  frames[1].onIdle(1);
+  assert.deepEqual(focused, ['detail-task-rename:task']);
+});
 
 function editor() {
   const draft = {};

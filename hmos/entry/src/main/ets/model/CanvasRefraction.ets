@@ -21,19 +21,17 @@ export interface RefractionLightFrame {
 export const restingRefractionLight: RefractionLightFrame = { x: -.65, y: -.8, press: 0 };
 
 export class DialogRefractionLight {
-  private target: string = '';
-  private listener?: (x: number, y: number, press: number) => void;
+  private readonly listeners = new Map<string, (x: number, y: number, press: number) => void>();
 
   attach(target: string, listener: (x: number, y: number, press: number) => void): () => void {
-    this.target = target;
-    this.listener = listener;
+    this.listeners.set(target, listener);
     return (): void => {
-      if (this.listener === listener) { this.target = ''; this.listener = undefined; }
+      if (this.listeners.get(target) === listener) { this.listeners.delete(target); }
     };
   }
 
   move(target: string, x: number, y: number, press: number): void {
-    if (target === this.target) { this.listener?.(x, y, press); }
+    this.listeners.get(target)?.(x, y, press);
   }
 }
 

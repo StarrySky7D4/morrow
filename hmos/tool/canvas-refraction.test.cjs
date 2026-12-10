@@ -50,7 +50,7 @@ test('dialog crop uses the underlay origin and keeps fractional panel coordinate
   assert.equal(model.dialogRefractionCrop(source, { ...panel, width: 0 }), undefined);
 });
 
-test('dialog pressure increases the rim displacement and retired connections leave the new owner intact', () => {
+test('dialog pressure increases rim displacement and stacked panels keep independent light connections', () => {
   const edgeSample = light => {
     const mesh = model.refractionMesh(440, 700, 28, 9, light);
     return mesh.samples[mesh.positions.findIndex(p => p.x === 0 && p.y === 46 / 700)].x * 440;
@@ -58,16 +58,22 @@ test('dialog pressure increases the rim displacement and retired connections lea
   const baseline = edgeSample(model.restingRefractionLight);
   const light = new model.DialogRefractionLight();
   const old = light.attach('card-detail', () => assert.fail('retired dialog received light'));
+  const seen = [];
+  const detachDetail = light.attach('card-detail', (x, y, press) => seen.push(press));
   let moved;
   const unsubscribe = light.attach('studio-editor', (x, y, press) => { moved = edgeSample({ x, y, press }); });
   old();
   light.move('card-detail', -.65, -.8, 1);
+  assert.deepEqual(seen, [1]);
   assert.equal(moved, undefined);
   light.move('studio-editor', -.65, -.8, 1);
   assert.ok(Math.abs(moved - baseline - 9 * .24) < 1e-9);
   unsubscribe();
   light.move('studio-editor', -.65, -.8, 0);
   assert.ok(moved > baseline);
+  light.move('card-detail', -.65, -.8, 0);
+  assert.deepEqual(seen, [1, 0]);
+  detachDetail();
 });
 
 test('canvas snapshot capture serializes updates and releases retired images', async () => {
@@ -145,12 +151,15 @@ test('dialog snapshot ignores a moved or closed panel and retires the sampled im
   const candidate = id => ({ async release() { released.push(id); } });
   const dialog = new DialogRefraction();
   dialog.sceneKey = 'workbench';
-  dialog.targetId = 'card-detail';
+  dialog.sourceId = 'studio-primary-scene';
+  dialog.targetId = 'task-rename-panel';
+  const patchStates = [];
+  dialog.onPatchChanged = () => patchStates.push(!!dialog.patch);
   let panelX = 198.375;
   const scene = { windowOffset: { x: 0, y: 112 }, size: { width: 3184, height: 2120 } };
   dialog.getUIContext = () => ({
     px2vp: x => x / 2.875,
-    getComponentUtils: () => ({ getRectangleById: id => id === model.dialogRefractionSourceId ? scene :
+    getComponentUtils: () => ({ getRectangleById: id => id === dialog.sourceId ? scene :
       { windowOffset: { x: panelX, y: 503 }, size: { width: 649.75, height: 385 } } }),
     getComponentSnapshot: () => ({
       get(id, options) { return new Promise(resolve => requests.push({ id, options, resolve })); }
@@ -158,7 +167,7 @@ test('dialog snapshot ignores a moved or closed panel and retires the sampled im
   });
   dialog.aboutToAppear();
   runScheduled();
-  assert.equal(requests[0].id, model.dialogRefractionSourceId);
+  assert.equal(requests[0].id, dialog.sourceId);
   assert.deepEqual({ ...requests[0].options.region }, { left: 198, top: 391, right: 849, bottom: 776 });
   panelX += 10;
   requests[0].resolve(candidate('moved'));
@@ -179,4 +188,5 @@ test('dialog snapshot ignores a moved or closed panel and retires the sampled im
   assert.deepEqual(released, ['moved', 'current', 'closed']);
   assert.equal(dialog.patch, undefined);
   assert.equal(callbacks.size, 0);
+  assert.deepEqual(patchStates, [true, false]);
 });

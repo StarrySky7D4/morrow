@@ -13,9 +13,11 @@ interface DialogPatch {
 export struct DialogRefraction {
   @Prop @Watch('sourceChanged') sceneKey: string = '';
   @Prop @Watch('targetChanged') targetId: string = '';
+  @Prop @Watch('sourceChanged') sourceId: string = dialogRefractionSourceId;
   @Prop @Watch('sourceChanged') radius: number = 28;
   @Prop @Watch('sourceChanged') dimColor: string = '#33000000';
   light?: DialogRefractionLight;
+  onPatchChanged: () => void = (): void => {};
 
   @State private patch: DialogPatch | undefined = undefined;
   private readonly painter: BackdropRefractionPainter = new BackdropRefractionPainter();
@@ -54,9 +56,11 @@ export struct DialogRefraction {
   private sourceChanged(): void {
     this.generation++;
     this.painter.clear();
+    const painted = this.patch !== undefined;
     this.patch = undefined;
     this.disposeMap(this.map);
     this.map = undefined;
+    if (painted) { this.onPatchChanged(); }
     this.schedule();
   }
 
@@ -74,7 +78,7 @@ export struct DialogRefraction {
 
   private crop(): DialogRefractionCrop | undefined {
     const components = this.getUIContext().getComponentUtils();
-    const scene = components.getRectangleById(dialogRefractionSourceId);
+    const scene = components.getRectangleById(this.sourceId);
     const panel = components.getRectangleById(this.targetId);
     return dialogRefractionCrop(
       { x: scene.windowOffset.x, y: scene.windowOffset.y, width: scene.size.width, height: scene.size.height },
@@ -91,7 +95,7 @@ export struct DialogRefraction {
       const width = crop.right - crop.left, height = crop.bottom - crop.top;
       const context = this.getUIContext();
       const scale = Math.min(1, Math.sqrt(2_000_000 / (width * height)));
-      map = await context.getComponentSnapshot().get(dialogRefractionSourceId, {
+      map = await context.getComponentSnapshot().get(this.sourceId, {
         region: { left: crop.left, top: crop.top, right: crop.right, bottom: crop.bottom },
         scale, waitUntilRenderFinished: true
       });
@@ -111,6 +115,7 @@ export struct DialogRefraction {
       this.map = map;
       map = undefined;
       this.patch = patch;
+      this.onPatchChanged();
     } catch (_) {
       // Fall through to the composited backdrop if the underlay cannot be sampled.
     } finally {

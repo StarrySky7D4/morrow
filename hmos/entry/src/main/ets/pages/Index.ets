@@ -75,7 +75,8 @@ import { GlassBorderPaint, GlassMaterialRim, GlassMaterialAnimator, GlassPaint, 
 import { RecessedGlassRelief } from './RecessedGlassRelief';
 import { AmbientBackdrop, IdeaOrb, GlassRim, PaperBackdrop } from './StudioArtwork';
 import { common, wantConstant } from '@kit.AbilityKit';
-import { NodeContent, LazyVWaterFlowLayout, LazyVWaterFlowLayoutAttribute, ColorMetrics, LengthMetrics, KeyboardAvoidMode, window } from '@kit.ArkUI';
+import { NodeContent, LazyVWaterFlowLayout, LazyVWaterFlowLayoutAttribute, ColorMetrics, FrameCallback, LengthMetrics,
+  KeyboardAvoidMode, window } from '@kit.ArkUI';
 import { KeyCode } from '@kit.InputKit';
 import { util } from '@kit.ArkTS';
 import native from 'libmorrow.so';
@@ -158,6 +159,13 @@ type ColorCompassTarget = 'theme' | 'solid' | 'canvas' | 'material';
 interface ColorCompassSession { target: ColorCompassTarget; route: string; material: string; }
 type StudioDialogKind = '' | 'drafts' | 'editor' | 'detail' | 'codex' | 'attachment' | 'import-decisions' |
   'lyrics' | 'lyrics-search' | 'texture' | 'color-compass' | 'task-rename';
+enum StudioDialogStage { Primary, TaskRename, Attachment, ImportDecisions, Lyrics, LyricsSearch, Texture, ColorCompass }
+class TaskRenameFocusFrame extends FrameCallback {
+  private readonly restore: () => void;
+  constructor(restore: () => void) { super(); this.restore = restore; }
+  onFrame(_time: number): void {}
+  onIdle(_time: number): void { this.restore(); }
+}
 interface DetailTaskInput { incarnation: number; taskId: string; source: string; text: string; composing: boolean; }
 interface TaskRenameForm {
   fieldId: string;
@@ -483,6 +491,7 @@ struct Index {
   private glassTarget: GlassPaintScene | undefined = undefined;
   private readonly glassAnimator: GlassMaterialAnimator = new GlassMaterialAnimator();
   private readonly dialogOptics = new DialogRefractionLight();
+  @State private dialogRefractionVersions: number[] = [0, 0, 0, 0, 0, 0, 0];
   @State theme: string = '白色';
   @State themeColor: string = '';
   @State toneGray: number = 0;
@@ -5246,12 +5255,12 @@ struct Index {
     const card = this.current()?.id;
     const route: StudioDialogKind = owner ? 'editor' : 'detail';
     this.taskRenameFocused = false; this.taskRenameFocus = '';
-    setTimeout((): void => {
+    this.getUIContext().postFrameCallback(new TaskRenameFocusFrame((): void => {
       if (!this.pageAlive || !this.foreground || this.topStudioDialog() !== route || this.studioClosing ||
         this.current()?.id !== card || (owner ? !this.ownsEditorView(owner) : this.detailId !== card)) { return; }
       try { this.getUIContext().getFocusController().requestFocus((owner ? 'editor-task-rename:' : 'detail-task-rename:') + task); }
       catch (_) { /* The task row may have moved outside the viewport. */ }
-    }, 16);
+    }));
   }
   private focusTaskRename(field: string, token: string, admitted: () => boolean): void {
     if (this.taskRenameFocus !== token) { return; }
@@ -8147,14 +8156,27 @@ struct Index {
   private studioDialogWidth(cap: number): number { return Math.min(cap, Math.max(1, this.viewportWidth - 40)); }
   private studioBarrierColor(): string { return alpha('#000000', this.canvasBackground === '纹理' ? .12 : .20); }
   private studioDialogsAnimate(): boolean { return this.pageAlive && this.foreground && !this.textureMotionReduced; }
-  private dialogRefractionKey(): string {
+  private dialogRefractionChanged(stage: StudioDialogStage): void {
+    if (!this.pageAlive) { return; }
+    const versions = this.dialogRefractionVersions.slice();
+    versions[stage] = (versions[stage] ?? 0) + 1;
+    this.dialogRefractionVersions = versions;
+  }
+  private draftRefractionTarget(): string {
+    if (this.handoffRecoveryOpen) { return 'draft-handoff-panel'; }
+    if (this.saveRecoveryOpen) { return 'editor-save-recovery-panel'; }
+    if (this.draftHistoryOpen) { return 'draft-history-panel'; }
+    return this.draftReview ? 'draft-review-panel' : 'draft-list-panel';
+  }
+  private dialogRefractionKey(stage: StudioDialogStage = StudioDialogStage.Primary): string {
     if (!this.pageAlive || !this.foreground || !this.ready || this.settingsTransitionBusy ||
       this.glassProgress < 1 || this.glassPaint('dialog').liquid <= .001) { return ''; }
     const texture = this.canvasBackground === '纹理' && !this.themeOverridesMaterials() ? this.textureCanvas : undefined;
     if (texture && (texture.kind !== 'image' || this.textureImageReady !== texture.token)) { return ''; }
     return JSON.stringify([this.cardViewToken(), this.dark, this.accent(), this.locale, this.fontFamily, this.visualStyle,
       this.canvasBackground, this.canvasBackgroundColorValue(), this.canvasTint(), this.canvasBlur, this.canvasOpacity,
-      this.canvasRefractionKey(), texture?.token ?? -1, this.viewportWidth, this.viewportHeight]);
+      this.canvasRefractionKey(), texture?.token ?? -1, this.viewportWidth, this.viewportHeight,
+      this.dialogRefractionVersions.slice(0, stage).join(',')]);
   }
   private lyricsDialogBodyHeight(): number {
     // Reserve space for the shared heading, subtitle, actions and surface padding.
@@ -9784,12 +9806,15 @@ struct Index {
   }
 
   @Builder
-  private StudioRoot() {
+  private StudioPrimaryScene() {
     Stack() {
       this.StudioUnderlay()
       if (this.draftsOpen) {
         StudioDialogLayer({ animate: this.studioDialogsAnimate(), closing: this.studioClosing === 'drafts',
           focusEnabled: this.topStudioDialog() === 'drafts',
+          refractionKey: this.dialogRefractionKey(), refractionTarget: this.draftRefractionTarget(),
+          refractionRadius: this.glassCorner(this.draftRefractionTarget() === 'draft-list-panel' ? 24 : 28, 'dialog'),
+          refractionLight: this.dialogOptics, onRefractionChanged: (): void => this.dialogRefractionChanged(StudioDialogStage.Primary),
           dimColor: this.studioBarrierColor(), content: (): void => { this.DraftsSurface(); },
           onDismiss: (): void => { this.closeDrafts(); },
           onExitComplete: (): void => { this.finishStudioExit('drafts'); } }).id('draft-list-dialog')
@@ -9800,6 +9825,7 @@ struct Index {
           dimColor: this.quickCapturePhase === 'saving' ? '#00000000' : this.studioBarrierColor(),
           refractionKey: this.quickCapturePhase === 'saving' ? '' : this.dialogRefractionKey(),
           refractionTarget: 'studio-editor', refractionRadius: this.glassCorner(28, 'dialog'), refractionLight: this.dialogOptics,
+          onRefractionChanged: (): void => this.dialogRefractionChanged(StudioDialogStage.Primary),
           content: (): void => { this.StudioEditorBody(); },
           onDismiss: (): void => { this.closeEditor(); },
           onExitComplete: (): void => { this.finishStudioExit('editor'); } })
@@ -9808,6 +9834,7 @@ struct Index {
           focusEnabled: this.topStudioDialog() === 'detail',
           refractionKey: this.dialogRefractionKey(), refractionTarget: 'card-detail',
           refractionRadius: this.glassCorner(28, 'dialog'), refractionLight: this.dialogOptics,
+          onRefractionChanged: (): void => this.dialogRefractionChanged(StudioDialogStage.Primary),
           dimColor: this.studioBarrierColor(), content: (): void => { this.StudioDetailBody(); },
           onDismiss: (): void => { this.closeDetail(); },
           onExitComplete: (): void => { this.finishStudioExit('detail'); } })
@@ -9831,15 +9858,38 @@ struct Index {
           .focusable(this.topStudioDialog() === '')
           .border({ width: this.styleEdgeWidth(), color: this.line() }).position({ x: '5%', y: Math.max(0, this.viewportHeight - 124) })
       }
+    }.width('100%').height('100%').id('studio-primary-scene')
+  }
+
+  // Each sampling source ends immediately below the dialog that reads it.
+  @Builder
+  private StudioTaskScene() {
+    Stack() {
+      this.StudioPrimaryScene()
       if (this.activeTaskRenameToken()) {
         StudioDialogLayer({ animate: this.studioDialogsAnimate(), focusEnabled: this.topStudioDialog() === 'task-rename',
+          refractionKey: this.dialogRefractionKey(StudioDialogStage.TaskRename),
+          refractionTarget: 'task-rename-panel',
+          refractionSource: 'studio-primary-scene', refractionRadius: this.glassCorner(28, 'dialog'),
+          refractionLight: this.dialogOptics, onRefractionChanged: (): void => this.dialogRefractionChanged(StudioDialogStage.TaskRename),
           dimColor: this.studioBarrierColor(), content: (): void => { this.TaskRenameDialogContent(); },
           onDismiss: (): void => this.cancelTaskRename() }).id('task-rename-dialog')
       }
+    }.width('100%').height('100%').id('studio-task-scene')
+  }
+
+  @Builder
+  private StudioAttachmentScene() {
+    Stack() {
+      this.StudioTaskScene()
       if (this.attachmentPreviewOpen) {
         StudioDialogLayer({ animate: !this.mediaFullscreen && this.studioDialogsAnimate(),
           closing: this.attachmentPreviewExiting(),
           focusEnabled: this.topStudioDialog() === 'attachment',
+          refractionKey: this.mediaFullscreen ? '' : this.dialogRefractionKey(StudioDialogStage.Attachment),
+          refractionTarget: 'attachment-preview-panel',
+          refractionSource: 'studio-task-scene', refractionRadius: this.glassCorner(28, 'dialog'),
+          refractionLight: this.dialogOptics, onRefractionChanged: (): void => this.dialogRefractionChanged(StudioDialogStage.Attachment),
           dimColor: this.mediaFullscreen ? '#FF000000' : this.studioBarrierColor(),
           content: (): void => { this.AttachmentPreviewPanel(); },
           onDismiss: (): void => {
@@ -9848,37 +9898,92 @@ struct Index {
           },
           onExitComplete: (): void => { this.finishStudioExit('attachment'); } }).id('attachment-preview-dialog')
       }
+    }.width('100%').height('100%').id('studio-attachment-scene')
+  }
+
+  @Builder
+  private StudioImportScene() {
+    Stack() {
+      this.StudioAttachmentScene()
       if (this.importDecisionOpen) {
         StudioDialogLayer({ animate: this.studioDialogsAnimate(), closing: this.studioClosing === 'import-decisions',
           focusEnabled: this.topStudioDialog() === 'import-decisions',
+          refractionKey: this.dialogRefractionKey(StudioDialogStage.ImportDecisions),
+          refractionTarget: 'import-decisions-panel',
+          refractionSource: 'studio-attachment-scene', refractionRadius: this.glassCorner(28, 'dialog'),
+          refractionLight: this.dialogOptics, onRefractionChanged: (): void => this.dialogRefractionChanged(StudioDialogStage.ImportDecisions),
           dimColor: this.studioBarrierColor(), content: (): void => { this.ImportDecisionPanel(); },
           onDismiss: (): void => { this.closeImportDecisions(); },
           onExitComplete: (): void => { this.finishStudioExit('import-decisions'); } }).id('import-decisions-dialog')
       }
+    }.width('100%').height('100%').id('studio-import-scene')
+  }
+
+  @Builder
+  private StudioLyricsScene() {
+    Stack() {
+      this.StudioImportScene()
       if (this.musicView.lyricsOpen) {
         StudioDialogLayer({ animate: this.studioDialogsAnimate(), closing: this.studioClosing === 'lyrics',
           focusEnabled: this.topStudioDialog() === 'lyrics',
+          refractionKey: this.dialogRefractionKey(StudioDialogStage.Lyrics),
+          refractionTarget: 'music-lyrics-panel',
+          refractionSource: 'studio-import-scene', refractionRadius: this.glassCorner(28, 'dialog'),
+          refractionLight: this.dialogOptics, onRefractionChanged: (): void => this.dialogRefractionChanged(StudioDialogStage.Lyrics),
           dimColor: this.studioBarrierColor(), content: (): void => { this.MusicLyricsPanel('music-lyrics-panel'); },
           onDismiss: (): void => { this.requestMusicLyricsClose(); },
           onExitComplete: (): void => { this.finishStudioExit('lyrics'); } }).id('music-lyrics-dialog')
       }
+    }.width('100%').height('100%').id('studio-lyrics-scene')
+  }
+
+  @Builder
+  private StudioLyricsSearchScene() {
+    Stack() {
+      this.StudioLyricsScene()
       if (this.musicView.lyricsSearch || this.lyricsSearchExitView) {
         StudioDialogLayer({ animate: this.studioDialogsAnimate(), closing: this.studioClosing === 'lyrics-search',
           focusEnabled: this.topStudioDialog() === 'lyrics-search',
+          refractionKey: this.dialogRefractionKey(StudioDialogStage.LyricsSearch),
+          refractionTarget: 'music-lyrics-search-panel',
+          refractionSource: 'studio-lyrics-scene', refractionRadius: this.glassCorner(28, 'dialog'),
+          refractionLight: this.dialogOptics, onRefractionChanged: (): void => this.dialogRefractionChanged(StudioDialogStage.LyricsSearch),
           dimColor: this.studioBarrierColor(), content: (): void => { this.MusicLyricsPanel('music-lyrics-search-panel'); },
           onDismiss: (): void => { this.requestMusicLyricsSearchClose(); },
           onExitComplete: (): void => { this.finishStudioExit('lyrics-search'); } }).id('music-lyrics-search-dialog')
       }
+    }.width('100%').height('100%').id('studio-lyrics-search-scene')
+  }
+
+  @Builder
+  private StudioTextureScene() {
+    Stack() {
+      this.StudioLyricsSearchScene()
       if (this.textureLinkOpen) {
         StudioDialogLayer({ animate: this.studioDialogsAnimate(), closing: this.studioClosing === 'texture',
           focusEnabled: this.topStudioDialog() === 'texture',
+          refractionKey: this.dialogRefractionKey(StudioDialogStage.Texture),
+          refractionTarget: 'texture-link-surface',
+          refractionSource: 'studio-lyrics-search-scene', refractionRadius: this.glassCorner(28, 'dialog'),
+          refractionLight: this.dialogOptics, onRefractionChanged: (): void => this.dialogRefractionChanged(StudioDialogStage.Texture),
           dimColor: this.studioBarrierColor(), content: (): void => { this.TextureLinkContents(); },
           onDismiss: (): void => { this.closeTextureLink(); },
           onExitComplete: (): void => { this.finishStudioExit('texture'); } }).id('texture-link-dialog')
       }
+    }.width('100%').height('100%').id('studio-texture-scene')
+  }
+
+  @Builder
+  private StudioRoot() {
+    Stack() {
+      this.StudioTextureScene()
       if (this.colorCompass) {
         StudioDialogLayer({ animate: this.studioDialogsAnimate(), closing: this.studioClosing === 'color-compass',
           focusEnabled: this.topStudioDialog() === 'color-compass', dimColor: this.studioBarrierColor(),
+          refractionKey: this.dialogRefractionKey(StudioDialogStage.ColorCompass),
+          refractionTarget: 'color-compass-panel',
+          refractionSource: 'studio-texture-scene', refractionRadius: this.glassCorner(28, 'dialog'),
+          refractionLight: this.dialogOptics,
           content: (): void => { this.ColorCompassPanel(); }, onDismiss: (): void => { this.closeColorCompass(); },
           onExitComplete: (): void => { this.finishStudioExit('color-compass'); } }).id('color-compass-dialog')
       }
