@@ -65,7 +65,8 @@ for (const name of ['editorInputChanged', 'draftTextChanged', 'restoreSelection'
   'refreshFieldCount', 'refreshFieldCounts', 'inputReadyFor', 'taskRenameChanged', 'mutate', 'renameTask', 'canEditTasks',
   'foregroundChanged', 'refreshFont', 'editorLeaseMounted', 'editorLeaseRevoked', 'leaseTextChanged', 'leaseSelectionChanged', 'leaseFocusChanged', 'editorFieldFocused',
   'leaseUncaptured', 'revokeEditorView', 'remountEditorView', 'studioDialogsAnimate', 'releaseStudioInput', 'bindInputRules', 'retryInputRules', 'captureTodoRows',
-  'closeSavedEditor', 'retireDraft', 'focusDraftField', 'blurDraftField', 'directInputChanged', 'editorTextEnabled']) if (!names.includes(name)) names.push(name);
+  'closeSavedEditor', 'retireDraft', 'focusDraftField', 'blurDraftField', 'directInputChanged', 'editorTextEnabled',
+  'showRequiredEditorTitle', 'clearCorrectedTitleError', 'editorTitleErrorColor']) if (!names.includes(name)) names.push(name);
 names.push('captureChanged', 'canCaptureIdea', 'captureInputMatches', 'captureIdea', 'completeQuickCapture',
   'workspaceSearchChanged', 'clearWorkspaceSearch', 'newCard', 'attachDraft', 'restoreDraft', 'openDraftRecord', 'topStudioDialog', 'foregroundSurfaceAvailable',
   'rememberWorkbenchFocus', 'rememberPaneFocus', 'paneRoute', 'workbenchShortcutAvailable',

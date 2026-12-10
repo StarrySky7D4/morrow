@@ -269,12 +269,15 @@ export interface InputBorderStates {
   disabled: InputBorderPaint;
 }
 
-export function inputBorderPaint(theme: InputAppearance, focused: boolean, enabled: boolean): InputBorderPaint {
+export function inputBorderPaint(theme: InputAppearance, focused: boolean, enabled: boolean, errorColor: string = ''): InputBorderPaint {
   const borders = theme.borders;
-  if (borders) { return !enabled ? borders.disabled : focused ? borders.focused : borders.normal; }
+  if (borders) {
+    const paint = !enabled ? borders.disabled : focused ? borders.focused : borders.normal;
+    return enabled && errorColor ? { width: paint.width, color: errorColor } : paint;
+  }
   const base = theme.style === 'brutalist' ? 2 : theme.style === 'industrial' ? 1.6 : 1;
   if (enabled) {
-    return { width: base + (focused && theme.style !== 'flat' ? .5 : 0), color: focused ? theme.accent : theme.line };
+    return { width: base + (focused && theme.style !== 'flat' ? .5 : 0), color: errorColor || (focused ? theme.accent : theme.line) };
   }
   const opacity = theme.line.length === 9 ? parseInt(theme.line.slice(1, 3), 16) / 255 : 1;
   return { width: base, color: alpha('#' + theme.line.slice(-6), theme.style === 'neumorphism' ? .45 : opacity * .45) };

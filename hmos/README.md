@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-11 **v208 / dev198** 对照 Flutter 的标题必填提示，保存空标题时在输入框下显示错误并将焦点移回标题。输入有效标题后可继续保存同一份草稿。[v208 验证](reports/ui-source/v208/validation.md)
+
 2026-12-11 **v207 / dev197** 已保存卡片的编辑器和详情共用 54 vp 待办输入框，聚焦时显示浮动标签与主题边线。保留选区粘贴、回车和点按新增。[v207 验证](reports/ui-source/v207/validation.md)
 
 2026-12-11 **v206 / dev196** 已保存待办可在详情和编辑器中用 Tab 按任务顺序导航。跨行走到下一条的可用操作，Shift+Tab 可返回上一条。新增和阶段按钮随输入及选中阶段进入焦点顺序。[v206 验证](reports/ui-source/v206/validation.md)

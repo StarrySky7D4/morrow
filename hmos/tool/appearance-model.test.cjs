@@ -10,7 +10,7 @@ vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.Mo
 const { MaterialChoice, normalizeMaterials, resolveMaterial, canFollow, materialFollowChain, styleRadiusScale, visualStyles,
   summaryMaterialId, summaryMaterialIds, defaultInputAppearance, inputBorderPaint } = exportsObject;
 const material = (id, values = {}) => Object.assign(new MaterialChoice(), { id }, values);
-test('the seven Flutter input styles share their enabled, focused and disabled outline rules', () => {
+test('the seven Flutter input styles share their normal, focused, error and disabled outline rules', () => {
   for (const style of visualStyles) {
     const theme = { ...defaultInputAppearance, style, line: '#80302D43' };
     const width = { industrial: 1.6, brutalist: 2 }[style] ?? 1;
@@ -19,9 +19,16 @@ test('the seven Flutter input styles share their enabled, focused and disabled o
     assert.equal(idle.color, theme.line);
     assert.equal(focused.width, width + (style === 'flat' ? 0 : .5));
     assert.equal(focused.color, theme.accent);
+    const error = inputBorderPaint(theme, false, true, '#BA1A1A');
+    const focusedError = inputBorderPaint(theme, true, true, '#BA1A1A');
+    assert.equal(error.width, width);
+    assert.equal(focusedError.width, focused.width);
+    assert.equal(error.color, '#BA1A1A');
+    assert.equal(focusedError.color, '#BA1A1A');
     const disabled = inputBorderPaint(theme, true, false);
     assert.equal(disabled.width, width);
     assert.equal(disabled.color, style === 'neumorphism' ? '#73302D43' : '#3a302D43');
+    assert.equal(inputBorderPaint(theme, true, false, '#BA1A1A').color, disabled.color);
   }
 });
 test('old material preferences retain values and inherit depth', () => {

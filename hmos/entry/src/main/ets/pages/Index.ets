@@ -258,7 +258,8 @@ struct Index {
   @State private workspaceCoverViews: VerifiedImageView[] = [];
   private workspaceCovers: VerifiedImages | undefined = undefined;
   private workspaceCoverTimer: number = -1;
-  @State title: string = '';
+  @State @Watch('clearCorrectedTitleError') title: string = '';
+  @State private editorTitleErrorOwner: string = '';
   @State @Watch('updateMarkdown') description: string = '';
   @State hypothesis: string = '';
   @State conclusion: string = '';
@@ -932,6 +933,22 @@ struct Index {
       this.editorFieldFocus?.owner === owner) { return; }
     try { this.getUIContext().getFocusController().requestFocus('draft-title'); }
     catch (_) { /* The editor can close before the field receives focus. */ }
+  }
+  private clearCorrectedTitleError(): void {
+    if (this.editorTitleErrorOwner && this.title.trim().length > 0) { this.editorTitleErrorOwner = ''; }
+  }
+  private showRequiredEditorTitle(): void {
+    this.editorTitleErrorOwner = this.editorViewOwner;
+    this.message = '';
+    if (!this.foreground || !this.editorViewVisible || this.topStudioDialog() !== 'editor' || this.studioClosing ||
+      !this.editorTextEnabled('title')) { return; }
+    try {
+      this.editorScroller.scrollTo({ xOffset: 0, yOffset: 0 });
+      this.getUIContext().getFocusController().requestFocus('draft-title');
+    } catch (_) { /* The editor may have begun closing before the native controls responded. */ }
+  }
+  private editorTitleErrorColor(owner: string): string {
+    return owner && this.editorTitleErrorOwner === owner ? (this.dark ? '#FFB4AB' : '#BA1A1A') : '';
   }
   private escapeForegroundFromShortcut(): void {
     if (!this.pageAlive || !this.foreground || (this.keyboardMenuAnchor && !this.workbenchMenuOpen())) { return; }
@@ -3795,7 +3812,7 @@ struct Index {
       this.rawForkWorking || this.editorBoundary || this.draftWorking || this.fieldValidationWorking || this.draftConflict ||
       this.draftCaptureIncomplete || this.draftRetirementUnknown || !this.ownsEditorView(this.editorViewOwner)) { return; }
     if (this.taskEditId.length > 0) { this.message = '请先保存或取消待办重命名'; return; }
-    if (this.title.trim().length === 0) { this.message = '请输入卡片标题'; return; }
+    if (this.title.trim().length === 0) { this.showRequiredEditorTitle(); return; }
     const draft = this.editorDraft;
     if (!draft || draft.unknown || draft.conflicted || draft.disposed || draft.writesPaused) { return; }
     const owner = this.editorViewOwner, identity = this.attachmentEditorIdentity, epoch = this.editorInputEpoch, values = draft.current;
@@ -9732,6 +9749,22 @@ struct Index {
       onUncaptured: (event: string): void => this.leaseUncaptured(owner, 'title', event) })
   }
   @Builder
+  private EditorTitleField(owner: string) {
+    Column({ space: 4 }) {
+      StyledInputFrame({ theme: this.inputAppearance(), focused: this.editorFieldFocused(owner, 'title'),
+        errorColor: this.editorTitleErrorColor(owner), controlEnabled: this.editorTextEnabled('title'),
+        content: (): void => { this.EditorTitleInput(owner); } }).width('100%')
+      Row({ space: 8 }) {
+        if (this.editorTitleErrorColor(owner)) {
+          Text(this.t('先写下你的想法吧')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12)
+            .fontColor(this.editorTitleErrorColor(owner)).layoutWeight(1).id('editor-title-error')
+        } else { Blank().layoutWeight(1) }
+        Text(this.fieldCountLabel('title')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10)
+          .fontColor(this.muted()).id('field-count:title')
+      }.width('100%').alignItems(VerticalAlign.Top).padding({ left: 16, right: 16 })
+    }.width('100%')
+  }
+  @Builder
   private EditorClipboardTools() {
     Column({ space: 6 }) {
       Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
@@ -9768,9 +9801,7 @@ struct Index {
       }.width('100%').padding({ left: 24, right: 24, top: 24 }).flexShrink(0)
       Scroll(this.editorScroller) {
         Column({ space: 16 }) {
-          StyledInputFrame({ theme: this.inputAppearance(), focused: this.editorFieldFocused(owner, 'title'),
-            controlEnabled: this.editorTextEnabled('title'), content: (): void => { this.EditorTitleInput(owner); } }).width('100%')
-          this.FieldCounter('title')
+          this.EditorTitleField(owner)
           this.EditorClipboardTools()
           this.EditorAttachmentNotices()
           Column({ space: 10 }) {

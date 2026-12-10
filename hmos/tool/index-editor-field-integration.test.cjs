@@ -92,6 +92,33 @@ test('over-limit title keeps every character and confirmed pins without business
     assert.equal(await h.page.flushDraft(), true); assert.equal(h.raw().at(-1).request.values.title.text, text);
   } finally { await h.close(); }
 });
+test('a blank title reveals its own field without consuming the draft or issuing a command', async () => {
+  for (const mode of ['create', 'edit']) {
+    const h = harness({ mode });
+    try {
+      const requests = [];
+      h.page.editorScroller = { scrollTo: ({ yOffset }) => requests.push(['scroll', yOffset]) };
+      h.page.getUIContext = () => ({ getFocusController: () => ({
+        requestFocus: id => requests.push(['focus', id]),
+      }) });
+      h.page.editorInputChanged('description', 'Keep this draft body');
+      h.page.editorInputChanged('title', '  ');
+      await h.page.save();
+      assert.deepEqual(requests, [['scroll', 0], ['focus', 'draft-title']]);
+      assert.equal(h.business().length, 0);
+      assert.equal(h.draft.current.description.text, 'Keep this draft body');
+      assert.equal(h.draft.current.title.text, '  ');
+      assert.equal(h.draft.current.assets[0].asset_id, 'confirmed-pin-original');
+      assert.equal(h.page.editorTitleErrorColor(h.page.editorViewOwner), '#BA1A1A');
+      assert.equal(h.page.editorTitleErrorColor('next-editor'), '');
+      h.page.clearCorrectedTitleError();
+      assert.ok(h.page.editorTitleErrorColor(h.page.editorViewOwner));
+      h.page.editorInputChanged('title', 'Valid title');
+      h.page.clearCorrectedTitleError();
+      assert.equal(h.page.editorTitleErrorColor(h.page.editorViewOwner), '');
+    } finally { await h.close(); }
+  }
+});
 test('count worker failure never authorizes business or normalizes original input', async () => {
   const h = harness({ fieldUnknown: true }); try {
     h.page.editorInputChanged('description', '  e\u0301\n'); await h.page.save();
