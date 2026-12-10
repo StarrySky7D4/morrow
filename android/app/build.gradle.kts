@@ -75,3 +75,11 @@ dependencies {
 flutter {
     source = "../.."
 }
+
+val flutterProject = rootProject.projectDir.parentFile
+val target = providers.gradleProperty("target").orNull
+if (target != null &&
+    flutterProject.resolve(target).canonicalFile ==
+        flutterProject.resolve("lib/main_android_core.dart").canonicalFile) {
+    apply(from = "morrow_core.gradle")
+}

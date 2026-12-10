@@ -8,6 +8,7 @@ param(
     [string[]]$GradleInitScript,
     [switch]$Offline,
     [switch]$DisableKotlinIncremental,
+    [switch]$WithRustCore,
     [string]$OutputDirectory = 'dist'
 )
 $ErrorActionPreference = 'Stop'
@@ -53,8 +54,9 @@ try {
         $env:JAVA_TOOL_OPTIONS = ($env:JAVA_TOOL_OPTIONS + ' ' + $socketOption).Trim()
     }
     $mode = if ($Release) { 'release' } else { 'debug' }
-    $flutterArgs = 'build', 'apk', "--$mode", '--target-platform', $Architecture, '--split-per-abi'
-    if ($GradleInitScript -or $Offline -or $DisableKotlinIncremental) {
+    $entrypoint = if ($WithRustCore) { 'lib/main_android_core.dart' } else { 'lib/main.dart' }
+    $flutterArgs = 'build', 'apk', "--$mode", '--target-platform', $Architecture, '--split-per-abi', '--target', $entrypoint
+    if ($GradleInitScript -or $Offline -or $DisableKotlinIncremental -or $WithRustCore) {
         $gradleArgs = @('-p', 'android')
         foreach ($script in $GradleInitScript) {
             $gradleArgs += '--init-script', (Resolve-Path -LiteralPath $script).Path
@@ -72,7 +74,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Flutter Android configuration failed ($LASTEXITCODE)." }
         $treeShakeIcons = $Release.IsPresent.ToString().ToLowerInvariant()
         $task = if ($Release) { ':app:assembleRelease' } else { ':app:assembleDebug' }
-        $gradleArgs += "-Ptarget-platform=$Architecture", '-Psplit-per-abi=true', '-Ptarget=lib/main.dart',
+        $gradleArgs += "-Ptarget-platform=$Architecture", '-Psplit-per-abi=true', "-Ptarget=$entrypoint",
             '-Pbase-application-name=android.app.Application', '-Pdart-obfuscation=false',
             '-Ptrack-widget-creation=true', "-Ptree-shake-icons=$treeShakeIcons", $task
         & ./android/gradlew.bat @gradleArgs
@@ -83,7 +85,8 @@ try {
     $versionLine = Get-Content -LiteralPath pubspec.yaml | Where-Object { $_ -match '^version:' }
     $version = (($versionLine -split ':', 2)[1].Trim() -split '\+')[0]
     New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
-    $destination = Join-Path $OutputDirectory "morrow-$version-$Architecture-$mode.apk"
+    $feature = if ($WithRustCore) { '-rust-core' } else { '' }
+    $destination = Join-Path $OutputDirectory "morrow-$version-$Architecture-$mode$feature.apk"
     $abi = @{'android-arm64'='arm64-v8a'; 'android-arm'='armeabi-v7a'; 'android-x64'='x86_64'}[$Architecture]
     Copy-Item -LiteralPath "build/app/outputs/flutter-apk/app-$abi-$mode.apk" -Destination $destination
     $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $destination).Hash.ToLowerInvariant()

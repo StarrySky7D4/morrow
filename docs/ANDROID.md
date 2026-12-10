@@ -16,6 +16,19 @@ adb -s emulator-5580 install -r dist/morrow-0.1.9-test.58-android-x64-debug.apk
 adb -s emulator-5580 shell am start -S -W -n dev.starrysky7d4.daemon.preview/dev.morrow.morrow_studio.MainActivity
 ```
 
+### 随包 Rust 核心预览
+
+在开发机安装 Rust、目标标准库和 `capnp` 编译器后，用 `-WithRustCore` 生成包含 `libmorrow_core.so` 的预览包。Gradle 采用项目固定的 NDK 和 Cargo 锁文件，按 APK 所选 ABI 编译。`-Offline` 同时传给 Cargo，设置 `CARGO_TARGET_DIR` 可复用指定的 Cargo 缓存。
+
+```powershell
+rustup target add x86_64-linux-android
+./tool/build_android.ps1 -Architecture android-x64 -WithRustCore
+adb -s emulator-5580 install -r dist/morrow-0.1.9-test.58-android-x64-debug-rust-core.apk
+adb -s emulator-5580 shell am start -S -W -n dev.starrysky7d4.daemon.preview/dev.morrow.morrow_studio.MainActivity
+```
+
+预览入口通过现有 Dart FFI 绑定验证 Cap’n Proto 消息往返，包括大于 `2^53` 的修订号、中文标题和缓冲区释放。x86_64 和 ARM64 预览均通过 APK v2 签名校验。两包在同一 API 36 AVD 上验证了应用进程内的 ABI 检查、首页渲染和覆盖安装后既有合成卡片可见。ARM64 使用转译，`am start -W` 超时后观察到首页渲染。新增核心库在两种架构下的 ELF `LOAD` 段均为 16 KiB 对齐。预览仍使用现有卡库，唯一 Rust 内容宿主接入属于 AND-02。
+
 ## test.58 ARM64 调试预览（2026-12-10）
 
 `codex/android-continuation` 提交 `887832aaac5c6c9e471f7708c6cc579781cfcb3b` 使用 Flutter 3.50.0、Dart 3.14.0、Gradle 9.3.1、AGP 9.1.1 和 Kotlin Gradle Plugin 2.4.10 完成 `:app:assembleDebug`。本次使用 Android Studio 的 JBR 25 和 NDK `28.2.13676358`。项目位于 C 盘、Pub 缓存位于 D 盘时，Kotlin 增量缓存报 `this and base files have different roots`。本次 Gradle 组装加入 `-Pkotlin.incremental=false` 后成功打包。

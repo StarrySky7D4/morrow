@@ -1,0 +1,99 @@
+import javax.inject.Inject
+import org.gradle.process.ExecOperations
+
+abstract class BuildMorrowAndroidCore extends DefaultTask {
+    @Inject
+    abstract ExecOperations getExecOperations()
+
+    @Internal
+    abstract DirectoryProperty getNdkDirectory()
+
+    @Internal
+    abstract DirectoryProperty getSourceDirectory()
+
+    @Internal
+    abstract DirectoryProperty getCargoTargetDirectory()
+
+    @Input
+    abstract Property<String> getRustTarget()
+
+    @Input
+    abstract Property<String> getClangTarget()
+
+    @Input
+    abstract Property<String> getAbi()
+
+    @Input
+    abstract Property<Boolean> getOffline()
+
+    @OutputDirectory
+    abstract DirectoryProperty getJniLibraries()
+
+    @TaskAction
+    void build() {
+        def suffix = System.getProperty('os.name').startsWith('Windows') ? '.exe' : ''
+        def prebuilt = ndkDirectory.dir('toolchains/llvm/prebuilt').get().asFile
+        def toolchains = prebuilt.listFiles()?.findAll { new File(it, "bin/clang${suffix}").isFile() }
+        if (toolchains?.size() != 1) {
+            throw new GradleException("Expected one installed NDK LLVM toolchain in ${prebuilt}.")
+        }
+        def bin = new File(toolchains[0], 'bin')
+        def clang = new File(bin, "clang${suffix}").absolutePath
+        def target = rustTarget.get()
+        def targetVariable = target.replace('-', '_')
+        def clangArgument = "--target=${clangTarget.get()}".toString()
+        def cargoTarget = cargoTargetDirectory.get().asFile
+        def arguments = ['cargo', 'rustc', '--manifest-path', 'core/Cargo.toml', '--locked', '--lib',
+            '--release', '--target', target, '--target-dir', cargoTarget.absolutePath]
+        if (offline.get()) {
+            arguments.add('--offline')
+        }
+        arguments.addAll(['--', '-C', "link-arg=${clangArgument}".toString()])
+
+        execOperations.exec {
+            workingDir sourceDirectory.get().asFile
+            environment "CARGO_TARGET_${targetVariable.toUpperCase(Locale.ROOT)}_LINKER", clang
+            environment "CC_${targetVariable}", clang
+            environment "AR_${targetVariable}", new File(bin, "llvm-ar${suffix}").absolutePath
+            environment "CFLAGS_${targetVariable}", clangArgument
+            commandLine arguments
+        }
+
+        def library = new File(cargoTarget, "${target}/release/libmorrow_core.so")
+        def destination = jniLibraries.file("${abi.get()}/libmorrow_core.so").get().asFile
+        destination.parentFile.mkdirs()
+        java.nio.file.Files.copy(library.toPath(), destination.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    }
+}
+
+def platform = providers.gradleProperty('target-platform').orNull
+def supported = [
+    'android-arm64': ['arm64-v8a', 'aarch64-linux-android', 'aarch64-linux-android'],
+    'android-arm': ['armeabi-v7a', 'armv7-linux-androideabi', 'armv7a-linux-androideabi'],
+    'android-x64': ['x86_64', 'x86_64-linux-android', 'x86_64-linux-android'],
+]
+if (!supported.containsKey(platform)) {
+    throw new GradleException('The Android Rust core preview requires one target platform. Use tool/build_android.ps1 -WithRustCore.')
+}
+def (abiName, rustTriple, clangTriple) = supported[platform]
+def flutterProject = rootProject.projectDir.parentFile
+def requestedTargetDirectory = providers.environmentVariable('CARGO_TARGET_DIR')
+def ndk = androidComponents.sdkComponents.ndkDirectory
+androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+    def task = tasks.register("build${variant.name.capitalize()}MorrowAndroidCore", BuildMorrowAndroidCore) {
+        sourceDirectory.set(flutterProject)
+        ndkDirectory.set(ndk)
+        cargoTargetDirectory.set(layout.buildDirectory.dir('morrow-core-cargo'))
+        if (requestedTargetDirectory.isPresent()) {
+            cargoTargetDirectory.set(flutterProject.toPath().resolve(requestedTargetDirectory.get()).toFile())
+        }
+        rustTarget.set(rustTriple)
+        clangTarget.set("${clangTriple}${variant.minSdk.apiLevel}".toString())
+        abi.set(abiName)
+        offline.set(gradle.startParameter.offline)
+        jniLibraries.set(layout.buildDirectory.dir("generated/morrow-core/${variant.name}/${abiName}"))
+        // Let Cargo own incremental invalidation for its source and dependency graph.
+        outputs.upToDateWhen { false }
+    }
+    variant.sources.jniLibs.addGeneratedSourceDirectory(task) { it.jniLibraries }
+}
