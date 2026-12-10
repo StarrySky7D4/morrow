@@ -39,6 +39,10 @@ class MainActivity : FlutterActivity() {
                                     }
                                 }
                                 "exchange" -> workbench.exchange(call.arguments as ByteArray)
+                                "inspectLegacyCard" -> workbench.inspectLegacyCard(
+                                    requireNotNull(call.argument<String>("card")),
+                                    requireNotNull(call.argument<String>("operation")),
+                                )
                                 "stageAttachment" -> workbench.stageAttachment(
                                     requireNotNull(call.argument<String>("card")),
                                     requireNotNull(call.argument<String>("name")),

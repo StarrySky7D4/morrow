@@ -79,36 +79,70 @@ final class AndroidWorkbenchChannel
   }
 
   Future<IdeaAttachment> prepareAttachment(XFile file) async {
-    if (_closing != null) throw StateError('Android workbench is closed');
     return IdeaAttachment.import(
       file,
-      store: (selected, kind) async {
-        final directory = await _selectionDirectory();
-        final name = selected.name.split(RegExp(r'[/\\]')).last;
-        if (name.trim().isEmpty) {
-          throw const FormatException('附件文件名不可用，请重新选择。');
-        }
-        final extension = name.split('.').last.toLowerCase();
-        final suffix = RegExp(r'^[a-z0-9]{1,16}$').hasMatch(extension)
-            ? extension
-            : 'bin';
-        final path = '${directory.path}/${_fileSequence++}.$suffix';
-        try {
-          await selected.saveTo(path);
-          if (_closing != null) throw StateError('Android workbench is closed');
-          _selectedFiles.add(path);
-          return TextureSource(
-            location: path,
-            name: name,
-            kind: kind,
-            local: true,
-          );
-        } catch (_) {
-          await _remove(path);
-          rethrow;
-        }
-      },
+      store: (selected, kind) => _copySelection(
+        selected,
+        selected.name.split(RegExp(r'[/\\]')).last,
+        kind,
+      ),
     );
+  }
+
+  Future<TextureSource> _copySelection(
+    XFile selected,
+    String name,
+    TextureKind kind,
+  ) async {
+    if (_closing != null) throw StateError('Android workbench is closed');
+    if (name.trim().isEmpty) {
+      throw const FormatException('附件文件名不可用，请重新选择。');
+    }
+    final directory = await _selectionDirectory();
+    final extension = name.split('.').last.toLowerCase();
+    final suffix = RegExp(r'^[a-z0-9]{1,16}$').hasMatch(extension)
+        ? extension
+        : 'bin';
+    final path = '${directory.path}/${_fileSequence++}.$suffix';
+    try {
+      await selected.saveTo(path);
+      if (_closing != null) throw StateError('Android workbench is closed');
+      _selectedFiles.add(path);
+      return TextureSource(location: path, name: name, kind: kind, local: true);
+    } catch (_) {
+      await _remove(path);
+      rethrow;
+    }
+  }
+
+  Future<IdeaAttachment> copyLegacyAttachment(
+    String path,
+    IdeaAttachment original,
+  ) async => IdeaAttachment(
+    source: await _copySelection(
+      XFile(path),
+      original.source.name,
+      original.source.kind,
+    ),
+    size: original.size,
+  );
+
+  Future<void> releaseSelectedAttachment(IdeaAttachment selected) async {
+    if (_selectedFiles.remove(selected.source.location)) {
+      await _remove(selected.source.location);
+    }
+  }
+
+  Future<String> inspectLegacyCard(String card, String operation) async {
+    if (_closing != null) throw StateError('Android workbench is closed');
+    final status = await _native.invokeMethod<String>('inspectLegacyCard', {
+      'card': card,
+      'operation': operation,
+    });
+    if (status == 'missing' || status == 'imported' || status == 'conflict') {
+      return status!;
+    }
+    throw const FormatException('Invalid Android legacy import status');
   }
 
   @override

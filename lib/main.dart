@@ -141,6 +141,7 @@ class MorrowApp extends StatefulWidget {
     this.pluginManagementAvailable = true,
     this.androidWorkbenchPreview = false,
     this.cardAttachmentImport,
+    this.onImportLegacyCards,
   });
   final CardOrderPreferences? cardOrderPreferences;
   final TipPreferences? tipPreferences;
@@ -150,6 +151,7 @@ class MorrowApp extends StatefulWidget {
   final bool pluginManagementAvailable;
   final bool androidWorkbenchPreview;
   final Future<IdeaAttachment> Function(XFile)? cardAttachmentImport;
+  final Future<int> Function()? onImportLegacyCards;
 
   /// Signals the first laid-out workbench, after restoration and localization.
   final VoidCallback? onFirstFrame;
@@ -674,6 +676,7 @@ class _MorrowAppState extends State<MorrowApp> {
         pluginManagementAvailable: widget.pluginManagementAvailable,
         androidWorkbenchPreview: widget.androidWorkbenchPreview,
         cardAttachmentImport: widget.cardAttachmentImport,
+        onImportLegacyCards: widget.onImportLegacyCards,
         desktopCaption: widget.nativeBackground != null && isWindowsDesktop,
         palette: palette,
         onTheme: (value) =>
@@ -913,6 +916,7 @@ class Studio extends StatefulWidget {
     this.pluginManagementAvailable = true,
     this.androidWorkbenchPreview = false,
     this.cardAttachmentImport,
+    this.onImportLegacyCards,
   });
   final ValueChanged<SurfaceSettings>? onSurfaces;
   final WorkbenchBackend? workbench;
@@ -921,6 +925,7 @@ class Studio extends StatefulWidget {
   final bool pluginManagementAvailable;
   final bool androidWorkbenchPreview;
   final Future<IdeaAttachment> Function(XFile)? cardAttachmentImport;
+  final Future<int> Function()? onImportLegacyCards;
   final ValueChanged<List<Idea>>? onWorkspaceCardsChanged;
   final Palette palette;
   final ValueChanged<StudioTheme> onTheme;
@@ -2100,6 +2105,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                     WorkbenchPage.favorites,
                     Icons.bookmark_border_rounded,
                   ),
+                  if (widget.onImportLegacyCards != null)
+                    TextButton.icon(
+                      onPressed: menuWritable ? _importLegacyCards : null,
+                      icon: const Icon(Icons.copy_all_outlined, size: 18),
+                      label: Text(_legacyImportLabel),
+                    ),
                   const Spacer(),
                   componentInteractions(
                     'corner-tips',
@@ -2252,14 +2263,21 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           tooltip: l.mainNavigation,
           onSelected: selectSection,
           icon: Icon(Icons.menu_rounded, color: p.ink),
-          itemBuilder: (_) => WorkbenchPage.values
-              .map(
-                (page) => PopupMenuItem(
-                  value: page,
-                  child: Text(workbenchLabels.page(page)),
-                ),
-              )
-              .toList(),
+          itemBuilder: (_) => [
+            for (final page in WorkbenchPage.values)
+              PopupMenuItem(
+                value: page,
+                child: Text(workbenchLabels.page(page)),
+              ),
+            if (widget.onImportLegacyCards != null) ...[
+              const PopupMenuDivider(),
+              PopupMenuItem(
+                enabled: menuWritable,
+                onTap: _importLegacyCards,
+                child: Text(_legacyImportLabel),
+              ),
+            ],
+          ],
         )
       else ...[
         IconButton(
@@ -4991,6 +5009,88 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         },
       ),
     );
+  }
+
+  String get _legacyImportLabel =>
+      Localizations.localeOf(context).languageCode == 'zh'
+      ? '复制旧卡片'
+      : 'Copy legacy cards';
+
+  Future<void> _importLegacyCards() async {
+    final copy = widget.onImportLegacyCards;
+    final backend = widget.workbench;
+    if (copy == null || backend == null || !menuWritable) return;
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(_legacyImportLabel),
+        content: Text(
+          zh
+              ? '将旧卡库中的卡片和附件复制到当前工作台。旧卡库会保留，可安全重试。'
+              : 'Copy cards and their attachments into this workbench. The old library is kept so you can retry safely.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: Text(
+              MaterialLocalizations.of(dialogContext).cancelButtonLabel,
+            ),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text(zh ? '复制' : 'Copy'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true ||
+        !mounted ||
+        !identical(widget.workbench, backend) ||
+        !menuWritable) {
+      return;
+    }
+
+    _pluginBusyOwner = backend;
+    final route = DialogRoute<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          title: Text(zh ? '正在复制旧卡片' : 'Copying legacy cards'),
+          content: const LinearProgressIndicator(),
+        ),
+      ),
+    );
+    unawaited(Navigator.of(context, rootNavigator: true).push(route));
+    String message;
+    try {
+      final count = await copy();
+      message = switch ((zh, count)) {
+        (true, 0) => '没有新的旧卡片可复制。',
+        (false, 0) => 'There are no new legacy cards to copy.',
+        (true, _) => '已复制 $count 张旧卡片。',
+        (false, 1) => 'Copied one legacy card.',
+        (false, _) => 'Copied $count legacy cards.',
+      };
+    } catch (error) {
+      message = zh
+          ? '复制中断。旧卡库仍可用，已复制的卡片会在重试时跳过。'
+          : 'Copy interrupted. The old library is available and a retry skips finished cards.';
+      if (error is FormatException) message = '$message ${error.message}';
+    } finally {
+      if (mounted && identical(widget.workbench, backend)) {
+        await _refreshAfterEditorClose(backend);
+      }
+      if (route.isActive) route.navigator?.removeRoute(route);
+      if (identical(_pluginBusyOwner, backend)) _pluginBusyOwner = null;
+    }
+    if (mounted && identical(widget.workbench, backend)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(message)),
+      );
+    }
   }
 
   Future<void> _upgradeAndroidCard(Idea idea) async {

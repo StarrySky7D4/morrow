@@ -157,6 +157,34 @@ fn run_workbench_task(
 
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_morrow_morrow_1studio_AndroidWorkbenchNative_legacyCardStatus<'local>(
+    mut env: EnvUnowned<'local>,
+    _receiver: JObject<'local>,
+    card: JString<'local>,
+    operation: JString<'local>,
+) -> JString<'local> {
+    env.with_env(|env| -> Result<JString<'local>, Error> {
+        let result = OWNER.with(|owner| -> sealing::Result<_> {
+            let owner = owner.borrow();
+            let host = owner.as_ref().ok_or("Android workbench is closed")?;
+            host.android_legacy_card_status(&card.to_string(), &operation.to_string())
+        });
+        match result {
+            Ok(status) => env.new_string(status),
+            Err(error) => {
+                env.throw_new(
+                    jni::jni_str!("java/lang/IllegalStateException"),
+                    JNIString::from(error.to_string()),
+                )?;
+                Ok(JString::null())
+            }
+        }
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_morrow_morrow_1studio_AndroidWorkbenchNative_stageFile<'local>(
     mut env: EnvUnowned<'local>,
     _receiver: JObject<'local>,

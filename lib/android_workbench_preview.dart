@@ -1,12 +1,17 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
+import 'package:path_provider/path_provider.dart';
 
+import 'android_legacy_card_import.dart';
+import 'attachments/attachment.dart';
 import 'main.dart' show Idea, MorrowApp;
+import 'media/texture_source.dart';
 import 'plugins/editor_recovery.dart';
 import 'plugins/editor_session.dart';
 import 'plugins/studio_storage.dart';
@@ -58,6 +63,7 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
         await _verifyCardWrites(opened);
         await _verifyAttachment(opened, channel);
         await _verifyVersionedEditor(opened);
+        await _verifyLegacyImport(opened, channel);
         final lyrics = await opened.studio.parseLyrics('[00:01.25]Android');
         if (lyrics.length != 1 ||
             lyrics.single.time != const Duration(milliseconds: 1250) ||
@@ -302,6 +308,91 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
     debugPrint('Morrow Android versioned editor and TaskId upgrade verified.');
   }
 
+  Future<void> _verifyLegacyImport(
+    RustWorkbench host,
+    AndroidWorkbenchChannel channel,
+  ) async {
+    const first = 'android-legacy-import-first';
+    const second = 'android-legacy-import-second';
+    const blocked = 'android-legacy-import-blocked';
+    const title = 'Android 旧卡片复制验证';
+    const edited = 'Android 已复制卡片保留后续编辑';
+    const bytes = 'Morrow Android legacy attachment';
+    const name = 'legacy-import-qualification.txt';
+    final support = await getApplicationSupportDirectory();
+    final file = File('${support.path}/textures/$name');
+    await file.parent.create(recursive: true);
+    if (!await file.exists()) await file.writeAsString(bytes, flush: true);
+    final attached = IdeaAttachment(
+      source: TextureSource(
+        location: file.path,
+        name: name,
+        kind: TextureKind.file,
+        local: true,
+      ),
+      size: bytes.length,
+    );
+    Idea fixture(String id, {String label = title}) => Idea(
+      label,
+      id == first ? '[原附件](attachment:${Uri.encodeComponent(file.path)})' : '',
+      '灵感',
+      Idea.icons.first,
+      const Color(0xff2563eb),
+      id: id,
+      favorite: id == first,
+      todos: const ['重复任务', '重复任务'],
+      completed: const {'重复任务'},
+      attachments: id == first ? [attached] : [],
+    );
+    final importer = AndroidLegacyCardImport(host, channel);
+    Future<int> copy(List<Idea> cards) => importer.copySnapshot({
+      'version': 1,
+      'ideas': cards.map((card) => card.toJson()).toList(),
+    });
+    final original = fixture(first);
+    final next = fixture(second);
+    final before = await host.loadWorkspaceContent();
+    final firstCopy = await copy([original]);
+    final resumed = await copy([original, next]);
+    if (firstCopy != (before.any((card) => card.id == first) ? 0 : 1) ||
+        resumed != (before.any((card) => card.id == second) ? 0 : 1)) {
+      throw StateError('Android legacy import did not resume from receipts');
+    }
+    final card = (await host.loadWorkspaceContent()).singleWhere(
+      (c) => c.id == first,
+    );
+    final asset = card.attachments.single;
+    if (asset.source.name != name ||
+        !card.description.contains('attachment:${asset.pluginId}') ||
+        !card.favorite ||
+        card.todos.length != 2 ||
+        card.completed.single != '重复任务' ||
+        await File(asset.source.location).readAsString() != bytes ||
+        await file.readAsString() != bytes) {
+      throw StateError('Android legacy card or attachment did not match');
+    }
+    if (card.title == title) {
+      card.title = edited;
+      await host.apply(PluginAction.edit, card, operation: '$first-edit');
+    }
+    if (await copy([original, next]) != 0 ||
+        (await host.versionedContent.read(first)).title != edited) {
+      throw StateError('An Android legacy import retry changed a copied card');
+    }
+    try {
+      await copy([fixture(blocked), fixture(first, label: '来源更改')]);
+      throw StateError('An Android legacy import accepted a conflict');
+    } on FormatException catch (error) {
+      if (!error.message.contains('already has a different copy')) rethrow;
+    }
+    if ((await host.loadWorkspaceContent()).any((card) => card.id == blocked)) {
+      throw StateError(
+        'Android legacy import did not preflight its collisions',
+      );
+    }
+    debugPrint('Morrow Android legacy card copy and retry verified.');
+  }
+
   Future<void> _close(RustWorkbench host) async {
     try {
       await host.close();
@@ -319,14 +410,18 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
   @override
   Widget build(BuildContext context) {
     if (_host case final host?) {
+      final channel = host.channel as AndroidWorkbenchChannel;
       return MorrowApp(
         storage: _storage,
         workbench: host,
         initialWarning: host.maintenanceWarning,
         pluginManagementAvailable: false,
         androidWorkbenchPreview: true,
-        cardAttachmentImport:
-            (host.channel as AndroidWorkbenchChannel).prepareAttachment,
+        cardAttachmentImport: channel.prepareAttachment,
+        onImportLegacyCards: AndroidLegacyCardImport(
+          host,
+          channel,
+        ).copyStoredCards,
       );
     }
     return MaterialApp(

@@ -10,6 +10,38 @@ use morrow_core::{
 };
 use morrow_plugin_runtime::Limits;
 
+impl crate::Workbench {
+    /// Local import operations use a fingerprint of the original card and its files.
+    /// The original receipt remains authoritative after the destination card changes.
+    pub fn android_legacy_card_status(&self, card: &str, operation: &str) -> Result<&'static str> {
+        use morrow_core::transaction::{self, Lookup, proto::command::Action};
+
+        let fingerprint = operation.strip_prefix("android-legacy-v1-")
+            .ok_or("invalid Android legacy import operation")?;
+        if fingerprint.len() != 64
+            || !fingerprint.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        {
+            return Err("invalid Android legacy import fingerprint".into());
+        }
+        let store = self.local_state()?.host.store_local();
+        if matches!(store.lookup_for_card(card, operation)?, Lookup::Committed(_)) {
+            let (commit, receipt) = store.operation_commit(card, operation)?
+                .ok_or("Android legacy import commit missing")?;
+            if receipt.revision != 1 || !matches!(
+                transaction::decode_command(&commit.command)?.action,
+                Some(Action::CreateCard(_))
+            ) {
+                return Err("invalid Android legacy import receipt".into());
+            }
+            return Ok("imported");
+        }
+        if store.card(card)?.is_some() || !matches!(store.lookup(operation)?, Lookup::Absent) {
+            return Ok("conflict");
+        }
+        Ok("missing")
+    }
+}
+
 type Transport = dyn FnMut(&[u8]) -> Result<Vec<u8>> + Send;
 
 pub(crate) struct AndroidGuest {

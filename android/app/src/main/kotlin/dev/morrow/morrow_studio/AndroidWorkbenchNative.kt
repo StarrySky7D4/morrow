@@ -18,6 +18,7 @@ internal class AndroidWorkbenchNative(private val context: Context) {
 
     private external fun startHost(directory: String, seed: ByteArray, create: Boolean, qualify: Boolean, canRunGuest: Boolean)
     private external fun exchangeHost(frame: ByteArray): ByteArray
+    private external fun legacyCardStatus(card: String, operation: String): String
     private external fun stageFile(card: String, name: String, kind: String, path: String, bytes: Long): String
     private external fun exportFile(card: String, attachment: String, path: String): ByteArray
     private external fun finishHost()
@@ -61,6 +62,11 @@ internal class AndroidWorkbenchNative(private val context: Context) {
     fun exchange(frame: ByteArray): ByteArray {
         check(lease != null) { "Android 内容库尚未打开。" }
         return exchangeHost(frame)
+    }
+
+    fun inspectLegacyCard(card: String, operation: String): String {
+        check(lease != null) { "Android 内容库尚未打开。" }
+        return legacyCardStatus(card, operation)
     }
 
     fun stageAttachment(card: String, name: String, kind: String, path: String, bytes: Long): String {
