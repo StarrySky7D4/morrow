@@ -8783,6 +8783,7 @@ struct Index {
       .scrollBar(BarState.Off).align(Alignment.TopStart).id('markdown-preview')
   }
   private bodyPreviewPress: BodyPreviewPress | undefined = undefined;
+  private readonly bodyInputInset: number = 18; // Flutter theme padding (14) plus the Material 3 input gap (4).
   private bodyPreviewCanSplit(): boolean { return this.studioDialogWidth(820) - 80 >= 590; }
   private bodyInputVisible(): boolean { return !this.previewBody || this.bodyPreviewCanSplit(); }
   private rememberBodyPreviewPress(owner: string, source: SourceType): void {
@@ -8823,10 +8824,10 @@ struct Index {
     this.dismissHiddenBodyFocus();
   }
   @Builder
-  BodyInput(owner: string) {
+  private EditorBodyInput(owner: string) {
     EditorTextField({ value: this.description, placeholder: this.t('写下思路，或粘贴一段内容…\n\n支持 # 标题、列表、表格和代码块'),
       controller: this.descriptionController, fieldId: 'draft-description', singleLine: false,
-      minLines: 4, maxLines: 8, horizontalInset: 0,
+      minLines: 4, maxLines: 8, horizontalInset: this.bodyInputInset, verticalInset: 15,
       fontFamily: this.fontFamily || 'HarmonyOS Sans', ink: this.ink(), muted: this.muted(), accent: this.accent(),
       editingEnabled: this.editorTextEnabled('description'),
       onNativeInteraction: (): void => this.interruptFocusedBodyPaste(owner),
@@ -8836,11 +8837,17 @@ struct Index {
       onRange: (start: number, end: number): void => this.leaseSelectionChanged(owner, 'description', start, end),
       onFieldFocus: (focused: boolean): void => this.leaseFocusChanged(owner, 'description', focused),
       onUncaptured: (event: string): void => this.leaseUncaptured(owner, 'description', event) })
-    this.FieldCounter('description')
   }
   @Builder
-  FieldCounter(name: string) {
-    Text(this.fieldCountLabel(name)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()).width('100%').textAlign(TextAlign.End).id('field-count:' + name)
+  BodyInput(owner: string) {
+    StyledInputFrame({ theme: this.inputAppearance(), focused: this.editorFieldFocused(owner, 'description'),
+      controlEnabled: this.editorTextEnabled('description'), content: (): void => { this.EditorBodyInput(owner); } }).width('100%')
+    this.FieldCounter('description', this.bodyInputInset)
+  }
+  @Builder
+  FieldCounter(name: string, horizontalInset: number = 0) {
+    Text(this.fieldCountLabel(name)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted())
+      .width('100%').textAlign(TextAlign.End).padding({ left: horizontalInset, right: horizontalInset }).id('field-count:' + name)
   }
   @Builder
   BusinessNotice() {
@@ -9533,7 +9540,7 @@ struct Index {
       controller: name === 'hypothesis' ? this.hypothesisController : this.conclusionController,
       fieldId: 'draft-' + name, label: this.t(label), singleLine: false, maxLines,
       fontFamily: this.fontFamily || 'HarmonyOS Sans', ink: this.ink(), muted: this.muted(), accent: this.accent(),
-      focusInFrame: true, editingEnabled: this.editorTextEnabled(name),
+      editingEnabled: this.editorTextEnabled(name),
       onKeyDown: (event: KeyEvent): boolean => this.pasteFromKeyboard(owner, name, event),
       onText: (value: string, preview?: PreviewText): void => this.leaseTextChanged(owner, name, value, preview),
       onRange: (start: number, end: number): void => this.leaseSelectionChanged(owner, name, start, end),
@@ -9553,7 +9560,7 @@ struct Index {
   private EditorTitleInput(owner: string) {
     EditorTextField({ value: this.title, placeholder: this.t('给它起个名字'), controller: this.titleController,
       fontFamily: this.fontFamily || 'HarmonyOS Sans', ink: this.ink(), muted: this.muted(), accent: this.accent(),
-      focusInFrame: true, editingEnabled: this.editorTextEnabled('title'),
+      editingEnabled: this.editorTextEnabled('title'),
       onKeyDown: (event: KeyEvent): boolean => this.pasteFromKeyboard(owner, 'title', event),
       onReady: (): void => this.focusFreshEditorTitle(owner),
       onText: (value: string, preview?: PreviewText): void => this.leaseTextChanged(owner, 'title', value, preview),

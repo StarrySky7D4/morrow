@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-10 **v203 / dev193** 正文采用与 Flutter 输入主题对应的填充、圆角和焦点颜色，复用鸿蒙的 `StyledInputFrame`。适配正文横向 18 vp、纵向 15 vp 的有效内距。双模拟器验证焦点、选区接续、计数和预览布局。[v203 验证](../reports/ui-source/v203/validation.md)
+
 2026-12-10 **v202 / dev192** 对照 Flutter 的选区锚点，鸿蒙卡片文本和新卡待办在文档首尾选择后可继续缩小或扩大选区。横向选择复用 Rust 的 Unicode 16 字素划分与 NDK 词边界，纵向和行首尾延伸沿用 ArkUI 排版。[v202 验证](../reports/ui-source/v202/validation.md)
 
 2026-12-10 **v201 / dev191** 对照 Windows 已存草稿退役，鸿蒙在只读审阅页增加确认入口，复用 Rust 原草稿世代校验、附件释放及历史记录。回执未知时按原操作查历史并核验附件暂存状态。宽屏模拟器验证活动草稿满额后退役及名额复用。[v201 验证](../reports/ui-source/v201/validation.md)

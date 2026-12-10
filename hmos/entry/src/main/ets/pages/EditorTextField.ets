@@ -18,8 +18,8 @@ export struct EditorTextField {
   @Prop minLines: number = 2;
   @Prop maxLines: number = 5;
   @Prop horizontalInset: number = 12;
+  @Prop verticalInset: number = 12;
   @Prop editingEnabled: boolean = true;
-  @Prop focusInFrame: boolean = false;
   controller: RichEditorStyledStringController = new RichEditorStyledStringController();
   onReady: () => void = (): void => {};
   onText: (value: string, preview?: PreviewText) => void = (_value: string, _preview?: PreviewText): void => {};
@@ -44,7 +44,7 @@ export struct EditorTextField {
 
   private fontSize(): number { return this.singleLine ? 23 : 13; }
   private fontWeight(): FontWeight { return this.singleLine ? FontWeight.Medium : FontWeight.Normal; }
-  private fieldHeight(lines: number): number { return this.singleLine ? 64 : lines * 22.1 + 24; }
+  private fieldHeight(lines: number): number { return this.singleLine ? 64 : lines * 22.1 + 2 * this.verticalInset; }
 
   private writeText(value: string): void {
     this.settingText = true;
@@ -250,8 +250,9 @@ export struct EditorTextField {
       .placeholder(this.placeholder, { font: { size: this.fontSize(), family: this.fontFamily }, fontColor: this.muted })
       .backgroundColor(Color.Transparent).barState(BarState.Off)
       .caretColor(this.accent).selectedBackgroundColor(alpha(this.accent, .22))
-      .focusBox(this.focusInFrame ? { strokeWidth: LengthMetrics.vp(0) } : {})
-      .padding(this.singleLine ? 16 : { left: this.horizontalInset, right: this.horizontalInset, top: 12, bottom: 12 })
+      .focusBox({ strokeWidth: LengthMetrics.vp(0) })
+      .padding(this.singleLine ? 16 : { left: this.horizontalInset, right: this.horizontalInset,
+        top: this.verticalInset, bottom: this.verticalInset })
       .constraintSize({ minHeight: this.fieldHeight(this.minLines), maxHeight: this.fieldHeight(this.maxLines) }).width('100%')
       .enableKeyboardOnFocus(false).enabled(this.editingEnabled).accessibilityText(this.label).id(this.fieldId)
       .onReady(() => this.nativeReady())
