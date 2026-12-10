@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-10 **v180 / dev170** 卡片详情和编辑器的待办行显示改名、上移、下移和移除。勾选框随界面风格变化，打开改名后键盘焦点进入输入框。[v180 验证](reports/ui-source/v180/validation.md)
+
 2026-12-10 **v179 / dev169** 卡片详情和编辑器预览采用 Flutter 的 Markdown 列表缩进。续段、嵌套列表与引用沿同一层级排版，代码从代码块左侧开始显示。[v179 验证](reports/ui-source/v179/validation.md)
 
 2026-12-09 **v178 / dev168** 从 Markdown 预览全选复制并粘贴到卡片正文时，跨行代码保持为代码块，草稿继续保留原始 HTML 附件。[v178 验证](reports/ui-source/v178/validation.md)

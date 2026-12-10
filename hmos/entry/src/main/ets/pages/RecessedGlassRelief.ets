@@ -1,5 +1,12 @@
 import { InputBorderPaint, ReliefFrame, mix, reliefFrame, visualStyles } from '../model/Appearance';
 
+export interface InsetPaint {
+  shade: string;
+  light: string;
+  shift: number;
+  blur: number;
+}
+
 // Shared fill=false inset paint from Flutter NeumorphicSurface and
 // ExperimentalSurfacePainter. The caller supplies its palette and signed
 // widget depth: search -1 with styled Glass, music -.8 with global Appearance.
@@ -13,6 +20,7 @@ export struct RecessedGlassRelief {
   @Prop @Watch('draw') frame: ReliefFrame | undefined = undefined;
   @Prop @Watch('draw') radius: number = 14;
   @Prop @Watch('draw') inputBorder: InputBorderPaint | undefined = undefined;
+  @Prop @Watch('draw') insetPaint: InsetPaint | undefined = undefined;
   @Prop @Watch('draw') controlEnabled: boolean = true;
   @Prop @Watch('draw') labelGapStart: number = 0;
   @Prop @Watch('draw') labelGapWidth: number = 0;
@@ -61,6 +69,10 @@ export struct RecessedGlassRelief {
   private draw(): void {
     const c = this.ctx; c.clearRect(0, 0, c.width, c.height);
     if (!Number.isFinite(c.width) || !Number.isFinite(c.height) || c.width < 8 || c.height < 8) { return; }
+    if (this.insetPaint) {
+      this.inset(this.insetPaint.shade, this.insetPaint.light, this.insetPaint.shift, this.insetPaint.blur);
+      return;
+    }
     const input = this.inputBorder;
     const frame = this.frame ?? reliefFrame(this.style, this.depth, this.dark, this.surface);
     const gap = Math.min(this.labelGapWidth, c.width - this.labelGapStart);

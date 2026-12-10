@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-10 **v180 / dev170** 对照 Flutter 待办行，在详情与编辑器显示直接操作和跟随主题的复选框，改名时聚焦当前任务的输入。既有任务菜单、明确决策和修订检查继续由原待办流程处理，保存沿用 Rust TaskId 事务。[v180 验证](../reports/ui-source/v180/validation.md)
+
 2026-12-10 **v179 / dev169** 共用 Markdown 视图按 Flutter 的 28 vp 列表层级和 8 vp 块间距布局，窄列按阅读宽度收紧深层缩进。段落、列表编号、待办状态和引用边界继续由原 Rust 投影提供。[v179 验证](../reports/ui-source/v179/validation.md)
 
 2026-12-09 **v178 / dev168** 对照 Flutter 的富文本粘贴，转换卡片正文时保留原始 HTML 附件。鸿蒙识别 ArkUI 选区导出的独立多行代码段，复用 Rust 代码块转换并保留换行、缩进和空行。[v178 验证](../reports/ui-source/v178/validation.md)
