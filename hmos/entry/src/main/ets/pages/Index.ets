@@ -9621,7 +9621,7 @@ struct Index {
   }
 
   @Builder
-  private EditorFooter() {
+  private EditorNotices() {
     Column() {
       if (this.inputRulesMessage.length > 0) {
         Row() {
@@ -9630,7 +9630,10 @@ struct Index {
             .enabled(!this.busy && !this.draftRetiring && !this.draftWorking).onClick(() => this.retryInputRules())
         }.width('100%').padding({ left: 24, right: 24, bottom: 8 })
       }
-      if (this.message.length > 0) { Text(this.message).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent()).padding({ left: 24, right: 24, bottom: 12 }).width('100%') }
+      if (this.message.length > 0) {
+        Text(this.message).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent())
+          .padding({ left: 24, right: 24, bottom: 12 }).width('100%').id('editor-footer-message')
+      }
       if (this.draftStatus.length > 0) {
         Row() {
           Text(this.t(this.draftStatus)).fontSize(10).fontColor(this.muted()).layoutWeight(1).id('draft-status')
@@ -9651,6 +9654,19 @@ struct Index {
         }.width('100%').padding({ left: 24, right: 24, bottom: 8 })
       }
       this.BusinessNotice()
+    }.width('100%')
+  }
+
+  @Builder
+  private EditorFooter() {
+    Column() {
+      if (this.inputRulesMessage || this.message || this.draftStatus || this.draftRetirementUnknown ||
+        this.rawForkStatus || this.businessStatus) {
+        Scroll() {
+          this.EditorNotices()
+        }.height(LayoutPolicy.wrapContent).constraintSize({ maxHeight: 96 }).width('100%').align(Alignment.TopStart)
+          .scrollBar(BarState.Auto).scrollBarColor(this.line()).id('editor-notices-scroll')
+      }
       Divider().color(this.line())
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End,
         space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {

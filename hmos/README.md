@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-10 **v200 / dev190** 编辑器底部状态区按内容收缩，长回执可单独滚动。系统键盘弹起时依然能看到正文、保留草稿和保存按钮。[v200 验证](reports/ui-source/v200/validation.md)
+
 2026-12-10 **v199 / dev189** 实验卡片详情采用 Flutter 的字段标题、空值文案和分组间距。点按或按 Tab 可聚焦「假设」与「观察与结论」，复制后可将原样文字和换行粘回编辑器。[v199 验证](reports/ui-source/v199/validation.md)
 
 2026-12-10 **v198 / dev188** 卡片编辑器的粘贴和导入按钮按可用宽度换行，当前粘贴目标居中显示。Markdown 预览正文对齐预览区左沿。[v198 验证](reports/ui-source/v198/validation.md)
