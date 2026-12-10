@@ -55,8 +55,8 @@ import { workspaceTipItems, replaceWorkspaceTips, moveTipItem } from '../model/W
 import { RotatingTip } from './RotatingTip';
 import { AppearancePreferences, AppearancePreferenceView, appearancePreferenceStatus, appearancePreferenceName,
   appearancePreferenceKey, decodeAppearancePreferences, encodeAppearancePreferences, validateAppearanceCandidate } from '../model/AppearancePreferences';
-import { FontChoice, FontView } from '../model/FontWorkbench';
-import { FontFiles, applicationFontFiles } from '../model/FontFiles';
+import { FontChoice, FontView, validFontFamily } from '../model/FontWorkbench';
+import { FontFiles, applicationFontFiles, readSystemFontFamilies } from '../model/FontFiles';
 import { ThemeEntry, ThemePresentation, ThemeTokens, ThemeView, ThemeWorkbench } from '../model/ThemeWorkbench';
 import { ThemeArtwork } from './ThemeArtwork';
 import { PluginLibrary } from './PluginLibrary';
@@ -556,6 +556,11 @@ struct Index {
   @State fontFamily: string = '';
   @State fontDraft: string = '';
   @State fontView: FontView = new FontView();
+  @State private fontDraftEdited: boolean = false;
+  @State private fontDraftComposing: boolean = false;
+  @State private fontFieldFocused: boolean = false;
+  @State private fontLabelWidth: number = 0;
+  @State private systemFontFamilies: string[] = ['HarmonyOS Sans'];
   private fontFiles: FontFiles | undefined;
   private unsubscribeFont: (() => void) | undefined;
   private legacyFontFamily: string = '';
@@ -4566,7 +4571,12 @@ struct Index {
     this.rememberWorkspace();
     this.selectFieldMenu = '';
     this.settingsOpen = true; this.settingsPage = page;
-    if (page === '字体设置') { this.fontDraft = this.fontView.revision === '0' ? this.legacyFontFamily : this.fontView.choice.family; }
+    if (page === '字体设置') {
+      this.fontDraft = this.fontView.revision === '0' ? this.legacyFontFamily : this.fontView.choice.family;
+      this.fontDraftEdited = false;
+      this.fontDraftComposing = false;
+      this.fontFieldFocused = false;
+    }
   }
 
   private revokeFontRoute(): void {
@@ -4709,6 +4719,8 @@ struct Index {
     this.fontFamily = view.revision === '0' ? this.legacyFontFamily : view.family;
     if (!view.busy && (view.revision !== prior.revision || prior.status === 'unloaded')) {
       this.fontDraft = view.revision === '0' ? this.legacyFontFamily : view.choice.family;
+      this.fontDraftEdited = false;
+      this.fontDraftComposing = false;
     }
     if (!view.busy && view.status === 'unloaded') { this.readFont(); }
   }
@@ -4722,13 +4734,60 @@ struct Index {
     return this.pageAlive && this.ready && this.settingsOpen && this.settingsPage === '字体设置' && this.fontRouteEpoch === epoch;
   }
 
-  private chooseFont(reset: boolean): void {
+  private async loadSystemFontFamilies(): Promise<void> {
+    const epoch = this.fontRouteEpoch;
+    try {
+      const families = await readSystemFontFamilies();
+      if (this.fontRouteOwned(epoch)) { this.systemFontFamilies = families; }
+    } catch (_) {
+      if (this.fontRouteOwned(epoch)) {
+        const fonts = this.getUIContext().getFont();
+        const families = fonts.getSystemFontList().map((name: string): string => (fonts.getFontByName(name)?.family || name).trim());
+        this.systemFontFamilies = Array.from(new Set<string>(['HarmonyOS Sans',
+          ...families.filter((family: string): boolean => !!family && validFontFamily(family))]));
+      }
+    }
+  }
+
+  private canPickSystemFont(): boolean {
+    return this.foregroundSurfaceAvailable() && this.fontRouteOwned(this.fontRouteEpoch) &&
+      this.fontView.canChange && !this.fontDraftComposing;
+  }
+
+  private editFontDraft(value: string, preview?: PreviewText): void {
+    if (!this.fontView.canChange || !this.foreground || !this.fontRouteOwned(this.fontRouteEpoch)) { return; }
+    this.fontDraftComposing = !!preview?.value;
+    if (!this.fontDraftComposing && value !== this.fontDraft) {
+      this.fontDraft = value;
+      this.fontDraftEdited = true;
+    }
+  }
+
+  private fontDraftInvalid(): boolean {
+    return !this.fontDraftComposing && !validFontFamily(this.fontDraft.trim());
+  }
+
+  private fontPreviewFamily(): string {
+    return this.fontDraftEdited && !this.fontDraftInvalid() ? this.fontDraft.trim() || 'HarmonyOS Sans' :
+      this.fontFamily || 'HarmonyOS Sans';
+  }
+
+  private async chooseFont(reset: boolean): Promise<void> {
+    const files = this.fontFiles;
+    if (!files || !this.canPickSystemFont() || (!reset && this.fontDraftInvalid())) { return; }
     const epoch = this.fontRouteEpoch;
     const owner = this.appearanceOwner();
+    const owns = (): boolean => this.fontRouteOwned(epoch) && this.appearanceOwned(owner);
     const choice = new FontChoice();
     choice.family = reset ? '' : this.fontDraft.trim();
-    this.fontFiles?.settings.change(async (): Promise<FontChoice> => choice,
-      (): boolean => this.fontRouteOwned(epoch) && this.appearanceOwned(owner));
+    await files.settings.change(async (): Promise<FontChoice> => choice, owns);
+    if (!owns()) { return; }
+    const saved = files.settings.view();
+    if (!saved.busy && saved.status === 'ready' && !saved.choice.asset && saved.choice.family === choice.family) {
+      this.fontDraft = saved.choice.family;
+      this.fontDraftEdited = false;
+      this.fontDraftComposing = false;
+    }
   }
 
   private importFont(): void {
@@ -7914,11 +7973,6 @@ struct Index {
     this.locale = resolveUiLocale(choice, this.systemLanguage);
     this.persistAppearance();
   }
-  private systemFonts(): string[] {
-    const controller = this.getUIContext().getFont();
-    const families = controller.getSystemFontList().map((name: string) => controller.getFontByName(name)?.family || name);
-    return Array.from(new Set<string>(['HarmonyOS Sans', ...families]));
-  }
   private changeMaterial(field: string, value: string): void {
     const v = JSON.parse(JSON.stringify(this.materialDraft)) as MaterialChoice;
     if (field === 'mode') {
@@ -8385,47 +8439,100 @@ struct Index {
       .clip(false).hitTestBehavior(this.rimHitTest('preview'))
   }
   @Builder
+  private FontFamilyInput() {
+    TextInput({ text: this.fontDraft, placeholder: this.fontFieldFocused ? 'HarmonyOS Sans' : this.t('系统字体名称') })
+      .id('font-family').accessibilityText(this.t('系统字体名称'))
+      .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).fontColor(this.ink())
+      .placeholderFont({ size: 13, family: this.fontFamily || 'HarmonyOS Sans' }).placeholderColor(this.muted())
+      .height(54).padding({ left: 14, right: 14, top: 0, bottom: 0 }).width('100%')
+      .backgroundColor(Color.Transparent).focusBox({ strokeWidth: LengthMetrics.vp(0) })
+      .caretColor(this.accent()).selectedBackgroundColor(alpha(this.accent(), .22))
+      .maxLength(128).enabled(this.fontView.canChange).enterKeyType(EnterKeyType.Done)
+      .onFocus(() => { this.fontFieldFocused = true; })
+      .onBlur(() => { this.fontFieldFocused = false; this.fontDraftComposing = false; })
+      .onChange((value: string, preview?: PreviewText): void => this.editFontDraft(value, preview))
+      .onSubmit(() => this.chooseFont(false))
+  }
+
+  @Builder
+  private FontFamilyField() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      StyledInputFrame({ theme: this.inputAppearance(), controlEnabled: this.fontView.canChange,
+        focused: this.fontFieldFocused, errorColor: this.fontDraftInvalid() ? (this.dark ? '#FFB4AB' : '#BA1A1A') : '',
+        labelGapStart: 10, labelGapWidth: (this.fontFieldFocused || this.fontDraft.length > 0) ? this.fontLabelWidth : 0,
+        content: (): void => { this.FontFamilyInput() } })
+        .width('100%').margin({ top: 8 })
+      if (this.fontFieldFocused || this.fontDraft.length > 0) {
+        Text(this.t('系统字体名称')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).lineHeight(16)
+          .fontColor(this.fontFieldFocused ? this.accent() : this.muted())
+          .width(LayoutPolicy.wrapContent).constraintSize({ maxWidth: '90%' }).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .padding({ left: 4, right: 4 }).position({ x: 10, y: 0 })
+          .onAreaChange((_, area: Area) => { this.fontLabelWidth = Number(area.width); })
+          .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
+      }
+    }.width('100%')
+  }
+
+  @Builder
   FontSettings() {
-    Column({ space: 20 }) {
-      Text(this.t('为你的空间选择字体')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(18).fontColor(this.ink())
-      Text(this.currentFontLabel()).id('font-current').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13)
-        .fontColor(this.ink()).width('100%')
-      TextInput({ text: this.fontDraft, placeholder: this.t('系统字体名称') }).id('font-family')
-        .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).fontColor(this.ink())
-        .backgroundColor(alpha(this.surface(), .6)).maxLength(128).enabled(this.fontView.canChange)
-        .onChange((value: string) => { this.fontDraft = value; }).onSubmit(() => this.chooseFont(false))
-      Select(this.systemFonts().map((s: string): SelectOption => { return { value: s }; }))
-        .value(this.fontDraft || this.t('选择系统字体')).font({ size: 13 }).fontColor(this.ink())
-        .backgroundColor(Color.Transparent).enabled(this.fontView.canChange)
-        .onSelect((_: number, family: string) => { this.fontDraft = family; })
-      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
-        Button(this.t('应用字体'), { type: ButtonType.Normal }).id('font-apply').fontSize(12).borderRadius(this.round(11))
-          .fontColor(this.dark ? '#302D43' : '#FFFFFF').backgroundColor(this.accent()).margin({ right: 8, bottom: 8 })
-          .enabled(this.fontView.canChange).onClick(() => this.chooseFont(false))
-        Button(this.t('导入字体文件'), { type: ButtonType.Normal }).id('font-import').fontSize(12).borderRadius(this.round(11))
-          .fontColor(this.accent()).backgroundColor(Color.Transparent).margin({ right: 8, bottom: 8 })
-          .enabled(this.fontView.canChange).onClick(() => this.importFont())
-        Button(this.t('恢复默认'), { type: ButtonType.Normal }).id('font-reset').fontSize(12).borderRadius(this.round(11))
-          .fontColor(this.accent()).backgroundColor(Color.Transparent).margin({ bottom: 8 })
-          .enabled(this.fontView.canChange).onClick(() => this.chooseFont(true))
+    Column({ space: 16 }) {
+      Text(this.currentFontLabel()).id('font-current').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(16)
+        .fontWeight(FontWeight.Medium).fontColor(this.ink()).width('100%')
+      this.FontFamilyField()
+      if (this.fontDraftInvalid()) {
+        Text(this.t('字体名称最多 128 字节，且不能包含控制字符。')).id('font-family-error')
+          .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.dark ? '#FFB4AB' : '#BA1A1A').width('100%')
+      }
+      StyledSelectField({ theme: this.inputAppearance(), label: this.t('选择系统字体'),
+        value: this.fontDraft.trim() || this.t('默认字体'),
+        options: [{ value: this.t('默认字体'), optionKey: '' },
+          ...this.systemFontFamilies.map((family: string): StyledSelectOption => ({ value: family, optionKey: family }))],
+        selectedKey: this.fontDraft.trim(), fieldId: 'font-system', fontFamily: this.fontFamily || 'HarmonyOS Sans',
+        ink: this.ink(), muted: this.muted(), controlEnabled: this.canPickSystemFont(), menuOpen: this.selectFieldMenu === 'font-system',
+        onChoose: (_index: number, option: StyledSelectOption): void => {
+          if (this.canPickSystemFont()) {
+            this.editFontDraft(option.optionKey);
+            this.fontDraftEdited = true;
+          }
+        },
+        onMenuChanged: (visible: boolean): void => this.selectFieldMenuChanged('font-system', visible) })
+      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, space: { main: LengthMetrics.vp(12), cross: LengthMetrics.vp(12) } }) {
+        Button(this.t('应用字体'), { type: ButtonType.Capsule }).id('font-apply').height(40).padding({ left: 20, right: 20 })
+          .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14)
+          .fontColor(this.dark ? '#302D43' : '#FFFFFF').backgroundColor(this.accent()).focusBox(this.appearanceFocusBox())
+          .enabled(this.canPickSystemFont() && !this.fontDraftInvalid()).onClick(() => this.chooseFont(false))
+        Button({ type: ButtonType.Capsule }) {
+          Row({ space: 8 }) {
+            this.Glyph(() => 0xe0b1, 18, () => this.accent())
+            Text(this.t('导入字体文件')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).fontColor(this.accent())
+          }
+        }.id('font-import').height(40).padding({ left: 16, right: 16 }).backgroundColor(Color.Transparent)
+          .border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(20) }).focusBox(this.appearanceFocusBox())
+          .accessibilityText(this.t('导入字体文件')).enabled(this.canPickSystemFont()).onClick(() => this.importFont())
+        Button(this.t('恢复默认'), { type: ButtonType.Capsule }).id('font-reset').height(40).padding({ left: 14, right: 14 })
+          .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).fontColor(this.accent())
+          .backgroundColor(Color.Transparent).focusBox(this.appearanceFocusBox())
+          .enabled(this.canPickSystemFont()).onClick(() => this.chooseFont(true))
       }.width('100%')
       Text(this.t('支持 TTF / OTF，最大 20 MiB。未安装的系统字体会自动回退。'))
-        .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.muted()).lineHeight(19)
+        .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.muted()).lineHeight(21).width('100%')
       Text('Morrow · Aa 123\n中文 · 日本語 · 한국어 · Русский').id('font-preview')
-        .fontFamily(this.fontDraft || this.fontFamily || 'HarmonyOS Sans').fontSize(22).lineHeight(35).fontColor(this.ink())
-        .width('100%').padding({ top: 4, bottom: 4 })
+        .fontFamily(this.fontPreviewFamily()).fontSize(22).lineHeight(35).fontColor(this.ink())
+        .width('100%').margin({ top: 8 })
       if (this.fontView.busy) {
-        LoadingProgress().id('font-working').width(24).height(24).color(this.accent())
+        Progress({ value: 0, type: ProgressType.Linear }).id('font-working').width('100%').height(3).color(this.accent())
+          .style({ enableScanEffect: true })
       } else if (this.fontStatusText()) {
         Text(this.fontStatusText()).id('font-status').fontFamily(this.fontFamily || 'HarmonyOS Sans')
           .fontSize(12).lineHeight(20).fontColor(this.muted()).width('100%')
         if (['unknown', 'read-failed', 'unavailable'].includes(this.fontView.status)) {
           Button(this.t(this.fontView.status === 'unknown' ? '核对原保存' : '重试'), { type: ButtonType.Normal })
-            .id('font-retry').fontSize(12)
+            .id('font-retry').fontSize(12).fontFamily(this.fontFamily || 'HarmonyOS Sans')
             .fontColor(this.accent()).backgroundColor(Color.Transparent).onClick(() => this.retryFont())
         }
       }
-    }.alignItems(HorizontalAlign.Start).padding(24).width('100%').borderRadius(this.round(20)).linearGradient(this.gradient('', true))
+    }.alignItems(HorizontalAlign.Start).padding({ top: 16, bottom: 16 }).width('100%')
+      .onAppear(() => this.loadSystemFontFamilies())
   }
   @Builder
   private CompassHexField() {
@@ -8687,6 +8794,8 @@ struct Index {
     }
     if (id === 'appearance-language') {
       if (this.canPickLanguage()) { this.selectFieldMenu = id; }
+    } else if (id === 'font-system') {
+      if (this.canPickSystemFont()) { this.selectFieldMenu = id; }
     } else if (id === 'component-follow-source') {
       if (this.canPickMaterialSource(this.materialDraft.id)) { this.selectFieldMenu = id; }
     } else if (!this.studioClosing && this.topStudioDialog() === (id === 'draft-category' ? 'editor' : 'detail')) {

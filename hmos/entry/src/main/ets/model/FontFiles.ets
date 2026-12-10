@@ -5,11 +5,21 @@ import { text } from '@kit.ArkGraphics2D';
 import { util } from '@kit.ArkTS';
 import native from 'libmorrow.so';
 import { workbench } from './Workbench';
-import { FontChoice, FontReply, FontWorkbench, checkedFontChoice, resolvedFontFamily, validFontAsset } from './FontWorkbench';
+import { FontChoice, FontReply, FontWorkbench, checkedFontChoice, resolvedFontFamily, validFontAsset, validFontFamily } from './FontWorkbench';
 
 const FILE_LIMIT: number = 20 * 1024 * 1024;
 const REGISTRATION_LIMIT: number = 8;
 const REGISTRATION_BYTES: number = 64 * 1024 * 1024;
+
+export async function readSystemFontFamilies(): Promise<string[]> {
+  const descriptors = await text.matchFontDescriptors({});
+  const names = new Set<string>();
+  for (const descriptor of descriptors) {
+    const family = descriptor.fontFamily?.trim();
+    if (family && validFontFamily(family) && family !== 'HarmonyOS Sans') { names.add(family); }
+  }
+  return ['HarmonyOS Sans', ...Array.from(names).sort((a: string, b: string): number => a.localeCompare(b))];
+}
 
 interface CheckedBytes {
   byteLength: number;

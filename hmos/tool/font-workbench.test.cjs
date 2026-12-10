@@ -196,13 +196,16 @@ function fileFixture() {
     async rmdir(dir) { dirs.delete(dir); }
   };
   const fileReply = sha256 => JSON.stringify({ ok: true, error: '', byte_length: '1200', sha256 });
-  const state = { selection: [provider], corruptCopy: false, choice: defaults, revision: '0' };
-  const { FontFiles } = load(source('FontFiles'), {
+  const state = { selection: [provider], corruptCopy: false, choice: defaults, revision: '0', systemDescriptors: [] };
+  const { FontFiles, readSystemFontFamilies } = load(source('FontFiles'), {
     './FontWorkbench': api,
     '@kit.AbilityKit': {},
     '@kit.BasicServicesKit': {},
     '@kit.ArkTS': { util: { generateRandomUUID: () => 'fixture-op' } },
-    '@kit.ArkGraphics2D': { text: { FontCollection: { getGlobalInstance: () => ({
+    '@kit.ArkGraphics2D': { text: { async matchFontDescriptors(filter) {
+      assert.equal(Object.keys(filter).length, 0);
+      return state.systemDescriptors;
+    }, FontCollection: { getGlobalInstance: () => ({
       async loadFontWithCheck(family, url, index) { calls.push(['load', family, url, index]); }
     }) } } },
     '@kit.CoreFileKit': { fileIo: io, picker: {
@@ -228,8 +231,20 @@ function fileFixture() {
   });
   const fonts = new FontFiles(filesDir);
   const owns = () => true;
-  return { fonts, context, owns, state, original, digests, dirs, stage, descriptors, calls };
+  return { fonts, context, owns, state, original, digests, dirs, stage, descriptors, calls, readSystemFontFamilies };
 }
+
+test('the system chooser lists selectable families once across multiple styles', async () => {
+  const f = fileFixture();
+  f.state.systemDescriptors = [
+    { fontFamily: 'Noto Serif', fullName: 'Noto Serif Regular' },
+    { fontFamily: 'Noto Serif', fullName: 'Noto Serif Italic' },
+    { fontFamily: '  A Serif  ' }, { fontFamily: 'HarmonyOS Sans' }, { fontFamily: 'a\u0000b' },
+    { fontFamily: '字'.repeat(43) }, { fontFamily: ' ' }, { fullName: 'Family absent' }
+  ];
+  assert.deepEqual(Array.from(await f.readSystemFontFamilies()), ['HarmonyOS Sans', 'A Serif', 'Noto Serif']);
+  assert.deepEqual(f.calls, []);
+});
 
 test('font import from the document picker archives verified bytes before applying', async () => {
   const f = fileFixture();

@@ -9,7 +9,8 @@ const methods = ['topStudioDialog', 'foregroundSurfaceAvailable', 'workbenchShor
   'trackWorkbenchFocus', 'rememberWorkbenchFocus', 'rememberPaneFocus', 'restorePaneFocus', 'paneRoute',
   'focusFreshEditorTitle', 'escapeForegroundFromShortcut', 'onBackPress', 'closeTextureLink', 'studioDialogsAnimate',
   'beginStudioExit', 'finishStudioExit', 'requestMusicLyricsClose', 'requestMusicLyricsSearchClose', 'closeDrafts', 'closeImportDecisions',
-  'draftHistorySplit', 'studioDialogWidth', 'clearDraftHistorySelection', 'selectFieldMenuChanged', 'canPickLanguage', 'canPickMaterialSource', 'backSettings',
+  'draftHistorySplit', 'studioDialogWidth', 'clearDraftHistorySelection', 'selectFieldMenuChanged', 'canPickLanguage', 'canPickMaterialSource',
+  'canPickSystemFont', 'fontRouteOwned', 'backSettings',
   'keyboardMenuDismissed', 'workbenchMenuOpen', 'openWorkbenchMenu', 'workbenchMenuOptions', 'cardContextMenuOptions',
   'initialWorkbenchMenuItem',
   'editorRecoveryAvailable', 'editorRecoveryMenu', 'menuItem', 'openDrafts', 'draftActionsAvailable',
@@ -302,6 +303,19 @@ test('Escape dismisses the material source menu without abandoning its draft', (
   view.materialSaving = true;
   view.selectFieldMenuChanged('component-follow-source', true);
   assert.equal(view.selectFieldMenu, '');
+});
+
+test('the font menu stays in its settings route and cannot open during composition', () => {
+  const { view } = page({ settingsOpen: true, settingsPage: '字体设置', fontRouteEpoch: 1,
+    fontView: { canChange: true }, fontDraftComposing: true });
+  view.selectFieldMenuChanged('font-system', true);
+  assert.equal(view.selectFieldMenu, '');
+  view.fontDraftComposing = false;
+  view.selectFieldMenuChanged('font-system', true);
+  assert.equal(view.selectFieldMenu, 'font-system');
+  view.escapeForegroundFromShortcut();
+  assert.equal(view.selectFieldMenu, '');
+  assert.equal(view.settingsPage, '字体设置');
 });
 
 test('the workspace recovery menu opens each route and Escape restores its launcher', async () => {

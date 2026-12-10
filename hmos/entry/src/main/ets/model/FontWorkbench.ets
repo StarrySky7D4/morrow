@@ -83,8 +83,12 @@ export function validFontAsset(value: string): boolean {
   return typeof value === 'string' && value.length === 64 && /^[0-9a-f]+$/.test(value);
 }
 
+export function validFontFamily(value: string): boolean {
+  return preferenceText(value, 128) && value === value.trim();
+}
+
 export function checkedFontChoice(value: FontChoice): FontChoice {
-  if (!value || !preferenceText(value.family, 128) || value.family !== value.family.trim() ||
+  if (!value || !validFontFamily(value.family) ||
     !preferenceText(value.name, 255) || (value.asset !== '' && !validFontAsset(value.asset)) ||
     (value.asset ? value.family !== '' || value.name === '' : value.name !== '')) {
     throw new Error('Invalid font choice');
