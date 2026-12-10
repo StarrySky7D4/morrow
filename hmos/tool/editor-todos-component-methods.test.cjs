@@ -2,7 +2,7 @@
 const { test } = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm'), crypto = require('node:crypto');
 const ts = require('C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
-const { load, createPolicy, deferred } = require('./editor-field-test-harness.cjs');
+const { load, createPolicy, deferred, KeyCode, KeyType } = require('./editor-field-test-harness.cjs');
 const { createInputWorker } = require('./editor-todos-retry-test-harness.cjs');
 const draft = load('EditorDraft'), model = load('EditorTodos'), paste = load('EditorPaste'), order = load('CardOrder');
 const sourcePath = path.resolve(__dirname, '../entry/src/main/ets/pages/EditorTodos.ets');
@@ -16,8 +16,10 @@ const methods = (source.slice(0, parentEnd) + '\n}\n' + source.slice(childStart,
   .replace(/@Component\n/g, '').replace('export struct ', 'export class ').replace('struct EditorTodoRowInput', 'class EditorTodoRowInput')
   .replace(/@(?:Prop|State)(?:\s+@Watch\('[^']+'\))?\s*/g, '');
 class Controller {
-  constructor() { this.selections = []; this.stopped = 0; }
-  setTextSelection(base, extent) { this.selections.push([base, extent]); }
+  constructor() { this.selections = []; this.stopped = 0; this.caret = 0; }
+  setTextSelection(base, extent) { this.selections.push([base, extent]); this.caret = extent; }
+  caretPosition(index) { this.setTextSelection(index, index); }
+  getCaretOffset() { return { index: this.caret }; }
   stopEditing() { this.stopped++; }
 }
 const compiled = ts.transpileModule(methods, { reportDiagnostics: true,
@@ -30,6 +32,7 @@ vm.runInNewContext(ts.transpileModule(reorderUiSource, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
 }).outputText, { exports: reorderUiExports });
 vm.runInNewContext(compiled.outputText, { exports: exportsObject, setTimeout, clearTimeout, setInterval, clearInterval, encodeURIComponent,
+  MenuPolicy: { HIDE: 1 },
   DragResult: { DROP_ENABLED: 'enabled', DROP_DISABLED: 'disabled', DRAG_SUCCESSFUL: 'moved', DRAG_FAILED: 'failed' },
   DragBehavior: { MOVE: 'move' },
   TextAreaController: Controller, require(name) {
@@ -96,6 +99,33 @@ function rowFixture(options = {}) {
   view.onRowFocus = ticket => focuses.push(ticket); view.aboutToAppear();
   return { view, inputs, selections, focuses, notifications, ticket: view.session };
 }
+
+test('todo Shift navigation publishes the restored range through the focused row lease', () => {
+  const { view, ticket, selections } = rowFixture({ value: text('abcdef') });
+  const native = view.controller;
+  const setSelection = native.setTextSelection.bind(native);
+  native.setTextSelection = (base, extent) => {
+    setSelection(base, extent);
+    view.selectionFor(ticket, base, extent);
+  };
+  view.elementId = 'synthetic-todo';
+  view.focusFor(ticket, true);
+  native.caretPosition(4);
+  const event = (keyCode, ctrl = false) => ({ type: KeyType.Down, keyCode, metaKey: 0, isNumLockOn: false,
+    getModifierKeyState: keys => keys.every(key => key === 'Shift' || (ctrl && key === 'Ctrl')) });
+  assert.equal(view.selectDocumentBoundary(ticket, event(KeyCode.KEYCODE_MOVE_HOME, true)), true);
+  const arrow = event(KeyCode.KEYCODE_DPAD_DOWN);
+  view.getUIContext = () => ({ dispatchKeyEvent(id, key) {
+    assert.equal(id, 'synthetic-todo');
+    assert.equal(key, arrow);
+    assert.equal(native.caret, 0);
+    native.setTextSelection(0, 1);
+    return true;
+  } });
+  assert.equal(view.dispatchSelectionKey(ticket, arrow), true);
+  assert.deepEqual(native.selections.at(-1), [1, 4]);
+  assert.deepEqual(selections, [[ticket, 4, 4], [ticket, 0, 4], [ticket, 1, 4]]);
+});
 
 test('actual component methods source identity; builders retain full rows and no platform maxLength', t => {
   t.diagnostic('pages/EditorTodos.ets normalized SHA256 ' + crypto.createHash('sha256').update(source).digest('hex'));

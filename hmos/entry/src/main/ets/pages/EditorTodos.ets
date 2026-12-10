@@ -2,7 +2,8 @@ import { util } from '@kit.ArkTS';
 import { alpha } from '../model/Appearance';
 import { TextValue, copyText } from '../model/EditorDraft';
 import { samePasteTarget } from '../model/EditorPaste';
-import { DocumentSelection, documentSelectionKey, selectionToDocumentBoundary } from '../model/DocumentSelection';
+import { DocumentSelection, backwardSelectionNeedsCaret, documentSelectionKey, horizontalSelectionExtent,
+  isSelectionNavigationKey, matchesDocumentSelection, selectionAtExtent, selectionToDocumentBoundary } from '../model/DocumentSelection';
 import { EditorTodosDraft, EditorTodoRow, EditorTodoTicket, EditorTodoDrag, EditorTodosView, EditorTodosStatus, EditorTodoFormatResult } from '../model/EditorTodos';
 import { CardDragBounds, CardDragPoint, DragInsertion, cardDragScrollDelta, cardDropSide, dragPayloadMatches } from '../model/CardOrder';
 import { uiText } from '../model/UiStrings';
@@ -456,6 +457,7 @@ struct EditorTodoRowInput {
   private nativeBase: number = -1;
   private nativeExtent: number = -1;
   private documentSelection?: DocumentSelection;
+  private extendingSelection: boolean = false;
   private awaitingNativeSelection: boolean = false;
   private mountedOnce: boolean = false;
   private everFocused: boolean = false;
@@ -522,7 +524,7 @@ struct EditorTodoRowInput {
   private selectionFor(ticket: EditorTodoTicket, base: number, extent: number): void {
     // Unfocused construction callbacks describe the native control, not a new
     // raw selection. A disabled focused row can still deliver a real event.
-    if (!this.ownsIdentity(ticket) || !this.focused) { return; }
+    if (this.extendingSelection || !this.ownsIdentity(ticket) || !this.focused) { return; }
     this.serial++; this.awaitingNativeSelection = false; this.nativeBase = base; this.nativeExtent = extent;
     const selection = this.documentSelection;
     if (selection && (selection.start !== base || selection.end !== extent)) { this.documentSelection = undefined; }
@@ -545,20 +547,60 @@ struct EditorTodoRowInput {
     this.focused = true; this.onRowFocus(ticket);
   }
 
-  private selectDocumentBoundary(ticket: EditorTodoTicket, event: KeyEvent): boolean {
-    const boundary = documentSelectionKey(event);
+  private canSelect(ticket: EditorTodoTicket): boolean {
     const value = this.row.value;
-    if (!boundary || !this.owns(ticket) || this.reordering || this.row.pending || this.text !== value.text ||
-      value.composing_start !== -1 || value.composing_end !== -1) { return false; }
-    const selection = selectionToDocumentBoundary(boundary, this.text.length, this.controller.getCaretOffset()?.index ?? -1,
-      this.nativeBase, this.nativeExtent, this.documentSelection);
-    if (!selection) { return false; }
+    return this.focused && this.owns(ticket) && !this.reordering && !this.row.pending && this.text === value.text &&
+      value.composing_start === -1 && value.composing_end === -1;
+  }
+
+  private applyDocumentSelection(selection: DocumentSelection): void {
     this.serial++;
     this.expectedBase = -1; this.expectedExtent = -1;
     this.documentSelection = selection;
     if (selection.start === selection.end) { this.controller.caretPosition(selection.start); }
     else { this.controller.setTextSelection(selection.start, selection.end, { menuPolicy: MenuPolicy.HIDE }); }
+  }
+
+  private selectDocumentBoundary(ticket: EditorTodoTicket, event: KeyEvent): boolean {
+    const boundary = documentSelectionKey(event);
+    if (!boundary || !this.canSelect(ticket)) { return false; }
+    const selection = selectionToDocumentBoundary(boundary, this.text.length, this.controller.getCaretOffset()?.index ?? -1,
+      this.nativeBase, this.nativeExtent, this.documentSelection);
+    if (!selection) { return false; }
+    this.applyDocumentSelection(selection);
     return true;
+  }
+
+  private dispatchSelectionKey(ticket: EditorTodoTicket, event: KeyEvent): boolean {
+    const dispatch = (): boolean => this.getUIContext().dispatchKeyEvent(this.elementId, event);
+    const selection = this.documentSelection;
+    if (!selection || !isSelectionNavigationKey(event) || !this.canSelect(ticket)) { return dispatch(); }
+    const caret = this.controller.getCaretOffset()?.index ?? -1;
+    if (!matchesDocumentSelection(selection, caret, this.nativeBase, this.nativeExtent)) { return dispatch(); }
+    const horizontalExtent = horizontalSelectionExtent(event, this.text, selection);
+    if (horizontalExtent >= 0) {
+      this.applyDocumentSelection(selectionAtExtent(selection.anchor, horizontalExtent));
+      return true;
+    }
+    if (!backwardSelectionNeedsCaret(selection, caret)) { return dispatch(); }
+
+    let extent = selection.start;
+    let handled = false;
+    this.extendingSelection = true;
+    try {
+      this.controller.caretPosition(extent);
+      if (this.controller.getCaretOffset()?.index === extent) {
+        handled = dispatch();
+        const movedCaret = this.controller.getCaretOffset()?.index ?? -1;
+        if (Number.isInteger(movedCaret) && movedCaret >= 0 && movedCaret <= this.text.length) { extent = movedCaret; }
+      }
+    } finally {
+      this.extendingSelection = false;
+      if (this.documentSelection === selection && this.canSelect(ticket)) {
+        this.applyDocumentSelection(selectionAtExtent(selection.anchor, extent));
+      }
+    }
+    return handled;
   }
   @Builder
   private field(ticket: EditorTodoTicket) {
@@ -581,5 +623,8 @@ struct EditorTodoRowInput {
       })
       .onFocus((): void => this.focusFor(ticket, true)).onBlur((): void => this.focusFor(ticket, false))
   }
-  build() { this.field(this.session) }
+  build() {
+    Stack() { this.field(this.session) }
+    .width('100%').onKeyEventDispatch((event: KeyEvent): boolean => this.dispatchSelectionKey(this.session, event))
+  }
 }

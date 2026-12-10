@@ -2,6 +2,9 @@
 #include <arkui/native_interface.h>
 #include <arkui/native_node.h>
 #include <arkui/native_node_napi.h>
+#include <unicode/ubrk.h>
+#include <unicode/uchar.h>
+#include <unicode/utf16.h>
 #include <map>
 #include <memory>
 #include <atomic>
@@ -17,6 +20,7 @@
 
 extern "C" char *morrow_hmos_request(const char *);
 extern "C" char *morrow_hmos_editor_field(const char *);
+extern "C" int32_t morrow_hmos_grapheme_boundary(const char16_t *, size_t, size_t, bool);
 extern "C" char *morrow_hmos_editor_input(const char *);
 // Each Rust entry point consumes every owned FD even when validation or I/O
 // fails. Caller FDs are synchronously duplicated before NAPI returns.
@@ -45,10 +49,10 @@ bool Read(napi_env env, napi_value value, std::string &result, size_t limit = MA
 }
 // NAPI UTF8 conversion may replace a lone UTF16 surrogate. Reject it first,
 // retaining the caller's original ArkTS value for IME completion/recovery.
-bool ReadField(napi_env env, napi_value value, std::string &result) {
+bool ReadUtf16(napi_env env, napi_value value, std::u16string &units) {
     size_t length = 0;
     if (napi_get_value_string_utf16(env, value, nullptr, 0, &length) != napi_ok || length > MAX_REQUEST) return false;
-    std::vector<char16_t> units(length + 1);
+    units.resize(length + 1);
     size_t copied = 0;
     if (napi_get_value_string_utf16(env, value, units.data(), units.size(), &copied) != napi_ok || copied != length) return false;
     for (size_t i = 0; i < length; ++i) {
@@ -58,9 +62,64 @@ bool ReadField(napi_env env, napi_value value, std::string &result) {
             ++i;
         } else if (unit >= 0xDC00 && unit <= 0xDFFF) { return false; }
     }
-    return Read(env, value, result);
+    units.resize(length);
+    return true;
+}
+bool ReadField(napi_env env, napi_value value, std::string &result) {
+    std::u16string units;
+    return ReadUtf16(env, value, units) && Read(env, value, result);
 }
 napi_value Undefined(napi_env env) { napi_value v; napi_get_undefined(env, &v); return v; }
+
+bool IsWordLineBreak(UChar32 character) {
+    return character == 0x000A || character == 0x000B || character == 0x000C ||
+        character == 0x0085 || character == 0x2028 || character == 0x2029;
+}
+
+int32_t WordBoundary(const std::u16string &text, int32_t offset, bool forward) {
+    const auto length = static_cast<int32_t>(text.size());
+    UErrorCode status = U_ZERO_ERROR;
+    std::unique_ptr<UBreakIterator, decltype(&ubrk_close)> iterator(
+        ubrk_open(UBRK_WORD, nullptr, text.data(), length, &status), ubrk_close);
+    if (U_FAILURE(status) || !iterator) return -1;
+
+    // Match Flutter's selection stops at word boundaries, skipping spaces
+    // and punctuation while preserving breaks at newlines and document edges.
+    int32_t boundary = forward ? ubrk_following(iterator.get(), offset) : ubrk_preceding(iterator.get(), offset);
+    while (boundary > 0 && boundary < length) {
+        UChar32 before, after;
+        int32_t left = boundary;
+        int32_t right = boundary;
+        U16_PREV(text.data(), 0, left, before);
+        U16_NEXT(text.data(), right, length, after);
+        const auto inner = forward ? before : after;
+        if (IsWordLineBreak(before) || IsWordLineBreak(after) ||
+            (u_charType(inner) != U_SPACE_SEPARATOR && !u_ispunct(inner))) return boundary;
+        boundary = forward ? ubrk_next(iterator.get()) : ubrk_previous(iterator.get());
+    }
+    return boundary == UBRK_DONE ? (forward ? length : 0) : boundary;
+}
+
+napi_value EditorSelectionBoundary(napi_env env, napi_callback_info info) {
+    size_t argc = 4;
+    napi_value args[4];
+    std::u16string text;
+    double offset = -1;
+    bool forward = false;
+    bool word = false;
+    int32_t boundary = -1;
+    if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) == napi_ok && argc == 4 &&
+        ReadUtf16(env, args[0], text) && napi_get_value_double(env, args[1], &offset) == napi_ok &&
+        offset >= 0 && offset <= static_cast<double>(text.size()) && std::floor(offset) == offset &&
+        napi_get_value_bool(env, args[2], &forward) == napi_ok && napi_get_value_bool(env, args[3], &word) == napi_ok) {
+        boundary = word ? WordBoundary(text, static_cast<int32_t>(offset), forward) :
+            morrow_hmos_grapheme_boundary(text.data(), text.size(), static_cast<size_t>(offset), forward);
+    }
+    napi_value result;
+    if (napi_create_int32(env, boundary, &result) != napi_ok) return Undefined(env);
+    return result;
+}
+
 enum class Operation { Request, EditorField, EditorInput, Import, Export, LibrarySnapshot, Prepare, MusicPrepare, FontInspect, CodexPdf, ClipboardConvert, ClipboardImage };
 struct Work {
     napi_async_work work{};
@@ -348,6 +407,7 @@ napi_value Init(napi_env env, napi_value exports) {
     napi_property_descriptor methods[] = {
         {"request",nullptr,Request,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"editorField",nullptr,EditorField,nullptr,nullptr,nullptr,napi_default,nullptr},
+        {"editorSelectionBoundary",nullptr,EditorSelectionBoundary,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"editorInput",nullptr,EditorInput,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"importFile",nullptr,ImportFile,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"exportFile",nullptr,ExportFile,nullptr,nullptr,nullptr,napi_default,nullptr},

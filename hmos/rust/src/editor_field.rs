@@ -1,5 +1,4 @@
-//! Pure Flutter Characters-compatible field measurement. No normalization,
-//! selection conversion, draft publication, Store access or capture authority.
+//! Pure Flutter Characters-compatible field measurement and navigation.
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use unicode_segmentation::UnicodeSegmentation;
@@ -44,6 +43,21 @@ pub fn field_limit(field: &str) -> Option<usize> {
 
 pub fn grapheme_count(text: &str) -> usize {
     text.graphemes(true).count()
+}
+
+pub fn grapheme_boundary(text: &str, offset: usize, forward: bool) -> Option<usize> {
+    let mut start = 0;
+    for grapheme in text.graphemes(true) {
+        let end = start + grapheme.encode_utf16().count();
+        if forward && end > offset {
+            return Some(end);
+        }
+        if !forward && end >= offset {
+            return Some(start);
+        }
+        start = end;
+    }
+    (offset == start).then_some(start)
 }
 
 impl Reply {

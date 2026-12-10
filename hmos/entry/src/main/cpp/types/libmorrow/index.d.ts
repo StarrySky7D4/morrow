@@ -3,6 +3,8 @@ export const request: (input: string) => Promise<string>;
 /** Pure Unicode16 extended-grapheme field validation. Preserves UTF16 positions;
  * JSON input is {field, text}. No Store mutation, IME completion or truncation. */
 export const editorField: (input: string) => Promise<string>;
+/** Returns the next UTF-16 caret offset, or -1 if the text or offset is invalid. */
+export const editorSelectionBoundary: (text: string, offset: number, forward: boolean, word: boolean) => number;
 /** Pure Windows Flutter input proposal for complete old/new TextValues.
  * Preserves raw caller input; owner/IME epoch and business saving are separate. */
 export const editorInput: (input: string) => Promise<string>;

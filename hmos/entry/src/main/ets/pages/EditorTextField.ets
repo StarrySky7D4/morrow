@@ -1,6 +1,7 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import { alpha } from '../model/Appearance';
-import { DocumentSelection, documentSelectionKey, selectionToDocumentBoundary } from '../model/DocumentSelection';
+import { DocumentSelection, backwardSelectionNeedsCaret, documentSelectionKey, horizontalSelectionExtent,
+  isSelectionNavigationKey, matchesDocumentSelection, selectionAtExtent, selectionToDocumentBoundary } from '../model/DocumentSelection';
 import { writeLocalPlainText } from '../model/PlainClipboard';
 
 @Component
@@ -37,6 +38,7 @@ export struct EditorTextField {
   private nextPreview: PreviewText | undefined = undefined;
   private nativePastePending: boolean = false;
   private documentSelection?: DocumentSelection;
+  private extendingSelection: boolean = false;
 
   aboutToDisappear(): void { this.ready = false; this.nativePastePending = false; this.documentSelection = undefined; }
 
@@ -141,7 +143,8 @@ export struct EditorTextField {
   }
 
   private selectionChanged(range: RichEditorRange): void {
-    if (this.ready && !this.settingText && this.controller.getStyledString().getString() === this.displayed) {
+    if (!this.extendingSelection && this.ready && !this.settingText &&
+      this.controller.getStyledString().getString() === this.displayed) {
       this.publishRange(range);
     }
   }
@@ -169,23 +172,78 @@ export struct EditorTextField {
     this.onNativeInteraction();
   }
 
+  private canSelect(): boolean {
+    return this.ready && this.editingEnabled && !this.settingText && !this.activePreview &&
+      !this.controller.getPreviewText()?.value.length;
+  }
+
+  private applyDocumentSelection(selection: DocumentSelection): void {
+    this.documentSelection = selection;
+    if (selection.start === selection.end) { this.controller.setCaretOffset(selection.start); }
+    else {
+      this.controller.setSelection(selection.start, selection.end, { menuPolicy: MenuPolicy.HIDE });
+      if (selection.anchor === selection.end) {
+        this.controller.scrollToVisible({ start: selection.start, end: selection.start + 1 });
+      }
+    }
+  }
+
   private selectDocumentBoundary(event: KeyEvent): boolean {
     const boundary = documentSelectionKey(event);
-    if (!boundary || !this.ready || !this.editingEnabled || this.settingText || this.activePreview ||
-      this.controller.getPreviewText()?.value.length) { return false; }
+    if (!boundary || !this.canSelect()) { return false; }
     const native = this.controller.getSelection();
     const selection = selectionToDocumentBoundary(boundary, this.committed.length, this.controller.getCaretOffset(),
       native.start ?? -1, native.end ?? -1, this.documentSelection);
     if (!selection) { return false; }
-    this.documentSelection = selection;
-    if (selection.start === selection.end) { this.controller.setCaretOffset(selection.start); }
-    else { this.controller.setSelection(selection.start, selection.end, { menuPolicy: MenuPolicy.HIDE }); }
+    this.applyDocumentSelection(selection);
     this.publishRange(this.controller.getSelection());
-    if (boundary === 'start' && selection.end > 0) { this.controller.scrollToVisible({ start: 0, end: 1 }); }
     return true;
   }
 
+  private dispatchSelectionKey(event: KeyEvent): boolean {
+    const dispatch = (): boolean => this.getUIContext().dispatchKeyEvent(this.fieldId, event);
+    const selection = this.documentSelection;
+    if (!selection || !isSelectionNavigationKey(event) || !this.canSelect()) { return dispatch(); }
+    const range = this.controller.getSelection();
+    const caret = this.controller.getCaretOffset();
+    if (!matchesDocumentSelection(selection, caret, range.start ?? -1, range.end ?? -1)) {
+      return dispatch();
+    }
+    const horizontalExtent = horizontalSelectionExtent(event, this.committed, selection);
+    if (horizontalExtent >= 0) {
+      this.applyDocumentSelection(selectionAtExtent(selection.anchor, horizontalExtent));
+      this.publishRange(this.controller.getSelection());
+      return true;
+    }
+    if (!backwardSelectionNeedsCaret(selection, caret)) { return dispatch(); }
+    // ArkUI sets the caret at the end of a programmatic range. Run the real
+    // keystroke at the active end, then restore the range around its anchor.
+    let extent = selection.start;
+    let handled = false;
+    this.extendingSelection = true;
+    try {
+      if (this.controller.setCaretOffset(extent)) {
+        handled = dispatch();
+        const movedCaret = this.controller.getCaretOffset();
+        if (Number.isInteger(movedCaret) && movedCaret >= 0 && movedCaret <= this.committed.length) { extent = movedCaret; }
+      }
+    } finally {
+      this.extendingSelection = false;
+      if (this.documentSelection === selection) {
+        this.applyDocumentSelection(selectionAtExtent(selection.anchor, extent));
+      }
+    }
+    this.publishRange(this.controller.getSelection());
+    return handled;
+  }
+
   build() {
+    Stack() { this.field() }
+    .width('100%').onKeyEventDispatch((event: KeyEvent): boolean => this.dispatchSelectionKey(event))
+  }
+
+  @Builder
+  private field() {
     RichEditor({ controller: this.controller })
       .singleLine(this.singleLine).horizontalScrolling(this.singleLine)
       .enterKeyType(this.singleLine ? EnterKeyType.Done : EnterKeyType.NEW_LINE)

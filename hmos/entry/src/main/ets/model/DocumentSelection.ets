@@ -1,4 +1,5 @@
 import { KeyCode } from '@kit.InputKit';
+import native from 'libmorrow.so';
 
 export type DocumentBoundary = 'start' | 'end';
 
@@ -6,6 +7,44 @@ export interface DocumentSelection {
   anchor: number;
   start: number;
   end: number;
+}
+
+const selectionNavigationKeys: KeyCode[] = [
+  KeyCode.KEYCODE_DPAD_LEFT, KeyCode.KEYCODE_DPAD_RIGHT, KeyCode.KEYCODE_DPAD_UP, KeyCode.KEYCODE_DPAD_DOWN,
+  KeyCode.KEYCODE_MOVE_HOME, KeyCode.KEYCODE_MOVE_END
+];
+const keypadSelectionNavigationKeys: KeyCode[] = [
+  KeyCode.KEYCODE_NUMPAD_1, KeyCode.KEYCODE_NUMPAD_2, KeyCode.KEYCODE_NUMPAD_4,
+  KeyCode.KEYCODE_NUMPAD_6, KeyCode.KEYCODE_NUMPAD_7, KeyCode.KEYCODE_NUMPAD_8
+];
+
+export function isSelectionNavigationKey(event: KeyEvent): boolean {
+  return event.type === KeyType.Down && !!event.getModifierKeyState?.(['Shift']) &&
+    !event.getModifierKeyState?.(['Alt']) && !event.metaKey &&
+    (selectionNavigationKeys.includes(event.keyCode) ||
+      event.isNumLockOn === false && keypadSelectionNavigationKeys.includes(event.keyCode));
+}
+
+export function selectionAtExtent(anchor: number, extent: number): DocumentSelection {
+  return { anchor, start: Math.min(anchor, extent), end: Math.max(anchor, extent) };
+}
+
+export function matchesDocumentSelection(selection: DocumentSelection, caret: number, start: number, end: number): boolean {
+  if (start === -1 && end === -1) { start = caret; end = caret; }
+  return selection.start === start && selection.end === end;
+}
+
+export function backwardSelectionNeedsCaret(selection: DocumentSelection, caret: number): boolean {
+  return selection.start < selection.end && selection.anchor === selection.end && caret === selection.end;
+}
+
+export function horizontalSelectionExtent(event: KeyEvent, text: string, selection: DocumentSelection): number {
+  const keypad = event.isNumLockOn === false;
+  const left = event.keyCode === KeyCode.KEYCODE_DPAD_LEFT || keypad && event.keyCode === KeyCode.KEYCODE_NUMPAD_4;
+  const right = event.keyCode === KeyCode.KEYCODE_DPAD_RIGHT || keypad && event.keyCode === KeyCode.KEYCODE_NUMPAD_6;
+  if (!left && !right) { return -1; }
+  const extent = selection.anchor === selection.start ? selection.end : selection.start;
+  return native.editorSelectionBoundary(text, extent, right, !!event.getModifierKeyState?.(['Ctrl']));
 }
 
 export function documentSelectionKey(event: KeyEvent): DocumentBoundary | undefined {
@@ -32,6 +71,5 @@ export function selectionToDocumentBoundary(boundary: DocumentBoundary, length: 
   else if (caret === start) { anchor = end; }
   else if (caret === end) { anchor = start; }
   else { return undefined; }
-  const extent = boundary === 'start' ? 0 : length;
-  return { anchor, start: Math.min(anchor, extent), end: Math.max(anchor, extent) };
+  return selectionAtExtent(anchor, boundary === 'start' ? 0 : length);
 }

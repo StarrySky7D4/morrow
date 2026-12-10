@@ -7,6 +7,21 @@ fn pinned_tables_use_the_actual_flutter_characters_unicode_version() {
 }
 
 #[test]
+fn selection_boundaries_walk_complete_utf16_graphemes_in_both_directions() {
+    let text = "🧪e\u{301}\r\n\u{915}\u{94d}\u{937}👨‍👩‍👧‍👦";
+    let stops = [0, 2, 4, 6, 9, 20];
+    for pair in stops.windows(2) {
+        assert_eq!(grapheme_boundary(text, pair[0], true), Some(pair[1]));
+        assert_eq!(grapheme_boundary(text, pair[1], false), Some(pair[0]));
+    }
+    assert_eq!(grapheme_boundary(text, 3, true), Some(4));
+    assert_eq!(grapheme_boundary(text, 3, false), Some(2));
+    assert_eq!(grapheme_boundary(text, 20, true), Some(20));
+    assert_eq!(grapheme_boundary(text, 0, false), Some(0));
+    assert_eq!(grapheme_boundary(text, 21, true), None);
+}
+
+#[test]
 fn complete_raw_field_counts_are_independent_of_utf16_offsets() {
     for (text, count, units) in [
         ("", 0, 0),

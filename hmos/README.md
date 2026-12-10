@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-10 **v202 / dev192** 用 `Ctrl+Shift+Home/End` 选择到文档首尾后，按 Shift 加方向键可从活动端继续选择，保留原锚点。横向选择保留完整字素，按词选择跳过标点和空格。[v202 验证](reports/ui-source/v202/validation.md)
+
 2026-12-10 **v201 / dev191** 保留的草稿可从审阅页直接退役。退役释放活动草稿名额，原文仍可在草稿历史中查看。结果待核对时，可从草稿列表核对原操作。[v201 验证](reports/ui-source/v201/validation.md)
 
 2026-12-10 **v200 / dev190** 编辑器底部状态区按内容收缩，长回执可单独滚动。系统键盘弹起时依然能看到正文、保留草稿和保存按钮。[v200 验证](reports/ui-source/v200/validation.md)

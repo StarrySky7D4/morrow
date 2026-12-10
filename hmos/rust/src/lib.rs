@@ -1190,6 +1190,25 @@ pub unsafe extern "C" fn morrow_hmos_editor_field(input: *const c_char) -> *mut 
     CString::new(serde_json::to_string(&reply).expect("bounded field reply"))
         .expect("JSON has no raw NUL").into_raw()
 }
+/// # Safety
+/// `input` must reference `length` readable UTF-16 code units for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn morrow_hmos_grapheme_boundary(
+    input: *const u16,
+    length: usize,
+    offset: usize,
+    forward: bool,
+) -> i32 {
+    if input.is_null() || length > editor_field::MAX_TEXT_BYTES || offset > length {
+        return -1;
+    }
+    let units = unsafe { std::slice::from_raw_parts(input, length) };
+    let Ok(text) = String::from_utf16(units) else {
+        return -1;
+    };
+    editor_field::grapheme_boundary(&text, offset, forward).map_or(-1, |index| index as i32)
+}
+
 /// Read-only complete editing proposal. Caller must still own the exact raw
 /// input/IME epoch before adopting it; this never grants business-save rights.
 #[unsafe(no_mangle)]

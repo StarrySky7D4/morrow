@@ -197,3 +197,63 @@ test('boundary shortcuts leave ordinary movement, Num Lock, IME and detached con
   assert.deepEqual(events, [['ready']]);
   assert.deepEqual(native.selection, { start: 2, end: 2 });
 });
+
+test('vertical Shift navigation uses the native extent and does not publish the temporary ranges', () => {
+  const { field, native, events } = mount('🧪e\u0301 tail', { singleLine: false });
+  native.setCaretOffset(4);
+  assert.equal(field.selectDocumentBoundary(chord(KeyCode.KEYCODE_MOVE_HOME)), true);
+  const event = chord(KeyCode.KEYCODE_DPAD_DOWN, { modifiers: ['Shift'] });
+  const steps = [[0, 2], [2, 4]];
+  field.getUIContext = () => ({ dispatchKeyEvent(id, forwarded) {
+    const [start, end] = steps.shift();
+    assert.equal(id, field.fieldId);
+    assert.equal(forwarded, event);
+    assert.deepEqual(native.getSelection(), { start, end: start });
+    native.setSelection(start, end);
+    field.selectionChanged(native.getSelection());
+    return true;
+  } });
+  assert.equal(field.dispatchSelectionKey(event), true);
+  assert.deepEqual(native.getSelection(), { start: 2, end: 4 });
+  assert.equal(field.dispatchSelectionKey(event), true);
+  assert.deepEqual(native.getSelection(), { start: 4, end: 4 });
+  assert.deepEqual(events, [['ready'], ['range', 0, 4], ['range', 2, 4], ['range', 4, 4]]);
+  assert.equal(native.getStyledString().getString(), '🧪e\u0301 tail');
+});
+
+test('horizontal Shift navigation uses complete boundary offsets on either side of the anchor', () => {
+  const { field, native, events } = mount('🧪e\u0301 word');
+  native.setCaretOffset(2);
+  assert.equal(field.selectDocumentBoundary(chord(KeyCode.KEYCODE_MOVE_HOME)), true);
+  field.getUIContext = () => ({ dispatchKeyEvent() { assert.fail('horizontal movement should use the text boundary'); } });
+  const step = chord(KeyCode.KEYCODE_DPAD_RIGHT, { modifiers: ['Shift'] });
+  assert.equal(field.dispatchSelectionKey(step), true);
+  assert.deepEqual(native.getSelection(), { start: 2, end: 2 });
+  assert.equal(field.dispatchSelectionKey(step), true);
+  assert.deepEqual(native.getSelection(), { start: 2, end: 4 });
+  assert.equal(field.dispatchSelectionKey(chord(KeyCode.KEYCODE_DPAD_RIGHT)), true);
+  assert.deepEqual(native.getSelection(), { start: 2, end: 5 });
+  assert.deepEqual(events, [['ready'], ['range', 0, 2], ['range', 2, 2], ['range', 2, 4], ['range', 2, 5]]);
+});
+
+test('key dispatch preserves IME, active Num Lock and a range replaced by the platform', () => {
+  const { field, native, events } = mount('abcdef');
+  native.setCaretOffset(3);
+  assert.equal(field.selectDocumentBoundary(chord(KeyCode.KEYCODE_MOVE_HOME)), true);
+  const forwarded = [];
+  field.getUIContext = () => ({ dispatchKeyEvent(_, event) {
+    forwarded.push([event, native.getSelection()]);
+    return false;
+  } });
+  const keypad = chord(KeyCode.KEYCODE_NUMPAD_6, { modifiers: ['Shift'], isNumLockOn: true });
+  assert.equal(field.dispatchSelectionKey(keypad), false);
+  const arrow = chord(KeyCode.KEYCODE_DPAD_RIGHT, { modifiers: ['Shift'] });
+  native.preview = { value: '候', offset: 3 };
+  assert.equal(field.dispatchSelectionKey(arrow), false);
+  native.preview = { value: '', offset: -1 };
+  native.setSelection(1, 3);
+  assert.equal(field.dispatchSelectionKey(arrow), false);
+  assert.deepEqual(forwarded, [[keypad, { start: 0, end: 3 }], [arrow, { start: 0, end: 3 }],
+    [arrow, { start: 1, end: 3 }]]);
+  assert.deepEqual(events, [['ready'], ['range', 0, 3]]);
+});
