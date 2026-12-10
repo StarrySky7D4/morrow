@@ -235,9 +235,8 @@ impl Runner {
             bytes, limits, true, false, false, false, false, false, false, false, false,
         )
     }
-    /// Watch consumers receive already-authorized bytes only; no Core or IO import.
-    #[cfg(feature = "package-execution")]
-    fn new_fs_watch_task(bytes: &[u8], limits: Limits) -> Result<Self, Fault> {
+    /// Tasks that receive only an input and return a completion have no broker imports.
+    pub fn new_isolated_task(bytes: &[u8], limits: Limits) -> Result<Self, Fault> {
         let runner = Self::new_task(bytes, limits)?;
         let imports: std::collections::BTreeSet<_> = runner
             .module

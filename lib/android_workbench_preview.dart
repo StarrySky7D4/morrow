@@ -48,6 +48,13 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
       final storage = await RustStudioStorage.open(opened);
       if (widget.qualify) {
         await _verifyReadOnly(opened);
+        final lyrics = await opened.studio.parseLyrics('[00:01.25]Android');
+        if (lyrics.length != 1 ||
+            lyrics.single.time != const Duration(milliseconds: 1250) ||
+            lyrics.single.text != 'Android') {
+          throw StateError('Android isolated studio lyric validation failed');
+        }
+        debugPrint('Morrow Android isolated studio lyrics verified.');
         debugPrint(
           'Morrow Android shared workbench ${exists ? 'reopened' : 'created'} and rejected a write.',
         );

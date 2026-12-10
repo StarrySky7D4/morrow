@@ -1,0 +1,14 @@
+[package]
+name = "morrow-android-runner"
+version = "0.1.9-test.58"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-only"
+
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "=0.22.4", default-features = false }
+morrow-plugin-runtime = { path = "../../plugin_runtime", default-features = false }
+sha2 = "=0.10.9"

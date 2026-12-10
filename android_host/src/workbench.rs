@@ -1,5 +1,5 @@
 use jni::{
-    EnvUnowned,
+    Env, EnvUnowned, JValue,
     errors::{Error, ThrowRuntimeExAndDefault},
     objects::{JByteArray, JObject, JString},
     strings::JNIString,
@@ -70,7 +70,7 @@ pub extern "system" fn Java_dev_morrow_morrow_1studio_AndroidWorkbenchNative_exc
     'local,
 >(
     mut env: EnvUnowned<'local>,
-    _receiver: JObject<'local>,
+    receiver: JObject<'local>,
     frame: JByteArray<'local>,
 ) -> JByteArray<'local> {
     env.with_env(|env| -> Result<JByteArray<'local>, Error> {
@@ -79,7 +79,7 @@ pub extern "system" fn Java_dev_morrow_morrow_1studio_AndroidWorkbenchNative_exc
             OWNER.with(|owner| -> sealing::Result<Vec<u8>> {
                 let mut owner = owner.borrow_mut();
                 let host = owner.as_mut().ok_or("Android workbench is closed")?;
-                Ok(respond_android_preview(host, &bytes)?)
+                respond_android_preview(host, &bytes, |task| run_studio_task(env, &receiver, task))
             })
         } else {
             Err("Android workbench request exceeds its size limit".into())
@@ -96,6 +96,34 @@ pub extern "system" fn Java_dev_morrow_morrow_1studio_AndroidWorkbenchNative_exc
         }
     })
     .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+fn run_studio_task(
+    env: &mut Env<'_>,
+    receiver: &JObject<'_>,
+    task: &[u8],
+) -> sealing::Result<Vec<u8>> {
+    let task = env.byte_array_from_slice(task)?;
+    let digest = env.new_string(env!("MORROW_ANDROID_GUEST_SHA256"))?;
+    let reply = env.call_method(
+        receiver,
+        jni::jni_str!("runStudioTask"),
+        jni::jni_sig!("([BLjava/lang/String;)[B"),
+        &[JValue::Object(&task), JValue::Object(&digest)],
+    );
+    let reply = match reply {
+        Ok(value) => value.l()?,
+        Err(Error::JavaException) => {
+            env.exception_clear();
+            return Err("Android 独立插件服务不可用。".into());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let reply = JByteArray::cast_local(env, reply)?;
+    if reply.is_null() || !(1..=128 * 1024).contains(&reply.len(env)?) {
+        return Err("Android 独立插件服务未返回有效结果。".into());
+    }
+    Ok(env.convert_byte_array(&reply)?)
 }
 
 #[allow(unsafe_code)]

@@ -28,6 +28,12 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <service
+            android:name=".AndroidPluginService"
+            android:enabled="${morrowPluginService}"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":studio_plugin" />
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.attachments"

@@ -30,6 +30,8 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        manifestPlaceholders["morrowPluginService"] =
+            providers.gradleProperty("morrowAndroidWorkbench").map { it == "true" }.orElse(false).get().toString()
     }
 
     signingConfigs {

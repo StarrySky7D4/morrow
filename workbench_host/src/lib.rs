@@ -16,6 +16,9 @@ use morrow_plugin_runtime::{
 };
 use morrow_workbench_plugin::{Action, Asset, Idea, Request, Response, codec, persistence};
 use std::{collections::BTreeMap, path::Path};
+const STUDIO_HANDLER: &str = "studio.command";
+const STUDIO_INPUT: &str = "morrow.studio.request.v1";
+const STUDIO_OUTPUT: &str = "morrow.studio.response.v1";
 mod platform;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod product_gate;
@@ -693,12 +696,7 @@ impl WorkbenchState {
     /// Non-persistent portable service task, still constrained by the registered
     /// handler, package budget and ordinary guest task ABI.
     pub fn service(&mut self, input: Vec<u8>) -> Result<Vec<u8>> {
-        self.transform(
-            "studio.command",
-            "morrow.studio.request.v1",
-            "morrow.studio.response.v1",
-            input,
-        )
+        self.transform(STUDIO_HANDLER, STUDIO_INPUT, STUDIO_OUTPUT, input)
     }
     fn transform(
         &mut self,

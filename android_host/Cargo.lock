@@ -5091,6 +5091,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "morrow-android-runner"
+version = "0.1.9-test.58"
+dependencies = [
+ "jni",
+ "morrow-plugin-runtime",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "morrow-audit"
 version = "0.1.9-test.50"
 dependencies = [

@@ -17,7 +17,7 @@ class MainActivity : FlutterActivity() {
     private val exportRequest = 4107
     private var pendingExport: Pair<File, MethodChannel.Result>? = null
     private val fileWorker = Executors.newSingleThreadExecutor()
-    private val workbench = AndroidWorkbenchNative()
+    private val workbench by lazy { AndroidWorkbenchNative(applicationContext) }
     private var workbenchChannel: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {

@@ -56,7 +56,7 @@ impl PreparedPackage {
         let runner = if package.blob_upload_declaration().is_some() {
             Runner::new_blob_upload_task(package.module(), limits)?
         } else if package.fs_watch_declaration().is_some() {
-            Runner::new_fs_watch_task(package.module(), limits)?
+            Runner::new_isolated_task(package.module(), limits)?
         } else if directory {
             if dependency
                 || package.io_declaration().is_none()
