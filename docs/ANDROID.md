@@ -8,6 +8,17 @@
 - 包名为 `dev.starrysky7d4.daemon.preview`，版本为 `0.1.9-test.58-preview`，版本码为 `2062`，minSdk 为 24，targetSdk 为 36。APK v2 签名、ZIP 内容及全部 8 个 ARM64 原生库已验证。
 - Android 布局和共享界面回归共 16 项通过。ADB 尚未发现在线真机，安装和启动验收待执行。
 
+### ARM64 16 KiB 对齐候选
+
+上述调试包通过 `zipalign -c -P 16`，但其中 `irondash_engine_context` 0.5.5 的官方预编译库 `libirondash_engine_context_native.so` 的 ELF `LOAD` 段仅有 4 KiB 对齐。用同版锁定源码、Rust 1.95.0 和 NDK `28.2.13676358` 重新链接该库，目标为 `aarch64-linux-android24`，链接参数为 `-Wl,-z,max-page-size=16384` 和 `-Wl,-z,common-page-size=16384`。新库保留原有四个导出符号和 `libandroid.so` 动态依赖。本地 Gradle init 脚本将新库放进 ARM64 调试构建，沿用原构建的其余依赖。[Android 对齐检查](https://developer.android.com/guide/practices/page-sizes)
+
+- 本地候选包为 `dist/morrow-0.1.9-test.58-android-arm64-debug-16k-candidate.apk`，SHA-256 为 `fdd4a57065f68e7db72ef899ebc97f1e17bb28ba1c107bc0846022504eca630f`。候选包通过 APK v2 签名、ZIP 对齐及全部 8 个原生库的 `LOAD` 和 GNU RELRO 静态检查。逐条比较 APK 内的文件时，只有 Irondash ARM64 库的内容发生变化。
+- 原始调试包仍可用于基线对照。候选包使用本机临时 Gradle 配置，真机安装、冷启动和 16 KiB 设备运行均待验证。
+
+### Windows 对照（2026-12-10）
+
+GitHub 最新公开 Windows 应用预览仍是 `v0.1.9-test.58-windows-prebuild.1`，源码为 `fb901c5b`。发布记录涵盖模型选择、长输入、流式回复、引用卡片及附件和重启恢复会话。Windows 验收单仍开放，SDK4700 的历史 ACK 仍记为 `Unknown`。Android 现有启动入口仍使用 `SharedPreferences` 卡库。完成真机启动后，按 AND-01/02 验证随包 Rust 核心和唯一内容宿主，再用这些 Windows 流程逐项验证 Android。[Windows 预览](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.58-windows-prebuild.1) · [Windows 验收单](https://github.com/StarrySky7D4/morrow/issues/3) · [Android 实施顺序](ANDROID_PLUGIN_RUNTIME.md#5-and-0106-实施任务)
+
 ## test.58 接手检查（2026-12-05 至 12-06）
 
 Android 接手分支 `codex/android-continuation` 以 Windows 测试预览提交 `fb901c5beeb2024ca0d0773667f943fe42e7c386` 为起点。这一提交要求 Flutter 3.50.0 和 Dart 3.14.0，Flutter 的 Android 默认配置为最低 API 24、编译与目标 API 36、NDK `28.2.13676358`。本机 SDK 已具备这些组件。公开 Android ARM64 APK 仍来自 [test.1 发布](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.1)。
