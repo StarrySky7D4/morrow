@@ -170,7 +170,7 @@ interface ColorCompassSession { target: ColorCompassTarget; route: string; mater
 type StudioDialogKind = '' | 'drafts' | 'editor' | 'detail' | 'codex' | 'attachment' | 'import-decisions' |
   'lyrics' | 'lyrics-search' | 'texture' | 'color-compass' | 'task-rename' | 'task-confirmation';
 enum StudioDialogStage { Primary, TaskRename, Attachment, ImportDecisions, Lyrics, LyricsSearch, Texture, ColorCompass }
-class DialogFocusFrame extends FrameCallback {
+class AfterLayoutFrame extends FrameCallback {
   private readonly restore: () => void;
   constructor(restore: () => void) { super(); this.restore = restore; }
   onFrame(_time: number): void {}
@@ -686,13 +686,18 @@ struct Index {
       const reply = await workbench.send(JSON.stringify(cmd));
       if (!reply.ok) { throw new Error(reply.error); }
       return reply.ids;
-    }, (state: QueryState): void => {
-      this.queryIds = state.ids; this.queryPhase = state.phase; this.queryRefreshing = state.refreshing;
-      this.updateWorkspaceCards();
-      if (state.phase === 'ready' && this.queryNeedsRestore) {
-        this.queryNeedsRestore = false; this.restoreWorkspace();
-      }
-    });
+    }, (state: QueryState): void => this.acceptWorkspaceQuery(state));
+  private acceptWorkspaceQuery(state: QueryState): void {
+    if (state.phase === 'loading' && !state.refreshing && !this.queryNeedsRestore) {
+      // Read the old offset before the native scroller can clamp it to the loading panel.
+      if (this.queryPhase === 'ready' || this.queryRefreshing) { this.rememberWorkspace(); }
+      this.cancelWorkspaceRestore();
+      this.queryNeedsRestore = true;
+    }
+    this.queryIds = state.ids; this.queryPhase = state.phase; this.queryRefreshing = state.refreshing;
+    this.updateWorkspaceCards();
+    if (state.phase === 'ready' && this.queryNeedsRestore) { this.restoreWorkspace(); }
+  }
   private workspaceContentChanged(): void {
     this.contentGeneration++; this.updateWorkspaceCards(); this.workspaceConditionsChanged(); this.updateMarkdown();
   }
@@ -726,7 +731,7 @@ struct Index {
     this.workspaceSearchChanged('');
   }
   private workspaceOffsets: Map<string, number> = new Map();
-  private workspaceRestoreTimer: number = -1;
+  private workspaceRestoreEpoch: number = 0;
   private restoringWorkspace: boolean = false;
   private rememberWorkspace(): void {
     if (this.restoringWorkspace || this.settingsOpen || this.settingsTransitionBusy || this.queryNeedsRestore ||
@@ -740,16 +745,34 @@ struct Index {
     }
   }
   private restoreWorkspace(): void {
-    if (this.workspaceRestoreTimer !== -1) { clearTimeout(this.workspaceRestoreTimer); }
+    if (!this.workspaceHasRestorableLayout()) { return; }
+    const epoch = ++this.workspaceRestoreEpoch;
+    const page = this.section, library = this.libraryScope;
     this.restoringWorkspace = true;
-    const page = this.section;
-    this.workspaceRestoreTimer = setTimeout(() => {
-      this.workspaceRestoreTimer = -1;
-      if (this.section === page && !this.settingsOpen) {
-        this.workspaceScroller.scrollTo({ xOffset: 0, yOffset: this.workspaceOffsets.get(page) ?? 0 });
-      }
-      this.restoringWorkspace = false;
-    }, 16);
+    try {
+      this.getUIContext().postFrameCallback(new AfterLayoutFrame((): void => {
+        if (epoch !== this.workspaceRestoreEpoch) { return; }
+        try {
+          if (this.section !== page || this.libraryScope !== library || !this.workspaceHasRestorableLayout()) { return; }
+          this.workspaceScroller.scrollTo({ xOffset: 0, yOffset: this.workspaceOffsets.get(page) ?? 0 });
+          this.queryNeedsRestore = false;
+        } catch (_) {
+          // The native viewport can detach during a route transition.
+        } finally {
+          this.restoringWorkspace = false;
+        }
+      }));
+    } catch (_) {
+      this.cancelWorkspaceRestore();
+    }
+  }
+  private workspaceHasRestorableLayout(): boolean {
+    return this.pageAlive && !this.settingsOpen && (this.section === '回收站' ||
+      ((this.queryPhase === 'ready' || this.queryRefreshing) && this.workspaceCards.totalCount() > 0));
+  }
+  private cancelWorkspaceRestore(): void {
+    this.workspaceRestoreEpoch++;
+    this.restoringWorkspace = false;
   }
   private settingsRouteChanged(): void {
     this.revokeFontRoute();
@@ -1047,7 +1070,7 @@ struct Index {
     this.workspaceCoverViews = [];
     this.queries.dispose();
     this.cardOrder.dispose();
-    if (this.workspaceRestoreTimer !== -1) { clearTimeout(this.workspaceRestoreTimer); }
+    this.cancelWorkspaceRestore();
     if (this.settingsScrollTimer !== -1) { clearTimeout(this.settingsScrollTimer); }
     this.mounted = false; native.releasePreview(this.preview);
   }
@@ -1200,7 +1223,12 @@ struct Index {
         this.message = libraryProtectionNotice('LibrarySelectionInvalid', this.locale);
         return;
       }
-      this.libraryScope = scope;
+      if (scope !== this.libraryScope) {
+        this.cancelWorkspaceRestore();
+        this.workspaceOffsets.clear();
+        this.queryNeedsRestore = false;
+        this.libraryScope = scope;
+      }
       await this.prepareLibraryAppearance();
       if (!this.pageAlive) { return; }
       await this.restoreAppearance();
@@ -3230,7 +3258,7 @@ struct Index {
     this.attachmentFocusOrigin = undefined;
     if (!this.pageAlive || !this.foreground) { return; }
     try {
-      this.getUIContext().postFrameCallback(new DialogFocusFrame((): void => {
+      this.getUIContext().postFrameCallback(new AfterLayoutFrame((): void => {
         if (!this.pageAlive || !this.foreground || this.studioClosing || this.attachmentPreviewEpoch !== origin.closedEpoch) { return; }
         try {
           if (origin.sourceCurrent()) { this.getUIContext().getFocusController().requestFocus(origin.id); }
@@ -5506,7 +5534,7 @@ struct Index {
     const card = this.current()?.id;
     const route: StudioDialogKind = owner ? 'editor' : 'detail';
     this.taskRenameFocused = false; this.taskRenameFocus = '';
-    this.getUIContext().postFrameCallback(new DialogFocusFrame((): void => {
+    this.getUIContext().postFrameCallback(new AfterLayoutFrame((): void => {
       if (!this.pageAlive || !this.foreground || this.topStudioDialog() !== route || this.studioClosing ||
         this.current()?.id !== card || (owner ? !this.ownsEditorView(owner) : this.detailId !== card)) { return; }
       try { this.getUIContext().getFocusController().requestFocus((owner ? 'editor-task-rename:' : 'detail-task-rename:') + task); }
@@ -5624,7 +5652,7 @@ struct Index {
         ? prefix + '-task-remove:' + taskId : request.owner ? 'draft-todos' : 'detail-task-add-input';
     }
     const epoch = this.editorInputEpoch;
-    this.getUIContext().postFrameCallback(new DialogFocusFrame((): void => {
+    this.getUIContext().postFrameCallback(new AfterLayoutFrame((): void => {
       if (!this.pageAlive || !this.foreground || this.studioClosing || this.topStudioDialog() !== prefix ||
         this.editorInputEpoch !== epoch || this.current()?.id !== request.card.id || request.owner && !this.ownsEditorView(request.owner)) { return; }
       try { this.getUIContext().getFocusController().requestFocus(focusId); }
@@ -5975,7 +6003,7 @@ struct Index {
           .defaultFocus(true).onClick((): void => this.finishTaskConfirmation(request, false))
           .onKeyPreIme((event: KeyEvent): boolean => this.taskConfirmationKey(event, request, false))
           .onAppear((): void => {
-            this.getUIContext().postFrameCallback(new DialogFocusFrame((): void => {
+            this.getUIContext().postFrameCallback(new AfterLayoutFrame((): void => {
               if (!this.pageAlive || !this.foreground || this.taskConfirmation !== request || this.studioClosing ||
                 this.topStudioDialog() !== 'task-confirmation') { return; }
               try { this.getUIContext().getFocusController().requestFocus('task-confirmation-cancel'); }
@@ -6494,7 +6522,10 @@ struct Index {
   }
   private navigate(section: string): void {
     this.rememberWorkspace();
-    if (section !== this.section) { this.queryNeedsRestore = section !== '回收站'; }
+    if (section !== this.section) {
+      this.cancelWorkspaceRestore();
+      this.queryNeedsRestore = section !== '回收站';
+    }
     this.section = section; this.filter = '全部';
     this.restoreWorkspace();
   }

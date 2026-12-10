@@ -82,7 +82,7 @@ const methods = names.map(name => actualMethod(name)).join('\n');
 const bindingStart = source.indexOf('class BusinessEditorBinding {'), bindingEnd = source.indexOf('\nclass ', bindingStart + 1);
 assert.ok(bindingStart >= 0 && bindingEnd > bindingStart, 'actual binding class');
 const bindingCode = source.slice(bindingStart, bindingEnd);
-const dialogFocusFrame = source.match(/^class DialogFocusFrame extends FrameCallback \{\r?\n[\s\S]*?^\}/m)?.[0];
+const dialogFocusFrame = source.match(/^class AfterLayoutFrame extends FrameCallback \{\r?\n[\s\S]*?^\}/m)?.[0];
 assert.ok(dialogFocusFrame);
 const submittedFields = source.split(/\r?\n/).filter(line => /^  private submitted\w+:/.test(line)).join('\n');
 function compile(input, filename) {

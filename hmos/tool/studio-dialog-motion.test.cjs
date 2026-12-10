@@ -96,7 +96,7 @@ const pageMethods = [
   'canOpenPreviewExternally', 'requestAttachmentFallback', 'openAttachmentAfterPreview',
 ];
 const pageExports = {};
-const dialogFocusFrame = pageSource.match(/^class DialogFocusFrame extends FrameCallback \{\r?\n[\s\S]*?^\}/m)?.[0];
+const dialogFocusFrame = pageSource.match(/^class AfterLayoutFrame extends FrameCallback \{\r?\n[\s\S]*?^\}/m)?.[0];
 assert.ok(dialogFocusFrame);
 vm.runInNewContext(compile(`${dialogFocusFrame}\nexport class ActualPage {
 ${pageMethods.map(name => member(name)).join('\n')}

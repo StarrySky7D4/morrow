@@ -9,7 +9,7 @@ const ts = require(process.env.HMOS_TYPESCRIPT_PATH || 'C:/Program Files/Huawei/
 const filename = path.resolve(__dirname, '../entry/src/main/ets/pages/Index.ets');
 const source = fs.readFileSync(filename, 'utf8');
 const methods = ['musicAction', 'musicReorder', 'beforeMusicPlay', 'toggleAttachmentMedia', 'attachmentPreviewExiting',
-  'foregroundChanged', 'start', 'setWorkspaceCards', 'refreshFont'];
+  'foregroundChanged', 'start', 'setWorkspaceCards', 'refreshFont', 'cancelWorkspaceRestore'];
 function extract(name) {
   const match = new RegExp('^  private (?:async )?' + name + '\\(', 'm').exec(source);
   assert.ok(match, 'actual Index method ' + name);
@@ -27,6 +27,7 @@ function page(f) {
   } }, { filename });
   const p = new exports.ActualIndexMusic();
   Object.assign(p, { pageAlive: true, foreground: true, music: f.controller, musicView: f.controller.view(), musicEpoch: 0,
+    workspaceOffsets: new Map(), workspaceRestoreEpoch: 0,
     finishGlassPaint() {},
     appearanceView: { state: 'ready', busy: false },
     async prepareLibraryAppearance() { events.push(['prepare-appearance']); },

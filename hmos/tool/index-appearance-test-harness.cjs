@@ -40,7 +40,7 @@ const methodNames=['start','setWorkspaceCards','appearanceOwner','appearanceOwne
   'revokeTextureRoute','backgroundModeChanged','themeOverridesMaterials','textureShouldPlay','textureRouteOpen','canEditTexture','openTextureLink','applyTextureLink',
   'closeTextureLink','studioDialogsAnimate','beginStudioExit','finishStudioExit','releaseStudioInput',
   'importTexture','syncTextureCanvas','texturePlaybackFailed',
-  'aboutToAppear','aboutToDisappear','clearDeleteNotice','foregroundChanged','t','tipSettingsRoute','canEditTipDraft','canApplyTipSettings','saveTipSettings',
+  'aboutToAppear','aboutToDisappear','clearDeleteNotice','cancelWorkspaceRestore','foregroundChanged','t','tipSettingsRoute','canEditTipDraft','canApplyTipSettings','saveTipSettings',
   'loadTipDraft','resetTipDraft','editTipText','tipRow','updateTipDraft','moveTip','removeTip','finishMaterial',
   'animateWorkspacePanels','toggleSidebar','toggleAppearancePanel','liquidMotionEnabled','SettingsSlider',
   'languageChoice','languageName','systemLanguageChanged','selectLanguage'];
@@ -105,7 +105,7 @@ function harness(options={}) {
   function newPage() { const result=new globals.exports.ActualIndexAppearance();
   Object.assign(result,{foreground:true,followSystemLanguage:true,systemLanguage:options.systemLanguage ?? 'zh-Hans',
     refractionMotion:{video() {}},
-    musicEpoch:0,editorInputEpoch:0,editorOpen:false,workspaceRestoreTimer:-1,
+    musicEpoch:0,editorInputEpoch:0,editorOpen:false,workspaceRestoreEpoch:0,workspaceOffsets:new Map(),
     getUIContext:()=>({getHostContext:()=>host,getFont:()=>({registerFont(){events.push({kind:'font-register'});}}),
       setKeyboardAvoidMode(mode){events.push({kind:'keyboard-avoid-mode',mode});}}),
     refreshPreview(){events.push({kind:'preview'});},refreshFont(){},restoreCardOrder(){},
