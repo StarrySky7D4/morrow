@@ -1,6 +1,9 @@
 //! Reflow the body of a verified Word package into the workbench reading model.
 use crate::codex_attachment::{Office, verified_bytes, xml};
 use crate::markdown::{MarkdownBlock, MarkdownCell, MarkdownDoc, MarkdownRow, MarkdownRun};
+use crate::office_package::{Relationship, related_xml, relationship_attr, relationship_path, relationships};
+#[cfg(test)]
+use crate::office_package::DOC_REL_NS;
 use crate::{Result, err};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use image::{ImageFormat, ImageReader};
@@ -13,8 +16,6 @@ use std::io::{Cursor, Read, Seek};
 
 const WORD_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const STRICT_WORD_NS: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
-const DOC_REL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-const STRICT_DOC_REL_NS: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
 const DRAWING_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 const STRICT_DRAWING_NS: &str = "http://purl.oclc.org/ooxml/drawingml/main";
 const BLOCKS_PER_READ: usize = 48;
@@ -75,84 +76,6 @@ fn value<'a, 'input: 'a>(node: Node<'a, 'input>, child_name: &str) -> Option<&'a
 
 fn enabled(node: Node<'_, '_>) -> bool {
     !matches!(attr(node, "val"), Some("false" | "off" | "0"))
-}
-
-fn relative_part(owner: &str, target: &str) -> Option<String> {
-    if target.is_empty()
-        || target.starts_with("//")
-        || target
-            .chars()
-            .any(|ch| ch.is_control() || matches!(ch, '\\' | ':' | '?' | '#'))
-    {
-        return None;
-    }
-    let mut parts: Vec<_> = if target.starts_with('/') {
-        Vec::new()
-    } else {
-        owner
-            .rsplit_once('/')
-            .map(|(directory, _)| directory.split('/').collect())
-            .unwrap_or_default()
-    };
-    for segment in target.trim_start_matches('/').split('/') {
-        match segment {
-            "" | "." => {}
-            ".." => {
-                parts.pop()?;
-            }
-            value => parts.push(value),
-        }
-    }
-    (!parts.is_empty()).then(|| parts.join("/"))
-}
-
-struct Relationship {
-    kind: String,
-    path: String,
-}
-
-fn relationships(source: &Document<'_>, owner: &str) -> HashMap<String, Relationship> {
-    source
-        .root_element()
-        .children()
-        .filter(|node| node.has_tag_name("Relationship"))
-        .filter_map(|node| {
-            if !matches!(node.attribute("TargetMode"), None | Some("Internal")) {
-                return None;
-            }
-            let (namespace, kind) = node.attribute("Type")?.rsplit_once('/')?;
-            if !matches!(namespace, DOC_REL_NS | STRICT_DOC_REL_NS) {
-                return None;
-            }
-            let id = node.attribute("Id")?.to_owned();
-            let path = relative_part(owner, node.attribute("Target")?)?;
-            Some((
-                id,
-                Relationship {
-                    kind: kind.to_owned(),
-                    path,
-                },
-            ))
-        })
-        .collect()
-}
-
-fn relationship_path(part: &str) -> String {
-    match part.rsplit_once('/') {
-        Some((parent, name)) => format!("{parent}/_rels/{name}.rels"),
-        None => format!("_rels/{part}.rels"),
-    }
-}
-
-fn related_xml(
-    office: &mut Office<impl Read + Seek>,
-    rels: &HashMap<String, Relationship>,
-    kind: &str,
-) -> Result<String> {
-    match rels.values().find(|relation| relation.kind == kind) {
-        Some(relation) => office.part(&relation.path),
-        None => Ok("<empty/>".into()),
-    }
 }
 
 struct Styles<'a, 'input: 'a> {
@@ -476,8 +399,7 @@ impl<'a, 'input: 'a, R: Read + Seek> Projection<'a, 'input, R> {
                     )
             })
             .and_then(|node| {
-                node.attribute((DOC_REL_NS, "embed"))
-                    .or_else(|| node.attribute((STRICT_DOC_REL_NS, "embed")))
+                relationship_attr(node, "embed")
             })
             .and_then(|id| self.rels.get(id))
             .filter(|rel| rel.kind == "image")

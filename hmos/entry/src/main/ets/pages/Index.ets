@@ -8,6 +8,7 @@ import { MarkdownPreview } from './MarkdownPreview';
 import { AttachmentImagePreview } from './AttachmentImagePreview';
 import { AttachmentPdfPreview, pdfPageControlsHeight } from './AttachmentPdfPreview';
 import { AttachmentDocxPreview } from './AttachmentDocxPreview';
+import { AttachmentXlsxPreview } from './AttachmentXlsxPreview';
 import { AttachmentMediaPreview, createAttachmentPlayer } from './AttachmentMediaPreview';
 import { AttachmentPlayback, PlaybackSource, PlaybackView } from '../model/AttachmentPlayback';
 import { MusicWorkbench } from '../model/MusicWorkbench';
@@ -3112,7 +3113,7 @@ struct Index {
       if (!this.pageAlive || epoch !== this.attachmentPreviewEpoch || (c ? this.detailId !== c.id : this.editorDraft !== draft) ||
         this.attachmentReadRequest(asset, c, review) !== original) { return; }
       this.attachmentPreview = verified; candidate = undefined;
-      if (['pdf', 'docx', 'audio', 'video'].includes(kind) && !attachmentOpenBlocked(asset.name)) {
+      if (['pdf', 'docx', 'xlsx', 'audio', 'video'].includes(kind) && !attachmentOpenBlocked(asset.name)) {
         this.attachmentPreviewFallback = async (): Promise<void> => {
           if (c ? this.detailId !== c.id : this.editorDraft !== draft) { return; }
           try { if (this.attachmentReadRequest(asset, c, review) !== original) { return; } }
@@ -8541,7 +8542,7 @@ struct Index {
     return Math.max(32, this.studioDialogHeight() - 244);
   }
   private attachmentPreviewIsMedia(): boolean { return ['audio', 'video'].includes(this.attachmentPreviewKind); }
-  private attachmentPreviewIsDocument(): boolean { return ['pdf', 'docx'].includes(this.attachmentPreviewKind); }
+  private attachmentPreviewIsDocument(): boolean { return ['pdf', 'docx', 'xlsx'].includes(this.attachmentPreviewKind); }
   private attachmentPreviewWidth(): number {
     return this.studioDialogWidth(this.attachmentPreviewIsDocument() ? 820 : 460);
   }
@@ -8710,6 +8711,12 @@ struct Index {
             contentWidth: this.attachmentPreviewContentWidth(), contentHeight: this.attachmentPreviewCanvasHeight(),
             ink: this.ink(), muted: this.muted(), accent: this.accent(), line: this.line(),
             family: this.fontFamily || 'HarmonyOS Sans', locale: this.locale })
+        } else if (this.attachmentPreviewKind === 'xlsx') {
+          AttachmentXlsxPreview({ preview: this.attachmentPreview, loading: this.attachmentPreviewLoading,
+            failure: this.attachmentPreviewFailure, foreground: this.foreground && !this.attachmentPreviewExiting(),
+            contentWidth: this.attachmentPreviewContentWidth(), contentHeight: this.attachmentPreviewCanvasHeight(),
+            ink: this.ink(), muted: this.muted(), accent: this.accent(), line: this.line(),
+            family: this.fontFamily || 'HarmonyOS Sans', locale: this.locale })
         } else {
           AttachmentImagePreview({ preview: this.attachmentPreview, loading: this.attachmentPreviewLoading, failure: this.attachmentPreviewFailure,
             foreground: this.foreground && !this.attachmentPreviewExiting(), motionEnabled: !this.textureMotionReduced,
@@ -8806,7 +8813,7 @@ struct Index {
           else if (attachmentOpenBlocked(asset.name)) { this.saveAttachmentCopy(asset, card, review); }
           else { this.openSystemAttachment(asset, true, card, review); }
         })
-      if ((!attachmentPreviewable(asset) || attachmentPreviewKind(asset) === 'docx') && !attachmentOpenBlocked(asset.name)) {
+      if ((!attachmentPreviewable(asset) || ['docx', 'xlsx'].includes(attachmentPreviewKind(asset))) && !attachmentOpenBlocked(asset.name)) {
         Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf4a1, 18, () => this.accent()) }
           .backgroundColor(Color.Transparent).padding(0).width(44).height(44).borderRadius(this.round(10))
           .id('attachment-system-preview:' + asset.id).accessibilityText(this.t('点击预览') + ' · ' + asset.name)

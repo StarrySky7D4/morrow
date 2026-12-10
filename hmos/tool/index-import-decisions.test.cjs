@@ -39,8 +39,9 @@ test('attachment recognition covers the Flutter video and standard audio suffixe
   assert.equal(actual.attachmentKind('old-video.avi'), 'video');
 });
 
-test('old generic media and PDF records gain filename-based previews without changing stored metadata', () => {
-  for (const [name, kind, icon] of [['old.M4V', 'video', 0xf1f5], ['old.AU', 'audio', 0xeea6], ['old.PDF', 'pdf', 0xf12d]]) {
+test('old generic media and Office records gain filename-based previews without changing stored metadata', () => {
+  for (const [name, kind, icon] of [['old.M4V', 'video', 0xf1f5], ['old.AU', 'audio', 0xeea6],
+    ['old.PDF', 'pdf', 0xf12d], ['old.XLSX', 'xlsx', 0xf12d]]) {
     const asset = { name, kind: 'file', media_type: 'application/octet-stream', byte_length: '12' };
     assert.equal(actual.attachmentPreviewKind(asset), kind);
     assert.equal(actual.attachmentPreviewable(asset), true);
@@ -49,6 +50,8 @@ test('old generic media and PDF records gain filename-based previews without cha
     assert.equal(asset.media_type, 'application/octet-stream');
   }
   assert.equal(actual.attachmentKind('old.PDF'), 'file');
+  assert.equal(actual.attachmentKind('old.XLSX'), 'file');
+  assert.equal(actual.attachmentPreviewable({ name: 'legacy.xls', kind: 'file' }), false);
   assert.equal(actual.attachmentKind('ordinary.DOCX'), 'file');
   assert.equal(actual.attachmentPreviewKind({ name: 'ordinary.DOCX', kind: 'file' }), 'docx');
   assert.equal(actual.attachmentPreviewable({ name: 'ordinary.docx', kind: 'file' }), true);

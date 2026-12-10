@@ -33,6 +33,7 @@ extern "C" char *morrow_hmos_font_inspect(int owned_fd);
 extern "C" char *morrow_hmos_codex_pdf(const char *, int owned_fd);
 extern "C" char *morrow_hmos_attachment_pdf_search(const char *, int owned_fd);
 extern "C" char *morrow_hmos_attachment_docx(const char *, int owned_fd);
+extern "C" char *morrow_hmos_attachment_xlsx(const char *, int owned_fd);
 extern "C" char *morrow_hmos_clipboard_convert(const char *, int source_owned_fd);
 extern "C" char *morrow_hmos_clipboard_image(const char *, int source_owned_fd, int destination_owned_fd, uint64_t max_bytes);
 extern "C" void morrow_hmos_free(char *);
@@ -122,7 +123,7 @@ napi_value EditorSelectionBoundary(napi_env env, napi_callback_info info) {
     return result;
 }
 
-enum class Operation { Request, EditorField, EditorInput, Import, Export, LibrarySnapshot, Prepare, MusicPrepare, FontInspect, CodexPdf, AttachmentPdfSearch, AttachmentDocx, ClipboardConvert, ClipboardImage };
+enum class Operation { Request, EditorField, EditorInput, Import, Export, LibrarySnapshot, Prepare, MusicPrepare, FontInspect, CodexPdf, AttachmentPdfSearch, AttachmentDocx, AttachmentXlsx, ClipboardConvert, ClipboardImage };
 struct Work {
     napi_async_work work{};
     napi_deferred deferred{};
@@ -184,6 +185,8 @@ void Execute(napi_env, void *data) {
             reply = morrow_hmos_attachment_pdf_search(w->request.c_str(), std::exchange(w->source_fd, -1)); break;
         case Operation::AttachmentDocx:
             reply = morrow_hmos_attachment_docx(w->request.c_str(), std::exchange(w->source_fd, -1)); break;
+        case Operation::AttachmentXlsx:
+            reply = morrow_hmos_attachment_xlsx(w->request.c_str(), std::exchange(w->source_fd, -1)); break;
         case Operation::ClipboardConvert: reply = morrow_hmos_clipboard_convert(w->request.c_str(), std::exchange(w->source_fd, -1)); break;
         case Operation::ClipboardImage: {
             const int source = std::exchange(w->source_fd, -1);
@@ -286,6 +289,7 @@ napi_value LibrarySnapshot(napi_env env, napi_callback_info info) { return Trans
 napi_value CodexPdf(napi_env env, napi_callback_info info) { return Transfer(env, info, Operation::CodexPdf); }
 napi_value AttachmentPdfSearch(napi_env env, napi_callback_info info) { return Transfer(env, info, Operation::AttachmentPdfSearch); }
 napi_value AttachmentDocx(napi_env env, napi_callback_info info) { return Transfer(env, info, Operation::AttachmentDocx); }
+napi_value AttachmentXlsx(napi_env env, napi_callback_info info) { return Transfer(env, info, Operation::AttachmentXlsx); }
 napi_value ClipboardConvert(napi_env env, napi_callback_info info) { return Transfer(env, info, Operation::ClipboardConvert); }
 napi_value ClipboardImage(napi_env env, napi_callback_info info) {
     size_t argc = 5; napi_value argv[5]; int source, destination;
@@ -423,6 +427,7 @@ napi_value Init(napi_env env, napi_value exports) {
         {"codexPdf",nullptr,CodexPdf,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"attachmentPdfSearch",nullptr,AttachmentPdfSearch,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"attachmentDocx",nullptr,AttachmentDocx,nullptr,nullptr,nullptr,napi_default,nullptr},
+        {"attachmentXlsx",nullptr,AttachmentXlsx,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"prepareFile",nullptr,PrepareFile,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"prepareMusicFile",nullptr,PrepareMusicFile,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"inspectFont",nullptr,InspectFont,nullptr,nullptr,nullptr,napi_default,nullptr},

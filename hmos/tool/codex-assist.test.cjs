@@ -1157,6 +1157,43 @@ test('local Word preview binds a read-only document source and accepts only embe
   assert.deepEqual(calls, ['open', 'read', 'close', 'open', 'read', 'close']);
 });
 
+test('workbook preview closes the pinned source and preserves merged geometry and multiline clipboard text', async () => {
+  const cells = [
+    { row: 4, column: 2, rows: 1, columns: 2, source_row: 4, source_column: 1, value: 'Header', formula: null },
+    { row: 5, column: 2, rows: 1, columns: 1, source_row: 5, source_column: 2, value: 'Line "one"\nLine two', formula: null },
+    { row: 5, column: 3, rows: 1, columns: 1, source_row: 5, source_column: 3, value: null, formula: 'B4' },
+  ];
+  const view = { sheets: ['Plan'], sheet: 0, row: 4, column: 2, rows: 2, columns: 2,
+    last_row: 5, last_column: 3, cells };
+  const preview = { purpose: 'dialog', path: '/private/dialog/plan.xlsx', name: 'plan.XLSX',
+    byte_length: '1024', sha256: asset.sha256 };
+  const calls = [];
+  const { readAttachmentXlsx, xlsxAddress, xlsxPosition, xlsxRangeText } = load('XlsxAttachment', {
+    './AttachmentFiles': { ATTACHMENT_EXPORT_LIMIT: 200 * 1024 * 1024 },
+    'libmorrow.so': { default: { async attachmentXlsx(wire, fd) {
+      assert.equal(fd, 81);
+      assert.deepEqual(JSON.parse(wire), { byte_length: 1024, sha256: asset.sha256, sheet: 0, row: 4, column: 2 });
+      calls.push('read');
+      return JSON.stringify({ ok: true, view });
+    } } },
+    '@kit.CoreFileKit': { fileIo: { OpenMode: { READ_ONLY: 0, NOFOLLOW: 65536 },
+      async open(name, flags) { assert.equal(name, preview.path); assert.equal(flags, 65536); calls.push('open'); return { fd: 81 }; },
+      async close(file) { assert.equal(file.fd, 81); calls.push('close'); },
+    } },
+  });
+  const projected = await readAttachmentXlsx(preview, 0, 4, 2);
+  assert.deepEqual(plain(projected), view);
+  assert.equal(xlsxRangeText(projected), 'Header\t\n"Line ""one""\nLine two"\t');
+  assert.equal(xlsxAddress(1048576, 16384), 'XFD1048576');
+  assert.deepEqual(plain(xlsxPosition(' $xFd$1048576 ')), { row: 1048576, column: 16384 });
+  assert.equal(xlsxPosition('XFE1'), undefined);
+  assert.equal(xlsxPosition('A1048577'), undefined);
+  cells[2].column = 2;
+  await assert.rejects(readAttachmentXlsx(preview, 0, 4, 2), /XlsxAttachmentUnreadable/);
+  await assert.rejects(readAttachmentXlsx({ ...preview, purpose: 'inline' }, 0, 4, 2), /XlsxAttachmentUnreadable/);
+  assert.deepEqual(calls, ['open', 'read', 'close', 'open', 'read', 'close']);
+});
+
 test('PDF text layers skip recognition and a rejected OCR call preserves the budgeted scan', async () => {
   const embedded = opticalAttachment({ text: 'digital text', recognize: async () => assert.fail('OCR read a digital page') });
   assert.equal((await embedded.read()).text, 'digital text');

@@ -24,7 +24,11 @@ mod editor_draft_history;
 mod attachment_bridge;
 #[cfg(any(unix, test))]
 mod attachment_docx;
+#[cfg(any(unix, test))]
+mod attachment_xlsx;
 mod codex_attachment;
+#[cfg(any(unix, test))]
+mod office_package;
 mod library_protection;
 mod library_catalog;
 mod library_appearance;
@@ -1294,6 +1298,23 @@ pub unsafe extern "C" fn morrow_hmos_attachment_docx(input: *const c_char, owned
     })();
     c_reply(match result {
         Ok(page) => serde_json::json!({"ok": true, "page": page}),
+        Err(error) => serde_json::json!({"ok": false, "error": error}),
+    })
+}
+/// Open a worksheet region from the verified application-owned workbook.
+#[cfg(unix)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn morrow_hmos_attachment_xlsx(input: *const c_char, owned_fd: i32) -> *mut c_char {
+    let file = unsafe { take_file(owned_fd) };
+    let result = (|| -> Result<attachment_xlsx::SheetView> {
+        let file = file?;
+        if input.is_null() { return Err("NullRequest".into()); }
+        let input = unsafe { CStr::from_ptr(input) }.to_str().map_err(|_| "InvalidUtf8")?;
+        if input.len() > LIMIT { return Err("RequestTooLarge".into()); }
+        attachment_xlsx::read(file, input)
+    })();
+    c_reply(match result {
+        Ok(view) => serde_json::json!({"ok": true, "view": view}),
         Err(error) => serde_json::json!({"ok": false, "error": error}),
     })
 }
