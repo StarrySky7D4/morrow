@@ -1,4 +1,6 @@
 import { AnimatorResult, curves } from '@kit.ArkUI';
+import { DialogRefractionLight } from '../model/CanvasRefraction';
+import { DialogRefraction } from './DialogRefraction';
 
 @Component
 export struct StudioDialogLayer {
@@ -6,11 +8,16 @@ export struct StudioDialogLayer {
   @Prop @Watch('sync') closing: boolean = false;
   @Prop focusEnabled: boolean = true;
   @Prop dimColor: string = '#33000000';
+  @Prop refractionKey: string = '';
+  @Prop refractionTarget: string = '';
+  @Prop refractionRadius: number = 28;
+  refractionLight?: DialogRefractionLight;
   @BuilderParam content: () => void;
   onDismiss: () => void = (): void => {};
   onExitComplete: () => void = (): void => {};
 
   @State private progress: number = 0;
+  @State private panelLayout: string = '';
   private shown: boolean = false;
   private exitReported: boolean = false;
   private generation: number = 0;
@@ -82,15 +89,26 @@ export struct StudioDialogLayer {
     return .96 + .04 * this.panelCurve.interpolate(this.progress);
   }
 
+  private rememberPanel(area: Area): void {
+    if (!this.refractionTarget) { return; }
+    const layout = JSON.stringify([area.width, area.height, area.globalPosition.x, area.globalPosition.y]);
+    if (this.panelLayout !== layout) { this.panelLayout = layout; }
+  }
+
   build() {
     Stack() {
       Rect().width('100%').height('100%').fill(this.dimColor).opacity(this.barrierCurve.interpolate(this.progress))
         .accessibilityLevel('no').onClick(() => { if (!this.closing) { this.onDismiss(); } })
+      if (this.progress === 1 && !this.closing && this.refractionKey && this.refractionTarget && this.panelLayout) {
+        DialogRefraction({ sceneKey: this.refractionKey + this.panelLayout, targetId: this.refractionTarget,
+          radius: this.refractionRadius, dimColor: this.dimColor, light: this.refractionLight })
+      }
       // Match the panel's bounds so that the backdrop handles only outside taps.
       Stack() { this.content() }
         .opacity(this.progress).scale({ x: this.panelScale(), y: this.panelScale() })
         .hitTestBehavior(this.closing ? HitTestMode.None : HitTestMode.Default)
         .accessibilityLevel(this.closing ? 'no-hide-descendants' : 'auto')
+        .onAreaChange((_, area: Area) => this.rememberPanel(area))
       if (this.closing) {
         Rect().width('100%').height('100%').fill(Color.Transparent).onClick(() => {})
           .hitTestBehavior(HitTestMode.Block).accessibilityLevel('no')

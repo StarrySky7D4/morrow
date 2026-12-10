@@ -98,6 +98,7 @@ export struct GlassRim {
   @Prop @Watch('resized') radius: number = 20;
   @Prop @Watch('resized') intensity: number = 1;
   @Prop @Watch('motionChanged') interactive: boolean = false;
+  onOptics: (x: number, y: number, press: number) => void = (_x: number, _y: number, _press: number): void => {};
   private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
   private paintTimer: number = -1;
   private canvasReady: boolean = false;
@@ -220,6 +221,7 @@ export struct GlassRim {
     const c = this.ctx; const w = c.width; const h = c.height;
     c.clearRect(0, 0, w, h);
     if (w < 12 || h < 12 || this.intensity <= 0) { return; }
+    this.onOptics(this.lightX, this.lightY, this.press);
     const centered = this.lightX * this.lightX + this.lightY * this.lightY < .0001;
     const dx = centered ? -.65 : this.lightX; const dy = centered ? -.8 : this.lightY;
     const inset = .8;

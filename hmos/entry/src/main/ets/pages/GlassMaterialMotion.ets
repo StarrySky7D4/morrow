@@ -195,10 +195,12 @@ export struct GlassMaterialRim {
   @Prop motion: boolean = true;
   @Prop dark: boolean = false;
   @Prop radius: number = 20;
+  onOptics: (x: number, y: number, press: number) => void = (_x: number, _y: number, _press: number): void => {};
 
   build() {
     if (this.intensity > .001) {
-      GlassRim({ dark: this.dark, radius: this.radius, intensity: this.intensity, interactive: this.motion })
+      GlassRim({ dark: this.dark, radius: this.radius, intensity: this.intensity, interactive: this.motion,
+        onOptics: this.onOptics })
     }
   }
 }

@@ -1,5 +1,7 @@
 # Morrow HMOS
 
+2026-12-10 **v188 / dev178** 卡片详情和编辑器的液体玻璃在弹窗就位后采样工作台背景，按 Flutter 的 9 vp 深度折射边缘，再应用原有的模糊与底色。边光和折射共用指针与按压状态。[v188 验证](reports/ui-source/v188/validation.md)
+
 2026-12-10 **v187 / dev177** 全局液体玻璃画布按 Flutter 的边缘采样公式弯折静态背景，保留中央图像的位置。支持光晕、纸感和加载完成的图片，沿用原有的背景模糊和边光。[v187 验证](reports/ui-source/v187/validation.md)
 
 2026-12-10 **v186 / dev176** 玻璃面板按屏幕密度换算 Flutter 的模糊强度。工作台、卡片、设置与弹窗使用同一换算，纹理经过面板后更接近 Flutter 的模糊范围。[v186 验证](reports/ui-source/v186/validation.md)

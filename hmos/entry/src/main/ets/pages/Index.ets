@@ -62,7 +62,7 @@ import { TextureFiles } from '../model/TextureFiles';
 import { TextureVideo, TextureVideoEvents, TextureVideoView } from '../model/TextureVideo';
 import { TextureBackdrop } from './TextureBackdrop';
 import { CanvasBackdrop } from './CanvasBackdrop';
-import { canvasLiquidRadius } from '../model/CanvasRefraction';
+import { canvasLiquidRadius, DialogRefractionLight, dialogRefractionSourceId } from '../model/CanvasRefraction';
 import { PlatformTextureVideo } from './PlatformTextureVideo';
 import { TextureLinkDialog } from './TextureLinkDialog';
 import { StudioDialogLayer } from './StudioDialogLayer';
@@ -482,6 +482,7 @@ struct Index {
   private glassFrom: GlassPaintScene | undefined = undefined;
   private glassTarget: GlassPaintScene | undefined = undefined;
   private readonly glassAnimator: GlassMaterialAnimator = new GlassMaterialAnimator();
+  private readonly dialogOptics = new DialogRefractionLight();
   @State theme: string = '白色';
   @State themeColor: string = '';
   @State toneGray: number = 0;
@@ -5988,7 +5989,8 @@ struct Index {
         if (id === 'search') { RecessedGlassRelief({ frame: this.glassPaint('panel:' + id).relief, depthMultiplier: -1,
           radius: this.glassCorner(base, 'panel:' + id) }) }
         GlassMaterialRim({ dark: this.dark, radius: this.glassCorner(base, 'panel:' + id), intensity: this.glassPaint('panel:' + id).liquid,
-          motion: this.liquidMotionEnabled() })
+          motion: this.liquidMotionEnabled(),
+          onOptics: (x: number, y: number, press: number): void => this.dialogOptics.move(layoutId, x, y, press) })
       }
     }.width(visible ? this.surfaceAreas[layoutId + ':' + base]?.[0] ?? 0 : 0)
       .height(visible ? this.surfaceAreas[layoutId + ':' + base]?.[1] ?? 0 : 0)
@@ -8145,6 +8147,15 @@ struct Index {
   private studioDialogWidth(cap: number): number { return Math.min(cap, Math.max(1, this.viewportWidth - 40)); }
   private studioBarrierColor(): string { return alpha('#000000', this.canvasBackground === '纹理' ? .12 : .20); }
   private studioDialogsAnimate(): boolean { return this.pageAlive && this.foreground && !this.textureMotionReduced; }
+  private dialogRefractionKey(): string {
+    if (!this.pageAlive || !this.foreground || !this.ready || this.settingsTransitionBusy ||
+      this.glassProgress < 1 || this.glassPaint('dialog').liquid <= .001) { return ''; }
+    const texture = this.canvasBackground === '纹理' && !this.themeOverridesMaterials() ? this.textureCanvas : undefined;
+    if (texture && (texture.kind !== 'image' || this.textureImageReady !== texture.token)) { return ''; }
+    return JSON.stringify([this.cardViewToken(), this.dark, this.accent(), this.locale, this.fontFamily, this.visualStyle,
+      this.canvasBackground, this.canvasBackgroundColorValue(), this.canvasTint(), this.canvasBlur, this.canvasOpacity,
+      this.canvasRefractionKey(), texture?.token ?? -1, this.viewportWidth, this.viewportHeight]);
+  }
   private lyricsDialogBodyHeight(): number {
     // Reserve space for the shared heading, subtitle, actions and surface padding.
     return Math.max(32, this.studioDialogHeight() - 244);
@@ -9730,7 +9741,7 @@ struct Index {
   }
 
   @Builder
-  private StudioRoot() {
+  private StudioUnderlay() {
     Stack() {
       CanvasBackdrop({ sampleKey: this.canvasRefractionKey(), fill: this.canvasBackgroundColorValue(),
         content: (): void => { this.CanvasArtwork(); } })
@@ -9769,6 +9780,13 @@ struct Index {
         }.justifyContent(FlexAlign.Center).width('100%').height('100%')
           .backgroundColor(this.dark ? '#242132' : '#F5F4FA').id('library-startup')
       }
+    }.width('100%').height('100%').id(dialogRefractionSourceId)
+  }
+
+  @Builder
+  private StudioRoot() {
+    Stack() {
+      this.StudioUnderlay()
       if (this.draftsOpen) {
         StudioDialogLayer({ animate: this.studioDialogsAnimate(), closing: this.studioClosing === 'drafts',
           focusEnabled: this.topStudioDialog() === 'drafts',
@@ -9780,12 +9798,16 @@ struct Index {
           closing: this.studioClosing === 'editor',
           focusEnabled: this.topStudioDialog() === 'editor',
           dimColor: this.quickCapturePhase === 'saving' ? '#00000000' : this.studioBarrierColor(),
+          refractionKey: this.quickCapturePhase === 'saving' ? '' : this.dialogRefractionKey(),
+          refractionTarget: 'studio-editor', refractionRadius: this.glassCorner(28, 'dialog'), refractionLight: this.dialogOptics,
           content: (): void => { this.StudioEditorBody(); },
           onDismiss: (): void => { this.closeEditor(); },
           onExitComplete: (): void => { this.finishStudioExit('editor'); } })
       } else if (this.detailId) {
         StudioDialogLayer({ animate: this.studioDialogsAnimate(), closing: this.studioClosing === 'detail',
           focusEnabled: this.topStudioDialog() === 'detail',
+          refractionKey: this.dialogRefractionKey(), refractionTarget: 'card-detail',
+          refractionRadius: this.glassCorner(28, 'dialog'), refractionLight: this.dialogOptics,
           dimColor: this.studioBarrierColor(), content: (): void => { this.StudioDetailBody(); },
           onDismiss: (): void => { this.closeDetail(); },
           onExitComplete: (): void => { this.finishStudioExit('detail'); } })
