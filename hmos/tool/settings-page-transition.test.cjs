@@ -198,17 +198,23 @@ test('renderer failure falls back to the destination and disposal rejects late f
   assert.equal(alive.view.progress, .4);
 });
 
-test('settings root keeps its own scroll position across subpages and foreground transitions', () => {
+test('settings root and material catalog restore their own positions across subpages', () => {
   const jobs = new Map(), changes = [];
   let nextTimer = 0, currentY = 147;
+  let materialIds = ['navigation', 'search', 'hero'];
   const context = { exports: {}, setTimeout(work) { jobs.set(++nextTimer, work); return nextTimer; },
-    clearTimeout(timer) { jobs.delete(timer); } };
-  const boundary = ['settingsRouteChanged', 'rememberSettingsScroll', 'restoreSettingsScroll'].map(name => member(name)).join('\n');
+    clearTimeout(timer) { jobs.delete(timer); }, ScrollAlign: { START: 'start' }, LengthMetrics: { vp: value => value } };
+  const boundary = ['settingsRouteChanged', 'rememberSettingsScroll', 'restoreSettingsScroll', 'materialListIndexChanged']
+    .map(name => member(name)).join('\n');
   const { Page } = compile('export class Page {\n' + boundary + '\n}', context);
   const page = Object.assign(new Page(), { settingsOpen: true, pageAlive: true, settingsPage: '设置',
     settingsScrollTimer: -1, settingsRootOffset: 0, materialListOffset: 0, settingsTransitionBusy: false,
+    materialListTopIndex: 0, materialListTopId: '', materialListTopInset: 0,
     revokeFontRoute() {}, revokeTextureRoute() {},
-    settingsScroller: { currentOffset: () => ({ yOffset: currentY }), scrollTo: target => changes.push(target.yOffset) }
+    materialCatalogIds: () => materialIds,
+    settingsScroller: { currentOffset: () => ({ yOffset: currentY }), scrollTo: target => changes.push(target.yOffset),
+      getItemRect: index => ({ index, y: -17, height: 72 }),
+      scrollToIndex: (index, _, align, options) => changes.push([index, align, options.extraOffset]) }
   });
   function frame() { for (const [timer, job] of jobs) { jobs.delete(timer); job(); } }
   page.rememberSettingsScroll();
@@ -243,4 +249,17 @@ test('settings root keeps its own scroll position across subpages and foreground
     frame();
   }
   assert.deepEqual(changes.slice(3), [0, 399, 147]);
+  page.settingsPage = '组件与卡片';
+  currentY = 199;
+  page.materialListIndexChanged(2);
+  assert.equal(page.materialListTopId, 'search');
+  page.settingsPage = '材质 / 搜索框';
+  page.settingsRouteChanged();
+  frame();
+  materialIds = ['hero', 'navigation', 'search'];
+  page.settingsPage = '组件与卡片';
+  page.settingsRouteChanged();
+  page.materialListIndexChanged(1);
+  frame();
+  assert.deepEqual(changes.at(-1), [3, 'start', 17]);
 });

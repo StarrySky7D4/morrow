@@ -33,6 +33,7 @@ import { StyledSelectField } from './StyledSelectField';
 import { componentDragBounds, ReorderLine, ReorderPreview } from './ReorderUi';
 import { EditorViewLease } from './EditorViewLease';
 import { SettingsPageTransition } from './SettingsPageTransition';
+import { SettingsGlassPanel } from './SettingsGlassPanel';
 import { AppearanceSlider } from './AppearanceSlider';
 import { CollapsiblePanel } from './CollapsiblePanel';
 import { WorkspaceSideFaces } from './WorkspaceSideFaces';
@@ -651,6 +652,9 @@ struct Index {
   private settingsScroller: Scroller = new Scroller();
   private settingsRootOffset: number = 0;
   private materialListOffset: number = 0;
+  private materialListTopIndex: number = 0;
+  private materialListTopId: string = '';
+  private materialListTopInset: number = 0;
   private settingsScrollTimer: number = -1;
   private workspaceScroller: Scroller = new Scroller();
   private detailScroller: Scroller = new Scroller();
@@ -749,15 +753,35 @@ struct Index {
   private rememberSettingsScroll(): void {
     if (!this.settingsOpen || this.settingsTransitionBusy || this.settingsScrollTimer !== -1) { return; }
     if (this.settingsPage === '设置') { this.settingsRootOffset = Math.max(0, this.settingsScroller.currentOffset().yOffset); }
-    else if (this.settingsPage === '组件与卡片') { this.materialListOffset = Math.max(0, this.settingsScroller.currentOffset().yOffset); }
+    else if (this.settingsPage === '组件与卡片') {
+      this.materialListOffset = Math.max(0, this.settingsScroller.currentOffset().yOffset);
+      if (this.materialListTopId) {
+        const row = this.settingsScroller.getItemRect(this.materialListTopIndex);
+        if (row.height > 0) { this.materialListTopInset = -row.y; }
+      }
+    }
+  }
+  private materialListIndexChanged(first: number): void {
+    if (!this.settingsOpen || this.settingsPage !== '组件与卡片' || this.settingsScrollTimer !== -1) { return; }
+    this.materialListTopIndex = first;
+    this.materialListTopId = this.materialCatalogIds()[first - 1] ?? '';
+    this.materialListTopInset = 0;
+    this.rememberSettingsScroll();
   }
   private restoreSettingsScroll(): void {
     if (this.settingsScrollTimer !== -1) { clearTimeout(this.settingsScrollTimer); }
     const page = this.settingsPage;
     this.settingsScrollTimer = setTimeout(() => {
       if (this.pageAlive && this.settingsOpen && this.settingsPage === page) {
-        const y = page === '设置' ? this.settingsRootOffset : page === '组件与卡片' ? this.materialListOffset : 0;
-        this.settingsScroller.scrollTo({ xOffset: 0, yOffset: y });
+        const index = page === '组件与卡片' && this.materialListTopId ?
+          this.materialCatalogIds().indexOf(this.materialListTopId) : -1;
+        if (index >= 0) {
+          this.settingsScroller.scrollToIndex(index + 1, false, ScrollAlign.START,
+            { extraOffset: LengthMetrics.vp(this.materialListTopInset) });
+        } else {
+          const y = page === '设置' ? this.settingsRootOffset : page === '组件与卡片' ? this.materialListOffset : 0;
+          this.settingsScroller.scrollTo({ xOffset: 0, yOffset: y });
+        }
       }
       this.settingsScrollTimer = -1;
     }, 16);
@@ -6688,7 +6712,10 @@ struct Index {
       .backgroundColor(this.section === section ? alpha(this.accent(), .13) :
         this.hoveredSection === section ? alpha(this.accent(), .065) : Color.Transparent)
       .animation({ duration: this.animateWorkspacePanels() ? 220 : 0, curve: Curve.EaseInOut })
-      .id('nav:' + section).accessibilityText(this.label(section)).onClick(() => this.navigate(section))
+      .overlay(this.AppearanceControlRelief('nav:' + section, this.section === section ? -1 : 0, this.round(12)))
+      .onAreaChange((_, area: Area) => this.rememberSurface('control:nav:' + section, 0, area))
+      .id('nav:' + section).accessibilityText(this.label(section)).accessibilitySelected(this.section === section)
+      .focusBox(this.appearanceFocusBox()).onClick(() => this.navigate(section))
       .onHover((hovered: boolean) => {
         if (hovered) { this.hoveredSection = section; }
         else if (this.hoveredSection === section) { this.hoveredSection = ''; }
@@ -7904,6 +7931,9 @@ struct Index {
     return Array.from(new Set<string>(['navigation', 'search', 'hero', 'appearance', 'corner-tips', 'daily', 'music', 'footer', 'quick', ...summaryMaterialIds, ...legacySummary, 'empty',
       ...this.cards.filter((c: CardView) => !c.deleted).map((c: CardView) => 'card:' + c.id), ...this.materials.map((m: MaterialChoice) => m.id)]));
   }
+  private materialCatalogIds(): string[] {
+    return this.themeOverridesMaterials() ? tipComponentIds : this.materialIds();
+  }
   private followIds(): string[] {
     return ['', ...Array.from(new Set<string>([...this.materialIds(), this.materialDraft.follow]))
       .filter((id: string) => id.length > 0 && canFollow(this.materials, this.materialDraft.id, id))];
@@ -8033,26 +8063,43 @@ struct Index {
       .id(id).enabled(this.colorTargetAvailable(target)).onClick(() => this.openColorCompass(target, id))
   }
   @Builder
-  MaterialList() {
-    Column({ space: 14 }) {
-      Text(this.t('为组件或单张卡片设置独立材质；未开启自定义时跟随空间外观。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).lineHeight(21).fontColor(this.muted()).width('100%')
-      ForEach(this.themeOverridesMaterials() ? tipComponentIds : this.materialIds(), (id: string) => {
-        Button({ type: ButtonType.Normal }) {
-          Row({ space: 12 }) {
-            this.Glyph(() => id.startsWith('card:') ? 0xf0023 : 0xf0258, 20, () => this.accent())
-            Column({ space: 5 }) {
-              Text(this.materialTitle(id)).fontFamily(this.fontFamily || 'HarmonyOS Sans')
-                .fontSize(14).fontColor(this.ink()).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-              Text(this.followDescription(id)).fontFamily(this.fontFamily || 'HarmonyOS Sans')
-                .fontSize(12).fontColor(this.muted()).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-            }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-            Text('›').fontSize(23).fontColor(this.muted()).accessibilityLevel('no')
-          }.width('100%')
-        }.padding(20).width('100%').id('component-entry:' + id).borderRadius(this.round(16))
-          .backgroundColor(Color.Transparent).linearGradient(this.glassPaint('readable').gradient)
-          .border({ width: this.styleEdgeWidth(), color: this.line() }).onClick(() => this.beginMaterial(id))
-      }, (id: string): string => id)
-    }.width('100%')
+  private MaterialListButton(id: string) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 16 }) {
+        Column({ space: 2 }) {
+          Text(this.materialTitle(id)).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+            .fontSize(16).fontColor(this.ink()).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(this.followDescription(id)).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+            .fontSize(14).fontColor(this.muted()).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+        Row() { this.Glyph(() => 0xf63a, 24, () => this.muted()) }.rotate({ angle: 180 })
+      }.width('100%')
+    }.width('100%').height(LayoutPolicy.wrapContent).constraintSize({ minHeight: 72 })
+      .padding({ left: 20, right: 20, top: 8, bottom: 8 }).backgroundColor(Color.Transparent)
+      .borderRadius(this.glassCorner(16)).focusBox(this.appearanceFocusBox()).id('component-entry:' + id)
+      .onClick(() => { this.rememberSettingsScroll(); this.beginMaterial(id); })
+  }
+  @Builder
+  private MaterialList() {
+    List({ space: 20, scroller: this.settingsScroller }) {
+      ListItem() {
+        Text(this.t('为组件或单张卡片设置独立材质；未开启自定义时跟随空间外观。'))
+          .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).lineHeight(22.4).fontColor(this.muted()).width('100%')
+      }
+      Repeat<string>(this.materialCatalogIds())
+        .each((entry: RepeatItem<string>) => {
+          ListItem() {
+            SettingsGlassPanel({ paint: this.glassPaint(), blurRadius: this.backdropRadius(this.glassPaint().blur),
+              corner: this.glassCorner(16), dark: this.dark, motion: this.liquidMotionEnabled(),
+              panelId: 'component-surface:' + entry.item, content: (): void => { this.MaterialListButton(entry.item) } })
+          }
+        })
+        .key((id: string): string => id)
+        .virtualScroll({ reusable: false })
+      ListItem() { this.AppearanceState() }
+    }.layoutWeight(1).width('100%').scrollBar(BarState.Off).contentEndOffset(20).cachedCount(2).id('settings-scroll')
+      .onAppear(() => this.restoreSettingsScroll()).onDidScroll(() => this.rememberSettingsScroll())
+      .onScrollIndex((first: number) => this.materialListIndexChanged(first))
   }
   @Builder
   TipInput(id: string, epoch: number, value: () => string) {
@@ -8136,8 +8183,7 @@ struct Index {
       }
       Text(this.t('空白条目会忽略 · 保存后生效'))
         .fontSize(11).fontColor(this.muted()).width('100%')
-    }.width('100%').padding(24).alignItems(HorizontalAlign.Start).borderRadius(this.round(20))
-      .linearGradient(this.gradient('', true)).id('tip-editor')
+    }.width('100%').padding(24).alignItems(HorizontalAlign.Start).id('tip-editor')
   }
   @Builder
   TipSettingsFooter() {
@@ -8239,8 +8285,7 @@ struct Index {
             .onClick(() => this.backSettings())
         }
       }.width('100%')
-    }.padding(24).width('100%').borderRadius(this.glassCorner(20)).backdropBlur(this.backdropRadius(this.glassPaint().blur))
-      .linearGradient(this.glassPaint().gradient).border(this.glassBorder())
+    }.padding(24).width('100%')
   }
   @Builder
   private MaterialModeChips() {
@@ -8298,14 +8343,17 @@ struct Index {
         }
       }.width('100%').alignItems(HorizontalAlign.Start)
         .enabled(this.editingOwnMaterial()).opacity(this.editingOwnMaterial() ? 1 : .45)
-    }.alignItems(HorizontalAlign.Start).padding(24).width('100%').borderRadius(this.glassCorner(20))
-      .backdropBlur(this.backdropRadius(this.glassPaint().blur)).linearGradient(this.glassPaint().gradient).border(this.glassBorder())
+    }.alignItems(HorizontalAlign.Start).padding(24).width('100%')
   }
   @Builder
   private MaterialEditor() {
     Column({ space: 20 }) {
-      this.MaterialPreviewSection()
-      this.MaterialParameters()
+      SettingsGlassPanel({ paint: this.glassPaint(), blurRadius: this.backdropRadius(this.glassPaint().blur),
+        corner: this.glassCorner(20), dark: this.dark, motion: this.liquidMotionEnabled(),
+        panelId: 'material-preview-settings', content: (): void => { this.MaterialPreviewSection() } })
+      SettingsGlassPanel({ paint: this.glassPaint(), blurRadius: this.backdropRadius(this.glassPaint().blur),
+        corner: this.glassCorner(20), dark: this.dark, motion: this.liquidMotionEnabled(),
+        panelId: 'material-parameters-settings', content: (): void => { this.MaterialParameters() } })
     }.width('100%').enabled(!this.materialSaving)
   }
   @Builder
@@ -8459,52 +8507,59 @@ struct Index {
             .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(18).fontColor(this.ink()).fontWeight(600)
             .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
         }.width('100%').padding({ top: 12, bottom: 12 })
-        Scroll(this.settingsScroller) {
-          Column({ space: 20 }) {
-            if (this.settingsPage === '设置') {
-              this.Appearance(true)
-              this.DailyPanel(true)
-              if (!this.textureVideoView.audible) { this.MusicPanel(true) }
-              this.Quote()
-            } else if (this.settingsPage === '插件管理' || this.settingsPage === '网络与文件访问') {
-              Column({ space: 12 }) {
-                PluginLibrary({ ioMode: this.settingsPage === '网络与文件访问',
-                  foreground: this.foreground, locale: this.locale, ink: this.ink(), muted: this.muted(),
-                  accent: this.accent(), line: this.line(), surface: this.surface(),
-                  radius: this.round(11), fontFamily: this.fontFamily || 'HarmonyOS Sans' })
-                if (this.settingsPage === '插件管理') {
-                  Divider().color(this.line())
-                  this.ThemeSettings()
+        if (this.settingsPage === '组件与卡片') {
+          this.MaterialList()
+        } else {
+          Scroll(this.settingsScroller) {
+            Column({ space: 20 }) {
+              if (this.settingsPage === '设置') {
+                this.Appearance(true)
+                this.DailyPanel(true)
+                if (!this.textureVideoView.audible) { this.MusicPanel(true) }
+                this.Quote()
+              } else if (this.settingsPage === '插件管理' || this.settingsPage === '网络与文件访问') {
+                Column({ space: 12 }) {
+                  PluginLibrary({ ioMode: this.settingsPage === '网络与文件访问',
+                    foreground: this.foreground, locale: this.locale, ink: this.ink(), muted: this.muted(),
+                    accent: this.accent(), line: this.line(), surface: this.surface(),
+                    radius: this.round(11), fontFamily: this.fontFamily || 'HarmonyOS Sans' })
+                  if (this.settingsPage === '插件管理') {
+                    Divider().color(this.line())
+                    this.ThemeSettings()
+                  }
+                }.width('100%').padding(19).borderRadius(this.glassCorner(22, 'panel:appearance'))
+                  .backdropBlur(this.backdropRadius(this.glassPaint('panel:appearance').blur)).linearGradient(this.glassPaint('panel:appearance').gradient)
+                  .border(this.glassBorder('appearance'))
+              } else if (this.settingsPage === '内容保护') {
+                Column() {
+                  LibraryProtection({ foreground: this.foreground, locale: this.locale, ink: this.ink(), muted: this.muted(),
+                    accent: this.accent(), line: this.line(), edgeWidth: this.styleEdgeWidth(), controlRadius: this.round(12),
+                    fontFamily: this.fontFamily || 'HarmonyOS Sans',
+                    appearanceForBackup: (): Promise<LibraryBackupAppearance | undefined> => this.appearanceForBackup() })
+                }.width('100%').padding(19).borderRadius(this.glassCorner(22, 'panel:appearance'))
+                  .backdropBlur(this.backdropRadius(this.glassPaint('panel:appearance').blur)).linearGradient(this.glassPaint('panel:appearance').gradient)
+                  .border(this.glassBorder('appearance'))
+              } else if (this.settingsPage.startsWith('材质 /')) {
+                if (this.tipSettingsRoute()) {
+                  SettingsGlassPanel({ paint: this.glassPaint(), blurRadius: this.backdropRadius(this.glassPaint().blur),
+                    corner: this.glassCorner(20), dark: this.dark, motion: this.liquidMotionEnabled(),
+                    panelId: 'material-tips-settings', content: (): void => { this.TipSettings() } })
                 }
-              }.width('100%').padding(19).borderRadius(this.glassCorner(22, 'panel:appearance'))
-                .backdropBlur(this.backdropRadius(this.glassPaint('panel:appearance').blur)).linearGradient(this.glassPaint('panel:appearance').gradient)
-                .border(this.glassBorder('appearance'))
-            } else if (this.settingsPage === '内容保护') {
-              Column() {
-                LibraryProtection({ foreground: this.foreground, locale: this.locale, ink: this.ink(), muted: this.muted(),
-                  accent: this.accent(), line: this.line(), edgeWidth: this.styleEdgeWidth(), controlRadius: this.round(12),
-                  fontFamily: this.fontFamily || 'HarmonyOS Sans',
-                  appearanceForBackup: (): Promise<LibraryBackupAppearance | undefined> => this.appearanceForBackup() })
-              }.width('100%').padding(19).borderRadius(this.glassCorner(22, 'panel:appearance'))
-                .backdropBlur(this.backdropRadius(this.glassPaint('panel:appearance').blur)).linearGradient(this.glassPaint('panel:appearance').gradient)
-                .border(this.glassBorder('appearance'))
-            } else if (this.settingsPage === '组件与卡片') { this.MaterialList() }
-            else if (this.settingsPage.startsWith('材质 /')) {
-              if (this.tipSettingsRoute()) { this.TipSettings() }
-              if (!this.themeOverridesMaterials()) { this.MaterialEditor() }
-              else if (!this.tipSettingsRoute()) {
-                Text(this.t('当前主题接管材质。关闭「主题材质与背景」后可继续编辑，原设置和草稿已保留。'))
-                  .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).lineHeight(22).fontColor(this.muted()).width('100%')
+                if (!this.themeOverridesMaterials()) { this.MaterialEditor() }
+                else if (!this.tipSettingsRoute()) {
+                  Text(this.t('当前主题接管材质。关闭「主题材质与背景」后可继续编辑，原设置和草稿已保留。'))
+                    .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).lineHeight(22).fontColor(this.muted()).width('100%')
+                }
               }
-            }
-            else if (this.settingsPage === '字体设置') { this.FontSettings() }
-            if (this.settingsPage !== '内容保护') {
-              if (this.settingsPage !== '设置' && this.settingsPage !== '插件管理' && this.settingsPage !== '网络与文件访问' &&
-                !this.tipSettingsRoute()) { this.AppearanceState() }
-            }
-          }.padding({ bottom: 24 }).width('100%')
-        }.layoutWeight(1).scrollBar(BarState.Off).width('100%').align(Alignment.TopStart).id('settings-scroll')
-          .onAppear(() => this.restoreSettingsScroll()).onDidScroll(() => this.rememberSettingsScroll())
+              else if (this.settingsPage === '字体设置') { this.FontSettings() }
+              if (this.settingsPage !== '内容保护') {
+                if (this.settingsPage !== '设置' && this.settingsPage !== '插件管理' && this.settingsPage !== '网络与文件访问' &&
+                  !this.tipSettingsRoute()) { this.AppearanceState() }
+              }
+            }.padding({ bottom: 24 }).width('100%')
+          }.layoutWeight(1).scrollBar(BarState.Off).width('100%').align(Alignment.TopStart).id('settings-scroll')
+            .onAppear(() => this.restoreSettingsScroll()).onDidScroll(() => this.rememberSettingsScroll())
+        }
         if (this.tipSettingsRoute()) { this.TipSettingsFooter() }
       }.width('100%').constraintSize({ maxWidth: 920 }).height('100%')
     }.width('100%').height('100%')
