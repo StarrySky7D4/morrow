@@ -53,6 +53,7 @@ export class MusicUiView {
   unsavedLyricsTrackId: string = '';
   unsavedLyricsTitle: string = '';
   footerText: string = '';
+  footerStatus: '' | '无时间轴' | '暂无歌词' | '尚未读取到歌词' = '';
 }
 export interface MusicUiCallbacks {
   action: (action: string, trackId: string, value: number, spoolId: string) => void;

@@ -247,8 +247,9 @@ export class MusicWorkbench {
           if (Number(line.time_ms) <= result.playback.positionMs) { result.footerText = line.text || '♪'; } else { break; }
         }
       } else if (currentLyrics && currentLyrics.text.trim()) {
-        result.footerText = currentLyrics.text.trim().split('\n')[0] + ' · 无时间轴';
-      } else { result.footerText += record.lyrics_byte_length === '0' ? ' · 暂无歌词' : ' · 歌词待读取'; }
+        result.footerText = currentLyrics.text.trim().split('\n')[0];
+        result.footerStatus = '无时间轴';
+      } else { result.footerStatus = record.lyrics_byte_length === '0' ? '暂无歌词' : '尚未读取到歌词'; }
     }
     return result;
   }

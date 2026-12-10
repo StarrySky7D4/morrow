@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+2026-12-10 **v193 / dev183** 对照 Flutter 的页脚翻译，鸿蒙在显示层应用歌词状态和切换按钮的界面语言。窄屏补测使用本机根目录完成六文件多选，重启后核对三首曲目及有效歌词。[v193 验证](../reports/ui-source/v193/validation.md)
+
 2026-12-10 **v192 / dev182** 对照 Windows 批量导入，自动匹配可忽略空白和超出曲库容量的同名 LRC。有效 LRC 继续按不区分大小写的主文件名匹配，随曲目写入 Rust 曲库。[v192 验证](../reports/ui-source/v192/validation.md)
 
 2026-12-10 **v191 / dev181** 对照 Flutter 的可选歌词正文，鸿蒙在歌词获得焦点后支持 `Ctrl+A`、`Ctrl+C` 和本机剪贴板。歌名和歌手搜索框复用编辑器使用的主题边线。[v191 验证](../reports/ui-source/v191/validation.md)

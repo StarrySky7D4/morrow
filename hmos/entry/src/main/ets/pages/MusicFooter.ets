@@ -18,7 +18,9 @@ export struct MusicFooterContent {
       this.view.library.tracks.some((track): boolean => track.track_id === this.view.playback.trackId);
   }
   private lyricOverride(): string | undefined {
-    return this.playing() && this.view.library.show_lyrics ? this.view.footerText : undefined;
+    if (!this.playing() || !this.view.library.show_lyrics) { return undefined; }
+    const status = this.view.footerStatus;
+    return status ? this.view.footerText + ' · ' + uiText(status, this.locale) : this.view.footerText;
   }
   private canToggle(): boolean {
     return this.playing() && this.view.controlsEnabled && this.view.canWrite && !this.view.working && !this.view.library.busy &&
@@ -35,7 +37,7 @@ export struct MusicFooterContent {
         family: this.fontFamily || 'HarmonyOS Sans', color: this.muted }).layoutWeight(1)
       Button({ type: ButtonType.Normal }) { Text(String.fromCodePoint(0xf06f9)).fontFamily('MorrowIcons').fontSize(17).fontColor(this.view.library.show_lyrics ? this.accent : this.muted) }
         .id('footer-lyrics-toggle').width(32).height(32).padding(0).backgroundColor(Color.Transparent).enabled(this.canToggle())
-        .accessibilityText(uiText(this.view.library.show_lyrics ? '底部提示与歌词' : '底部显示歌词', this.locale)).onClick((): void => this.toggleLyrics())
+        .accessibilityText(uiText(this.view.library.show_lyrics ? '底部显示提示语' : '底部显示歌词', this.locale)).onClick((): void => this.toggleLyrics())
     }.width('100%').padding({ left: 14, right: 14, top: 4, bottom: 4 })
   }
 }

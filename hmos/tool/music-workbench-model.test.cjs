@@ -875,8 +875,8 @@ test('footer matches Flutter before first timestamp, empty timed line, untimed f
  const f=fixture({initial:[timed],show:true});f.lyrics.set('A',{text,source:'local.lrc',lines:[{time_ms:'1000',text:'First'},{time_ms:'3000',text:''}],untimed:false});
  await f.controller.load();await f.controller.action('select','A');await settle();assert.equal(f.controller.view().footerText,'♪ A');f.players[0].listeners.timeUpdate(3500);assert.equal(f.controller.view().footerText,'♪');await f.controller.dispose();
  const raw=ready('A'),plainText='  First line\nSecond line';raw.lyric_source='local.txt';raw.lyrics_byte_length=String(Buffer.byteLength(plainText));
- const g=fixture({initial:[raw],show:true});g.lyrics.set('A',{text:plainText,source:'local.txt',lines:[],untimed:true});await g.controller.load();await g.controller.action('select','A');await settle();assert.equal(g.controller.view().footerText,'First line · 无时间轴');await g.controller.dispose();
- const h=fixture({initial:[ready('A')],show:true});await h.controller.load();await h.controller.action('select','A');await settle();assert.equal(h.controller.view().footerText,'♪ A · 暂无歌词');await h.controller.dispose();
+ const g=fixture({initial:[raw],show:true});g.lyrics.set('A',{text:plainText,source:'local.txt',lines:[],untimed:true});await g.controller.load();await g.controller.action('select','A');await settle();assert.equal(g.controller.view().footerText,'First line');assert.equal(g.controller.view().footerStatus,'无时间轴');await g.controller.dispose();
+ const h=fixture({initial:[ready('A')],show:true});await h.controller.load();await h.controller.action('select','A');await settle();assert.equal(h.controller.view().footerText,'♪ A');assert.equal(h.controller.view().footerStatus,'暂无歌词');await h.controller.dispose();
 });
 test('viewing other track full lyrics does not replace current track cached footer timeline',async()=>{
  const a=ready('A'),b=ready('B');for(const t of [a,b]){t.lyric_source='local.lrc';t.lyrics_byte_length='1';}

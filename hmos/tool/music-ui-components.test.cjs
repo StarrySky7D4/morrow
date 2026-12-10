@@ -192,6 +192,31 @@ test('actual Footer follows playing and lyrics flag, with default tips preserved
   h.view.library.show_lyrics = false; assert.equal(h.footer.lyricOverride(), undefined); h.footer.toggleLyrics(); assert.deepEqual(h.calls[1], ['lyrics_toggle', '', 1, '']);
   h.view.playback.trackId = 'track-a'; h.footer.toggleLyrics(); assert.equal(h.calls.length, 2); assert.equal(h.footer.lyricOverride(), undefined);
 });
+test('the footer translates lyric status in the selected language and preserves authored text', () => {
+  const h = harness();
+  h.view.playback.phase = 'playing';
+  h.view.library.show_lyrics = true;
+  h.view.footerText = '♪ 原曲名';
+  h.view.footerStatus = '暂无歌词';
+  const labels = {
+    zh: '暂无歌词', en: 'No lyrics', ja: '歌詞なし', ko: '가사 없음', de: 'Kein Liedtext',
+    fr: 'Sans paroles', es: 'Sin letras', pt: 'Sem letras', ru: 'Нет текста песни'
+  };
+  for (const [locale, label] of Object.entries(labels)) {
+    h.footer.locale = locale;
+    assert.equal(h.footer.lyricOverride(), `♪ 原曲名 · ${label}`);
+  }
+  h.footer.locale = 'en';
+  h.view.footerText = '歌词里的「无时间轴」';
+  h.view.footerStatus = '无时间轴';
+  assert.equal(h.footer.lyricOverride(), '歌词里的「无时间轴」 · No timing data');
+  h.view.footerStatus = '尚未读取到歌词';
+  assert.equal(h.footer.lyricOverride(), '歌词里的「无时间轴」 · No lyrics loaded');
+  h.view.footerStatus = '';
+  assert.equal(h.footer.lyricOverride(), '歌词里的「无时间轴」');
+  h.view.playback.phase = 'paused';
+  assert.equal(h.footer.lyricOverride(), undefined);
+});
 test('actual Footer rejects Unknown, cleanup, disabled and background persistent toggle', () => {
   const h = harness(); h.view.playback.phase = 'playing';
   for (const mutate of [() => h.view.library.unknown = true, () => h.view.library.original_mutation = 'original', () => h.view.canWrite = false,
