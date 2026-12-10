@@ -70,7 +70,7 @@ import { TextureLinkDialog } from './TextureLinkDialog';
 import { StudioDialogLayer } from './StudioDialogLayer';
 import { SurfaceRelief } from './SurfaceRelief';
 import { StyledInputFrame } from './StyledInputFrame';
-import { DetailTaskInputField } from './DetailTaskInputField';
+import { TaskAddInput } from './TaskAddInput';
 import { StyledCheckbox } from './StyledCheckbox';
 import { GlassShadows } from './GlassShadows';
 import { GlassBorderPaint, GlassMaterialRim, GlassMaterialAnimator, GlassPaint, GlassPaintScene, GlassShadowPaint,
@@ -5819,7 +5819,7 @@ struct Index {
   @Builder
   DetailTaskAddField(c: CardView, input: DetailTaskInput, epoch: number) {
     Column({ space: 6 }) {
-      DetailTaskInputField({ theme: this.inputAppearance(), value: this.activeDetailTaskInput(input)?.text ?? '',
+      TaskAddInput({ fieldId: 'detail-task-add-input', theme: this.inputAppearance(), value: this.activeDetailTaskInput(input)?.text ?? '',
         label: this.t('待办内容'), fontFamily: this.fontFamily || 'HarmonyOS Sans', ink: this.ink(), muted: this.muted(),
         controlEnabled: this.detailTaskInputEnabled(c, input, epoch),
         tabOrder: { backward: this.lastSavedTaskControl(c, '', epoch),
@@ -9856,18 +9856,18 @@ struct Index {
             }, (taskCard: CardView): string => taskCard.source)
             if (!this.current()?.deleted) {
               Column({ space: 6 }) {
-                TextInput({ text: this.taskText, placeholder: this.t('待办内容'), controller: this.taskController })
-                  .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.ink()).backgroundColor(this.glass()).width('100%')
-                  .enabled(this.editorTextEnabled('todos')).id('draft-todos').enterKeyType(EnterKeyType.Done).enableKeyboardOnFocus(false)
-                  .nextFocus({ backward: this.lastSavedTaskControl(this.current()!, owner, this.editorInputEpoch),
+                TaskAddInput({ fieldId: 'draft-todos', controller: this.taskController, theme: this.inputAppearance(),
+                  value: this.taskText, label: this.t('待办内容'), fontFamily: this.fontFamily || 'HarmonyOS Sans',
+                  ink: this.ink(), muted: this.muted(), controlEnabled: this.editorTextEnabled('todos'),
+                  tabOrder: { backward: this.lastSavedTaskControl(this.current()!, owner, this.editorInputEpoch),
                     forward: this.canAddEditorTask(owner) ? 'editor-task-add' :
-                      (this.current()!.tasks.length > 0 && this.canEditTasks() ? 'editor-task-complete-all' : '') })
-                  .onKeyPreIme((event: KeyEvent): boolean => this.pasteFromKeyboard(owner, 'todos', event))
-                  .onChange((s: string, preview?: PreviewText) => this.leaseTextChanged(owner, 'todos', s, preview))
-                  .onSubmit((): void => this.addEditorTask(owner))
-                  .onTextSelectionChange((start: number, end: number) => this.leaseSelectionChanged(owner, 'todos', start, end))
-                  .onFocus(() => this.leaseFocusChanged(owner, 'todos', true)).onBlur(() => this.leaseFocusChanged(owner, 'todos', false))
-                this.FieldCounter('todos')
+                      (this.current()!.tasks.length > 0 && this.canEditTasks() ? 'editor-task-complete-all' : '') },
+                  onKeyDown: (event: KeyEvent): boolean => this.pasteFromKeyboard(owner, 'todos', event),
+                  onInput: (text: string, preview?: PreviewText): void => this.leaseTextChanged(owner, 'todos', text, preview),
+                  onRange: (start: number, end: number): void => this.leaseSelectionChanged(owner, 'todos', start, end),
+                  onFieldFocus: (focused: boolean): void => this.leaseFocusChanged(owner, 'todos', focused),
+                  onSubmit: (): void => this.addEditorTask(owner) })
+                this.FieldCounter('todos', 18)
                 Button(this.t('添加待办'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
                   .alignSelf(ItemAlign.End).id('editor-task-add').enabled(this.canAddEditorTask(owner))
                   .nextFocus({ backward: 'draft-todos', forward: this.current()!.tasks.length > 0 ? 'editor-task-complete-all' : '' })

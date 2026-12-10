@@ -3,7 +3,7 @@ import { InputAppearance, alpha, defaultInputAppearance } from '../model/Appeara
 import { StyledInputFrame } from './StyledInputFrame';
 
 @Component
-export struct DetailTaskInputField {
+export struct TaskAddInput {
   @Prop theme: InputAppearance = defaultInputAppearance;
   @Prop value: string = '';
   @Prop label: string = '';
@@ -12,8 +12,13 @@ export struct DetailTaskInputField {
   @Prop muted: string = '#777184';
   @Prop controlEnabled: boolean = true;
   @Prop tabOrder: FocusMovement = {};
+  fieldId: string = '';
+  controller: TextInputController = new TextInputController();
   onInput: (text: string, preview?: PreviewText) => void = (_text: string, _preview?: PreviewText): void => {};
   onSubmit: () => void = (): void => {};
+  onRange: (start: number, end: number) => void = (_start: number, _end: number): void => {};
+  onFieldFocus: (focused: boolean) => void = (_focused: boolean): void => {};
+  onKeyDown: (event: KeyEvent) => boolean = (_event: KeyEvent): boolean => false;
 
   @State private focused: boolean = false;
   @State private labelWidth: number = 0;
@@ -27,8 +32,8 @@ export struct DetailTaskInputField {
 
   @Builder
   private Input() {
-    TextInput({ text: this.value, placeholder: this.labelFloats() ? '' : this.label })
-      .id('detail-task-add-input').accessibilityText(this.label)
+    TextInput({ text: this.value, placeholder: this.labelFloats() ? '' : this.label, controller: this.controller })
+      .id(this.fieldId).accessibilityText(this.label)
       .nextFocus(this.tabOrder)
       .fontFamily(this.fontFamily).fontSize(16).lineHeight(24).fontColor(this.ink)
       .placeholderFont({ size: 12, family: this.fontFamily }).placeholderColor(this.muted)
@@ -36,8 +41,11 @@ export struct DetailTaskInputField {
       .backgroundColor(Color.Transparent).focusBox({ strokeWidth: LengthMetrics.vp(0) })
       .caretColor(this.theme.accent).selectedBackgroundColor(alpha(this.theme.accent, .22))
       .enabled(this.controlEnabled).enableKeyboardOnFocus(false).enterKeyType(EnterKeyType.Done)
-      .onFocus((): void => { this.focused = true; }).onBlur((): void => { this.focused = false; })
+      .onFocus((): void => { this.focused = true; this.onFieldFocus(true); })
+      .onBlur((): void => { this.focused = false; this.onFieldFocus(false); })
+      .onKeyPreIme((event: KeyEvent): boolean => this.onKeyDown(event))
       .onChange((text: string, preview?: PreviewText): void => this.onInput(text, preview))
+      .onTextSelectionChange((start: number, end: number): void => this.onRange(start, end))
       .onSubmit((): void => this.onSubmit())
   }
 
