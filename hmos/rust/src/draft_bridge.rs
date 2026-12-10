@@ -149,6 +149,7 @@ pub struct Write {
     source_revision: String,
     expected_generation: String,
     operation_id: String,
+    source_task_operation: String,
     values: Option<Values>,
     assets: Vec<AssetSelection>,
 }
@@ -173,6 +174,7 @@ impl Write {
             source_revision: source_revision.to_string(),
             expected_generation: "0".into(),
             operation_id,
+            source_task_operation: String::new(),
             values: parent.values.as_ref().map(Into::into),
             assets: parent.assets.iter().map(|asset| {
                 let mut selection = AssetSelection::from(asset);
@@ -196,6 +198,7 @@ impl Write {
             source_revision: number(&self.source_revision)?,
             expected_generation: number(&self.expected_generation)?,
             operation_id: self.operation_id,
+            source_task_operation: self.source_task_operation,
             values: self.values.map(Into::into),
             assets: self.assets.into_iter().map(Into::into).collect(),
             ..Default::default()

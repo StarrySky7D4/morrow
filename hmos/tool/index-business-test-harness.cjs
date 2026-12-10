@@ -39,14 +39,14 @@ const names = ['save', 'businessPending', 'businessImportsReady', 'businessCurre
   'discardDraftConfirmed', 'closeEditor', 'keepDraftAndClose', 'beginRawFork', 'retryRawFork',
   'canPaste', 'canImportAttachment', 'importBoundary', 'newCardTodos', 'current', 'ownsEditorView',
   'draftField', 'directOwner', 'directValue', 'captureDirectInput', 'adoptExternalInput',
-  'retirementCapture', 'draftSelectionChanged', 'flushDraft'];
+  'retirementCapture', 'draftSelectionChanged', 'flushDraft', 'retryDraft', 'continueTaskDraft'];
 names.push('finishBusinessInput', 'continueBusinessHandoff', 'finishBusinessClose', 'refreshAfterBusiness',
   'workspaceReplyCards', 'reconcileBusinessHandoff');
 for (const name of ['editorIdleForRead', 'currentEditorCardComplete', 'recoverLinkedBusinessDraft', 'recoverCurrentBusinessChild',
   'prepareCurrentBusinessRecovery', 'installRecoveredBusinessChild']) if (!names.includes(name)) names.push(name);
 for (const name of ['taskCardComplete', 'taskContextCurrent', 'canTaskAction', 'taskAction', 'taskNoCommit', 'taskReplyCurrent', 'taskReceipt', 'taskRevisionLess',
   'taskMenu', 'detailTask', 'canChangeCard', 'confirmTaskChange', 't']) if (!names.includes(name)) names.push(name);
-names.push('sameTaskRows', 'taskCardCurrent', 'taskWriteReady', 'canSubmitTask', 'taskStages', 'taskExpectedRows',
+names.push('sameTaskRows', 'taskCardCurrent', 'taskWriteReady', 'canSubmitTask', 'taskStages', 'taskExpectedRows', 'renderedTaskEpoch',
   'bindDetailTasks', 'detailTaskReady', 'beginDetailTaskRename', 'detailTaskTextChanged', 'detailTaskInputCurrent',
   'finishDetailTaskInput', 'taskCommandForCard', 'submitDetailTaskText', 'detailTaskStageValue', 'chooseDetailTaskStage',
   'saveDetailTaskStage', 'confirmDetailTask', 'submitTaskOrder', 'copyTask', 'openTaskRename', 'moveSelectedTask',
@@ -168,8 +168,14 @@ function harness(options = {}) {
     if (p.action === 'draft_save') {
       const request = p.draft, next = m.nextGeneration(request.expected_generation);
       const child = state.current && state.current.scope.draft_id === request.draft_id;
-      const rawScope = child ? plain(state.current.scope) : { ...plain(scope), card_id: request.card_id, draft_id: request.draft_id,
+      const baseline = latestRaw?.scope.draft_id === request.draft_id ? latestRaw.scope : scope;
+      const rawScope = child ? plain(state.current.scope) : { ...plain(baseline), card_id: request.card_id, draft_id: request.draft_id,
         source_kind: request.source_kind, source_revision: request.source_revision };
+      if (request.source_task_operation) {
+        const card = page.cards.find(row => row.id === request.card_id && row.revision === request.source_revision);
+        assert.ok(card, 'controlled task successor receiver requires the accepted card');
+        rawScope.source = card.source;
+      }
       const raw = Object.assign(child ? m.copyRecord(state.current) : new m.DraftRecord(), { scope: rawScope, values: Object.assign(new m.Values(), plain(request.values),
         { assets: plain(request.assets) }), assets: request.assets.map(selection => {
           const old = (child ? state.current.assets : (latestRaw || record)?.assets || []).find(pin => pin.selection.asset_id === selection.asset_id);
@@ -324,7 +330,10 @@ function editorHarness(options = {}, profile = 'field') {
   page.directInput.canConfirm = () => options.directReady !== false;
   page.todoBusinessReady = options.todosReady !== false;
   page.draftFocusedFields = new Set(['title', 'description', 'hypothesis', 'conclusion', 'todos']);
-  if (existing) page.cards[0].tasks = [{ id: field ? 'task-fixture' : 'original-v2-task-id', text: field ? 'Task' : 'Existing task', completion: 0 }];
+  if (existing) {
+    page.cards[0].content_kind = 'v2';
+    page.cards[0].tasks = [{ id: field ? 'task-fixture' : 'original-v2-task-id', text: field ? 'Task' : 'Existing task', completion: 0 }];
+  }
   // Current actual builder callback, with its original guard behavior.
   const cancel = '.onClick(() => { this.taskEditId = \'\'; this.taskRenameText = \'\'; })';
   assert.ok(source.includes(cancel)); page.cancelRenameFromActualBuilder = function () { this.taskEditId = ''; this.taskRenameText = ''; };
@@ -349,12 +358,21 @@ function editorHarness(options = {}, profile = 'field') {
     const strict = p.action === 'editor_save', ordinary = !p.action.startsWith('editor_') && !p.action.startsWith('draft_') && p.action !== 'list';
     if (strict || ordinary) {
       const submission = strict ? JSON.parse(base.state.submission) : undefined, command = strict ? submission.business : p;
+      const taskCard = ordinary && ['task_add', 'task_rename'].includes(p.action) ?
+        plain(page.cards.find(card => card.id === p.id && card.source === p.source)) : undefined;
       const kind = field ? 'business-send' : 'business', count = events.filter(e => e.kind === kind).length + 1;
       events.push({ kind, command: plain(command), publication: submission && plain(submission.publication), serialized: wire, strict });
       if (options.businessEffect) await options.businessEffect({ command, count, page, draft, events });
       if (options.businessUnknown) throw Error('controlled business Unknown');
       if (options.businessResult) return typeof options.businessResult === 'function' ?
         options.businessResult({ command, count, page, draft, events }) : options.businessResult;
+      if (taskCard) {
+        taskCard.revision = m.nextGeneration(taskCard.revision);
+        taskCard.source = Buffer.from('task-source:' + command.operation).toString('hex');
+        if (p.action === 'task_add') taskCard.tasks.push({ id: p.task_id, text: p.text, completion: 0 });
+        else taskCard.tasks.find(task => task.id === p.task_id).text = p.text;
+        return { ok: true, error: '', effect: 'committed', receipt_revision: taskCard.revision, cards: [taskCard] };
+      }
     }
     return route();
   });

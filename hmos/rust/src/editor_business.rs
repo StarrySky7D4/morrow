@@ -364,6 +364,32 @@ fn historical_host(host: &morrow_core::dispatch::HostRuntime, card: &str, operat
         source,
     }))
 }
+
+pub(crate) fn task_successor(
+    host: &morrow_core::dispatch::HostRuntime,
+    card: &str,
+    operation: &str,
+    original: &[u8],
+) -> Result<CardRecord> {
+    let actual = historical_host(host, card, operation)?.ok_or("DraftTaskCommitMissing")?;
+    let source = actual.source.ok_or("DraftTaskSourceMissing")?;
+    if source.encode() != original
+        || source.summary().title != actual.result.summary().title
+        || source.attachments() != actual.result.attachments()
+    {
+        return Err("DraftTaskSourceChanged".into());
+    }
+    let previous_body = source.body();
+    let current_body = actual.result.body();
+    // Format-2 stage, task rows and retired TaskIds can change. Keep every
+    // other protobuf field byte-exact, including opaque extensions.
+    let previous = fields(&previous_body)?.into_iter().filter(|(tag, _, _, _)| !matches!(tag, 4 | 20 | 22));
+    let current = fields(&current_body)?.into_iter().filter(|(tag, _, _, _)| !matches!(tag, 4 | 20 | 22));
+    if !previous.map(|(_, _, raw, _)| raw).eq(current.map(|(_, _, raw, _)| raw)) {
+        return Err("DraftTaskCommitChangedOtherFields".into());
+    }
+    Ok(actual.result)
+}
 fn publication(
     engine: &Engine,
     value: &Submission,

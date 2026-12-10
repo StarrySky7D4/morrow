@@ -179,7 +179,7 @@ test('unknown rename preserves original request and frozen raw identity through 
   } finally { await h.close(); }
 });
 test('confirmed not-committed rename clears only frozen request, preserving user text', async () => {
-  const h = harness({ todos: 'independent todo', businessResult: { ok: false, effect: 'not_committed', error: 'synthetic rejection' } }); try {
+  const h = harness({ todos: 'independent todo', businessResult: { ok: false, effect: 'not_committed', error: 'synthetic rejection', receipt_revision: '' } }); try {
     h.page.renameTask(h.page.current().tasks[0]); h.page.taskRenameChanged('Original rename'); h.page.mutate('task_rename', h.page.current().tasks[0]);
     await settle(); assert.equal(h.business().length, 1); assert.equal(h.page.pending, ''); assert.equal(h.page.submittedRename, undefined);
     assert.equal(h.page.taskEditId, 'task-fixture'); assert.equal(h.page.taskRenameValue.text, 'Original rename');

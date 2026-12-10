@@ -482,6 +482,7 @@ class DraftWriteWire {
   assets: AssetSelection[] = [];
   expected_generation: string = '0';
   operation_id: string = '';
+  source_task_operation?: string;
 }
 
 class DraftCommandWire {
@@ -497,6 +498,7 @@ export class EditorDraftCoordinator {
   private journalGeneration: string = '0';
   private serialized: string | undefined = undefined;
   private frozen: Values | undefined = undefined;
+  private successorScope: DraftScope | undefined = undefined;
   private operation: string = '';
   private expected: string = '0';
   private inFlight: Promise<DraftRecord> | undefined = undefined;
@@ -572,6 +574,23 @@ export class EditorDraftCoordinator {
   // Pausing never cancels issued work or replaces complete current raw input.
   pauseWrites(): void { this.requireOpen(); this.paused = true; this.cancelTimer(); this.notify(); }
   resumeWrites(): void { this.requireOpen(); this.paused = false; this.schedule(); this.notify(); }
+
+  async followTask(revision: string, source: string, operation: string): Promise<void> {
+    this.requireWritable();
+    if (this.saving || this.outcomeUnknown || this.journalConflict || this.ownedScope.source_kind !== 0 ||
+      this.ownedConfirmed?.fork_link || this.ownedConfirmed?.business_link || !operation ||
+      revision !== nextGeneration(this.ownedScope.source_revision) || source === this.ownedScope.source ||
+      !/^(?:[0-9a-f]{2})+$/.test(source)) {
+      throw new Error('Draft cannot follow the committed task');
+    }
+    const target = copyScope(this.ownedScope);
+    target.source_revision = revision; target.source = source;
+    if (!this.ownedConfirmed) {
+      // An unchanged editor has no journal until it has input to retain.
+      this.ownedScope = target; this.lastError = ''; this.schedule(); this.notify(); return;
+    }
+    await this.start(false, target, operation);
+  }
 
   update(values: Values): void {
     this.requireOpen(); validateValues(values, !!this.ownedConfirmed?.fork_link || !!this.ownedConfirmed?.business_link);
@@ -654,7 +673,7 @@ export class EditorDraftCoordinator {
     }, this.debounce);
   }
 
-  private freeze(): void {
+  private freeze(successor?: DraftScope, taskOperation?: string): void {
     if (this.ownedConfirmed?.fork_link || this.ownedConfirmed?.business_link) {
       this.promoteForkAssets(this.ownedCurrent); this.forkOriginsPromoted = true;
     }
@@ -662,9 +681,11 @@ export class EditorDraftCoordinator {
     if (this.operation.length === 0) { throw new Error('Empty draft operation'); }
     this.expected = this.journalGeneration;
     nextGeneration(this.expected);
+    this.successorScope = successor;
     const command = new DraftCommandWire(); command.draft.card_id = this.ownedScope.card_id;
     command.draft.draft_id = this.ownedScope.draft_id; command.draft.source_kind = this.ownedScope.source_kind;
-    command.draft.source_revision = this.ownedScope.source_revision;
+    command.draft.source_revision = successor?.source_revision ?? this.ownedScope.source_revision;
+    command.draft.source_task_operation = taskOperation;
     for (const asset of this.frozen.assets) {
       if (asset.origin === 0 && this.ownedScope.source_kind !== 0 || asset.origin === 3 && this.expected === '0') {
         throw new Error('Draft asset has no confirmed source');
@@ -676,13 +697,13 @@ export class EditorDraftCoordinator {
     command.draft.operation_id = this.operation; this.serialized = JSON.stringify(command);
   }
 
-  private start(retry: boolean): Promise<DraftRecord> {
+  private start(retry: boolean, successor?: DraftScope, taskOperation?: string): Promise<DraftRecord> {
     this.requireWritable();
     if (this.inFlight !== undefined) { return this.inFlight; }
     this.cancelTimer();
     if (!retry) {
-      try { this.freeze(); } catch (error) {
-        this.serialized = undefined; this.frozen = undefined;
+      try { this.freeze(successor, taskOperation); } catch (error) {
+        this.serialized = undefined; this.frozen = undefined; this.successorScope = undefined;
         this.lastError = String(error); this.outcomeUnknown = false; this.notify();
         return Promise.reject(error);
       }
@@ -712,7 +733,9 @@ export class EditorDraftCoordinator {
           throw new Error('Draft receipt changed a confirmed asset');
         }
       }
-      if (!sameScope(record.scope, this.ownedScope) || record.operation_id !== this.operation ||
+      const expectedScope = this.successorScope ?? this.ownedScope;
+      if (!sameScope(record.scope, expectedScope) ||
+        this.successorScope && record.scope.source !== expectedScope.source || record.operation_id !== this.operation ||
         !sameValues(record.values, frozen) || !record.active || !validGeneration(record.generation) ||
         record.generation !== nextGeneration(this.expected) || !validGeneration(record.current_generation)) {
         throw new Error('Draft receipt differs from original request');
@@ -720,8 +743,8 @@ export class EditorDraftCoordinator {
       if (!record.current_active || record.current_generation !== record.generation) {
         this.journalConflict = true; throw new Error('Draft journal advanced during save');
       }
-      this.ownedConfirmed = copyRecord(record); this.baseline = frozen;
-      this.journalGeneration = record.generation; this.serialized = undefined; this.frozen = undefined;
+      this.ownedConfirmed = copyRecord(record); this.baseline = frozen; this.ownedScope = expectedScope;
+      this.journalGeneration = record.generation; this.serialized = undefined; this.frozen = undefined; this.successorScope = undefined;
       this.outcomeUnknown = false; this.lastError = ''; scheduleNext = !retry; this.notify();
       return copyRecord(record);
     } catch (error) {
@@ -729,7 +752,7 @@ export class EditorDraftCoordinator {
         const rejected = !wasUnknown && error instanceof DraftSaveFailure && error.knownRejected;
         this.lastError = String(error); this.outcomeUnknown = !rejected;
         if (rejected) {
-          this.serialized = undefined; this.frozen = undefined;
+          this.serialized = undefined; this.frozen = undefined; this.successorScope = undefined;
           // A different S2 observed during S1 may debounce, never the rejected S1.
           scheduleNext = !retry && !sameValues(this.ownedCurrent, frozen);
         }

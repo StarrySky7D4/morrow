@@ -77,6 +77,15 @@ pub fn validate_request(request: &proto::WriteRequest) -> Result<()> {
     identity(&request.card_id)?;
     identity(&request.draft_id)?;
     identity(&request.operation_id)?;
+    if !request.source_task_operation.is_empty() {
+        identity(&request.source_task_operation)?;
+        if request.source_kind != 0
+            || request.expected_generation == 0
+            || request.source_task_operation == request.operation_id
+        {
+            return Err("invalid draft task source operation".into());
+        }
+    }
 
     let has_predecessor = match (
         request.predecessor_operation.is_empty(),

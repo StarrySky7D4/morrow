@@ -78,6 +78,83 @@ fn private_journal(host: &HostRuntime, request: &proto::WriteRequest) -> CardRec
 }
 
 #[test]
+fn task_receipt_advances_the_existing_draft_and_keeps_exact_history() {
+    let (_directory, path, mut host) = fixture();
+    let source = seed(&mut host, "draft-target");
+    let first = existing("initial-draft", 0, &source);
+    save(&mut host, &first, || 1).unwrap();
+    drop(host);
+
+    let mut engine = crate::Engine::open(&path).unwrap();
+    let task = serde_json::json!({
+        "action": "task_add", "id": "draft-target", "source": crate::hex(&source.encode()),
+        "operation": "add-task", "task_id": "stable-task", "text": "same"
+    });
+    engine.execute(serde_json::from_value(task).unwrap()).unwrap();
+    let current = engine.host.store_local().card("draft-target").unwrap().unwrap();
+    let start = engine.start;
+    let clock = || start.elapsed().as_millis() as u64 + 1;
+    let mut follow = existing("follow-task", 1, &current);
+    assert!(save(&mut engine.host, &follow, clock).is_err());
+    follow.source_task_operation = "add-task".into();
+    let advanced = save(&mut engine.host, &follow, clock).unwrap();
+    assert_eq!(advanced.slot.source_card, current.encode());
+    assert_eq!(advanced.slot.generation, 2);
+    assert_eq!(advanced.slot.request.as_ref().unwrap().values, first.values);
+    drop(engine);
+
+    let mut host = reopen(&path);
+    let replay = save(&mut host, &follow, || 1).unwrap();
+    assert!(replay.repeated);
+    assert_eq!(replay.slot, advanced.slot);
+    assert_eq!(list(&host).unwrap().len(), 1);
+    assert_eq!(read_history(&host, "draft-target", "draft-one", "initial-draft").unwrap().slot.source_card,
+        source.encode());
+    let mut ordinary = existing("later-input", 2, &current);
+    ordinary.values.as_mut().unwrap().todos = Some(value("later raw todo"));
+    assert_eq!(save(&mut host, &ordinary, || 1).unwrap().slot.generation, 3);
+}
+
+#[test]
+fn task_source_rejects_an_unrelated_edit_and_a_superseded_receipt() {
+    for unrelated in [true, false] {
+        let (_directory, path, mut host) = fixture();
+        let source = seed(&mut host, "draft-target");
+        let first = existing("initial-draft", 0, &source);
+        save(&mut host, &first, || 1).unwrap();
+        drop(host);
+        let mut engine = crate::Engine::open(&path).unwrap();
+        let wire = if unrelated {
+            serde_json::json!({
+                "action": "favorite", "id": "draft-target", "source": crate::hex(&source.encode()),
+                "operation": "first-change", "flag": true
+            })
+        } else {
+            serde_json::json!({
+                "action": "task_add", "id": "draft-target", "source": crate::hex(&source.encode()),
+                "operation": "first-change", "task_id": "stable-task", "text": "same"
+            })
+        };
+        engine.execute(serde_json::from_value(wire).unwrap()).unwrap();
+        let successor = engine.host.store_local().card("draft-target").unwrap().unwrap();
+        if !unrelated {
+            let newer = serde_json::json!({
+                "action": "task_toggle", "id": "draft-target", "source": crate::hex(&successor.encode()),
+                "operation": "newer-change", "task_id": "stable-task", "flag": true
+            });
+            engine.execute(serde_json::from_value(newer).unwrap()).unwrap();
+        }
+        let mut follow = existing("follow-task", 1, &successor);
+        follow.source_task_operation = "first-change".into();
+        let error = save(&mut engine.host, &follow, || 1).err().unwrap();
+        assert_eq!(error, if unrelated { "DraftTaskCommitChangedOtherFields" } else { "draft source revision conflict" });
+        let saved = read(&engine.host, "draft-target", "draft-one").unwrap().unwrap();
+        assert_eq!(saved.slot.source_card, source.encode());
+        assert_eq!(saved.slot.request.as_ref().unwrap(), &first);
+    }
+}
+
+#[test]
 fn imported_windows_history_stays_read_only_after_reopen_and_export() {
     let (_directory, path, mut host) = fixture();
     let mut saved = request("windows-history-test-import", 0);

@@ -157,7 +157,7 @@ interface ColorCompassSession { target: ColorCompassTarget; route: string; mater
 type StudioDialogKind = '' | 'drafts' | 'editor' | 'detail' | 'codex' | 'attachment' | 'import-decisions' |
   'lyrics' | 'lyrics-search' | 'texture' | 'color-compass';
 interface DetailTaskInput { incarnation: number; taskId: string; source: string; text: string; composing: boolean; }
-interface EditorTaskListContext { epoch: number; renameId: string; dirty: boolean; }
+interface EditorTaskListContext { renameId: string; dirty: boolean; }
 interface SavedTaskDrag {
   card: CardView;
   task: TaskView;
@@ -3211,9 +3211,17 @@ struct Index {
     finally { this.draftWorking = false; this.draftRetiring = false; }
   }
   private async retryDraft(): Promise<void> {
-    if (!this.editorDraft || this.draftWorking) { return; }
+    const draft = this.editorDraft, owner = this.editorViewOwner;
+    if (!draft || this.draftWorking) { return; }
+    const previous = draft.scope;
     this.draftWorking = true;
-    try { await this.editorDraft.retry(); }
+    try {
+      await draft.retry();
+      if (this.editorDraft === draft && this.ownsEditorView(owner) && draft.scope.source_revision !== previous.source_revision) {
+        this.draftSource = draft.scope.source;
+        this.draftConflict = this.current()?.source !== this.draftSource;
+      }
+    }
     catch (error) { this.message = '草稿核对失败：' + String(error); }
     finally { this.draftWorking = false; this.draftChanged(); }
   }
@@ -3495,13 +3503,23 @@ struct Index {
     const original = this.pending; const cmd = JSON.parse(original) as Command;
     const owner = this.editorViewOwner, selected = this.selected, detail = this.detailId, open = this.editorOpen;
     const replyDraft = this.editorDraft, replyIdentity = this.attachmentEditorIdentity, replyEpoch = this.editorInputEpoch;
-    const boundTask = cmd.action === 'task_toggle' || !!this.submittedTaskCard;
+    const taskCard = this.submittedTaskCard;
+    const boundTask = cmd.action === 'task_toggle' || !!taskCard;
+    const editorTask = open && !!taskCard;
+    const taskDraft = editorTask && replyDraft && !replyDraft.writesPaused ? replyDraft : undefined;
+    const capturedInput = editorTask && (cmd.action === 'task_add' || cmd.action === 'task_rename');
     const detailInput = this.submittedDetailTaskInput;
-    const acceptsTaskReply = (): boolean => !boundTask || this.taskReplyCurrent(original, cmd.id, owner, selected, detail, open, replyDraft, replyIdentity, replyEpoch);
+    const acceptsTaskReply = (): boolean => !boundTask || this.taskReplyCurrent(original, cmd.id, owner, selected, detail,
+      open, replyDraft, replyIdentity, capturedInput ? undefined : replyEpoch);
     if (!acceptsTaskReply()) { return; }
     let closeDeletedDetail = false;
     this.busy = true;
     try {
+      if (taskDraft) {
+        taskDraft.pauseWrites();
+        if (taskDraft.saving) { await taskDraft.settleIssued(); }
+        if (!acceptsTaskReply()) { return; }
+      }
       const result = await workbench.send(original);
       if (!acceptsTaskReply()) { return; }
       if (!result.ok) {
@@ -3544,7 +3562,12 @@ struct Index {
       // Keep its raw journal until an explicit task submission or handoff.
       const consumedInput = unchangedRaw && (cmd.action === 'create' ? !!completionValues && completionValues.todos.text === cmd.todos :
         (completionValues?.todos.text.length ?? 0) === 0);
-      if ((cmd.action === 'create' || cmd.action === 'edit') && !this.dirty && consumedInput) {
+      if (editorTask) {
+        if (taskDraft && taskCard && !this.draftCaptureIncomplete) {
+          taskDraft.resumeWrites();
+          await this.continueTaskDraft(taskDraft, owner, taskCard, cmd, result.receipt_revision);
+        }
+      } else if ((cmd.action === 'create' || cmd.action === 'edit') && !this.dirty && consumedInput) {
         // A business receipt does not certify later raw input. Retire only the
         // exact latest confirmed draft; otherwise keep the independent draft.
         if (completionValues && await this.closeSavedEditor(completionValues, this.submittedInputEpoch)) { this.editorOpen = false; }
@@ -3576,6 +3599,7 @@ struct Index {
       }
     }
     finally {
+      if (taskDraft && !taskDraft.disposed && taskDraft.writesPaused) { taskDraft.resumeWrites(); }
       this.busy = false;
       if (closeDeletedDetail && this.pageAlive && this.detailId === detail) { this.closeDetail(); }
     }
@@ -4077,12 +4101,14 @@ struct Index {
       }
       cmd.task_id = util.generateRandomUUID(true); cmd.text = this.taskText;
     }
-    this.submit(cmd);
+    if (this.editorOpen && (action === 'task_add' || action === 'task_rename')) {
+      this.submit(cmd, undefined, c, this.editorViewOwner, this.editorInputEpoch);
+    } else { this.submit(cmd); }
   }
-  private canEditTasks(): boolean {
+  private canEditTasks(renameId: string = ''): boolean {
     if (this.businessWorking || this.businessPending()) { return false; }
     return this.ready && !this.rawFork && !this.rawForkWorking && !this.editorBoundary && !this.editorViewRevoked && !this.attachmentWorking && !this.pasteWorking && !this.fieldValidationWorking && !this.busy && !this.draftWorking && !this.draftConflict && !this.draftCaptureIncomplete && !this.editorDraft?.unknown && this.pending.length === 0 &&
-      !!this.current() && !this.current()?.deleted && !this.dirty && this.taskEditId.length === 0;
+      !!this.current() && !this.current()?.deleted && !this.dirty && this.taskEditId === renameId;
   }
   private renameTask(task: TaskView): void {
     if (!this.canEditTasks()) { return; }
@@ -4095,7 +4121,10 @@ struct Index {
   }
   private confirmTaskChange(task?: TaskView, snapshot?: CardView, owner: string = '', epoch: number = -1): void {
     if (snapshot && (!task || !this.canTaskAction(snapshot, task, owner, epoch))) { return; }
-    if (!this.canEditTasks()) { return; }
+    const card = snapshot ?? this.current();
+    if (!card || !this.canEditTasks()) { return; }
+    const taskOwner = snapshot ? owner : this.editorViewOwner;
+    const taskEpoch = snapshot ? epoch : this.editorInputEpoch;
     const cmd = this.command(task ? 'task_remove' : 'task_complete_all');
     cmd.task_id = task?.id ?? ''; cmd.stage = this.current()?.stage ?? '';
     this.getUIContext().showAlertDialog({ title: task ? '移除待办' : '全部勾选并设置阶段',
@@ -4105,7 +4134,7 @@ struct Index {
         // Confirmation belongs to this exact card revision, never a later view.
         if ((!snapshot || !!task && this.canTaskAction(snapshot, task, owner, epoch)) &&
           this.canEditTasks() && this.selected === cmd.id && this.current()?.source === cmd.source) {
-          this.submit(cmd, undefined, snapshot, owner, epoch);
+          this.submit(cmd, undefined, card, taskOwner, taskEpoch);
         }
       } } });
   }
@@ -4983,20 +5012,21 @@ struct Index {
     const rendered = c.tasks.find((value: TaskView): boolean => value.id === task.id);
     return !!rendered && rendered.completion === task.completion && rendered.text === task.text;
   }
-  private taskWriteReady(c: CardView, owner: string): boolean {
+  private taskWriteReady(c: CardView, owner: string, renameId: string = ''): boolean {
     return !this.businessWorking && !this.businessPending() &&
       !this.rawFork && !this.rawForkWorking && !this.editorBoundary && !this.fieldValidationWorking &&
-      !this.draftRetiring && !this.draftRetirementUnknown && !this.draftRestoreInput && this.taskEditId.length === 0 &&
+      !this.draftRetiring && !this.draftRetirementUnknown && !this.draftRestoreInput && this.taskEditId === renameId &&
       !this.draftCaptureIncomplete && !this.editorDraft?.unknown && !this.draftConflict &&
       (!owner || !!this.editorDraft && !this.editorDraft.disposed && !this.editorDraft.conflicted && !this.editorDraft.writesPaused &&
         this.draftRetiredIdentity !== this.editorDraft.scope.draft_id) &&
-      (owner ? this.canEditTasks() : this.canChangeCard(c));
+      (owner ? this.canEditTasks(renameId) : this.canChangeCard(c));
   }
   private canTaskAction(c: CardView, task: TaskView, owner: string, epoch: number): boolean {
     return (owner !== '' || !this.detailTaskRename) && this.taskContextCurrent(c, task, owner, epoch) && this.taskWriteReady(c, owner);
   }
   private canSubmitTask(cmd: Command, c: CardView, owner: string, epoch: number, detailInput?: DetailTaskInput): boolean {
-    return cmd.id === c.id && cmd.source === c.source && this.taskCardCurrent(c, owner, epoch) && this.taskWriteReady(c, owner) &&
+    const renameId = owner && cmd.action === 'task_rename' ? cmd.task_id : '';
+    return cmd.id === c.id && cmd.source === c.source && this.taskCardCurrent(c, owner, epoch) && this.taskWriteReady(c, owner, renameId) &&
       (detailInput ? !owner && this.detailTaskInputCurrent(detailInput, cmd) : (owner !== '' || !this.detailTaskRename)) &&
       this.taskExpectedRows(c, cmd) !== undefined;
   }
@@ -5057,9 +5087,10 @@ struct Index {
       reply.effect === 'not_committed' && reply.receipt_revision === '';
   }
   private taskReplyCurrent(original: string, target: string, owner: string, selected: string, detail: string, open: boolean,
-    draft: EditorDraftCoordinator | undefined, identity: string, epoch: number): boolean {
+    draft: EditorDraftCoordinator | undefined, identity: string, epoch: number | undefined): boolean {
     return this.pageAlive && this.foreground && this.pending === original && this.selected === selected && this.detailId === detail &&
-      this.editorOpen === open && this.editorDraft === draft && this.attachmentEditorIdentity === identity && this.editorInputEpoch === epoch &&
+      this.editorOpen === open && this.editorDraft === draft && this.attachmentEditorIdentity === identity &&
+      (epoch === undefined || this.editorInputEpoch === epoch) &&
       (!selected || selected === target) && (!detail || detail === target) && (!open || selected === target) &&
       (!open || this.ownsEditorView(owner));
   }
@@ -5082,6 +5113,26 @@ struct Index {
     if (current.revision !== reply.receipt_revision) { return true; }
     const stage = cmd.action === 'stage' || cmd.action === 'task_complete_all' ? cmd.stage : original.stage;
     return !current.deleted && current.category === original.category && current.stage === stage && this.sameTaskRows(current.tasks, expected);
+  }
+  private async continueTaskDraft(draft: EditorDraftCoordinator, owner: string, before: CardView, command: Command,
+    receipt: string): Promise<void> {
+    const after = this.current(), scope = draft.scope;
+    if (this.editorDraft !== draft || !this.ownsEditorView(owner) || !after || after.id !== before.id ||
+      scope.card_id !== before.id || scope.source !== before.source || scope.source_revision !== before.revision ||
+      after.revision !== receipt || after.revision !== nextGeneration(before.revision) ||
+      after.title !== before.title || after.description !== before.description || after.hypothesis !== before.hypothesis ||
+      after.conclusion !== before.conclusion || after.favorite !== before.favorite || after.deleted_at !== before.deleted_at ||
+      JSON.stringify(after.assets) !== JSON.stringify(before.assets)) { return; }
+    if (this.editorValues.stage === before.stage && after.stage !== before.stage) {
+      this.editorValues.stage = after.stage; draft.update(copyValues(this.editorValues));
+    }
+    try {
+      await draft.followTask(after.revision, after.source, command.operation);
+      if (this.editorDraft === draft && this.ownsEditorView(owner)) { this.draftSource = draft.scope.source; }
+    } catch (_) {
+      // The task receipt is already accepted. An uncertain draft reply is
+      // reconciled through the draft writer's original frozen request.
+    }
   }
   private bindDetailTasks(cardId: string): void {
     const previous = this.detailTaskCard === cardId ? this.detailTaskAdd : undefined;
@@ -5180,23 +5231,30 @@ struct Index {
     try { await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, task.text)); }
     catch (_) { if (this.taskContextCurrent(c, task, owner, epoch)) { this.message = this.t('未能复制'); } }
   }
-  private taskMenu(c: CardView, task: TaskView, owner: string, epoch: number): MenuElement[] {
+  private renderedTaskEpoch(owner: string, epoch: number): number {
+    // The live editor can receive a caret event after the task row mounts.
+    return owner ? this.editorInputEpoch : epoch;
+  }
+  private taskMenu(c: CardView, task: TaskView, owner: string, epoch: number, liveEditorInput: boolean = false): MenuElement[] {
+    const inputEpoch = (): number => liveEditorInput ? this.renderedTaskEpoch(owner, epoch) : epoch;
+    const enabled = this.canTaskAction(c, task, owner, inputEpoch());
     const items: MenuElement[] = [];
     if (task.completion === 2 || task.completion === 0) {
-      items.push({ value: this.t('确认已完成'), enabled: this.canTaskAction(c, task, owner, epoch),
-        action: (): void => { this.taskAction(c, task, true, owner, epoch); } });
+      items.push({ value: this.t('确认已完成'), enabled,
+        action: (): void => { this.taskAction(c, task, true, owner, inputEpoch()); } });
     }
     if (task.completion === 2 || task.completion === 1) {
-      items.push({ value: this.t('确认未完成'), enabled: this.canTaskAction(c, task, owner, epoch),
-        action: (): void => { this.taskAction(c, task, false, owner, epoch); } });
+      items.push({ value: this.t('确认未完成'), enabled,
+        action: (): void => { this.taskAction(c, task, false, owner, inputEpoch()); } });
     }
-    const enabled = this.canTaskAction(c, task, owner, epoch);
-    items.push({ value: this.t('重命名'), enabled, action: (): void => this.openTaskRename(c, task, owner, epoch) });
-    items.push({ value: this.t('上移'), enabled: enabled && c.tasks[0]?.id !== task.id, action: (): void => this.moveSelectedTask(c, task, owner, epoch, -1) });
+    items.push({ value: this.t('重命名'), enabled, action: (): void => this.openTaskRename(c, task, owner, inputEpoch()) });
+    items.push({ value: this.t('上移'), enabled: enabled && c.tasks[0]?.id !== task.id,
+      action: (): void => this.moveSelectedTask(c, task, owner, inputEpoch(), -1) });
     items.push({ value: this.t('下移'), enabled: enabled && c.tasks[c.tasks.length - 1]?.id !== task.id,
-      action: (): void => this.moveSelectedTask(c, task, owner, epoch, 1) });
-    items.push({ value: this.t('复制'), enabled: this.taskContextCurrent(c, task, owner, epoch), action: (): void => { this.copyTask(c, task, owner, epoch); } });
-    items.push({ value: this.t('移除待办'), enabled, action: (): void => this.removeSelectedTask(c, task, owner, epoch) });
+      action: (): void => this.moveSelectedTask(c, task, owner, inputEpoch(), 1) });
+    items.push({ value: this.t('复制'), enabled: this.taskContextCurrent(c, task, owner, inputEpoch()),
+      action: (): void => { this.copyTask(c, task, owner, inputEpoch()); } });
+    items.push({ value: this.t('移除待办'), enabled, action: (): void => this.removeSelectedTask(c, task, owner, inputEpoch()) });
     return items;
   }
   private openTaskRename(c: CardView, task: TaskView, owner: string, epoch: number): void {
@@ -5350,7 +5408,7 @@ struct Index {
           }
           this.TaskCompletionControl(c, task, owner, epoch)
           Text(task.text).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.ink()).layoutWeight(1)
-            .copyOption(CopyOptions.LocalDevice).bindContextMenuByResponseType(this.taskMenu(c, task, owner, epoch), ResponseType.RightClick)
+            .copyOption(CopyOptions.LocalDevice).bindContextMenuByResponseType(this.taskMenu(c, task, owner, epoch, true), ResponseType.RightClick)
         }.width('100%')
         if (c.content_kind === 'v2') { this.SavedTaskActions(c, task, owner, epoch) }
         this.TaskPendingDecision(c, task, owner, epoch)
@@ -5378,20 +5436,23 @@ struct Index {
   @Builder
   private SavedTaskActions(c: CardView, task: TaskView, owner: string, epoch: number) {
     Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End }) {
-      this.SavedTaskAction(0xf00d, 'rename', '重命名', task, owner, () => this.canTaskAction(c, task, owner, epoch),
-        () => this.openTaskRename(c, task, owner, epoch))
+      this.SavedTaskAction(0xf00d, 'rename', '重命名', task, owner,
+        () => this.canTaskAction(c, task, owner, this.renderedTaskEpoch(owner, epoch)),
+        () => this.openTaskRename(c, task, owner, this.renderedTaskEpoch(owner, epoch)))
       this.SavedTaskAction(0xe0a0, 'up', '上移', task, owner,
-        () => this.canTaskAction(c, task, owner, epoch) && c.tasks[0]?.id !== task.id,
-        () => this.moveSelectedTask(c, task, owner, epoch, -1))
+        () => this.canTaskAction(c, task, owner, this.renderedTaskEpoch(owner, epoch)) && c.tasks[0]?.id !== task.id,
+        () => this.moveSelectedTask(c, task, owner, this.renderedTaskEpoch(owner, epoch), -1))
       this.SavedTaskAction(0xe097, 'down', '下移', task, owner,
-        () => this.canTaskAction(c, task, owner, epoch) && c.tasks[c.tasks.length - 1]?.id !== task.id,
-        () => this.moveSelectedTask(c, task, owner, epoch, 1))
-      this.SavedTaskAction(0xe1bb, 'remove', '移除待办', task, owner, () => this.canTaskAction(c, task, owner, epoch),
-        () => this.removeSelectedTask(c, task, owner, epoch))
+        () => this.canTaskAction(c, task, owner, this.renderedTaskEpoch(owner, epoch)) && c.tasks[c.tasks.length - 1]?.id !== task.id,
+        () => this.moveSelectedTask(c, task, owner, this.renderedTaskEpoch(owner, epoch), 1))
+      this.SavedTaskAction(0xe1bb, 'remove', '移除待办', task, owner,
+        () => this.canTaskAction(c, task, owner, this.renderedTaskEpoch(owner, epoch)),
+        () => this.removeSelectedTask(c, task, owner, this.renderedTaskEpoch(owner, epoch)))
       Button('···', { type: ButtonType.Normal }).fontSize(20).fontColor(this.muted()).width(36).height(36).padding(0)
         .backgroundColor(Color.Transparent).borderRadius(this.round(8)).focusBox(this.appearanceFocusBox())
         .id((owner ? 'editor-task-menu:' : 'detail-task-menu:') + task.id).accessibilityText(this.t('待办操作') + '：' + task.text)
-        .enabled(this.taskContextCurrent(c, task, owner, epoch)).bindMenu(this.taskMenu(c, task, owner, epoch))
+        .enabled(this.taskContextCurrent(c, task, owner, this.renderedTaskEpoch(owner, epoch)))
+        .bindMenu(this.taskMenu(c, task, owner, epoch, true))
     }.width('100%')
   }
   @Builder
@@ -5450,14 +5511,14 @@ struct Index {
   @Builder
   TaskCompletionControl(c: CardView, task: TaskView, owner: string, epoch: number) {
     if (task.completion === 0 || task.completion === 1) {
-      StyledCheckbox({ checked: task.completion === 1, controlEnabled: this.canTaskAction(c, task, owner, epoch),
+      StyledCheckbox({ checked: task.completion === 1, controlEnabled: this.canTaskAction(c, task, owner, this.renderedTaskEpoch(owner, epoch)),
         theme: this.inputAppearance(), muted: this.muted() }) {
         Checkbox({ name: task.id, group: owner ? 'editor-tasks' : 'detail-tasks' }).select(task.completion === 1)
           .width(36).height(40).padding(0).selectedColor(Color.Transparent).unselectedColor(Color.Transparent)
           .mark({ strokeColor: Color.Transparent }).focusBox(this.appearanceFocusBox())
           .id((owner ? 'editor-task:' : 'detail-task:') + task.id).accessibilityText(task.text)
-          .enabled(this.canTaskAction(c, task, owner, epoch))
-          .onChange((value: boolean) => this.taskAction(c, task, value, owner, epoch))
+          .enabled(this.canTaskAction(c, task, owner, this.renderedTaskEpoch(owner, epoch)))
+          .onChange((value: boolean) => this.taskAction(c, task, value, owner, this.renderedTaskEpoch(owner, epoch)))
       }
     } else {
       Text(String.fromCodePoint(0xe30b)).fontFamily('MorrowIcons').fontSize(20).fontColor(this.muted()).width(36).textAlign(TextAlign.Center)
@@ -5473,12 +5534,14 @@ struct Index {
         Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End }) {
           Button(this.t('确认已完成'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
             .id((owner ? 'editor-task-complete:' : 'detail-task-complete:') + task.id)
-            .accessibilityText(this.t('确认已完成') + '：' + task.text).enabled(this.canTaskAction(c, task, owner, epoch))
-            .onClick(() => this.taskAction(c, task, true, owner, epoch))
+            .accessibilityText(this.t('确认已完成') + '：' + task.text)
+            .enabled(this.canTaskAction(c, task, owner, this.renderedTaskEpoch(owner, epoch)))
+            .onClick(() => this.taskAction(c, task, true, owner, this.renderedTaskEpoch(owner, epoch)))
           Button(this.t('确认未完成'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
             .id((owner ? 'editor-task-incomplete:' : 'detail-task-incomplete:') + task.id)
-            .accessibilityText(this.t('确认未完成') + '：' + task.text).enabled(this.canTaskAction(c, task, owner, epoch))
-            .onClick(() => this.taskAction(c, task, false, owner, epoch))
+            .accessibilityText(this.t('确认未完成') + '：' + task.text)
+            .enabled(this.canTaskAction(c, task, owner, this.renderedTaskEpoch(owner, epoch)))
+            .onClick(() => this.taskAction(c, task, false, owner, this.renderedTaskEpoch(owner, epoch)))
         }.width('100%')
       }.width('100%').padding({ left: 32, bottom: 4 })
     }
@@ -9196,10 +9259,10 @@ struct Index {
             }.width('100%')
             ForEach([this.current()!], (taskCard: CardView) => {
             // Rebind the rows once the editor exits a rename or returns to unchanged text.
-            ForEach([{ epoch: this.editorInputEpoch, renameId: this.taskEditId, dirty: this.dirty }],
+            ForEach([{ renameId: this.taskEditId, dirty: this.dirty }],
               (context: EditorTaskListContext) => {
             ForEach(taskCard.tasks, (task: TaskView) => {
-              this.SavedTaskRow(taskCard, task, owner, context.epoch)
+              this.SavedTaskRow(taskCard, task, owner, this.editorInputEpoch)
               if (context.renameId === task.id) {
                 ForEach([this.taskRenameOwner], (renameOwner: string) => {
                 Column({ space: 8 }) {
@@ -9219,6 +9282,7 @@ struct Index {
                       .id('editor-task-rename-cancel')
                       .enabled(!this.pasteWorking && !this.attachmentWorking && !this.busy && this.pending.length === 0).onClick(() => { this.taskEditId = ''; this.taskRenameText = ''; })
                     Button(this.t('保存')).fontSize(12).backgroundColor(this.accent())
+                      .id('editor-task-rename-save')
                       .enabled(!this.pasteWorking && !this.attachmentWorking && !this.fieldValidationWorking && !this.busy && this.pending.length === 0 && !this.dirty && this.taskRenameText.trim().length > 0 && this.inputReadyFor('task_rename'))
                       .onClick(() => this.mutate('task_rename', task))
                   }.width('100%')
@@ -9226,7 +9290,7 @@ struct Index {
                 }, (renameOwner: string): string => renameOwner)
               }
             }, (task: TaskView) => task.id + ':' + task.completion.toString() + ':' + task.text)
-            }, (context: EditorTaskListContext): string => context.epoch.toString() + ':' + context.renameId + ':' + context.dirty)
+            }, (context: EditorTaskListContext): string => context.renameId + ':' + context.dirty)
             }, (taskCard: CardView): string => taskCard.source)
             if (!this.current()?.deleted) {
               Row({ space: 8 }) {
@@ -9236,7 +9300,7 @@ struct Index {
               .onChange((s: string, preview?: PreviewText) => this.leaseTextChanged(owner, 'todos', s, preview))
                   .onTextSelectionChange((start: number, end: number) => this.leaseSelectionChanged(owner, 'todos', start, end)).onFocus(() => this.leaseFocusChanged(owner, 'todos', true)).onBlur(() => this.leaseFocusChanged(owner, 'todos', false)).layoutWeight(1)
                 Button(this.t('+'), { type: ButtonType.Normal }).fontSize(21).fontColor(this.accent()).width(36).height(36).padding(0).backgroundColor('#147662BA').borderRadius(10)
-                  .onClick(() => this.mutate('task_add')).enabled(this.canEditTasks())
+                  .id('editor-task-add').onClick(() => this.mutate('task_add')).enabled(this.canEditTasks())
               }
               this.FieldCounter('todos')
               if ((this.current()?.tasks.length ?? 0) > 0) {

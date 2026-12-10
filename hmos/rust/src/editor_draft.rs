@@ -197,6 +197,10 @@ pub(crate) fn decode_body(raw: &[u8]) -> Result<proto::Slot> {
         if request.expected_generation == 0 { crate::editor_handoff::validate_first(request)?; }
         else { phase_request(request)?; }
     } else { phase_request(request)?; }
+    if !request.source_task_operation.is_empty() &&
+        (slot.development_fork_link.is_some() || slot.development_business_link.is_some()) {
+        return Err("DraftTaskSourceRequiresOrdinaryDraft".into());
+    }
     if slot.parent_link.is_some()
         || slot.retirement.is_some()
         || !slot.predecessor_card.is_empty()
@@ -580,13 +584,32 @@ fn save_internal(
         }
         let original = slot.request.as_ref().expect("validated request");
         if original.source_kind != request.source_kind
-            || original.source_revision != request.source_revision
             || original.predecessor_operation != request.predecessor_operation
             || original.predecessor_sha256 != request.predecessor_sha256
         {
             return Err("draft baseline cannot silently change".into());
         }
-        slot.source_card.clone()
+        if request.source_task_operation.is_empty() {
+            if original.source_revision != request.source_revision {
+                return Err("draft baseline cannot silently change".into());
+            }
+            slot.source_card.clone()
+        } else {
+            if slot.development_fork_link.is_some() || slot.development_business_link.is_some() {
+                return Err("DraftTaskSourceRequiresOrdinaryDraft".into());
+            }
+            let source = crate::editor_business::task_successor(
+                host, &request.card_id, &request.source_task_operation, &slot.source_card,
+            )?;
+            validate_source(&source)?;
+            let encoded = source.encode();
+            let current = host.store_local().card(&request.card_id).map_err(err)?;
+            if source.summary().revision != request.source_revision
+                || current.as_ref().map(CardRecord::encode).as_ref() != Some(&encoded) {
+                return Err("draft source revision conflict".into());
+            }
+            encoded
+        }
     } else if let Some(parent) = parent {
         parent.source_card.clone()
     } else if request.source_kind == 1 {

@@ -9,9 +9,7 @@ function fixture(t,options={}){
  const h=harness({mode:'edit'}),p=h.page;t.after(()=>{assertSourceUnchanged();h.dispose();});
  const card={...plain(p.cards[0]),content_kind:'v2',tasks:options.tasks||[{id:'task-a',text:'same',completion:2},{id:'task-b',text:'same',completion:2}]};
  p.cards=[card];p.detailId=options.editor?'':card.id;p.editorOpen=!!options.editor;
- // A nonempty independent raw todo prevents unrelated business continuation;
- // the actual submit still flushes the original draft before task dispatch.
- h.adopt('todos','independent raw todo');
+ if(!options.clean) h.adopt('todos','independent raw todo');
  const history=new Map(),mutationWires=[];let stored=plain(card);
  function receive(wire,c){
   if(history.has(c.operation)){const prior=history.get(c.operation);assert.equal(wire,prior.wire);return {ok:true,error:'',effect:'committed',receipt_revision:prior.revision,cards:[plain(stored)],drafts:[]};}
@@ -29,7 +27,7 @@ function fixture(t,options={}){
 function actualCallback(kind,p,c,task,owner,epoch){
  const start=source.indexOf('  '+(kind==='checkbox'?'TaskCompletionControl':'TaskPendingDecision')+'(');
  const end=source.indexOf('\n  '+(kind==='checkbox'?'@Builder':'private pageCards('),start+1),body=source.slice(start,end);
- const re=kind==='checkbox'?/\.onChange\((\(value: boolean\) => this\.taskAction\(c, task, value, owner, epoch\))\)/g:/\.onClick\((\(\) => this\.taskAction\(c, task, (?:true|false), owner, epoch\))\)/g;
+ const re=kind==='checkbox'?/\.onChange\((\(value: boolean\) => this\.taskAction\(c, task, value, owner, this\.renderedTaskEpoch\(owner, epoch\)\))\)/g:/\.onClick\((\(\) => this\.taskAction\(c, task, (?:true|false), owner, this\.renderedTaskEpoch\(owner, epoch\)\))\)/g;
  const arrows=[...body.matchAll(re)].map(x=>x[1]);assert.equal(arrows.length,kind==='checkbox'?1:2,'exact actual UI callbacks');
  const code=ts.transpileModule('exports.callbacks=['+arrows.join(',')+'];',{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.CommonJS}}).outputText;
  const context={exports:{},c,task,owner,epoch};vm.runInNewContext('(function(){'+code+'}).call(page)',{...context,page:p});return context.exports.callbacks;
@@ -48,6 +46,66 @@ test('actual pending button callbacks send true/false per TaskId in detail and e
 test('duplicate names are decided independently on actual revised snapshot, preserving order and distinct operations',async t=>{
  const h=fixture(t);await h.decision(h.snapshot(),'task-a',true);await h.decision(h.snapshot(),'task-b',false);assert.deepEqual(plain(h.p.cards[0].tasks).map(task=>[task.id,task.completion]),[['task-a',1],['task-b',0]]);
  const commands=h.mutationWires.map(JSON.parse);assert.notEqual(commands[0].operation,commands[1].operation);assert.notEqual(commands[0].source,commands[1].source);assert.equal(h.p.cards[0].tasks.every(task=>task.text==='same'),true);
+});
+test('an open editor follows consecutive task receipts while retaining its raw journal and owner',async t=>{
+ for(const clean of [true,false]){
+  const h=fixture(t,{editor:true,clean}),s=h.snapshot(),scope=h.draft.scope;
+  await h.decision(s,'task-a',true);
+  await h.decision(h.snapshot(),'task-b',false);
+  assert.deepEqual(plain(h.p.cards[0].tasks.map(row=>[row.id,row.completion])),[['task-a',1],['task-b',0]]);
+  assert.equal(h.draft.scope.source,h.p.cards[0].source);
+  assert.equal(h.draft.scope.source_revision,'9');
+  assert.equal(h.draft.scope.draft_id,scope.draft_id);
+  assert.equal(h.p.editorViewOwner,s.owner);
+  assert.equal(h.p.draftConflict,false);
+  assert.equal(h.draft.current.todos.text,clean?'':'independent raw todo');
+  const saves=h.calls.map(JSON.parse).filter(cmd=>cmd.action==='draft_save').map(cmd=>cmd.draft);
+  assert.equal(saves.length,clean?0:3);
+  if(!clean)assert.deepEqual(saves.slice(1).map(draft=>draft.source_task_operation),h.mutationWires.map(wire=>JSON.parse(wire).operation));
+ }
+});
+
+test('visible editor controls take new input versions while an old card snapshot remains ineligible',async t=>{
+ const h=fixture(t,{editor:true,tasks:[{id:'a',text:'ordinary',completion:0}]}),s=h.snapshot();
+ const [checkbox]=actualCallback('checkbox',h.p,s.card,s.card.tasks[0],s.owner,s.epoch);
+ const menu=h.p.taskMenu(s.card,s.card.tasks[0],s.owner,s.epoch,true);
+ h.adopt('todos','new raw input after the task row mounted');
+ assert.notEqual(h.p.editorInputEpoch,s.epoch);
+ await checkbox(true);
+ assert.equal(h.p.cards[0].tasks[0].completion,1);
+ assert.equal(h.draft.current.todos.text,'new raw input after the task row mounted');
+ menu[0].action();
+ await settle();
+ assert.equal(h.mutationWires.length,1);
+});
+
+test('a lost draft continuation reply retains the exact request and reconciles without another task command',async t=>{
+ const h=fixture(t,{editor:true}),s=h.snapshot(),attempts=[];
+ h.setRawIntercept(async wire=>{
+  if(JSON.parse(wire).draft.source_task_operation){attempts.push(wire);if(attempts.length===1)throw Error('lost draft continuation');}
+ });
+ await h.decision(s,'task-a',true);
+ assert.equal(h.p.cards[0].tasks[0].completion,1);
+ assert.equal(h.p.pending,'');
+ assert.equal(h.draft.pending,attempts[0]);
+ assert.equal(h.p.draftConflict,true);
+ await h.p.retryDraft();
+ assert.deepEqual(attempts,[attempts[0],attempts[0]]);
+ assert.equal(h.draft.scope.source,h.p.cards[0].source);
+ assert.equal(h.p.draftConflict,false);
+ assert.equal(h.mutationWires.length,1);
+});
+
+test('a historical task receipt cannot move a draft to another operation’s card revision',async t=>{
+ const h=fixture(t,{editor:true,reply:(_wire,_cmd,receive)=>{
+  const reply=receive();reply.cards[0].revision='9';reply.cards[0].source='ffff';reply.cards[0].title='Later unrelated edit';return reply;
+ }});
+ const s=h.snapshot();await h.decision(s,'task-a',true);
+ assert.equal(h.p.cards[0].revision,'9');
+ assert.equal(h.draft.scope.source,s.card.source);
+ assert.equal(h.p.draftConflict,true);
+ assert.equal(h.draft.current.todos.text,'independent raw todo');
+ assert.equal(h.calls.map(JSON.parse).filter(cmd=>cmd.draft?.source_task_operation).length,0);
 });
 test('actual ordinary checkbox callbacks preserve 0/1 explicit directions without pending promotion',async t=>{
  for(const editor of [false,true])for(const completion of [0,1]){const h=fixture(t,{editor,tasks:[{id:'a',text:'ordinary',completion}]}),s=h.snapshot();

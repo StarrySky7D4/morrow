@@ -45,6 +45,9 @@ message WriteRequest {
   repeated AssetSelection assets = 10;
   // 0 existing card (compatible default), 1 new card with no source record.
   uint32 source_kind = 11;
+  reserved 12 to 14; // Windows commit and capture fields.
+  // Optional committed TaskId operation advancing an existing HMOS draft.
+  string source_task_operation = 100;
 }
 
 message StoredAsset {
