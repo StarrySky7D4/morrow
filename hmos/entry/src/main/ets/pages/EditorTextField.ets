@@ -1,4 +1,5 @@
 import { LengthMetrics } from '@kit.ArkUI';
+import { pasteboard } from '@kit.BasicServicesKit';
 import { alpha } from '../model/Appearance';
 import { DocumentSelection, documentSelectionKey, selectionToDocumentBoundary } from '../model/DocumentSelection';
 
@@ -151,6 +152,25 @@ export struct EditorTextField {
     }
   }
 
+  private copySelection(): boolean {
+    if (!this.ready || this.settingText || this.activePreview || this.controller.getPreviewText()?.value.length ||
+      this.controller.getStyledString()?.getString() !== this.committed) { return false; }
+    const range = this.controller.getSelection();
+    const start = range?.start, end = range?.end;
+    if (start === undefined || end === undefined || !Number.isInteger(start) || !Number.isInteger(end) ||
+      start === end || Math.min(start, end) < 0 || Math.max(start, end) > this.committed.length) { return false; }
+    // These are plain editing fields. The native styled copy also publishes HTML,
+    // which the rich paste flow would preserve as an extra attachment.
+    const text = this.committed.slice(Math.min(start, end), Math.max(start, end));
+    try {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
+      const properties = data.getProperty(); properties.shareOption = pasteboard.ShareOption.LOCALDEVICE;
+      data.setProperty(properties);
+      pasteboard.getSystemPasteboard().setDataSync(data);
+      return true;
+    } catch (_) { return false; }
+  }
+
   private userInput(): void {
     this.nativePastePending = false;
     this.onNativeInteraction();
@@ -184,6 +204,16 @@ export struct EditorTextField {
       .constraintSize({ minHeight: this.fieldHeight(this.minLines), maxHeight: this.fieldHeight(this.maxLines) }).width('100%')
       .enableKeyboardOnFocus(false).enabled(this.editingEnabled).accessibilityText(this.label).id(this.fieldId)
       .onReady(() => this.nativeReady())
+      .onCopy((event: CopyEvent) => {
+        if (event.preventDefault && this.copySelection()) { event.preventDefault(); }
+      })
+      .onCut((event: CutEvent) => {
+        if (event.preventDefault && this.editingEnabled && this.copySelection()) {
+          event.preventDefault();
+          this.userInput();
+          this.controller.deleteBackward();
+        }
+      })
       .onPaste(() => { this.nativePastePending = this.ready; })
       .onTouch((event: TouchEvent) => {
         if (event.type === TouchType.Down) { this.documentSelection = undefined; this.userInput(); }

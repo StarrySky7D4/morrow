@@ -119,6 +119,38 @@ test('closing the paste menu does not replace a live native selection with the r
   assert.deepEqual(events, [['ready'], ['range', 10, 10]]);
 });
 
+test('copy writes only the committed UTF-16 selection as local plain text', () => {
+  const written = [];
+  context.pasteboard = {
+    MIMETYPE_TEXT_PLAIN: 'text/plain', ShareOption: { LOCALDEVICE: 1 },
+    createData(type, text) {
+      return { type, text, getProperty: () => ({ shareOption: 2 }),
+        setProperty(properties) { this.shareOption = properties.shareOption; } };
+    },
+    getSystemPasteboard: () => ({ setDataSync: ({ type, text, shareOption }) => written.push({ type, text, shareOption }) })
+  };
+  const { field, native, events } = mount('alpha\n候😀选\nomega', { singleLine: false });
+  native.selection = { start: 10, end: 6 };
+  assert.equal(field.copySelection(), true);
+  assert.deepEqual(written, [{ type: 'text/plain', text: '候😀选', shareOption: 1 }]);
+  assert.deepEqual(native.getSelection(), { start: 10, end: 6 });
+
+  native.selection = { start: 6, end: 6 };
+  assert.equal(field.copySelection(), false);
+  native.selection = { start: 6, end: 40 };
+  assert.equal(field.copySelection(), false);
+  native.selection = { start: 6, end: 10 };
+  native.preview = { value: '候', offset: 6 };
+  assert.equal(field.copySelection(), false);
+  native.preview = { value: '', offset: -1 };
+  context.pasteboard.getSystemPasteboard = () => ({ setDataSync: () => { throw new Error('clipboard busy'); } });
+  assert.equal(field.copySelection(), false);
+  field.aboutToDisappear();
+  assert.equal(field.copySelection(), false);
+  assert.equal(written.length, 1);
+  assert.deepEqual(events, [['ready']]);
+});
+
 function chord(keyCode, options = {}) {
   const modifiers = options.modifiers ?? ['Ctrl', 'Shift'];
   return { type: KeyType.Down, keyCode, metaKey: 0, isNumLockOn: false, ...options,
