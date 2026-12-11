@@ -1072,10 +1072,10 @@ struct Index {
   private workspaceUsesHardwareKeyboard(): boolean {
     return this.viewportWidth >= 1050 && !this.workspaceSoftKeyboard;
   }
-  private toggleWorkspaceSoftKeyboard(): void {
-    if (!this.workbenchShortcutAvailable()) { return; }
+  private toggleWorkspaceSoftKeyboard(buttonId: string, available: boolean): void {
+    if (!available) { return; }
     const focus = this.getUIContext().getFocusController();
-    try { focus.requestFocus('workspace-soft-keyboard'); }
+    try { focus.requestFocus(buttonId); }
     catch (_) { focus.clearFocus(); }
     this.workspaceSoftKeyboard = !this.workspaceSoftKeyboard;
   }
@@ -6193,7 +6193,7 @@ struct Index {
     Column({ space: 6 }) {
       TaskAddInput({ fieldId: 'detail-task-add-input', theme: this.inputAppearance(), value: this.activeDetailTaskInput(input)?.text ?? '',
         label: this.t('待办内容'), fontFamily: this.fontFamily || 'HarmonyOS Sans', ink: this.ink(), muted: this.muted(),
-        controlEnabled: this.detailTaskInputEnabled(c, input, epoch),
+        controlEnabled: this.detailTaskInputEnabled(c, input, epoch), hardwareKeyboard: this.workspaceUsesHardwareKeyboard(),
         tabOrder: { backward: this.lastSavedTaskControl(c, '', epoch),
           forward: this.detailTaskCanSave(c, input, epoch) ? 'detail-task-add' : 'detail-stage' },
         onInput: (text: string, preview?: PreviewText): void => this.detailTaskTextChanged(c.id, input, text, preview),
@@ -6210,6 +6210,7 @@ struct Index {
       .id(form.fieldId).accessibilityText(this.t('待办内容'))
       .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.ink())
       .height(44).width('100%').backgroundColor(Color.Transparent).enableKeyboardOnFocus(false)
+      .customKeyboard(this.workspaceUsesHardwareKeyboard() ? HardwareKeyboard : undefined)
       .enterKeyType(EnterKeyType.Done).enabled(form.editable())
       .onChange((value: string, preview?: PreviewText): void => form.change(value, preview))
       .onFocus((): void => {
@@ -6262,8 +6263,11 @@ struct Index {
   private TaskRenamePanel(form: TaskRenameForm) {
     Scroll() {
       Column({ space: 16 }) {
-        Text(this.t('重命名')).id('task-rename-title')
-          .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(20).fontWeight(FontWeight.Medium).fontColor(this.ink()).width('100%')
+        Row({ space: 12 }) {
+          Text(this.t('重命名')).id('task-rename-title')
+            .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(20).fontWeight(FontWeight.Medium).fontColor(this.ink()).layoutWeight(1)
+          this.WorkspaceKeyboardToggle('task-rename-soft-keyboard', form.editable)
+        }.width('100%')
         StyledInputFrame({ theme: this.inputAppearance(), focused: this.taskRenameFocused, controlEnabled: form.editable(),
           content: (): void => { this.TaskRenameInput(form); } }).width('100%')
         if (this.editorOpen) { this.FieldCounter('taskRename') }
@@ -7154,15 +7158,7 @@ struct Index {
         .bindContextMenuByResponseType(this.surfaceMenu('search'), ResponseType.RightClick)
         .bindMenu(this.keyboardMenuAnchor === 'search', this.surfaceMenu('search'),
           { onDisappear: () => this.keyboardMenuDismissed('search') })
-      if (this.viewportWidth >= 1050) {
-        Button({ type: ButtonType.Normal }) {
-          this.Glyph(() => this.workspaceSoftKeyboard ? 0xe359 : 0xe351, 19,
-            () => this.workspaceSoftKeyboard ? this.accent() : this.muted())
-        }.id('workspace-soft-keyboard').width(36).height(38).padding(0).focusOnTouch(true)
-          .backgroundColor(Color.Transparent).focusBox(this.appearanceFocusBox())
-          .accessibilityText(this.t(this.workspaceSoftKeyboard ? '停用软键盘' : '启用软键盘'))
-          .enabled(this.workbenchShortcutAvailable()).onClick(() => this.toggleWorkspaceSoftKeyboard())
-      }
+      this.WorkspaceKeyboardToggle('workspace-soft-keyboard', () => this.workbenchShortcutAvailable())
       Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf7ef, 19, () => this.muted()) }
         .width(40).height(38).backgroundColor(Color.Transparent).id('workspace-drafts').focusOnTouch(true)
         .accessibilityText(this.t('待核对编辑')).enabled(this.editorRecoveryAvailable())
@@ -9248,8 +9244,21 @@ struct Index {
   }
 
   @Builder
+  private WorkspaceKeyboardToggle(buttonId: string, available: () => boolean) {
+    if (buttonId && this.viewportWidth >= 1050) {
+      Button({ type: ButtonType.Normal }) {
+        this.Glyph(() => this.workspaceSoftKeyboard ? 0xe359 : 0xe351, 19,
+          () => this.workspaceSoftKeyboard ? this.accent() : this.muted())
+      }.id(buttonId).width(36).height(38).padding(0).focusOnTouch(true)
+        .backgroundColor(Color.Transparent).focusBox(this.appearanceFocusBox())
+        .accessibilityText(this.t(this.workspaceSoftKeyboard ? '停用软键盘' : '启用软键盘'))
+        .enabled(available()).onClick(() => this.toggleWorkspaceSoftKeyboard(buttonId, available()))
+    }
+  }
+
+  @Builder
   StudioHeader(icon: number, title: string, titleId: string, closeId: string, closeText: () => string,
-    canClose: () => boolean, close: () => void) {
+    canClose: () => boolean, close: () => void, keyboardId: string = '') {
     Row({ space: 12 }) {
       Row() { this.Glyph(() => icon, 21, () => this.accent()) }.width(38).height(38).justifyContent(FlexAlign.Center)
         .backgroundColor(alpha(this.accent(), .15)).borderRadius(this.round(13))
@@ -9258,6 +9267,7 @@ struct Index {
         Text(title).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(20).fontWeight(600).fontColor(this.ink())
           .maxLines(3).width('100%').textOverflow({ overflow: TextOverflow.Ellipsis }).id(titleId)
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+      this.WorkspaceKeyboardToggle(keyboardId, () => this.foreground && !this.studioClosing && canClose())
       Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf647, 18, () => this.muted()) }
         .width(48).height(48).padding(0).backgroundColor(Color.Transparent).accessibilityText(this.t(closeText()))
         .id(closeId).enabled(canClose()).onClick(close)
@@ -9471,7 +9481,8 @@ struct Index {
     Flex({ direction: FlexDirection.Column, alignItems: ItemAlign.Stretch }) {
       Column() {
         this.StudioHeader(this.icon(c.category), c.title || this.t('还没起名字的想法'), 'detail-title',
-          'detail-close', () => '关闭详情', () => !this.busy, () => this.closeDetail())
+          'detail-close', () => '关闭详情', () => !this.busy, () => this.closeDetail(),
+          !c.deleted && c.content_kind === 'v2' && this.detailPluginCard !== c.id ? 'detail-soft-keyboard' : '')
         this.StudioSubtitle(this.detailPluginCard === c.id ? '插件任务' : '留住细节，让下一步更清楚。')
       }.width('100%').flexShrink(0)
       Scroll(this.detailScroller) {
@@ -9664,7 +9675,7 @@ struct Index {
       controller: this.descriptionController, fieldId: 'draft-description', singleLine: false,
       minLines: 4, maxLines: 8, horizontalInset: this.bodyInputInset, verticalInset: 15,
       fontFamily: this.fontFamily || 'HarmonyOS Sans', ink: this.ink(), muted: this.muted(), accent: this.accent(),
-      editingEnabled: this.editorTextEnabled('description'),
+      editingEnabled: this.editorTextEnabled('description'), hardwareKeyboard: this.workspaceUsesHardwareKeyboard(),
       onNativeInteraction: (): void => this.interruptFocusedBodyPaste(owner),
       onKeyDown: (event: KeyEvent): boolean => this.pasteFromKeyboard(owner, 'description', event),
       onTextPaste: (text: string): boolean => this.pasteBodyTable(owner, text),
@@ -10375,7 +10386,7 @@ struct Index {
       controller: name === 'hypothesis' ? this.hypothesisController : this.conclusionController,
       fieldId: 'draft-' + name, label: this.t(label), singleLine: false, maxLines,
       fontFamily: this.fontFamily || 'HarmonyOS Sans', ink: this.ink(), muted: this.muted(), accent: this.accent(),
-      editingEnabled: this.editorTextEnabled(name),
+      editingEnabled: this.editorTextEnabled(name), hardwareKeyboard: this.workspaceUsesHardwareKeyboard(),
       onKeyDown: (event: KeyEvent): boolean => this.pasteFromKeyboard(owner, name, event),
       onText: (value: string, preview?: PreviewText): void => this.leaseTextChanged(owner, name, value, preview),
       onRange: (start: number, end: number): void => this.leaseSelectionChanged(owner, name, start, end),
@@ -10395,7 +10406,7 @@ struct Index {
   private EditorTitleInput(owner: string) {
     EditorTextField({ value: this.title, placeholder: this.t('给它起个名字'), controller: this.titleController,
       fontFamily: this.fontFamily || 'HarmonyOS Sans', ink: this.ink(), muted: this.muted(), accent: this.accent(),
-      editingEnabled: this.editorTextEnabled('title'),
+      editingEnabled: this.editorTextEnabled('title'), hardwareKeyboard: this.workspaceUsesHardwareKeyboard(),
       onKeyDown: (event: KeyEvent): boolean => this.pasteFromKeyboard(owner, 'title', event),
       onReady: (): void => this.focusFreshEditorTitle(owner),
       onText: (value: string, preview?: PreviewText): void => this.leaseTextChanged(owner, 'title', value, preview),
@@ -10451,7 +10462,8 @@ struct Index {
     Flex({ direction: FlexDirection.Column, alignItems: ItemAlign.Stretch }) {
       Column() {
         this.StudioHeader(0xeea9, this.t(this.selected.length > 0 ? '让想法更清晰' : '接住一个新想法'), 'editor-title',
-          'editor-close', () => '关闭编辑器', () => !this.pasteWorking && !this.attachmentWorking, () => this.closeEditor())
+          'editor-close', () => '关闭编辑器', () => !this.pasteWorking && !this.attachmentWorking, () => this.closeEditor(),
+          'editor-soft-keyboard')
         this.StudioSubtitle('文字、表格、图片，先放在这里。让一个念头慢慢成形。')
       }.width('100%').padding({ left: 24, right: 24, top: 24 }).flexShrink(0)
       Scroll(this.editorScroller) {
@@ -10501,7 +10513,7 @@ struct Index {
           }
           if (this.newCardTodos()) {
             EditorTodos({ ownerKey: owner, revision: this.todoInputRevision, source: this.todoInputValue, focusIntent: this.editorFocusIntent,
-              editingEnabled: this.editorTextEnabled('todos') && !this.draftRestoreInput,
+              editingEnabled: this.editorTextEnabled('todos') && !this.draftRestoreInput, hardwareKeyboard: this.workspaceUsesHardwareKeyboard(),
               dragViewportId: 'editor-scroll', dragEnabled: this.foreground, previewSurface: this.surface(),
               title: this.t('待办事项'), ink: this.ink(), muted: this.muted(), accent: this.accent(), surface: this.glass(),
               line: this.line(), radius: this.round(12), family: this.fontFamily || 'HarmonyOS Sans', locale: this.locale, controlInk: this.muted(),
@@ -10545,6 +10557,7 @@ struct Index {
                 TaskAddInput({ fieldId: 'draft-todos', controller: this.taskController, theme: this.inputAppearance(),
                   value: this.taskText, label: this.t('待办内容'), fontFamily: this.fontFamily || 'HarmonyOS Sans',
                   ink: this.ink(), muted: this.muted(), controlEnabled: this.editorTextEnabled('todos'),
+                  hardwareKeyboard: this.workspaceUsesHardwareKeyboard(),
                   tabOrder: { backward: this.lastSavedTaskControl(this.current()!, owner, this.editorInputEpoch),
                     forward: this.canAddEditorTask(owner) ? 'editor-task-add' :
                       (this.current()!.tasks.length > 0 && this.canEditTasks() ? 'editor-task-complete-all' : '') },

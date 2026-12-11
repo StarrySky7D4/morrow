@@ -8,6 +8,7 @@ import { EditorTodosDraft, EditorTodoRow, EditorTodoTicket, EditorTodoDrag, Edit
 import { CardDragBounds, CardDragPoint, DragInsertion, cardDragScrollDelta, cardDropSide, dragPayloadMatches } from '../model/CardOrder';
 import { uiText } from '../model/UiStrings';
 import { componentDragBounds, ReorderLine, ReorderPreview } from './ReorderUi';
+import { HardwareKeyboard } from './HardwareKeyboard';
 
 class TodoRowArea {
   incarnation: number = 0;
@@ -44,6 +45,7 @@ export struct EditorTodos {
   @Prop @Watch('sourceChanged') revision: number = 0;
   @Prop @Watch('sourceChanged') source: TextValue = new TextValue();
   @Prop @Watch('availabilityChanged') editingEnabled: boolean = true;
+  @Prop hardwareKeyboard: boolean = false;
   @Prop @Watch('focusIntentChanged') focusIntent: number = 0;
   @Prop @Watch('dragAvailabilityChanged') dragEnabled: boolean = true;
   @Prop dragViewportId: string = '';
@@ -375,7 +377,7 @@ export struct EditorTodos {
         }.width('100%')
         EditorTodoRowInput({ row: this.rowSnapshot(row), owner: ticket.owner, elementId: this.element(row.id),
           editingEnabled: this.editingEnabled && this.model.canEdit(row.id), ink: this.ink, muted: this.muted, accent: this.accent, family: this.family, locale: this.locale,
-          reordering: this.reordering,
+          reordering: this.reordering, hardwareKeyboard: this.hardwareKeyboard,
           onInput: (captured: EditorTodoTicket, text: string, preview?: PreviewText): Promise<void> => this.inputFor(captured, text, preview),
           onSelection: (captured: EditorTodoTicket, base: number, extent: number): Promise<void> => this.selectionFor(captured, base, extent),
           onUncaptured: (captured: EditorTodoTicket, event: string): void => this.uncapturedFor(captured, event),
@@ -435,6 +437,7 @@ struct EditorTodoRowInput {
   @Prop elementId: string = '';
   @Prop editingEnabled: boolean = true;
   @Prop reordering: boolean = false;
+  @Prop hardwareKeyboard: boolean = false;
   @Prop ink: string = '#302D43';
   @Prop muted: string = '#81798F';
   @Prop accent: string = '#7662BA';
@@ -606,7 +609,8 @@ struct EditorTodoRowInput {
   private field(ticket: EditorTodoTicket) {
     TextArea({ text: this.text, placeholder: uiText('写下一句话…', this.locale), controller: this.controller })
       .barState(BarState.Off)
-      .focusable(!this.reordering).enableKeyboardOnFocus(!this.reordering)
+      .focusable(!this.reordering).enableKeyboardOnFocus(!this.reordering && !this.hardwareKeyboard)
+      .customKeyboard(this.hardwareKeyboard ? HardwareKeyboard : undefined)
       .id(this.elementId).enabled(this.editingEnabled).fontFamily(this.family).fontSize(14).fontColor(this.ink).placeholderColor(this.muted)
       .caretColor(this.accent).selectedBackgroundColor(alpha(this.accent, .22))
       .backgroundColor(Color.Transparent).borderRadius(0).borderWidth({ bottom: this.focused ? 1 : 0 }).borderColor(this.accent)

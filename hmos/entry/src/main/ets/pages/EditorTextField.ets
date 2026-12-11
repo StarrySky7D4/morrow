@@ -3,6 +3,7 @@ import { alpha } from '../model/Appearance';
 import { DocumentSelection, backwardSelectionNeedsCaret, documentSelectionKey, horizontalSelectionExtent,
   isSelectionNavigationKey, matchesDocumentSelection, selectionAtExtent, selectionToDocumentBoundary } from '../model/DocumentSelection';
 import { writeLocalPlainText } from '../model/PlainClipboard';
+import { HardwareKeyboard } from './HardwareKeyboard';
 
 @Component
 export struct EditorTextField {
@@ -20,6 +21,7 @@ export struct EditorTextField {
   @Prop horizontalInset: number = 12;
   @Prop verticalInset: number = 12;
   @Prop editingEnabled: boolean = true;
+  @Prop hardwareKeyboard: boolean = false;
   controller: RichEditorStyledStringController = new RichEditorStyledStringController();
   onReady: () => void = (): void => {};
   onText: (value: string, preview?: PreviewText) => void = (_value: string, _preview?: PreviewText): void => {};
@@ -255,6 +257,7 @@ export struct EditorTextField {
         top: this.verticalInset, bottom: this.verticalInset })
       .constraintSize({ minHeight: this.fieldHeight(this.minLines), maxHeight: this.fieldHeight(this.maxLines) }).width('100%')
       .enableKeyboardOnFocus(false).enabled(this.editingEnabled).accessibilityText(this.label).id(this.fieldId)
+      .customKeyboard(this.hardwareKeyboard ? HardwareKeyboard : undefined)
       .onReady(() => this.nativeReady())
       .onCopy((event: CopyEvent) => {
         if (event.preventDefault && this.copySelection()) { event.preventDefault(); }

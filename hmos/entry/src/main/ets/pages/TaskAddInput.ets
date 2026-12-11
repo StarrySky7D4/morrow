@@ -1,6 +1,7 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import { InputAppearance, alpha, defaultInputAppearance } from '../model/Appearance';
 import { StyledInputFrame } from './StyledInputFrame';
+import { HardwareKeyboard } from './HardwareKeyboard';
 
 @Component
 export struct TaskAddInput {
@@ -11,6 +12,7 @@ export struct TaskAddInput {
   @Prop ink: string = '#302D43';
   @Prop muted: string = '#777184';
   @Prop controlEnabled: boolean = true;
+  @Prop hardwareKeyboard: boolean = false;
   @Prop tabOrder: FocusMovement = {};
   fieldId: string = '';
   controller: TextInputController = new TextInputController();
@@ -41,6 +43,7 @@ export struct TaskAddInput {
       .backgroundColor(Color.Transparent).focusBox({ strokeWidth: LengthMetrics.vp(0) })
       .caretColor(this.theme.accent).selectedBackgroundColor(alpha(this.theme.accent, .22))
       .enabled(this.controlEnabled).enableKeyboardOnFocus(false).enterKeyType(EnterKeyType.Done)
+      .customKeyboard(this.hardwareKeyboard ? HardwareKeyboard : undefined)
       .onFocus((): void => { this.focused = true; this.onFieldFocus(true); })
       .onBlur((): void => { this.focused = false; this.onFieldFocus(false); })
       .onKeyPreIme((event: KeyEvent): boolean => this.onKeyDown(event))
