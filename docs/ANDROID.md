@@ -94,6 +94,12 @@ Android 的 PDF 引用通过只读文件描述符把已导出的附件交给隔�
 
 同一模拟器从 Chat Completions 切换到 Responses，沿用已批准的端点与凭据，通过界面上传 DOCX、ODT 和 PNG 并引用卡片。Responses 环回测试服务经工具调用取得 DOCX 和 ODT 原文，收回的 PNG 与导入文件的 SHA-256 一致。界面在请求完成前显示首段回复。会话改名和归档后，冷启动仍可从归档列表恢复，并核对完整回复和原卡片引用。真实模型服务及其余附件格式仍待 Android 端验证。
 
+### 当前 ARM64 工作台调试验证
+
+从 `e656ac56` 离线编译了启用工作台和审计验证的 ARM64 APK。验证包使用独立应用 ID `dev.starrysky7d4.daemon.armqual`，版本码 `2062`。APK 的 SHA-256 为 `aab8ff7671e9874007900a265a276132899928da6f2d500cdfc6c638c66349e2`。APK v2 签名、ZIP 的 16 KiB 对齐及包内 11 个 AArch64 ELF 的 `LOAD`／GNU RELRO 检查均通过。Irondash 沿用锁定源码重建的 16 KiB ARM64 动态库。[Android 页面大小检查](https://developer.android.com/guide/practices/page-sizes)
+
+APK 通过 API 36 x86_64 模拟器的 `libndk_translation.so` 安装，系统选择 `arm64-v8a`，页面大小为 4 KiB。应用进程启动并通过随包 Rust 核心 ABI 检查。工作台第一次打开时报 `Invalid Android workbench reply size`，独立资料库只生成了保护种子和所有者锁，数据库尚未创建。另一份本地诊断包显式检查 JNI 启动返回值，确认返回了 `0`。ARM64 工作台首次打开与冷启动恢复仍待验证，日常开发已返回通过验证的 x86_64 模拟器应用。
+
 ## test.58 ARM64 调试预览（2026-12-10）
 
 `codex/android-continuation` 提交 `887832aaac5c6c9e471f7708c6cc579781cfcb3b` 使用 Flutter 3.50.0、Dart 3.14.0、Gradle 9.3.1、AGP 9.1.1 和 Kotlin Gradle Plugin 2.4.10 完成 `:app:assembleDebug`。本次使用 Android Studio 的 JBR 25 和 NDK `28.2.13676358`。项目位于 C 盘、Pub 缓存位于 D 盘时，Kotlin 增量缓存报 `this and base files have different roots`。本次 Gradle 组装加入 `-Pkotlin.incremental=false` 后成功打包。
