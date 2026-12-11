@@ -41,6 +41,13 @@ pub enum IoCapability {
     FileRename = 11,
 }
 impl IoCapability {
+    pub(crate) fn is_file_mutation(self) -> bool {
+        matches!(
+            self,
+            Self::FileCreate | Self::FileReplace | Self::FileDelete | Self::FileRename
+        )
+    }
+
     pub fn from_number(value: i32) -> Result<Self> {
         match value {
             1 => Ok(Self::FileRead),

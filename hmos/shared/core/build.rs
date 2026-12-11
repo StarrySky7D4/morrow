@@ -1,6 +1,7 @@
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mutation_schemas = [
         "schemas/file_content.proto",
+        "schemas/file_content_receipt.proto",
         "schemas/file_effect.proto",
         "schemas/file_mutation.proto",
     ];

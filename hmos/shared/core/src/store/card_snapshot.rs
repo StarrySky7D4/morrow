@@ -174,6 +174,7 @@ fn point(connection: &Connection) -> Result<ReadPoint> {
             1..=3 => super::records::verify_operation(connection, kind, operation, subject, raw)?,
             4 => super::read_journal::verify_operation(connection, operation, subject, raw)?,
             5 => super::io_intent::verify_operation(connection, operation, subject, raw)?,
+            6 => super::file_content_receipt::verify_operation(connection, operation, subject, raw)?,
             _ => return Err(Error::Integrity),
         }
         Some(Sha256::digest(raw).into())

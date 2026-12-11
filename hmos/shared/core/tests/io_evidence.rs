@@ -611,7 +611,7 @@ fn downgrade_with_new_objects_is_refused_and_honest_v16_migrates_cleanly() {
     // rejected, never silently repaired.
     rusqlite::Connection::open(&path)
         .unwrap()
-        .execute_batch("PRAGMA user_version=16;")
+        .execute_batch(concat!(include_str!("schemas/without_file_content.sql"), "PRAGMA user_version=16;"))
         .unwrap();
     assert!(matches!(
         Store::open_existing(&path, Default::default()),

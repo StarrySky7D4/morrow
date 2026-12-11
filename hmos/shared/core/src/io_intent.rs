@@ -31,13 +31,8 @@ pub struct Command {
 }
 impl Command {
     pub(crate) fn is_file_mutation(&self) -> bool {
-        matches!(
-            self.capability,
-            io::IoCapability::FileCreate
-                | io::IoCapability::FileReplace
-                | io::IoCapability::FileDelete
-                | io::IoCapability::FileRename
-        ) && self.protocol_sha256 == crate::file_mutation::protocol_digest(self.capability)
+        self.capability.is_file_mutation()
+            && self.protocol_sha256 == crate::file_mutation::protocol_digest(self.capability)
     }
 
     fn validate(&self) -> Result<()> {

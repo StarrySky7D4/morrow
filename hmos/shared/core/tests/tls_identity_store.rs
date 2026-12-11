@@ -247,7 +247,7 @@ fn v20_migration_preserves_original_identity_and_refuses_premature_table() {
     let id = store.tls_store_identity().unwrap();
     drop(store);
     let sql = rusqlite::Connection::open(&path).unwrap();
-    sql.pragma_update(None, "user_version", 20).unwrap();
+    sql.execute_batch(concat!(include_str!("schemas/without_file_content.sql"), "PRAGMA user_version=20;")).unwrap();
     drop(sql);
     assert!(Store::open_existing(&path, Default::default()).is_err());
     let sql = rusqlite::Connection::open(&path).unwrap();
@@ -321,7 +321,7 @@ mod crash {
             let id = store.tls_store_identity().unwrap();
             drop(store);
             let sql = rusqlite::Connection::open(&path).unwrap();
-            sql.execute_batch("DROP TABLE tls_identities; PRAGMA user_version=20;")
+            sql.execute_batch(concat!(include_str!("schemas/without_file_content.sql"), "DROP TABLE tls_identities; PRAGMA user_version=20;"))
                 .unwrap();
             drop(sql);
             run(&path, "migrate", point);

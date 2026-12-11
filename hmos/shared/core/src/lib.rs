@@ -7,6 +7,7 @@ pub mod content_change;
 pub mod content_migration;
 pub mod dependency_call;
 pub mod file_content;
+pub mod file_content_receipt;
 pub mod file_effect;
 pub mod file_mutation;
 pub mod file_path;

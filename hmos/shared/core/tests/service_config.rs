@@ -302,7 +302,7 @@ mod native {
         let original = store.pending(0, 128).unwrap();
         drop(store);
         let sql = rusqlite::Connection::open(&path).unwrap();
-        sql.execute_batch("PRAGMA user_version=17;").unwrap();
+        sql.execute_batch(concat!(include_str!("schemas/without_file_content.sql"), "PRAGMA user_version=17;")).unwrap();
         drop(sql);
         assert!(matches!(
             Store::open_existing(&path, Default::default()),
@@ -445,7 +445,7 @@ mod crash {
             let path = dir.path().join("migrate.db");
             drop(Store::open(&path, Default::default()).unwrap());
             let sql = rusqlite::Connection::open(&path).unwrap();
-            sql.execute_batch("DROP TABLE IF EXISTS tls_identities; DROP TABLE IF EXISTS outbound_authorities; DROP TABLE IF EXISTS service_authority_identity; DROP TABLE IF EXISTS service_authorities; DROP TABLE service_configs; PRAGMA user_version=17;")
+            sql.execute_batch(concat!(include_str!("schemas/without_file_content.sql"), "DROP TABLE IF EXISTS tls_identities; DROP TABLE IF EXISTS outbound_authorities; DROP TABLE IF EXISTS service_authority_identity; DROP TABLE IF EXISTS service_authorities; DROP TABLE service_configs; PRAGMA user_version=17;"))
                 .unwrap();
             drop(sql);
             run(&path, "migrate", point);

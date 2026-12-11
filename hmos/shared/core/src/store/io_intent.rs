@@ -151,6 +151,7 @@ pub(super) fn verify_operation(
         return Err(Error::Integrity);
     }
     let all = history(c, &record.command().operation_id)?;
+    super::file_mutation::verify_history(c, &all)?;
     let stored = all
         .get(record.revision() as usize - 1)
         .ok_or(Error::Integrity)?;
@@ -314,12 +315,16 @@ impl Store {
         authorize: impl FnOnce() -> Result<()>,
         strict_claim: bool,
     ) -> Result<Record> {
-        if candidate.command().is_file_mutation() && candidate.phase() != Phase::CancelledBeforeDispatch {
+        if candidate.command().capability.is_file_mutation()
+            && candidate.phase() != Phase::CancelledBeforeDispatch
+        {
             return Err(Error::Invalid("file mutation requires its typed store path"));
         }
         let tx = sql(self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate))?;
+        let existing = history(&tx, &candidate.command().operation_id)?;
+        super::file_mutation::verify_history(&tx, &existing)?;
         let (result, changed) = append_in_tx(&tx, self.budget, candidate, authorize, strict_claim)?;
         if changed {
             boundary("io-intent-before-commit");
@@ -349,6 +354,7 @@ impl Store {
             return Ok(None);
         }
         let all = history(&tx, operation)?;
+        super::file_mutation::verify_history(&tx, &all)?;
         Ok(all.last().cloned())
     }
 }
@@ -392,28 +398,16 @@ pub(super) fn reserve_followup_in_tx(
             false,
         ));
     }
-    let (count, bytes): (i64, i64) = sql(tx.query_row(
-        "SELECT count(*),coalesce(sum(length(payload)),0) FROM outbox",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    ))?;
-    let (reserved_events, reserved_bytes) = reservations(tx)?;
-    // Protected IO material is held and stored in the same byte budget, so a
-    // dispatched command can never be crowded out by material it must keep.
-    let material_bytes =
-        u64::try_from(super::io_evidence::accounted(tx)?).map_err(|_| Error::Integrity)?;
+    let count: i64 = sql(tx.query_row("SELECT count(*) FROM outbox", [], |r| r.get(0)))?;
+    let (reserved_events, _) = reservations(tx)?;
     if count
         .saturating_add(reserved_events)
         .saturating_add(FOLLOWUP_EVENTS as i64)
         >= i64::from(budget.max_count)
-        || (bytes as u64)
-            .saturating_add(reserved_bytes as u64)
-            .saturating_add(material_bytes)
-            .saturating_add(FOLLOWUP_BYTES)
-            > budget.max_bytes
     {
         return Err(Error::EventCapacity);
     }
+    super::byte_room(tx, budget, FOLLOWUP_BYTES)?;
     sql(tx.execute(
         "INSERT INTO io_reservations(operation_id,subject,events,bytes) VALUES(?1,?2,1,?3)",
         params![

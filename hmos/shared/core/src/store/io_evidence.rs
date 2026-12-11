@@ -114,6 +114,23 @@ pub(super) fn load_material(
     }
     Ok(Some(material))
 }
+
+pub(super) fn require_pending_file_response(c: &Connection, history: &[Record]) -> Result<()> {
+    let command = history.first().ok_or(Error::Integrity)?.command();
+    if !command.is_file_mutation() {
+        return Err(Error::Invalid("not a file command"));
+    }
+    if load_material(c, &command.operation_id, Kind::Response, history)?.is_some() {
+        return Err(Error::Integrity);
+    }
+    let expected = io_evidence::max_container_bytes(command.response_limit)? as i64;
+    if held(c, &command.operation_id, Kind::Response)? != Some((expected, command.subject.clone()))
+    {
+        return Err(Error::Integrity);
+    }
+    Ok(())
+}
+
 pub(super) fn verify(c: &Connection) -> Result<()> {
     verify_schema(c)?;
     let v = version(c)?;
@@ -258,6 +275,9 @@ impl Store {
         if stored.command().subject != subject {
             return Err(Error::NotFound);
         }
+        if stored.command().is_file_mutation() {
+            return Err(Error::UnsupportedVersion);
+        }
         // Reconciliation is only meaningful once the send boundary was crossed.
         if all.last().ok_or(Error::Integrity)?.phase() != Phase::OutcomeUnknown {
             return Err(Error::Invalid("IO material reconciliation phase"));
@@ -298,6 +318,15 @@ impl Store {
         let tx = sql(self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate))?;
+        if kind == Kind::Response {
+            let history = super::io_intent::history(&tx, material.operation_id())?;
+            if history
+                .first()
+                .is_some_and(|record| record.command().is_file_mutation())
+            {
+                return Err(Error::UnsupportedVersion);
+            }
+        }
         let changed = store_material_in_tx(&tx, subject, kind, material, authorize)?;
         if changed {
             boundary("io-material-before-commit");
@@ -336,6 +365,7 @@ impl Store {
         if command.subject != subject {
             return Err(Error::Integrity);
         }
+        super::file_mutation::verify_history(&snapshot, &history)?;
         let material = load_material(&snapshot, operation, kind, &history)?
             .ok_or(Error::EvidenceUnavailable)?;
         Ok(Some(material))

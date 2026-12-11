@@ -112,10 +112,17 @@ fn declaration_feature_abi_and_both_versions_must_match() {
 }
 #[test]
 fn unknown_duplicate_empty_or_excessive_capabilities_reject() {
-    for values in [vec![], vec![0], vec![11], vec![-1], vec![1, 1], vec![1; 11]] {
+    for values in [
+        vec![],
+        vec![0],
+        vec![12],
+        vec![-1],
+        vec![1, 1],
+        vec![1; io::MAX_CAPABILITIES + 1],
+    ] {
         reject(|m| m.io_declaration.as_mut().unwrap().requested_capabilities = values);
     }
-    for n in 1..=10 {
+    for n in 1..=11 {
         assert_eq!(IoCapability::from_number(n).unwrap().number(), n);
     }
     assert_eq!(

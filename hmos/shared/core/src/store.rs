@@ -19,6 +19,8 @@ mod desktop_snapshot;
 pub use desktop_snapshot::DesktopSnapshotCards;
 mod evidence;
 mod evidence_chunks;
+mod file_content;
+mod file_content_receipt;
 mod file_mutation;
 mod io_intent;
 mod open_verification;
@@ -50,7 +52,7 @@ mod records;
 mod seals;
 const APPLICATION_ID: i64 = 0x4d4f5252;
 /// Latest supported persistent Store schema; historical feature floors stay fixed.
-pub const SCHEMA_VERSION: i64 = 21;
+pub const SCHEMA_VERSION: i64 = 23;
 #[derive(Clone, Copy)]
 pub struct EventBudget {
     pub max_count: u32,
@@ -155,6 +157,7 @@ fn capacity_room(
             .saturating_add(service_authority::accounted(c)?)
             .saturating_add(outbound_authority::accounted(c)?)
             .saturating_add(tls_identity::accounted(c)?)
+            .saturating_add(file_content::accounted(c)?)
             .saturating_add(incoming_bytes)
             > budget.max_bytes
     {
@@ -636,6 +639,27 @@ impl Store {
             tx.commit().map_err(|_| Error::CommitUnknown)?;
             boundary("tls-identity-migration-after-commit");
         }
+        if version < 22 {
+            let tx = sql(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+            Self::integrity_connection(&tx, audit_trust.as_ref())?;
+            sql(tx.execute_batch(file_content::SCHEMA))?;
+            sql(tx.pragma_update(None, "user_version", 22))?;
+            Self::integrity_connection(&tx, audit_trust.as_ref())?;
+            boundary("file-content-migration-before-commit");
+            tx.commit().map_err(|_| Error::CommitUnknown)?;
+            boundary("file-content-migration-after-commit");
+        }
+        if version < 23 {
+            let tx = sql(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+            Self::integrity_connection(&tx, audit_trust.as_ref())?;
+            sql(tx.execute_batch(file_content_receipt::SCHEMA))?;
+            sql(tx.pragma_update(None, "user_version", 23))?;
+            file_content_receipt::migrate(&tx, budget)?;
+            Self::integrity_connection(&tx, audit_trust.as_ref())?;
+            boundary("file-content-receipt-migration-before-commit");
+            tx.commit().map_err(|_| Error::CommitUnknown)?;
+            boundary("file-content-receipt-migration-after-commit");
+        }
         // Rebuildable SQLite access index; no business-payload change.
         sql(connection.execute_batch(read_archive_budget::INDEX))?;
         sql(connection.pragma_update(None, "foreign_keys", true))?;
@@ -1053,6 +1077,14 @@ impl Store {
                     &record.command().subject,
                     value,
                 )?;
+            } else if value.starts_with(crate::file_content_receipt::MAGIC) {
+                let receipt = crate::file_content_receipt::Receipt::decode(value)?;
+                file_content_receipt::verify_operation(
+                    &self.connection,
+                    &receipt.event_id(),
+                    receipt.subject(),
+                    value,
+                )?;
             } else if value.starts_with(crate::read_journal::MAGIC) {
                 let version: i64 =
                     sql(self
@@ -1095,6 +1127,8 @@ impl Store {
         service_authority::verify_schema(snapshot)?;
         outbound_authority::verify_schema(snapshot)?;
         tls_identity::verify_schema(snapshot)?;
+        file_content::verify_schema(snapshot)?;
+        file_content_receipt::verify_schema(snapshot)?;
         read_archive_retention::verify_schema(snapshot)?;
         read_capture::verify_schema(snapshot)?;
         read_archive::verify_schema(snapshot)?;
@@ -1107,6 +1141,8 @@ impl Store {
         read_archive_retention::verify(snapshot)?;
         io_intent::verify(snapshot)?;
         io_evidence::verify(snapshot)?;
+        file_content_receipt::verify(snapshot)?;
+        file_content::verify(snapshot)?;
         let mut operations = sql(snapshot.prepare(
             "SELECT id,card_id,CASE WHEN length(payload)<=?1 THEN payload ELSE NULL END,object_kind FROM operations",
         ))?;
@@ -1118,6 +1154,15 @@ impl Store {
             }
             let raw = value.as_blob().map_err(|_| Error::Integrity)?;
             let kind: i64 = sql(row.get(3))?;
+            if kind == 6 {
+                file_content_receipt::verify_operation(
+                    snapshot,
+                    &sql(row.get::<_, String>(0))?,
+                    &sql(row.get::<_, String>(1))?,
+                    raw,
+                )?;
+                continue;
+            }
             if kind == 5 {
                 io_intent::verify_operation(
                     snapshot,
