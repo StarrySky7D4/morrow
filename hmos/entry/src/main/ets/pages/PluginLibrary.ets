@@ -111,6 +111,7 @@ export struct PluginLibrary {
   @Prop surface: string = '#FFFFFF';
   @Prop radius: number = 11;
   @Prop fontFamily: string = 'HarmonyOS Sans';
+  @Prop changeFieldsUseSystemKeyboard: boolean = true;
   changesWatch?: CardChangesWatch;
   @State view: PluginView = new PluginView();
   @State private serviceApprovalChanges: number = 0;
@@ -461,7 +462,8 @@ export struct PluginLibrary {
       if (entry.supportsChangesWatch && this.changesWatch) {
         PluginChangesWatch({ entry, revision: this.view.revision, available: this.available() && !this.view.preview,
           watch: this.changesWatch, canReview: (selection: ChangesWatchSelection): boolean => this.canReviewChanges(selection),
-          locale: this.locale, palette: this.formPalette(), surface: this.surface })
+          locale: this.locale, palette: this.formPalette(), surface: this.surface,
+          useSystemKeyboard: this.changeFieldsUseSystemKeyboard })
       }
       if (entry.supportsContentTask) {
         Button(this.text('卡片任务', 'Card task'), { type: ButtonType.Normal }).id('plugin-content:' + entry.id)

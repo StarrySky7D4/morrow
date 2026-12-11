@@ -82,6 +82,18 @@ fn load(c: &Connection, sub: &[u8; 32]) -> Result<Option<(ChangesCursor, Option<
     })
     .transpose()
 }
+
+fn original_head(c: &Connection, sub: &[u8; 32], head: ChangesCursor) -> Result<Metadata> {
+    let checkpoint =
+        super::channel_journal::checkpoint(c, sub, &head.epoch)?.ok_or(Error::Integrity)?;
+    let receipt = super::channel_journal::receipt(c, sub, &head.epoch, head.sequence)?
+        .ok_or(Error::Integrity)?;
+    if checkpoint != receipt.checkpoint || original(&receipt, sub)? != head {
+        return Err(Error::Integrity);
+    }
+    Metadata::decode(&Frame::decode(&receipt.frame_wire)?.bytes)
+}
+
 pub(super) fn verify(c: &Connection) -> Result<()> {
     let installed = version(c)? >= SCHEMA_VERSION;
     for &(name, want) in DDL {
@@ -130,6 +142,37 @@ impl Store {
     pub fn reviewed_changes_cursor(&self, sub: &[u8; 32]) -> Result<Option<ChangesCursor>> {
         Ok(load(&self.connection, sub)?.map(|(cursor, _)| cursor))
     }
+
+    /// Resolve the current original ACK for an explicitly reviewed page.
+    /// The returned parent must also be checked when committing the new epoch.
+    pub fn reviewed_changes_page_start(
+        &self,
+        package: [u8; 32],
+        cards: &[String],
+        presented: Option<ChangesCursor>,
+    ) -> Result<(Option<ChangesCursor>, super::ChangesStart)> {
+        let cards = crate::changes_metadata::canonical_cards(cards)?;
+        let tx = sql(self.connection.unchecked_transaction())?;
+        let scope = self.changes_scope_digest(package, &cards)?;
+        let sub = reviewed_subscription(scope);
+        let current = load(&tx, &sub)?.map(|(head, _)| head);
+        if presented.is_some() && presented != current {
+            return Err(Error::Invalid("changes bookmark changed"));
+        }
+        let start = match current {
+            Some(head) => {
+                let metadata = original_head(&tx, &sub, head)?;
+                if metadata.scope_digest != scope || cards.binary_search(&metadata.card_id).is_err() {
+                    return Err(Error::Integrity);
+                }
+                super::ChangesStart::After(metadata)
+            }
+            None => super::ChangesStart::Beginning,
+        };
+        sql(tx.commit())?;
+        Ok((current, start))
+    }
+
     /// Read the confirmed position and availability for just these reviewed cards.
     /// One SQLite snapshot covers the head, original ACK, anchor and card indexes.
     /// A foreign or retired bookmark cannot identify another library's progress.
@@ -147,14 +190,7 @@ impl Store {
         let saved = load(&tx, &sub)?;
         let mut lower = 0;
         if let Some((head, _)) = saved {
-            let checkpoint = super::channel_journal::checkpoint(&tx, &sub, &head.epoch)?
-                .ok_or(Error::Integrity)?;
-            let receipt = super::channel_journal::receipt(&tx, &sub, &head.epoch, head.sequence)?
-                .ok_or(Error::Integrity)?;
-            if checkpoint != receipt.checkpoint || original(&receipt, &sub)? != head {
-                return Err(Error::Integrity);
-            }
-            let event = Metadata::decode(&Frame::decode(&receipt.frame_wire)?.bytes)?;
+            let event = original_head(&tx, &sub, head)?;
             if cards.binary_search(&event.card_id).is_err() {
                 return Err(Error::Integrity);
             }

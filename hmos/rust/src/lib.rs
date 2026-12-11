@@ -57,6 +57,7 @@ mod music_metadata;
 mod theme_runtime;
 mod theme_workspace;
 mod plugin_card_task;
+mod plugin_changes_page;
 mod plugin_content_task;
 mod plugin_edit_proposal;
 mod plugin_endpoints;
@@ -651,6 +652,8 @@ impl Engine {
                 workspace.file_control(&r.action, request)?
             } else if r.action.starts_with("plugin_directory_") {
                 workspace.directory_control(&r.action, request)?
+            } else if r.action == plugin_changes_page::RUN {
+                workspace.run_changes_page(&mut self.host, request, &mut self.effect)?
             } else if r.action.starts_with("plugin_watch_") && r.action != "plugin_watch_approve" {
                 workspace.watch_control(&r.action, request)?
             } else {

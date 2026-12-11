@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+**v243 / dev232** 接入逐页确认、原版 Windows 元数据插件执行、ACK 回执及书签续读。宽屏模拟器使用同一卡片的两次保存记录验证了取消、分两页读取和重启后核对游标。双 ABI HAP 已构建，窄屏 dev232 安装受模拟器存储空间阻塞。[v243 验证](../reports/ui-source/v243/validation.md)
+
 **v242 / dev231** 将 Windows 的卡片变更观察接入鸿蒙插件管理。用户复核插件版本和卡片 ID 后，可在一小时内查看待读状态与已确认游标。双 ABI HAP 已构建，设备交互待验。[v242 验证](../reports/ui-source/v242/validation.md)
 
 **v241 / Rust 核心** 复用 Windows 卡片变更元数据、ACK 回执和检查点。鸿蒙可以在同一资料库核对原游标与所选卡片的待读状态，插件宿主和观察面板待接入。[v241 验证](../reports/ui-source/v241/validation.md)

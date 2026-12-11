@@ -13,13 +13,13 @@ use morrow_core::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Result, err, hex, plugin_card_task, plugin_content_task, plugin_credentials, plugin_directory_task, plugin_edit_proposal::{self, Proposal}, plugin_endpoints,
+use crate::{Result, err, hex, plugin_card_task, plugin_changes_page, plugin_content_task, plugin_credentials, plugin_directory_task, plugin_edit_proposal::{self, Proposal}, plugin_endpoints,
     plugin_file_task, plugin_http_task, plugin_oauth, plugin_service, plugin_service_run, plugin_watch_task,
     plugin_form::{self, Form}, pure_transform::{self, Runtime}, theme_runtime};
 
 const PAGE_SIZE: usize = 12;
 const MAX_INPUT_BASE64: usize = MAX_VALUE_BYTES.div_ceil(3) * 4;
-const CHANGES_HANDLER: &str = "changes.metadata";
+const CHANGES_HANDLER: &str = plugin_changes_page::HANDLER;
 const PERMISSIONS: [(GrantKind, &str); 7] = [
     (GrantKind::Rename, "rename"),
     (GrantKind::ReadSummary, "summary"),
@@ -60,6 +60,8 @@ pub(crate) struct Request {
     watch_approved: Option<bool>,
     #[serde(rename = "reviewedChanges")]
     reviewed_changes: Option<ReviewedChanges>,
+    #[serde(rename = "changesPage")]
+    changes_page: Option<plugin_changes_page::Request>,
     handler: String,
     input: String,
     form: plugin_form::Request,
@@ -117,6 +119,7 @@ pub(crate) struct Workspace {
     file: plugin_file_task::Session,
     directory: plugin_directory_task::Session,
     watch: plugin_watch_task::Session,
+    changes: plugin_changes_page::Session,
 }
 
 pub(crate) struct Session {
@@ -205,6 +208,7 @@ fn entry(package: &Package, selection: Option<&Selection>, runnable: bool, depen
         "approved": selection.map_or_else(Vec::new, |selection| permission_names(&selection.approved)),
         "ioOnly": io_only,
         "supportsChangesWatch": supports_changes_watch(package),
+        "maxChangesPageSize": plugin_changes_page::limit(package),
         "supportsHttp": plugin_http_task::supports(package),
         "serviceHandlers": plugin_service::handlers(package),
         "supportsServiceRun": plugin_service_run::supports(package),
@@ -248,7 +252,7 @@ impl Workspace {
         Ok(Self { catalog, registry, form: None, edit: None, content_review: None, http: plugin_http_task::Session::default(),
             oauth: plugin_oauth::Session::default(), service: plugin_service_run::Session::default(),
             file: plugin_file_task::Session::default(), directory: plugin_directory_task::Session::default(),
-            watch: plugin_watch_task::Session::default() })
+            watch: plugin_watch_task::Session::default(), changes: plugin_changes_page::Session::default() })
     }
 
     fn revision(&self, request: &Request) -> Result<u64> {
@@ -536,6 +540,30 @@ impl Workspace {
         Ok(json!({"revision": request.revision, "id": request.id, "digest": request.digest,
             "bookmarkState": state, "pending": progress.pending,
             "latest": progress.latest.map(|cursor| hex(&cursor.encode()))}))
+    }
+
+    pub(crate) fn run_changes_page(
+        &mut self, host: &mut HostRuntime, request: Request, effect: &mut &'static str,
+    ) -> Result<Value> {
+        self.revision(&request)?;
+        let digest = self.selected(&request)?;
+        let (package, selection) = self.registry.resolve_enabled(&request.id).map_err(err)?;
+        if selection.digest != digest || !supports_changes_watch(&package) {
+            return Err("PluginChangesSelectionChanged".into());
+        }
+        let scope = request.reviewed_changes.ok_or("PluginChangesSelectionRequired")?;
+        let page = request.changes_page.ok_or("PluginChangesPageRequired")?;
+        let submission = page.submission.clone();
+        let bookmark = scope.bookmark.as_deref().map(decode_changes_bookmark).transpose()?;
+        let run = self.changes.run(host, package, page, &scope.cards, bookmark, effect)?;
+        let progress = host.store_local().inspect_reviewed_changes(digest, &scope.cards, None).map_err(err)?;
+        if run.latest != progress.latest { return Err("PluginChangesReceiptUnknown".into()); }
+        Ok(json!({
+            "revision": request.revision, "id": request.id, "digest": request.digest, "submission": submission,
+            "offered": run.offered, "acknowledged": run.acknowledged, "complete": run.complete, "pending": progress.pending,
+            "latest": run.latest.map(|cursor| hex(&cursor.encode())),
+            "guest": run.guest.map(|output| json!({"type": output.type_id, "output": STANDARD.encode(output.bytes)})),
+        }))
     }
 
     fn transform(&self, host: &mut HostRuntime, request: Request, digest: [u8; 32]) -> Result<Value> {
@@ -943,6 +971,71 @@ mod tests {
         fixture.execute("plugin_enable", Request { enabled: false, ..selected(&fixture, &package) }).unwrap();
         assert_eq!(fixture.execute(checkpoint, stale).unwrap_err(), "PluginLibraryRevisionChanged");
         assert!(fixture.execute(checkpoint, request(&fixture, &["reviewed"], None)).is_err());
+    }
+
+    #[test]
+    fn windows_changes_guest_acknowledges_only_reviewed_pages_and_resumes_across_epochs() {
+        use morrow_core::{changes_metadata::{Metadata, reviewed_subscription}, channel::Frame, content::CardRecord};
+        let root = tempfile::tempdir().unwrap();
+        let archive = include_bytes!("../tests/fixtures/changes-metadata/rust-changes.mplugin");
+        let package = Package::decode(archive).unwrap();
+        let mut fixture = Fixture::open(root.path()).unwrap();
+        install_enabled(&mut fixture, &package);
+        for id in ["a", "ignored", "b"] {
+            let record = CardRecord::new(id, "text", 1, "private title", b"private body".to_vec()).unwrap();
+            fixture.host.store_local_mut().create_local(&format!("create-{id}"), &record).unwrap();
+        }
+        let cards = vec!["a".into(), "b".into()];
+        let sub = reviewed_subscription(fixture.host.store_local().changes_scope_digest(package.digest(), &cards).unwrap());
+        let request = |fixture: &Fixture, n: u8, bookmark: Option<&str>| {
+            let selected = selected(fixture, &package);
+            serde_json::from_value(json!({
+                "revision": selected.revision, "id": selected.id, "digest": selected.digest,
+                "reviewedChanges": {"cards": cards, "bookmark": bookmark},
+                "changesPage": {"pageSize": 1, "submission": format!("{n:032x}")},
+            })).unwrap()
+        };
+        let mut last: Option<String> = None;
+        let mut previous_epoch = None;
+        for (n, id) in [(1, "a"), (2, "b")] {
+            let mut effect = "not_committed";
+            let input = request(&fixture, n, last.as_deref());
+            let reply = fixture.workspace.run_changes_page(&mut fixture.host, input, &mut effect).unwrap();
+            assert_eq!(effect, "committed");
+            assert_eq!(reply["complete"], true);
+            assert_eq!(reply["acknowledged"], 1);
+            assert_eq!(reply["pending"], n == 1);
+            assert_eq!(reply["guest"]["output"], STANDARD.encode(1u64.to_le_bytes()));
+            let encoded = reply["latest"].as_str().unwrap();
+            let cursor = decode_changes_bookmark(encoded).unwrap();
+            assert_ne!(previous_epoch, Some(cursor.epoch));
+            let ack = fixture.host.store_local().channel_ack_receipt(&sub, &cursor.epoch, cursor.sequence).unwrap().unwrap();
+            let frame = Frame::decode(&ack.frame_wire).unwrap();
+            let metadata = Metadata::decode(&frame.bytes).unwrap();
+            assert_eq!(metadata.card_id, id);
+            assert_eq!(metadata.operation_id, format!("create-{id}"));
+            assert!(!frame.bytes.windows(b"private body".len()).any(|bytes| bytes == b"private body"));
+            assert_eq!(fixture.host.store_local().reviewed_changes_cursor(&sub).unwrap(), Some(cursor));
+            previous_epoch = Some(cursor.epoch);
+            if n == 2 {
+                let stale = request(&fixture, 3, last.as_deref());
+                let mut stale_effect = "not_committed";
+                assert_eq!(fixture.workspace.run_changes_page(&mut fixture.host, stale, &mut stale_effect).unwrap_err(),
+                    "PluginChangesBookmarkChanged");
+                assert_eq!(stale_effect, "not_committed");
+            }
+            last = Some(encoded.to_owned());
+        }
+        let duplicate = request(&fixture, 2, last.as_deref());
+        let mut effect = "not_committed";
+        assert_eq!(fixture.workspace.run_changes_page(&mut fixture.host, duplicate, &mut effect).unwrap_err(),
+            "PluginChangesSubmissionUsed");
+        let empty = request(&fixture, 4, None);
+        let reply = fixture.workspace.run_changes_page(&mut fixture.host, empty, &mut effect).unwrap();
+        assert_eq!(reply["complete"], true);
+        assert_eq!(reply["offered"], 0);
+        assert_eq!(reply["latest"], last.unwrap());
+        assert_eq!(effect, "not_committed");
     }
 
     #[test]

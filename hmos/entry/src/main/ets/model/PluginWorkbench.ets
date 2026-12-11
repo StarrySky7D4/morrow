@@ -55,6 +55,7 @@ export interface PluginEntry extends PluginProvider {
   approved: string[];
   ioOnly?: boolean;
   supportsChangesWatch?: boolean;
+  maxChangesPageSize?: number | null;
   supportsHttp?: boolean;
   serviceHandlers?: string[];
   supportsServiceRun?: boolean;

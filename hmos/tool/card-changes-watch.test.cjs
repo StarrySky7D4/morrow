@@ -30,7 +30,10 @@ function fixture() {
     exports,
     require: name => {
       if (name === './Workbench') return { workbench };
-      if (name === '@kit.ArkTS') return { util: { TextEncoder: class { encodeInto(text) { return Buffer.from(text, 'utf8'); } } } };
+      if (name === '@kit.ArkTS') return { util: {
+        generateRandomUUID: () => '00000000-0000-4000-8000-000000000001',
+        TextEncoder: class { encodeInto(text) { return Buffer.from(text, 'utf8'); } },
+      } };
       if (name === '@kit.BasicServicesKit') {
         return { systemDateTime: { TimeType: { STARTUP: 0 }, getUptime: () => elapsed } };
       }
@@ -125,4 +128,53 @@ test('a backgrounded watch expires using the original deadline without issuing a
   assert.equal(f.calls.length, 1);
   f.watch.dispose();
   assert.equal(f.watch.start(selection()), false);
+});
+
+test('a reviewed page submits once and exposes the authoritative count and cursor', async () => {
+  const f = fixture();
+  let view;
+  f.watch.pages.subscribe(value => { view = value; });
+  const original = selection();
+  const run = f.watch.pages.run(original, 1, () => true);
+  assert.equal(view.phase, 'running');
+  assert.equal(f.calls[0].admit(), true);
+  original.reviewedChanges.cards.push('foreign');
+  await f.watch.pages.run(original, 1, () => true);
+  assert.equal(f.calls.length, 1);
+  const { command, resolve } = f.calls[0];
+  assert.equal(command.action, 'plugin_changes_run_page');
+  assert.deepEqual(command.plugin.reviewedChanges.cards, ['card-a']);
+  assert.equal(command.plugin.changesPage.pageSize, 1);
+  const { id, digest, revision, changesPage } = command.plugin;
+  resolve(JSON.stringify({ ok: true, effect: 'committed', plugin: {
+    id, digest, revision, submission: changesPage.submission, offered: 1, acknowledged: 1, latest: bookmark,
+    pending: true, complete: true, guest: { type: 'morrow.changes.metadata.count.v1', output: 'AQAAAAAAAAA=' },
+  } }));
+  await run;
+  assert.equal(view.phase, 'received');
+  assert.equal(view.receipt.latest, bookmark);
+  assert.equal(view.receipt.acknowledged, 1);
+});
+
+test('an ambiguous run requires an explicit read of the original scope before another page', async () => {
+  const f = fixture();
+  let view;
+  const hide = f.watch.pages.subscribe(value => { view = value; });
+  const original = selection(['card-b']);
+  const run = f.watch.pages.run(original, 1, () => true);
+  assert.equal(f.calls[0].admit(), true);
+  hide();
+  f.calls[0].resolve('invalid response after admission');
+  await run;
+  f.watch.pages.subscribe(value => { view = value; });
+  assert.equal(view.phase, 'unknown');
+  await f.watch.pages.run(original, 1, () => true);
+  assert.equal(f.calls.length, 1);
+  const check = f.watch.pages.check(selection(['different-input']), () => true);
+  assert.equal(f.calls[1].command.action, 'plugin_changes_checkpoint');
+  assert.deepEqual(f.calls[1].command.plugin.reviewedChanges.cards, ['card-b']);
+  await respond(f.calls[1], { latest: bookmark });
+  await check;
+  assert.equal(view.phase, 'verified');
+  assert.equal(view.checkpoint.latest, bookmark);
 });

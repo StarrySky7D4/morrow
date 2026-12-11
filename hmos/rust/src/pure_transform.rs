@@ -79,6 +79,7 @@ enum Imports<'run, 'registry> {
     Dependencies(DependencyCall<'run, 'registry>),
     Command(CommandExchange<'run>),
     Io(IoAbi, CommandExchange<'run>),
+    Changes(CommandExchange<'run>),
     Service(ServiceExchange<'run>),
 }
 
@@ -206,6 +207,16 @@ fn call_io(
     exchange_response(caller, memory, output, capacity, response)
 }
 
+fn call_changes(
+    mut caller: Caller<'_, Exchange<'_, '_>>, input: u32, length: u32, output: u32, capacity: u32,
+) -> std::result::Result<i32, wasmi::Error> {
+    let limit = morrow_core::channel::MAX_WIRE_BYTES;
+    let (memory, request) = exchange_input(&caller, input, length, output, capacity, (limit, limit))?;
+    let Imports::Changes(dispatch) = &mut caller.data_mut().imports else { return Err(transport_error()); };
+    let response = dispatch(&request);
+    exchange_response(caller, memory, output, capacity, response)
+}
+
 struct Graph<'registry> {
     registry: &'registry Registry,
     host: &'registry mut HostRuntime,
@@ -321,6 +332,23 @@ pub(crate) struct Runtime {
 }
 
 impl Runtime {
+    pub(crate) fn new_changes(package: Package) -> Result<Self> {
+        if !package.is_changes_metadata() { return Err("PluginChangesChannelRequired".into()); }
+        let module = compile(&package)?;
+        let [read_input, complete] = TASK_IMPORTS;
+        if !exact_imports(&module, &[read_input, complete, ("morrow_channel_v1", "call", 4)]) {
+            return Err("PluginChangesGuestImports".into());
+        }
+        Ok(Self { package, module })
+    }
+
+    pub(crate) fn run_changes(
+        &self, invocation: &Invocation, dispatch: CommandExchange<'_>,
+    ) -> Result<morrow_core::task::TransformOutput> {
+        let bytes = self.execute(invocation, Imports::Changes(dispatch))?;
+        invocation.verify_output(&bytes).map_err(|_| "PluginChangesGuestResult".into())
+    }
+
     pub(crate) fn new(package: Package) -> Result<Self> {
         let command_only = package.manifest().transform_handlers.is_empty();
         if command_only {
@@ -499,8 +527,11 @@ impl Runtime {
         let mut linker = Linker::new(self.module.engine());
         linker.func_wrap("morrow_task_v1", "read_input", read_input).map_err(runtime_error)?;
         linker.func_wrap("morrow_task_v1", "complete", complete).map_err(runtime_error)?;
-        if !matches!(imports, Imports::Isolated | Imports::Io(..)) {
+        if !matches!(imports, Imports::Isolated | Imports::Io(..) | Imports::Changes(_)) {
             linker.func_wrap("morrow_v1", "exchange", call_command).map_err(runtime_error)?;
+        }
+        if matches!(imports, Imports::Changes(_)) {
+            linker.func_wrap("morrow_channel_v1", "call", call_changes).map_err(runtime_error)?;
         }
         if matches!(imports, Imports::Dependencies(_)) {
             linker.func_wrap("morrow_dependency_v1", "call", call_dependency).map_err(runtime_error)?;
