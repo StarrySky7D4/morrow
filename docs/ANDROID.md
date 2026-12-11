@@ -102,6 +102,10 @@ Android 的 PDF 引用通过只读文件描述符把已导出的附件交给隔�
 
 同一流程在审计验证包内也通过了附件读取，但新增模型凭据后冷启动触发预置凭据的数量检查。这一失败已保留。普通工作台包使用独立应用 ID 和新建资料库完成了上述冷启动复测。
 
+在同一普通 ARM64 调试包中，通过长文编辑器输入并读回 24,531 个 Unicode 码点的合成问题，包含中文和表情。通过系统选档导入双页 PDF 后引用卡片。Chat Completions 环回服务核对了问题首尾摘要、原文中段、返回的下一页偏移和末尾。PDF 两页分别返回预期的正文、页码和不同的图像，运行日志显示两次渲染均在与应用 UID 不同的隔离进程完成。界面在服务端发出末段前显示首段。冷启动后恢复完整问答和 PDF 卡片引用，原问题的 SHA-256 一致，服务端未收到重发请求。
+
+按 Windows 预览发布记录中的长问题测试长度，另在 ARM64 长文编辑器中输入并读回 45,531 个 Unicode 码点。服务端按返回的偏移读取全部 19 页并逐字重组，原文 SHA-256 一致。最大请求体为 54,264 字节，低于该连接批准的 65,536 字节上限。界面显示了中间回复及最终结果。[Windows 预览记录](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.58-windows-prebuild.1)
+
 ### 当前 ARM64 工作台调试验证
 
 从 `e656ac56` 离线编译了启用工作台和审计验证的 ARM64 APK。验证包使用独立应用 ID `dev.starrysky7d4.daemon.armqual`，版本码 `2062`。APK 的 SHA-256 为 `aab8ff7671e9874007900a265a276132899928da6f2d500cdfc6c638c66349e2`。APK v2 签名、ZIP 的 16 KiB 对齐及包内 11 个 AArch64 ELF 的 `LOAD`／GNU RELRO 检查均通过。Irondash 沿用锁定源码重建的 16 KiB ARM64 动态库。[Android 页面大小检查](https://developer.android.com/guide/practices/page-sizes)
@@ -130,7 +134,7 @@ APK 通过 API 36 x86_64 模拟器的 `libndk_translation.so` 安装，系统选
 
 ### Windows 对照（2026-12-11）
 
-GitHub 最新公开 Windows 应用预览仍是 `v0.1.9-test.58-windows-prebuild.1`，源码为 `fb901c5b`。发布记录涵盖模型选择、长输入、流式回复、引用卡片及附件和重启恢复会话。Windows 验收单仍开放，SDK4700 的历史 ACK 仍记为 `Unknown`。Android 工作台在模拟器上已验证随包 Rust 核心和经审计的内容宿主，Codex 界面在原生 x86_64 和转译 ARM64 模拟器上均有环回验证记录。真实模型服务、其余附件格式及 ARM64 上的长问题分页和 PDF 按页读取仍待核对。[Windows 预览](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.58-windows-prebuild.1) · [Windows 验收单](https://github.com/StarrySky7D4/morrow/issues/3) · [Android 实施顺序](ANDROID_PLUGIN_RUNTIME.md#5-and-0106-实施任务)
+GitHub 最新公开 Windows 应用预览仍是 `v0.1.9-test.58-windows-prebuild.1`，源码为 `fb901c5b`。发布记录涵盖模型选择、长输入、流式回复、引用卡片及附件和重启恢复会话。Windows 验收单仍开放，SDK4700 的历史 ACK 仍记为 `Unknown`。Android 工作台在模拟器上已验证随包 Rust 核心和经审计的内容宿主，Codex 界面在原生 x86_64 和转译 ARM64 模拟器上均有环回验证记录。真实模型服务和其余附件格式仍待核对。[Windows 预览](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.58-windows-prebuild.1) · [Windows 验收单](https://github.com/StarrySky7D4/morrow/issues/3) · [Android 实施顺序](ANDROID_PLUGIN_RUNTIME.md#5-and-0106-实施任务)
 
 ## test.58 接手检查（2026-12-05 至 12-06）
 
