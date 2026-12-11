@@ -12,6 +12,15 @@ use std::{path::Path, time::Duration};
 mod binding;
 mod card_snapshot;
 pub use card_snapshot::{CardPage, CardReadSnapshot, Census, FrozenCard, ReadPoint};
+mod changes_history;
+mod changes_metadata;
+pub use changes_metadata::{
+    ChangesBatch, ChangesBudget, ChangesStart, ChangesStoreBinding, ChangesWindow,
+};
+mod channel_journal;
+pub use channel_journal::{
+    ChannelAckReceipt, ChannelCheckpoint, ChannelCommit, MAX_CHANNEL_RECEIPTS,
+};
 mod blobs;
 #[cfg(not(target_arch = "wasm32"))]
 mod desktop_snapshot;
@@ -52,7 +61,18 @@ mod records;
 mod seals;
 const APPLICATION_ID: i64 = 0x4d4f5252;
 /// Latest supported persistent Store schema; historical feature floors stay fixed.
-pub const SCHEMA_VERSION: i64 = 23;
+pub const SCHEMA_VERSION: i64 = changes_history::SCHEMA_VERSION;
+
+fn supported_schema(version: i64) -> bool {
+    // Windows versions 25–28 introduce additional tables. Their snapshots are
+    // imported by desktop_snapshot. Keep HMOS upgrades on their own version.
+    matches!(version, 4..=channel_journal::SCHEMA_VERSION | SCHEMA_VERSION)
+}
+
+enum StoreMutation<T> {
+    Unchanged(T),
+    Commit(T),
+}
 #[derive(Clone, Copy)]
 pub struct EventBudget {
     pub max_count: u32,
@@ -74,6 +94,7 @@ pub struct Store {
     audit_trust: Option<crate::audit::TrustedLog>,
     snapshot_origin: Option<std::path::PathBuf>,
     snapshot_identity: std::sync::Arc<()>,
+    changes_liveness: std::sync::Arc<()>,
 }
 fn sql<T>(value: rusqlite::Result<T>) -> Result<T> {
     value.map_err(|error| {
@@ -158,6 +179,8 @@ fn capacity_room(
             .saturating_add(outbound_authority::accounted(c)?)
             .saturating_add(tls_identity::accounted(c)?)
             .saturating_add(file_content::accounted(c)?)
+            .saturating_add(channel_journal::accounted(c)?)
+            .saturating_add(changes_history::accounted(c)?)
             .saturating_add(incoming_bytes)
             > budget.max_bytes
     {
@@ -282,7 +305,7 @@ impl Store {
         sql(connection.busy_timeout(Duration::ZERO))?;
         let app: i64 = sql(connection.query_row("PRAGMA application_id", [], |r| r.get(0)))?;
         let version: i64 = sql(connection.query_row("PRAGMA user_version", [], |r| r.get(0)))?;
-        if app != APPLICATION_ID || !matches!(version, 5..=SCHEMA_VERSION) {
+        if app != APPLICATION_ID || version < 5 || !supported_schema(version) {
             return Err(Error::UnsupportedVersion);
         }
         let snapshot_origin = card_snapshot::origin(&connection, true)?;
@@ -297,6 +320,7 @@ impl Store {
             service_authority_coordinator,
             snapshot_origin,
             snapshot_identity: std::sync::Arc::new(()),
+            changes_liveness: std::sync::Arc::new(()),
             retention_budget: Default::default(),
             connection,
             budget: EventBudget::default(),
@@ -357,7 +381,7 @@ impl Store {
         let app: i64 = sql(connection.query_row("PRAGMA application_id", [], |r| r.get(0)))?;
         let version: i64 = sql(connection.query_row("PRAGMA user_version", [], |r| r.get(0)))?;
         if !(app == 0 && version == 0 && create)
-            && (app != APPLICATION_ID || !matches!(version, 4..=SCHEMA_VERSION))
+            && (app != APPLICATION_ID || !supported_schema(version))
         {
             return Err(Error::UnsupportedVersion);
         }
@@ -442,7 +466,7 @@ impl Store {
             sql(tx.execute_batch(blobs::SCHEMA))?;
             sql(tx.execute_batch(records::SCHEMA))?;
             sql(tx.commit())?;
-        } else if app != APPLICATION_ID || !matches!(version, 4..=SCHEMA_VERSION) {
+        } else if app != APPLICATION_ID || !supported_schema(version) {
             return Err(Error::UnsupportedVersion);
         }
         if version == 4 || (app == 0 && version == 0 && create) {
@@ -660,6 +684,26 @@ impl Store {
             tx.commit().map_err(|_| Error::CommitUnknown)?;
             boundary("file-content-receipt-migration-after-commit");
         }
+        if version < channel_journal::SCHEMA_VERSION {
+            let tx = sql(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+            Self::integrity_connection(&tx, audit_trust.as_ref())?;
+            channel_journal::create(&tx)?;
+            sql(tx.pragma_update(None, "user_version", channel_journal::SCHEMA_VERSION))?;
+            Self::integrity_connection(&tx, audit_trust.as_ref())?;
+            boundary("channel-journal-migration-before-commit");
+            tx.commit().map_err(|_| Error::CommitUnknown)?;
+            boundary("channel-journal-migration-after-commit");
+        }
+        if version < SCHEMA_VERSION {
+            let tx = sql(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+            Self::integrity_connection(&tx, audit_trust.as_ref())?;
+            changes_history::create(&tx)?;
+            sql(tx.pragma_update(None, "user_version", SCHEMA_VERSION))?;
+            Self::integrity_connection(&tx, audit_trust.as_ref())?;
+            boundary("changes-history-migration-before-commit");
+            tx.commit().map_err(|_| Error::CommitUnknown)?;
+            boundary("changes-history-migration-after-commit");
+        }
         // Rebuildable SQLite access index; no business-payload change.
         sql(connection.execute_batch(read_archive_budget::INDEX))?;
         sql(connection.pragma_update(None, "foreign_keys", true))?;
@@ -702,6 +746,7 @@ impl Store {
             service_authority_coordinator,
             snapshot_origin,
             snapshot_identity: std::sync::Arc::new(()),
+            changes_liveness: std::sync::Arc::new(()),
             retention_budget: Default::default(),
             connection,
             budget,
@@ -1134,6 +1179,7 @@ impl Store {
         read_archive::verify_schema(snapshot)?;
         evidence::verify_schema(snapshot)?;
         evidence_chunks::verify_schema(snapshot)?;
+        channel_journal::verify_schema(snapshot)?;
         binding::verify(snapshot, trust)?;
         seals::verify(snapshot, trust)?;
         let verified = open_verification::OpenVerification::new(snapshot)?;
@@ -1143,6 +1189,7 @@ impl Store {
         io_evidence::verify(snapshot)?;
         file_content_receipt::verify(snapshot)?;
         file_content::verify(snapshot)?;
+        changes_history::verify(snapshot)?;
         let mut operations = sql(snapshot.prepare(
             "SELECT id,card_id,CASE WHEN length(payload)<=?1 THEN payload ELSE NULL END,object_kind FROM operations",
         ))?;

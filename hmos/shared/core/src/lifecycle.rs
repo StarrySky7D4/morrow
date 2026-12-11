@@ -55,6 +55,26 @@ impl Revocation {
         self.0.load(Ordering::Acquire)
     }
 }
+/// Read-only observation of the original receiver's lifetime. The trusted host
+/// must approve the metadata scope separately.
+#[derive(Clone)]
+pub struct ChangesReceiverLiveness {
+    owner: std::sync::Weak<()>,
+    connection_revocation: Revocation,
+    read_revocation: Revocation,
+}
+impl ChangesReceiverLiveness {
+    pub fn check(&self) -> Result<()> {
+        if self.owner.upgrade().is_none()
+            || self.connection_revocation.is_revoked()
+            || self.read_revocation.is_revoked()
+        {
+            Err(Error::Invalid("inactive changes receiver"))
+        } else {
+            Ok(())
+        }
+    }
+}
 /// Read-only check of an already issued object grant. This is not a new grant.
 /// Clones retain the original grant/connection expiry and share the host clock.
 #[derive(Clone)]
@@ -103,6 +123,7 @@ impl Drop for GrantRecord {
     }
 }
 struct InstanceRecord {
+    changes_owner: Arc<()>,
     read_revocation: Revocation,
     revocation: Revocation,
     phase: InstancePhase,
@@ -168,6 +189,7 @@ impl HostPolicy {
             generation,
             InstanceRecord {
                 read_revocation: Revocation(Arc::new(AtomicBool::new(false))),
+                changes_owner: Arc::new(()),
                 revocation: Revocation(Arc::new(AtomicBool::new(false))),
                 phase: InstancePhase::Preparing,
                 drain_deadline: None,
@@ -199,6 +221,23 @@ impl HostPolicy {
         )
     }
     /// Host control plane only. Existing operations recheck this before commit or response release.
+    pub(crate) fn changes_receiver_liveness(
+        &self,
+        instance: Instance,
+    ) -> Result<ChangesReceiverLiveness> {
+        let record = self.record(instance)?;
+        if record.phase != InstancePhase::Ready
+            || record.revocation.is_revoked()
+            || record.read_revocation.is_revoked()
+        {
+            return Err(Error::Invalid("inactive changes receiver"));
+        }
+        Ok(ChangesReceiverLiveness {
+            owner: Arc::downgrade(&record.changes_owner),
+            connection_revocation: record.revocation.clone(),
+            read_revocation: record.read_revocation.clone(),
+        })
+    }
     pub fn revocation(&self, instance: Instance) -> Result<Revocation> {
         Ok(self.record(instance)?.revocation.clone())
     }

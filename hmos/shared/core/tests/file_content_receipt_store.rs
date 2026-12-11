@@ -111,11 +111,12 @@ fn reconstruct_v22_with_staged_bytes(path: &Path, live: &Receipt) {
         )
         .unwrap();
     }
-    sql.execute_batch(
+    sql.execute_batch(concat!(
+        include_str!("schemas/without_channel_history.sql"),
         "DROP TABLE file_content_receipts;
          UPDATE sqlite_sequence SET seq=1 WHERE name='outbox';
          PRAGMA user_version=22;",
-    )
+    ))
     .unwrap();
 }
 

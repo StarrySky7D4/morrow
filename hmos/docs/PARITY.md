@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+**v241 / Rust 核心** 复用 Windows 卡片变更元数据、ACK 回执和检查点。鸿蒙可以在同一资料库核对原游标与所选卡片的待读状态，插件宿主和观察面板待接入。[v241 验证](../reports/ui-source/v241/validation.md)
+
 **v240 / dev230** 将 Windows 工作台的键鼠输入延伸到鸿蒙卡片编辑、实验字段与待办。宽屏编辑器和待办表单提供软键盘入口，窄屏继续使用系统输入法。[v240 验证](../reports/ui-source/v240/validation.md)
 
 **v239 / dev229** 对齐 Windows 工作台的键鼠搜索和快捷记录。宽屏点击输入时保留工作台焦点，软键盘可从搜索框旁启用。宽屏已验证 `Ctrl+K`、回车保存和冷启动读回，窄屏已验证触屏唤起软键盘。[v239 验证](../reports/ui-source/v239/validation.md)

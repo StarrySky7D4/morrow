@@ -1,4 +1,13 @@
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    println!("cargo:rerun-if-changed=schemas/channel.capnp");
+    println!("cargo:rerun-if-changed=schemas/channel_manifest.proto");
+    println!("cargo:rerun-if-changed=schemas/channel_journal.proto");
+    prost_build::Config::new()
+        .protoc_executable(protoc_bin_vendored::protoc_bin_path()?)
+        .compile_protos(
+            &["schemas/channel_manifest.proto", "schemas/channel_journal.proto"],
+            &["schemas"],
+        )?;
     let mutation_schemas = [
         "schemas/file_content.proto",
         "schemas/file_content_receipt.proto",
@@ -120,6 +129,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     capnpc::CompilerCommand::new()
         .src_prefix("schemas")
         .file("schemas/runtime.capnp")
+        .file("schemas/channel.capnp")
         .file("schemas/task.capnp")
         .file("schemas/io.capnp")
         .file("schemas/service.capnp")

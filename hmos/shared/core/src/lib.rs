@@ -2,6 +2,8 @@
 
 pub mod attachment;
 pub mod audit;
+pub mod changes_metadata;
+pub mod channel;
 pub mod content;
 pub mod content_change;
 pub mod content_migration;
@@ -39,6 +41,10 @@ pub mod task;
 pub mod task_evidence;
 pub mod ui;
 // The fixed Cap'n Proto generator emits unsafe schema metadata; hand-written validation does not.
+#[allow(clippy::all, unsafe_code)]
+pub mod channel_capnp {
+    include!(concat!(env!("OUT_DIR"), "/channel_capnp.rs"));
+}
 #[allow(clippy::all, unsafe_code)]
 pub mod dependency_call_capnp {
     include!(concat!(env!("OUT_DIR"), "/dependency_call_capnp.rs"));
