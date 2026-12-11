@@ -1,8 +1,8 @@
-use crate::Result;
+use crate::{Result, plugin_catalog::PluginCatalogPage};
 use morrow_core::{
     dispatch::Connection,
     plugin_package::Package,
-    task::{Invocation, TransformResult},
+    task::{Invocation, Transform, TransformResult},
     task_evidence::{
         self, Evidence,
         proto::{ExecutionBudget, TaskEvidence},
@@ -10,7 +10,50 @@ use morrow_core::{
 };
 use morrow_plugin_runtime::Limits;
 
+// The Android catalog is immutable for an open APK. Package digests fence a
+// caller that retained a catalog across an app upgrade.
+const BUNDLED_CATALOG_REVISION: u64 = 1;
+
 impl crate::Workbench {
+    pub(crate) fn android_codex_catalog(
+        &self,
+        cursor: &str,
+        expected: Option<u64>,
+    ) -> Result<PluginCatalogPage> {
+        if !cursor.is_empty() || expected.is_some_and(|value| value != BUNDLED_CATALOG_REVISION) {
+            return Err("Android bundled catalog changed or has an invalid cursor".into());
+        }
+        let state = self.local_state()?;
+        Ok(PluginCatalogPage {
+            revision: BUNDLED_CATALOG_REVISION,
+            entries: state.android_codex.iter()
+                .map(|package| state.android_bundled_entry(package))
+                .collect(),
+            cursor: String::new(),
+        })
+    }
+
+    pub(crate) fn run_android_codex_transform(
+        &mut self,
+        id: &str,
+        digest: &[u8],
+        revision: u64,
+        transform: Transform,
+    ) -> Result<Vec<u8>> {
+        let state = self.local_state_mut()?;
+        let package = state.android_codex.as_ref().ok_or("Android bundled Codex unavailable")?;
+        if revision != BUNDLED_CATALOG_REVISION
+            || digest != package.digest()
+            || id != package.manifest().package_id
+        {
+            return Err("Android bundled Codex selection changed".into());
+        }
+        let guest = state.android_guest.as_mut().ok_or("Android isolated runner unavailable")?;
+        state.counter = state.counter.checked_add(1).ok_or("task counter exhausted")?;
+        let task = Invocation::new_transform(&format!("codex-{}", state.counter), transform)?;
+        Ok(guest.run(package, &task, false)?.0)
+    }
+
     /// Local import operations use a fingerprint of the original card and its files.
     /// The original receipt remains authoritative after the destination card changes.
     pub fn android_legacy_card_status(&self, card: &str, operation: &str) -> Result<&'static str> {
@@ -42,7 +85,7 @@ impl crate::Workbench {
     }
 }
 
-type Transport = dyn FnMut(&[u8]) -> Result<Vec<u8>> + Send;
+type Transport = dyn FnMut(&[u8], &[u8]) -> Result<Vec<u8>> + Send;
 
 pub(crate) struct AndroidGuest {
     pub(crate) connection: Connection,
@@ -56,7 +99,7 @@ impl AndroidGuest {
 
     pub(crate) fn new(
         connection: Connection,
-        transport: impl FnMut(&[u8]) -> Result<Vec<u8>> + Send + 'static,
+        transport: impl FnMut(&[u8], &[u8]) -> Result<Vec<u8>> + Send + 'static,
     ) -> Self {
         Self {
             connection,
@@ -77,7 +120,7 @@ impl AndroidGuest {
             host_calls: limits.host_calls,
         };
         task_evidence::validate_plan(package, invocation, &budget)?;
-        let frame = (self.transport)(invocation.bytes())?;
+        let frame = (self.transport)(invocation.bytes(), &package.manifest().module_sha256)?;
         let (fuel, completion) = frame
             .split_at_checked(8)
             .ok_or("missing isolated execution budget")?;

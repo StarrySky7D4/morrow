@@ -80,6 +80,8 @@ API 36 x86_64 模拟器上，在新建卡片的草稿写入日志后结束进程
 
 同一模拟器已通过系统文件选择器取消并重试草稿 ZIP 导出，确认取消时未创建文件且临时包已释放。保存后读取 ZIP 核对四个清单条目的大小及 SHA-256，标题、正文和附件均与原草稿一致。另存历史 JSON 后核对了格式版本、草稿记录摘要和附件元数据。
 
+工作台预览随包携带与 Windows 同源的 `org.morrow.codex-assist` 0.4.0 插件。Android 宿主用包摘要和目录版本校验调用，隔离服务按模块 SHA-256 选择 APK 内的 Wasm。该插件提供卡片定义、会话提示词、卡片问答／改写／拆解／汇总请求及提案转换。API 36 x86_64 模拟器覆盖了全部七个入口，包括约 47.5 KB 的多字节问题、引用和卡片修订号、任务提案及过期目录版本拒绝。模型连接、凭据保护和流式回复仍属 Android 会话接入的后续工作。
+
 ## test.58 ARM64 调试预览（2026-12-10）
 
 `codex/android-continuation` 提交 `887832aaac5c6c9e471f7708c6cc579781cfcb3b` 使用 Flutter 3.50.0、Dart 3.14.0、Gradle 9.3.1、AGP 9.1.1 和 Kotlin Gradle Plugin 2.4.10 完成 `:app:assembleDebug`。本次使用 Android Studio 的 JBR 25 和 NDK `28.2.13676358`。项目位于 C 盘、Pub 缓存位于 D 盘时，Kotlin 增量缓存报 `this and base files have different roots`。本次 Gradle 组装加入 `-Pkotlin.incremental=false` 后成功打包。

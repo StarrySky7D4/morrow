@@ -222,7 +222,6 @@ impl WorkbenchState {
     }
     fn entry(&self, p: &Package, s: Option<&Selection>) -> PluginEntry {
         let m = p.manifest();
-        let selected = s.filter(|s| s.digest == p.digest());
         let issue = if p.channel_declaration().is_some() && !self.channel_route_ready(p) {
             CHANNEL_ROUTE_ISSUE.into()
         } else if m.dependencies.iter().any(|d| !d.optional) {
@@ -236,6 +235,18 @@ impl WorkbenchState {
                 Err(e) => format!("插件不能准备执行：{e:?}"),
             }
         };
+        self.entry_metadata(p, s, issue)
+    }
+    #[cfg(target_os = "android")]
+    pub(crate) fn android_bundled_entry(&self, package: &Package) -> PluginEntry {
+        let mut entry = self.entry_metadata(package, None, String::new());
+        entry.builtin = true;
+        entry.enabled = true;
+        entry
+    }
+    fn entry_metadata(&self, p: &Package, s: Option<&Selection>, issue: String) -> PluginEntry {
+        let m = p.manifest();
+        let selected = s.filter(|s| s.digest == p.digest());
         PluginEntry {
             id: m.package_id.clone(),
             name: m.display_name.clone(),

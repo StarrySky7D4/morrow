@@ -1,5 +1,4 @@
 import javax.inject.Inject
-import java.security.MessageDigest
 import org.gradle.process.ExecOperations
 
 abstract class BuildMorrowAndroidCore extends DefaultTask {
@@ -60,19 +59,24 @@ abstract class BuildMorrowAndroidCore extends DefaultTask {
         // A linked dependency can produce its own cdylib. It needs the same Android linker target.
         def rustFlags = [inheritedFlags, "-Clink-arg=${clangArgument}"].findAll { it }.join(flagSeparator)
         def libraries = ['core': 'libmorrow_core.so', 'android_host': 'libmorrow_android_host.so']
-        def guest = null
-        def guestDigest = null
+        def bundledModules = [:]
         if (embeddedWorkbench.get()) {
-            def arguments = ['cargo', 'build', '--manifest-path', 'plugins/workbench/Cargo.toml',
-                '--locked', '--lib', '--release', '--target', 'wasm32-unknown-unknown',
-                '--target-dir', cargoTarget.absolutePath]
-            if (offline.get()) arguments.add('--offline')
-            execOperations.exec {
-                workingDir sourceDirectory.get().asFile
-                commandLine arguments
+            def plugins = [
+                'workbench': ['MORROW_ANDROID_GUEST', 'morrow_workbench_plugin'],
+                'codex_assist': ['MORROW_ANDROID_CODEX_GUEST', 'morrow_codex_assist'],
+            ]
+            plugins.each { crate, module ->
+                def arguments = ['cargo', 'build', '--manifest-path', "plugins/${crate}/Cargo.toml".toString(),
+                    '--locked', '--lib', '--release', '--target', 'wasm32-unknown-unknown',
+                    '--target-dir', cargoTarget.absolutePath]
+                if (offline.get()) arguments.add('--offline')
+                execOperations.exec {
+                    workingDir sourceDirectory.get().asFile
+                    commandLine arguments
+                }
+                def wasm = new File(cargoTarget, "wasm32-unknown-unknown/release/${module[1]}.wasm")
+                bundledModules[module[0]] = wasm.absolutePath
             }
-            guest = new File(cargoTarget, 'wasm32-unknown-unknown/release/morrow_workbench_plugin.wasm')
-            guestDigest = MessageDigest.getInstance('SHA-256').digest(guest.bytes).encodeHex().toString()
             libraries['android_host/runner'] = 'libmorrow_android_runner.so'
         }
         libraries.each { crate, library ->
@@ -92,10 +96,7 @@ abstract class BuildMorrowAndroidCore extends DefaultTask {
                 environment "CC_${targetVariable}", clang
                 environment "AR_${targetVariable}", new File(bin, "llvm-ar${suffix}").absolutePath
                 environment "CFLAGS_${targetVariable}", clangArgument
-                if (guest != null) {
-                    environment 'MORROW_ANDROID_GUEST', guest.absolutePath
-                    environment 'MORROW_ANDROID_GUEST_SHA256', guestDigest
-                }
+                bundledModules.each { name, path -> environment name, path }
                 commandLine arguments
             }
 

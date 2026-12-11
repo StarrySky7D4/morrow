@@ -212,6 +212,30 @@ pub fn respond_android_preview(
                 return Err("Android workbench only uses app-owned draft file paths".into());
             }
             match action {
+                wire::Action::PluginCatalog => {
+                    let expected = request.get_catalog_revision_bound().then_some(request.get_revision());
+                    plugin_catalog_reply(
+                        self.0.android_codex_catalog(&text(request.get_cursor())?, expected)?,
+                        response,
+                    );
+                    Ok(())
+                }
+                wire::Action::PluginTransform => {
+                    let output = self.0.run_android_codex_transform(
+                        &text(request.get_id())?,
+                        request.get_sha256()?,
+                        request.get_revision(),
+                        morrow_core::task::Transform {
+                            handler: text(request.get_handler())?,
+                            input_type: text(request.get_input_type())?,
+                            output_type: text(request.get_output_type())?,
+                            input: request.get_payload()?.to_vec(),
+                        },
+                    )?;
+                    let mut response = response;
+                    response.set_payload(&output);
+                    Ok(())
+                }
                 wire::Action::Read
                 | wire::Action::PageVersioned
                 | wire::Action::ReadVersioned

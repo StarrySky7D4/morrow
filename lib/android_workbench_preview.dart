@@ -12,6 +12,7 @@ import 'android_legacy_card_import.dart';
 import 'attachments/attachment.dart';
 import 'main.dart' show Idea, MorrowApp;
 import 'media/texture_source.dart';
+import 'plugins/codex_assist.dart';
 import 'plugins/editor_recovery.dart';
 import 'plugins/editor_session.dart';
 import 'plugins/studio_storage.dart';
@@ -64,6 +65,7 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
         await _verifyAttachment(opened, channel);
         await _verifyVersionedEditor(opened);
         await _verifyLegacyImport(opened, channel);
+        await _verifyCodexTransforms(opened);
         final lyrics = await opened.studio.parseLyrics('[00:01.25]Android');
         if (lyrics.length != 1 ||
             lyrics.single.time != const Duration(milliseconds: 1250) ||
@@ -87,6 +89,117 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
       if (opened != null) await _close(opened);
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<void> _verifyCodexTransforms(RustWorkbench host) async {
+    final assist = CodexAssist(
+      host,
+      host,
+      host,
+      isCurrent: () => true,
+      bundlePath: (_) => null,
+    );
+    final catalog = await assist.catalog();
+    final entry = catalog.entries.single;
+    if (entry.id != codexPluginId ||
+        entry.version != '0.4.0' ||
+        !entry.builtin ||
+        entry.declared.isNotEmpty ||
+        entry.declaredIo.isNotEmpty ||
+        !catalog.cardReady) {
+      throw StateError(
+        'Android bundled Codex catalog differs from the contract',
+      );
+    }
+    final card = await assist.card(catalog, true);
+    if (card.nodes.where((node) => codexActions.contains(node.action)).length !=
+        codexActions.length) {
+      throw StateError('Android bundled Codex card actions differ');
+    }
+
+    Uint8List encode(Object value) =>
+        Uint8List.fromList(utf8.encode(jsonEncode(value)));
+    final question = '模拟器问题😀' * 2500;
+    const references = [
+      {'title': '版本化卡片', 'ref': 'card:1'},
+    ];
+    final sessionInput = encode({
+      'action': 'codex.assist.ask',
+      'question': question,
+      'references': references,
+      'turn_number': 2,
+    });
+    final session = jsonDecode(
+      utf8.decode(
+        await assist.invoke(catalog, 'codex.assist.session', sessionInput),
+      ),
+    ) as Map;
+    final sessionContext = session['input'] as Map;
+    if (sessionContext['question'] != question ||
+        (sessionContext['references'] as List).single['ref'] != 'card:1' ||
+        sessionContext['turn_number'] != 2 ||
+        !(session['instructions'] as String).contains('morrow_read')) {
+      throw StateError('Android Codex session lost question or reference data');
+    }
+
+    final source = CodexCardSource(
+      'android-codex-card',
+      '版本化卡片',
+      '原正文',
+      '实验',
+      '待验证',
+      BigInt.from(2),
+      const [('保留任务', true)],
+      versioned: true,
+    );
+    for (final action in codexActions) {
+      final (input, _) = CodexAssist.contextBytes(
+        action,
+        'android-fixture-model',
+        '只核对选中卡片',
+        [source],
+      );
+      final request = jsonDecode(
+        utf8.decode(await assist.invoke(catalog, action, input)),
+      ) as Map;
+      final context = jsonDecode(request['input'] as String) as Map;
+      final selected = (context['selected_cards'] as List).single as Map;
+      if (request['model'] != 'android-fixture-model' ||
+          request['stream'] != true ||
+          request['store'] != false ||
+          selected['revision'] != '2' ||
+          (selected['todos'] as List).single['completed'] != true) {
+        throw StateError(
+          'Android Codex request lost its model or card revision',
+        );
+      }
+    }
+    final proposed = await assist.proposal(
+      catalog,
+      'codex.assist.breakdown',
+      '- 保留附件\n- 检查已完成任务',
+    );
+    if (!listEquals(proposed.todos, ['保留附件', '检查已完成任务'])) {
+      throw StateError('Android Codex proposal changed the task text');
+    }
+
+    final handler = entry.handlers.singleWhere(
+      (h) => h.name == 'codex.assist.session',
+    );
+    try {
+      await host.transformExternal(
+        entry,
+        catalog.revision + BigInt.one,
+        handler,
+        sessionInput,
+      );
+      throw StateError('Android Codex accepted a stale catalog revision');
+    } catch (error) {
+      if (!error.toString().contains('Android bundled Codex selection changed')) {
+        rethrow;
+      }
+    }
+    debugPrint('Morrow Android isolated Codex card transforms verified.');
   }
 
   Future<void> _verifySettingsReadOnly(RustWorkbench host) async {

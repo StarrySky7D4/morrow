@@ -32,8 +32,8 @@ pub extern "system" fn Java_dev_morrow_morrow_1studio_AndroidWorkbenchNative_sta
             let secret = Zeroizing::new(signed.map(|byte| byte as u8));
             let vm = env.get_java_vm()?;
             let owner = env.new_global_ref(&receiver)?;
-            let transport = move |task: &[u8]| {
-                vm.attach_current_thread(|env| run_workbench_task(env, owner.as_obj(), task))
+            let transport = move |task: &[u8], digest: &[u8]| {
+                vm.attach_current_thread(|env| run_workbench_task(env, owner.as_obj(), task, digest))
             };
             open(
                 Path::new(&directory.to_string()),
@@ -63,7 +63,7 @@ fn open(
     create: bool,
     qualify: bool,
     can_run_guest: bool,
-    transport: impl FnMut(&[u8]) -> sealing::Result<Vec<u8>> + Send + 'static,
+    transport: impl FnMut(&[u8], &[u8]) -> sealing::Result<Vec<u8>> + Send + 'static,
 ) -> sealing::Result<()> {
     if qualify && !cfg!(feature = "audit-qualification") {
         return Err("Android workbench qualification is disabled".into());
@@ -86,8 +86,15 @@ fn open(
                 )))
             })
             .transpose()?;
+        let codex = can_run_guest
+            .then(|| {
+                morrow_workbench_host::builtin_codex_package::build(include_bytes!(env!(
+                    "MORROW_ANDROID_CODEX_GUEST"
+                )))
+            })
+            .transpose()?;
         *owner = Some(Workbench::open_android_preview(
-            session, package, transport,
+            session, package, codex, transport,
         )?);
         Ok(())
     })
@@ -132,9 +139,11 @@ fn run_workbench_task(
     env: &mut Env<'_>,
     receiver: &JObject<'_>,
     task: &[u8],
+    digest: &[u8],
 ) -> sealing::Result<Vec<u8>> {
     let task = env.byte_array_from_slice(task)?;
-    let digest = env.new_string(env!("MORROW_ANDROID_GUEST_SHA256"))?;
+    let digest = digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let digest = env.new_string(digest)?;
     let reply = env.call_method(
         receiver,
         jni::jni_str!("runWorkbenchTask"),

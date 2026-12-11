@@ -21,6 +21,7 @@ const STUDIO_INPUT: &str = "morrow.studio.request.v1";
 const STUDIO_OUTPUT: &str = "morrow.studio.response.v1";
 mod platform;
 pub mod builtin_package;
+pub mod builtin_codex_package;
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(not(target_arch = "wasm32"))]
@@ -187,6 +188,8 @@ pub(crate) struct WorkbenchState {
     host: storage::Storage,
     #[cfg(target_os = "android")]
     android_guest: Option<android::AndroidGuest>,
+    #[cfg(target_os = "android")]
+    android_codex: Option<Package>,
     plugin: Option<Session>,
     pool: Pool,
     manager: Option<Manager>,
@@ -314,6 +317,8 @@ impl WorkbenchState {
             host,
             #[cfg(target_os = "android")]
             android_guest: None,
+            #[cfg(target_os = "android")]
+            android_codex: None,
             plugin,
             pool,
             manager,
@@ -1038,7 +1043,8 @@ impl Workbench {
     pub fn open_android_preview(
         session: morrow_core::audit::android::AndroidAuditSession,
         package: Option<Package>,
-        transport: impl FnMut(&[u8]) -> Result<Vec<u8>> + Send + 'static,
+        codex: Option<Package>,
+        transport: impl FnMut(&[u8], &[u8]) -> Result<Vec<u8>> + Send + 'static,
     ) -> Result<Self> {
         let mut state = WorkbenchState::with_manager(
             storage::Storage::open_android(session),
@@ -1049,6 +1055,7 @@ impl Workbench {
             let approved = [GrantKind::ReadContent, GrantKind::CreateContent, GrantKind::EditContent].into();
             let connection = state.host.connect_package_approved(package, &approved)?;
             state.android_guest = Some(android::AndroidGuest::new(connection, transport));
+            state.android_codex = codex;
         }
         Ok(Self::from_native_state(state))
     }

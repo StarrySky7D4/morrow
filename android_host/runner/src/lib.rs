@@ -10,7 +10,10 @@ use jni::{
 use morrow_plugin_runtime::{Cancellation, Limits, MAX_TASK_BYTES, Runner};
 use sha2::{Digest, Sha256};
 
-static GUEST: &[u8] = include_bytes!(env!("MORROW_ANDROID_GUEST"));
+static GUESTS: [&[u8]; 2] = [
+    include_bytes!(env!("MORROW_ANDROID_GUEST")),
+    include_bytes!(env!("MORROW_ANDROID_CODEX_GUEST")),
+];
 
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
@@ -21,15 +24,18 @@ pub extern "system" fn Java_dev_morrow_morrow_1studio_AndroidPluginService_execu
     task: JByteArray<'local>,
 ) -> JByteArray<'local> {
     env.with_env(|env| -> Result<JByteArray<'local>, Error> {
-        let digest = format!("{:x}", Sha256::digest(GUEST));
         let task_len = task.len(env)?;
-        let result = if expected_digest.to_string() != digest {
-            Err("Android guest digest mismatch")
-        } else if !(1..=MAX_TASK_BYTES).contains(&task_len) {
+        let expected = expected_digest.to_string();
+        let guest = GUESTS
+            .iter()
+            .find(|guest| format!("{:x}", Sha256::digest(guest)) == expected);
+        let result = if !(1..=MAX_TASK_BYTES).contains(&task_len) {
             Err("Android isolated task exceeds its frame limit")
-        } else {
+        } else if let Some(guest) = guest {
             let input = env.convert_byte_array(&task)?;
-            execute(&input)
+            execute(guest, &input)
+        } else {
+            Err("Android guest digest mismatch")
         };
         match result {
             Ok(completion) => env.byte_array_from_slice(&completion),
@@ -45,8 +51,8 @@ pub extern "system" fn Java_dev_morrow_morrow_1studio_AndroidPluginService_execu
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
-fn execute(input: &[u8]) -> Result<Vec<u8>, &'static str> {
-    let runner = Runner::new_isolated_task(GUEST, Limits::default())
+fn execute(guest: &[u8], input: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let runner = Runner::new_isolated_task(guest, Limits::default())
         .map_err(|_| "Android isolated guest could not be prepared")?;
     let task = runner.run_task(input, &mut |_| Err(()), Cancellation::default());
     if task.report.outcome != Ok(0) || task.report.host_calls != 0 {
