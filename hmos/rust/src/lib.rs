@@ -77,6 +77,7 @@ mod pure_transform;
 mod http_client;
 mod font;
 mod workspace;
+mod workspace_query;
 pub mod markdown;
 pub mod query_plan_v2;
 
@@ -108,6 +109,7 @@ pub struct Request {
     section: String,
     filter: String,
     sort: String,
+    query_scope: Option<String>,
     flag: bool,
     now_ms: String,
     draft: Option<draft_bridge::Write>,
@@ -243,6 +245,8 @@ pub struct Reply {
     #[serde(skip_serializing_if = "Option::is_none")]
     workspace: Option<workspace::Projection>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    query: Option<workspace_query::QueryReply>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     codex_attachment: Option<codex_attachment::TextPage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     library_protection: Option<LibraryProtectionView>,
@@ -284,7 +288,7 @@ impl Reply {
             effect: "unknown",
             imports: vec![], import_decisions: None, import_decision_next_after: None, draft_history: None,
             handoff_recovery: None, editor_commit: None, editor_recovery: None, editor_intents: None,
-            intent_next_after: None, music: None, theme: None, plugin: None, font: None, workspace: None, codex_attachment: None,
+            intent_next_after: None, music: None, theme: None, plugin: None, font: None, workspace: None, query: None, codex_attachment: None,
             library_protection: None, library_catalog: None, library_appearance: None, appearance_snapshot: None,
             library_scope: String::new(),
             #[cfg(unix)]
@@ -298,6 +302,7 @@ pub struct Engine {
     start: std::time::Instant,
     effect: &'static str,
     workspace_mode: bool,
+    recovered_workspace_queries: bool,
     catalog: Option<workspace::Catalog>,
     themes: Option<theme_workspace::Session>,
     plugins: Option<plugin_workspace::Session>,
@@ -474,6 +479,7 @@ impl Engine {
             start: std::time::Instant::now(),
             effect: "not_committed",
             workspace_mode: false,
+            recovered_workspace_queries: false,
             catalog: None,
             themes: Some(theme_workspace::Session::new(root_path.with_file_name("hmos-themes"))),
             plugins: Some(plugin_workspace::Session::new(data_path.with_file_name("hmos-plugins"))),
@@ -556,12 +562,7 @@ impl Engine {
     }
 
     fn query(&self, r: &Request) -> Result<Vec<String>> {
-        let conditions = query_v2::Conditions {
-            section: r.section.clone(),
-            filter: r.filter.clone(),
-            text: r.text.clone(),
-            sort: r.sort.clone(),
-        };
+        let conditions = workspace_query::conditions(r);
         query_v2::validate_request(&query_v2::Request::Filter {
             conditions: conditions.clone(),
             candidates: vec![],
@@ -582,6 +583,9 @@ impl Engine {
     }
     fn execute_request(&mut self, r: Request) -> Result<Reply> {
         self.effect = "not_committed";
+        if r.query_scope.is_some() && r.action != "workspace_query" {
+            return Err("UnexpectedWorkspaceQueryScope".into());
+        }
         if r.codex_attachment_offset.is_some() && r.action != "codex_attachment_text" {
             return Err("UnexpectedCodexAttachmentOffset".into());
         }
@@ -739,6 +743,9 @@ impl Engine {
                 ids: self.query(&r)?,
                 ..Reply::empty(self.effect)
             });
+        }
+        if r.action == "workspace_query" {
+            return Ok(self.workspace_query(r));
         }
         if r.action.starts_with("draft_") {
             let history_read = r.action == "draft_read_history";
@@ -1079,6 +1086,9 @@ pub fn dispatch(input: &str) -> String {
             return Err("RequestTooLarge".into());
         }
         let mut r: Request = serde_json::from_str(input).map_err(|_| "InvalidRequest")?;
+        if r.query_scope.is_some() && r.action != "workspace_query" {
+            return Err("UnexpectedWorkspaceQueryScope".into());
+        }
         if r.action != "plugin_credential_save" { r.transport_json = input.to_owned(); }
         font::reject_other_envelope(&r)?;
         music_bridge::reject_other_envelope(&r)?;

@@ -4,7 +4,7 @@ use crate::{
 };
 use morrow_core::{
     content::{CardRecord, MAX_RECORD_BYTES},
-    store::{CardReadSnapshot, FrozenCard, Store},
+    store::{CardReadSnapshot, Census, FrozenCard, ReadPoint, Store},
 };
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
@@ -88,8 +88,17 @@ impl Source {
     }
 
     pub(crate) fn finish(self) -> Result<()> {
-        self.snapshot.finish().map_err(err)?;
-        self.snapshot.close().map_err(err)
+        self.finish_census().map(|_| ())
+    }
+
+    pub(crate) fn readpoint(&self) -> &ReadPoint {
+        self.snapshot.readpoint()
+    }
+
+    pub(crate) fn finish_census(self) -> Result<Census> {
+        let census = self.snapshot.finish().map_err(err)?;
+        self.snapshot.close().map_err(err)?;
+        Ok(census)
     }
 }
 

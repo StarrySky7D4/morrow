@@ -8,13 +8,15 @@ const source=fs.readFileSync(path.resolve(__dirname,'../entry/src/main/ets/model
 const exportsObject={};
 vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText,
   {exports:exportsObject,setTimeout,clearTimeout});
-const {QueryConditions,QueryCoordinator}=exportsObject;
+const {QueryConditions,QueryCoordinator,QueryFailure}=exportsObject;
 const conditions=(values={})=>Object.assign(new QueryConditions(),values);
 const turn=()=>new Promise(resolve=>setTimeout(resolve,5));
 function harness(debounce=20){
   const calls=[],states=[];
-  const q=new QueryCoordinator(c=>new Promise((resolve,reject)=>calls.push({c,resolve,reject})),
-    s=>states.push({phase:s.phase,ids:[...s.ids],refreshing:s.refreshing,error:s.error}),debounce);
+  let nextOperation=0;
+  const q=new QueryCoordinator((c,operation)=>new Promise((resolve,reject)=>calls.push({c,operation,resolve,reject})),
+    s=>states.push({phase:s.phase,ids:[...s.ids],refreshing:s.refreshing,error:s.error,terminal:s.terminal,capacity:s.capacity}),
+    ()=>'query-'+(++nextOperation),debounce);
   return {q,calls,states,last:()=>states.at(-1)};
 }
 
@@ -28,7 +30,7 @@ vm.runInNewContext(ts.transpileModule(
 function searchPage(queries, text = '') {
   const page = Object.assign(new indexExports.ActualSearch(), {
     queries, searchComposing: false, section: '概览', filter: '全部', sort: '默认顺序', ready: true,
-    contentGeneration: 0, refreshWorkspaceCovers: () => {}
+    contentGeneration: 0, libraryScope: '', refreshWorkspaceCovers: () => {}
   });
   Object.defineProperty(page, 'search', {
     get: () => text,
@@ -58,12 +60,51 @@ test('typing is debounced while tabs and confirmed content refresh issue immedia
   h.q.select(conditions({text:'final',generation:1,section:'已收藏'}));await turn();
   assert.equal(h.calls.length,4);assert.deepEqual(h.last().ids,[]);h.q.dispose();
 });
-test('failures clear confirmed membership and explicit retry is a new read',async()=>{
+test('an unknown outcome clears stale membership and retries the same operation',async()=>{
   const h=harness();h.q.select(conditions());await turn();h.calls[0].resolve(['a']);await turn();
   h.q.select(conditions({generation:1}));await turn();h.calls[1].reject(new Error('budget'));
   await turn();assert.equal(h.last().phase,'failed');assert.deepEqual(h.last().ids,[]);
   assert.match(h.last().error,/budget/);h.q.retry();await turn();assert.equal(h.calls.length,3);
+  assert.equal(h.calls[2].operation,h.calls[1].operation);
   h.calls[2].resolve([]);await turn();assert.equal(h.last().phase,'ready');assert.deepEqual(h.last().ids,[]);h.q.dispose();
+});
+test('capacity and a confirmed termination select the correct operation on retry', async t => {
+  const h = harness();
+  t.after(() => h.q.dispose());
+  h.q.select(conditions()); await turn();
+  const operation = h.calls[0].operation;
+  h.calls[0].reject(new QueryFailure('capacity unknown', 'capacity')); await turn();
+  assert.equal(h.last().capacity, true);
+  assert.equal(h.last().terminal, false);
+  h.q.retry(); await turn();
+  assert.equal(h.calls[1].operation, operation);
+  h.calls[1].reject(new QueryFailure('capacity confirmed', 'capacity_terminal')); await turn();
+  assert.equal(h.last().capacity, true);
+  assert.equal(h.last().terminal, true);
+  h.q.retry(); await turn();
+  assert.notEqual(h.calls[2].operation, operation);
+  h.calls[2].resolve(['ready']); await turn();
+  assert.equal(h.last().capacity, false);
+  assert.deepEqual(h.last().ids, ['ready']);
+});
+test('confirmed views are read back again only within their library and content generation', async t => {
+  const h = harness();
+  t.after(() => h.q.dispose());
+  h.q.select(conditions()); await turn();
+  const operation = h.calls[0].operation;
+  h.calls[0].resolve(['initial']); await turn();
+  h.q.select(conditions({section:'实验室'})); await turn();
+  h.calls[1].resolve([]); await turn();
+  h.q.select(conditions()); await turn();
+  assert.equal(h.calls[2].operation, operation);
+  assert.deepEqual(h.last().ids, []);
+  h.calls[2].resolve(['confirmed again']); await turn();
+  h.q.select(conditions({generation:1})); await turn();
+  assert.notEqual(h.calls[3].operation, operation);
+  h.calls[3].resolve(['updated']); await turn();
+  h.q.select(conditions({generation:1,scope:'another-library'})); await turn();
+  assert.notEqual(h.calls[4].operation, h.calls[3].operation);
+  assert.deepEqual(h.last().ids, []);
 });
 test('obsolete failure, invalidation and disposal cannot publish or replay pending work',async()=>{
   const h=harness();h.q.select(conditions());await turn();h.q.select(conditions({section:'小项目'}));await turn();

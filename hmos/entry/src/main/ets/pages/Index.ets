@@ -107,7 +107,7 @@ import { ATTACHMENT_EXPORT_LIMIT, AttachmentFiles, PreparedAttachment, VerifiedP
 import { AssetView, ImportRecord, ImportCommand, attachmentKind, attachmentSize, attachmentIcon, attachmentDetails,
   attachmentPreviewKind, attachmentPreviewable, selectedImport, sameImport, storedAssetView, ImportDecision, ImportDecisionCommand,
   ImportDecisionIntent, sameImportDecision, validImportDecision } from '../model/Attachments';
-import { QueryConditions, QueryState, QueryCoordinator } from '../model/QueryCoordinator';
+import { QueryConditions, QueryCoordinator, QueryFailure, QueryState } from '../model/QueryCoordinator';
 import { Values as DraftValues, TextValue as DraftTextValue, DraftScope, DraftRecord,
   AssetSelection, StoredAsset, EditorDraftCoordinator, DraftSaveFailure, copyValues, copyText, copyScope, sameValues, nextGeneration,
   validateRecord, validGeneration, sameForkLink, copyRecord } from '../model/EditorDraft';
@@ -296,6 +296,8 @@ struct Index {
   @State queryIds: string[] = [];
   @State queryPhase: string = 'idle';
   @State queryRefreshing: boolean = false;
+  @State queryTerminal: boolean = false;
+  @State queryCapacity: boolean = false;
   @State selected: string = '';
   @State @Watch('updateMarkdown') detailId: string = '';
   @State orderRevision: number = 0;
@@ -751,14 +753,17 @@ struct Index {
   private contentGeneration: number = 0;
   private queryNeedsRestore: boolean = false;
   private queries: QueryCoordinator = new QueryCoordinator(
-    async (conditions: QueryConditions): Promise<string[]> => {
-      const cmd = new Command(); cmd.action = 'query';
+    async (conditions: QueryConditions, operation: string): Promise<string[]> => {
+      const cmd = new Command(); cmd.action = 'workspace_query';
+      cmd.operation = operation; cmd.query_scope = conditions.scope;
       cmd.section = conditions.section; cmd.filter = conditions.filter;
       cmd.text = conditions.text; cmd.sort = conditions.sort;
       const reply = await workbench.send(JSON.stringify(cmd));
-      if (!reply.ok) { throw new Error(reply.error); }
+      if (reply.query?.operation !== operation) { throw new Error(reply.error || 'WorkspaceQueryReplyMismatch'); }
+      if (!reply.ok) { throw new QueryFailure(reply.error, reply.query.failure ?? ''); }
       return reply.ids;
-    }, (state: QueryState): void => this.acceptWorkspaceQuery(state));
+    }, (state: QueryState): void => this.acceptWorkspaceQuery(state),
+    (): string => 'query-' + util.generateRandomUUID(true).replace(/-/g, ''));
   private acceptWorkspaceQuery(state: QueryState): void {
     if (state.phase === 'loading' && !state.refreshing) {
       if (this.keyboardMenuAnchor.startsWith('card:') || this.keyboardMenuAnchor.startsWith('workbench-menu:card:')) {
@@ -772,6 +777,7 @@ struct Index {
       }
     }
     this.queryIds = state.ids; this.queryPhase = state.phase; this.queryRefreshing = state.refreshing;
+    this.queryTerminal = state.terminal; this.queryCapacity = state.capacity;
     this.updateWorkspaceCards();
     if (state.phase === 'ready' && this.queryNeedsRestore) { this.restoreWorkspace(); }
   }
@@ -788,6 +794,7 @@ struct Index {
       this.queries.invalidate(); this.updateWorkspaceCards(); return;
     }
     const conditions = new QueryConditions(); conditions.generation = this.contentGeneration;
+    conditions.scope = this.libraryScope;
     conditions.section = this.section === '灵感' ? '灵感收件箱' : this.section === '进行中' ? '小项目' :
       this.section === '实验' ? '实验室' : this.section === '收藏' ? '已收藏' : '概览';
     conditions.filter = this.filter;
@@ -7355,9 +7362,16 @@ struct Index {
           Text(this.t('正在筛选…')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.muted())
             .id('query-loading')
         } else {
-          Text(this.t('尚未确认筛选结果')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.muted())
+          Text(this.t(this.queryCapacity ? '查询历史容量已满' : this.queryTerminal ? '此次筛选已终止' : '尚未确认筛选结果'))
+            .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.muted())
             .id('query-error')
-          Button(this.t('重试筛选'), { type: ButtonType.Normal }).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+          if (this.queryCapacity) {
+            Text(this.t('已有内容已保留。此版本尚不支持清理查询历史。'))
+              .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.muted())
+              .textAlign(TextAlign.Center).padding({ left: 16, right: 16 })
+          }
+          Button(this.t(this.queryCapacity ? '重新检查' : this.queryTerminal ? '重新筛选' : '重试筛选'), { type: ButtonType.Normal })
+            .fontFamily(this.fontFamily || 'HarmonyOS Sans')
             .fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
             .id('query-retry').onClick(() => this.queries.retry())
         }

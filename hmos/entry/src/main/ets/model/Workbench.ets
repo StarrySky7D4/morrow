@@ -22,10 +22,15 @@ export class Command {
   text: string = ''; flag: boolean = false; now_ms: string = '';
   order: string[] = [];
   section: string = '概览'; filter: string = '全部'; sort: string = '最近添加';
+  query_scope?: string;
   draft_id: string = ''; generation: string = '';
   draft_operation: string = ''; attachment_id: string = '';
   draft_request_sha256?: string;
   import_request?: ImportRequest;
+}
+export interface WorkspaceQueryReply {
+  operation: string;
+  failure?: string;
 }
 export interface Reply {
   ok: boolean; error: string; cards: CardView[]; ids: string[]; drafts: DraftRecord[]; receipt_revision: string; profile: string; effect: string;
@@ -37,6 +42,7 @@ export interface Reply {
   import_decisions?: ImportDecision[];
   import_decision_next_after?: string;
   workspace?: WorkspaceProjection;
+  query?: WorkspaceQueryReply;
   library_scope?: string;
   library_appearance?: WindowsAppearanceProfile;
   appearance_snapshot?: SavedAppearanceSnapshot;

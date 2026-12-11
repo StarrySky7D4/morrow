@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+**v230 / dev220** 对齐 Flutter 工作台筛选的结果核对、终止重试和历史容量提示。鸿蒙复用 Rust 卡片快照和读取台账保存请求与筛选结果。窄屏模拟器复测两种重试，宽窄屏常规包均复测筛选。 [v230 验证](../reports/ui-source/v230/validation.md)
+
 **v229 / dev219** 对齐 Flutter 工作台切换分区时的 180 ms 淡入。就绪和等待视图共用同一进度，快速切换以最新分区为准。宽窄屏复测返回原卡片位置。 [v229 验证](../reports/ui-source/v229/validation.md)
 
 **v228 / dev218** 修复工作台宽屏瀑布流末尾的留白。可滚动区域直接承载懒加载瀑布流，快捷记录沿用 Flutter 的 22 vp 顶部间距。宽窄屏隔离包均复测滚动末尾，标准双 ABI 包复用 dev217 原生库。 [v228 验证](../reports/ui-source/v228/validation.md)
