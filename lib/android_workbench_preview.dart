@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart';
@@ -18,6 +19,7 @@ import 'plugins/credential_manager.dart' show StoredCredential;
 import 'plugins/editor_recovery.dart';
 import 'plugins/editor_session.dart';
 import 'plugins/endpoint_control.dart';
+import 'plugins/io_task_control.dart';
 import 'plugins/studio_storage.dart';
 import 'plugins/versioned_content.dart';
 import 'plugins/workbench_channel_android.dart';
@@ -71,6 +73,7 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
         final catalog = await _verifyCodexTransforms(opened);
         await _verifyCredentials(opened);
         await _verifyEndpoints(opened, catalog);
+        await _verifyHttp(opened, catalog);
         final lyrics = await opened.studio.parseLyrics('[00:01.25]Android');
         if (lyrics.length != 1 ||
             lyrics.single.time != const Duration(milliseconds: 1250) ||
@@ -153,10 +156,10 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
     final transport = catalog.find(codexTransportId);
     if (transport == null ||
         !transport.builtin ||
-        transport.enabled ||
+        !transport.enabled ||
         !transport.ioHandlers.contains('morrow.http.forward.v1') ||
         !transport.declaredIo.contains('credential-use') ||
-        catalog.ready) {
+        !catalog.ready) {
       throw StateError('Android endpoint catalog differs from the contract');
     }
     final credentials = (await host.credentialPage()).entries;
@@ -167,18 +170,6 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
       CodexApi.responses,
     );
     final local = CodexAddress.parse('http://127.0.0.1:43218', CodexApi.chat);
-
-    Future<List<StoredEndpoint>> list() async {
-      final entries = <StoredEndpoint>[];
-      Uint8List? after, snapshot;
-      do {
-        final page = await host.endpointPage(after: after, snapshot: snapshot);
-        entries.addAll(page.entries);
-        after = page.next;
-        snapshot = page.snapshot;
-      } while (after != null);
-      return entries;
-    }
 
     Future<StoredEndpoint> approve(
       CodexAddress address, {
@@ -217,7 +208,7 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
       throw StateError('Android endpoint qualification accepted $reason');
     }
 
-    final original = await list();
+    final original = await _qualificationEndpoints(host);
     if (!original.any((entry) => entry.policy.origin == public.origin)) {
       await reject(
         approve(public, revision: catalog.revision - BigInt.one),
@@ -241,15 +232,14 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
     if (localEntry == null || !localEntry.disabled) {
       await host.disableEndpoint(localEntry ?? await approve(local));
     }
-    final saved = await list();
+    final saved = await _qualificationEndpoints(host);
     final bound = saved.singleWhere(
       (entry) => entry.policy.origin == public.origin,
     );
     final revoked = saved.singleWhere(
       (entry) => entry.policy.origin == local.origin,
     );
-    if (saved.length != 2 ||
-        bound.disabled ||
+    if (bound.disabled ||
         bound.revision != BigInt.one ||
         !listEquals(bound.policy.credentialReference, active.reference) ||
         !listEquals(bound.policy.packageDigest, transport.digest) ||
@@ -258,6 +248,151 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
       throw StateError('Android endpoint approval persistence failed');
     }
     debugPrint('Morrow Android endpoint approval lifecycle verified.');
+  }
+
+  Future<List<StoredEndpoint>> _qualificationEndpoints(
+    RustWorkbench host,
+  ) async {
+    final entries = <StoredEndpoint>[];
+    Uint8List? after, snapshot;
+    do {
+      final page = await host.endpointPage(after: after, snapshot: snapshot);
+      entries.addAll(page.entries);
+      after = page.next;
+      snapshot = page.snapshot;
+    } while (after != null);
+    return entries;
+  }
+
+  Future<void> _verifyHttp(RustWorkbench host, CodexCatalog catalog) async {
+    const origin = 'http://127.0.0.1:43219';
+    const first = 'data: first\n\n';
+    const last = 'data: done\n\n';
+    final transport = catalog.find(codexTransportId)!;
+    final credential = (await host.credentialPage()).entries.singleWhere(
+      (entry) => !entry.disabled,
+    );
+    final existing = (await _qualificationEndpoints(host))
+        .where((entry) => entry.policy.origin == origin)
+        .firstOrNull;
+    final endpoint =
+        existing ??
+        await host.saveEndpoint(
+          reference: Uint8List(0),
+          expectedRevision: BigInt.zero,
+          registryRevision: catalog.revision,
+          lifetimeDays: 1,
+          policy: EndpointPolicy(
+            packageId: transport.id,
+            packageDigest: transport.digest,
+            origin: origin,
+            profile: 2,
+            methods: const ['POST'],
+            credentialReference: credential.reference,
+            rootCertificate: Uint8List(0),
+            maxRequestBytes: 65536,
+            maxResponseBytes: 65536,
+            maxHeaderBytes: 16384,
+            maxConcurrent: 1,
+            timeoutMs: 5000,
+            maxFrameBytes: 131072,
+          ),
+        );
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 43219);
+    final finish = Completer<void>();
+    var hits = 0;
+    server.listen((request) async {
+      hits++;
+      final body = await utf8.decoder.bind(request).join();
+      if (request.method != 'POST' ||
+          request.uri.path != '/v1/responses' ||
+          body != '{"model":"morrow-fixture"}' ||
+          request.headers.value(HttpHeaders.authorizationHeader) !=
+              'Bearer morrow-android-credential-qualification-replaced') {
+        request.response.statusCode = HttpStatus.badRequest;
+        await request.response.close();
+        return;
+      }
+      final response = request.response;
+      response.headers.contentType = ContentType('text', 'event-stream');
+      response.bufferOutput = false;
+      response.write(first);
+      await response.flush();
+      await finish.future;
+      response.write(last);
+      await response.close();
+    });
+    try {
+      final random = Random.secure();
+      final request = HttpTaskRequest(
+        submission: Uint8List.fromList(
+          List.generate(32, (_) => random.nextInt(256)),
+        ),
+        endpoint: endpoint.reference,
+        endpointRevision: endpoint.revision,
+        packageDigest: transport.digest,
+        registryRevision: catalog.revision,
+        method: 'POST',
+        target: '/v1/responses',
+        headers: [
+          HttpTaskHeader(
+            name: 'accept',
+            value: Uint8List.fromList(utf8.encode('text/event-stream')),
+          ),
+        ],
+        body: Uint8List.fromList(utf8.encode('{"model":"morrow-fixture"}')),
+        timeoutMs: 5000,
+      );
+      final started = await host.startHttp(request);
+      final key = started.key!;
+      final deadline = Stopwatch()..start();
+      final preview = BytesBuilder();
+      while (preview.length < first.length &&
+          deadline.elapsed < const Duration(seconds: 4)) {
+        final (phase, bytes) = await host.pollHttpStream(key, preview.length);
+        preview.add(bytes);
+        if (phase.exit != null) break;
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      }
+      if (utf8.decode(preview.takeBytes()) != first) {
+        throw StateError('Android HTTP did not deliver a live SSE preview');
+      }
+      finish.complete();
+      while ((await host.pollIo(key)).exit == null &&
+          deadline.elapsed < const Duration(seconds: 6)) {
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      }
+      final read = await host.readIo(key);
+      final result = read.result;
+      final outcome = result?.http;
+      if (read.snapshot.exit == null ||
+          result?.unknown != false ||
+          outcome?.status != IoHttpStatus.completed ||
+          outcome?.httpStatus != HttpStatus.ok ||
+          utf8.decode(outcome!.body) != first + last ||
+          hits != 1) {
+        throw StateError(
+          'Android HTTP request or streamed reply verification failed',
+        );
+      }
+      await host.acknowledgeIo(key);
+      var replayRejected = false;
+      try {
+        await host.startHttp(request);
+      } catch (error) {
+        if (!error.toString().contains('repeated Android HTTP submission')) {
+          rethrow;
+        }
+        replayRejected = true;
+      }
+      if (!replayRejected || hits != 1) {
+        throw StateError('Android HTTP replay was not rejected');
+      }
+      debugPrint('Morrow Android authorized HTTP and live SSE verified.');
+    } finally {
+      if (!finish.isCompleted) finish.complete();
+      await server.close(force: true);
+    }
   }
 
   Future<CodexCatalog> _verifyCodexTransforms(RustWorkbench host) async {

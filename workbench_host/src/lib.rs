@@ -26,6 +26,8 @@ pub mod builtin_codex_package;
 pub mod builtin_http_forward_package;
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(target_os = "android")]
+mod android_http;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod product_gate;
 #[cfg(not(target_arch = "wasm32"))]
@@ -171,6 +173,8 @@ pub struct Workbench {
     channel_tasks: channel_tasks::ChannelTasks,
     #[cfg(not(target_arch = "wasm32"))]
     http_tasks: http_tasks::HttpTasks,
+    #[cfg(target_os = "android")]
+    android_http: android_http::AndroidHttp,
     #[cfg(not(target_arch = "wasm32"))]
     state: crate::io_tasks::StateSlot,
     #[cfg(target_arch = "wasm32")]
@@ -195,7 +199,7 @@ pub(crate) struct WorkbenchState {
     #[cfg(target_os = "android")]
     android_http_forward: Option<Package>,
     #[cfg(target_os = "android")]
-    android_credential_sealer: Option<credential_control::AndroidCredentialSealer>,
+    android_credential_crypt: Option<credential_control::AndroidCredentialCrypt>,
     plugin: Option<Session>,
     pool: Pool,
     manager: Option<Manager>,
@@ -324,7 +328,7 @@ impl WorkbenchState {
             #[cfg(target_os = "android")]
             android_guest: None,
             #[cfg(target_os = "android")]
-            android_credential_sealer: None,
+            android_credential_crypt: None,
             #[cfg(target_os = "android")]
             android_codex: None,
             #[cfg(target_os = "android")]
@@ -1056,14 +1060,14 @@ impl Workbench {
         codex: Option<Package>,
         http_forward: Option<Package>,
         transport: impl FnMut(&[u8], &[u8]) -> Result<Vec<u8>> + Send + 'static,
-        credential_sealer: credential_control::AndroidCredentialSealer,
+        credential_crypt: credential_control::AndroidCredentialCrypt,
     ) -> Result<Self> {
         let mut state = WorkbenchState::with_manager(
             storage::Storage::open_android(session),
             Ok(None),
             package,
         )?;
-        state.android_credential_sealer = Some(credential_sealer);
+        state.android_credential_crypt = Some(credential_crypt);
         if let Some(package) = &state.bundle {
             let approved = [GrantKind::ReadContent, GrantKind::CreateContent, GrantKind::EditContent].into();
             let connection = state.host.connect_package_approved(package, &approved)?;
@@ -1081,6 +1085,8 @@ impl Workbench {
             upload_plans: Default::default(),
             history_deliveries: Default::default(),
             http_tasks: Default::default(),
+            #[cfg(target_os = "android")]
+            android_http: Default::default(),
             state: io_tasks::StateSlot::new(state),
             channel_tasks: Default::default(),
             #[cfg(windows)]
@@ -1136,6 +1142,8 @@ impl Workbench {
         state.finish_content_and_flush()
     }
     pub fn finish(&mut self) -> Result<()> {
+        #[cfg(target_os = "android")]
+        self.android_http.stop();
         self.state.request_stop();
         #[cfg(windows)]
         self.stop_oauth_account_job();

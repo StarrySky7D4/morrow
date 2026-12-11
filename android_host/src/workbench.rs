@@ -116,7 +116,7 @@ fn open(
             codex,
             http_forward,
             transport,
-            Box::new(move |packed| credentials(packed, false).map(|sealed| sealed.to_vec())),
+            Box::new(credentials),
         )?);
         Ok(())
     })

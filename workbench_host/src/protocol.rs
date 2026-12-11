@@ -126,18 +126,50 @@ fn io_result_reply(
         }),
     }
     if let Some(http) = &value.http_response {
-        out.set_has_http(true);
-        out.set_status(http.status as u16);
-        out.set_http_status(http.http_status);
-        out.set_body(&http.body);
-        let mut headers = out.init_headers(http.headers.len().try_into()?);
-        for (i, h) in http.headers.iter().enumerate() {
-            let mut item = headers.reborrow().get(i as u32);
-            item.set_name(h.name.as_str());
-            item.set_value(&h.value);
-        }
+        http_outcome_reply(http, out)?;
     }
     Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn http_outcome_reply(http: &morrow_core::io::HttpOutcome, mut out: wire::io_result::Builder<'_>) -> Result<()> {
+    out.set_has_http(true);
+    out.set_status(http.status as u16);
+    out.set_http_status(http.http_status);
+    out.set_body(&http.body);
+    let mut headers = out.init_headers(http.headers.len().try_into()?);
+    for (i, h) in http.headers.iter().enumerate() {
+        let mut item = headers.reborrow().get(i as u32);
+        item.set_name(h.name.as_str());
+        item.set_value(&h.value);
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn http_start_request(r: wire::request::Reader<'_>) -> Result<crate::http_tasks::HttpStart> {
+    let h = r.get_http_start()?;
+    let headers = h.get_headers()?;
+    if headers.len() > 64 {
+        return Err("HTTP header count".into());
+    }
+    Ok(crate::http_tasks::HttpStart {
+        submission: h.get_submission()?.try_into()?,
+        endpoint: h.get_endpoint()?.try_into()?,
+        endpoint_revision: h.get_endpoint_revision(),
+        package_digest: h.get_package_digest()?.try_into()?,
+        registry_revision: h.get_registry_revision(),
+        method: text(h.get_method())?,
+        target: text(h.get_target())?,
+        headers: headers.iter().map(|v| {
+            Ok(morrow_core::io::Header {
+                name: text(v.get_name())?,
+                value: v.get_value()?.to_vec(),
+            })
+        }).collect::<Result<_>>()?,
+        body: h.get_body()?.to_vec(),
+        timeout_ms: u64::from(h.get_timeout_ms()),
+    })
 }
 trait ResponseTarget {
     fn response_budget(&self, _action: wire::Action) -> usize {
@@ -212,6 +244,12 @@ pub fn respond_android_preview(
                 return Err("Android workbench only uses app-owned draft file paths".into());
             }
             match action {
+                wire::Action::HttpStart
+                | wire::Action::IoStatus
+                | wire::Action::IoPoll
+                | wire::Action::IoRead
+                | wire::Action::IoCancel
+                | wire::Action::IoAcknowledge => android_http_reply(self.0, request, response),
                 wire::Action::PluginCatalog => {
                     let expected = request.get_catalog_revision_bound().then_some(request.get_revision());
                     plugin_catalog_reply(
@@ -272,6 +310,10 @@ pub fn respond_android_preview(
                 | wire::Action::ResumeEditorRecovery
                 | wire::Action::AcknowledgeEditorRecovery
                 | wire::Action::AbandonEditorRecovery => {
+                    if matches!(action, wire::Action::EndpointSave | wire::Action::EndpointDisable
+                        | wire::Action::CredentialSave | wire::Action::CredentialDisable) {
+                        self.0.android_http.require_idle()?;
+                    }
                     self.0.dispatch(request, response)?;
                     // A committed operation remains committed if sealing needs retry.
                     let _ = self.0.local_state_mut()?.host.flush_pending();
@@ -282,6 +324,51 @@ pub fn respond_android_preview(
         }
     }
     respond_target(&mut AndroidPreview(host, draft_cache), bytes)
+}
+
+#[cfg(target_os = "android")]
+fn android_http_reply(
+    host: &mut Workbench,
+    request: wire::request::Reader<'_>,
+    mut out: wire::response::Builder<'_>,
+) -> Result<()> {
+    let action = request.get_action()?;
+    match action {
+        wire::Action::HttpStart => host.start_android_http(http_start_request(request)?)?,
+        wire::Action::IoStatus => {}
+        _ => {
+            let key = crate::io_tasks::TaskKey::from_bytes(request.get_io_key()?)?;
+            match action {
+                wire::Action::IoPoll => {
+                    let offset = (request.get_operation()?.to_str()? == "morrow.sse.preview.v1")
+                        .then(|| request.get_offset().try_into())
+                        .transpose()?;
+                    let preview = host.android_http.poll(key, offset)?;
+                    if !preview.is_empty() {
+                        out.set_payload(&preview);
+                    }
+                }
+                wire::Action::IoRead => {
+                    if let Some((outcome, cancelled)) = host.android_http.read(key)? {
+                        let mut result = out.reborrow().init_io_result();
+                        result.set_present(true);
+                        result.set_cancelled(cancelled);
+                        result.set_unknown(outcome.is_none());
+                        result.set_calls(1);
+                        if let Some(outcome) = &outcome {
+                            http_outcome_reply(outcome, result)?;
+                        }
+                    }
+                }
+                wire::Action::IoCancel => host.android_http.cancel(key)?,
+                wire::Action::IoAcknowledge => host.android_http.acknowledge(key)?,
+                _ => return Err("Android HTTP scheduler action unavailable".into()),
+            }
+        }
+    }
+    let (state, submission) = host.android_http.status();
+    io_state_reply(&state, submission, out.init_io_state());
+    Ok(())
 }
 
 #[cfg(target_os = "android")]
@@ -678,31 +765,7 @@ impl ResponseTarget for Workbench {
         }
         match action {
             wire::Action::HttpStart => {
-                let h = r.get_http_start()?;
-                let headers = h.get_headers()?;
-                if headers.len() > 64 {
-                    return Err("HTTP header count".into());
-                }
-                host.start_http(crate::http_tasks::HttpStart {
-                    submission: h.get_submission()?.try_into()?,
-                    endpoint: h.get_endpoint()?.try_into()?,
-                    endpoint_revision: h.get_endpoint_revision(),
-                    package_digest: h.get_package_digest()?.try_into()?,
-                    registry_revision: h.get_registry_revision(),
-                    method: text(h.get_method())?,
-                    target: text(h.get_target())?,
-                    headers: headers
-                        .iter()
-                        .map(|v| {
-                            Ok(morrow_core::io::Header {
-                                name: text(v.get_name())?,
-                                value: v.get_value()?.to_vec(),
-                            })
-                        })
-                        .collect::<Result<_>>()?,
-                    body: h.get_body()?.to_vec(),
-                    timeout_ms: u64::from(h.get_timeout_ms()),
-                })?;
+                host.start_http(http_start_request(r)?)?;
                 io_state_reply(
                     &host.io_status(),
                     host.http_submission(),

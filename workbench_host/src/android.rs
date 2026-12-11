@@ -29,8 +29,9 @@ impl crate::Workbench {
             .collect();
         if let Some(package) = &state.android_http_forward {
             let mut entry = state.android_bundled_entry(package);
-            // Policy administration is available before Android task admission.
-            entry.enabled = false;
+            // These are the installed profile's capabilities. Individual requests
+            // still need a current saved endpoint and credential authorization.
+            entry.approved_io = entry.declared_io.clone();
             entries.push(entry);
         }
         Ok(PluginCatalogPage {

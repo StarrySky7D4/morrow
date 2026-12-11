@@ -158,6 +158,16 @@ impl Client {
         self.send_raw_observing(request, cancel, None).await
     }
 
+    #[cfg(target_os = "android")]
+    pub async fn send_android(
+        &self,
+        request: HttpRequest,
+        cancel: CancellationToken,
+        observe: Option<&(dyn Fn(&[u8]) + Send + Sync)>,
+    ) -> Result<RawHttpResponse> {
+        self.send_raw_observing(request, cancel, observe).await
+    }
+
     pub(crate) async fn send_raw_observing(
         &self,
         request: HttpRequest,

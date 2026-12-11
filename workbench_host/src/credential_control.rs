@@ -5,7 +5,8 @@ use morrow_core::outbound_authority::{Record, proto::record::Kind};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "android")]
-pub type AndroidCredentialSealer = Box<dyn Fn(&[u8]) -> Result<Vec<u8>> + Send>;
+pub type AndroidCredentialCrypt =
+    Box<dyn Fn(&[u8], bool) -> Result<zeroize::Zeroizing<Vec<u8>>> + Send>;
 
 pub struct CredentialInfo {
     pub reference: [u8; 32],
@@ -156,7 +157,7 @@ impl WorkbenchState {
             let record = {
                 use morrow_audit::credentials::{Error, seal_android};
                 let protect = self
-                    .android_credential_sealer
+                    .android_credential_crypt
                     .as_ref()
                     .ok_or("Android credential protection is unavailable")?;
                 seal_android(
@@ -166,7 +167,7 @@ impl WorkbenchState {
                     expires,
                     header_name,
                     header_value,
-                    |packed| protect(packed).map_err(|_| Error::Protection),
+                    |packed| protect(packed, false).map(|sealed| sealed.to_vec()).map_err(|_| Error::Protection),
                 )?
             };
             self.host.prepare_write()?;

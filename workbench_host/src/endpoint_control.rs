@@ -184,7 +184,7 @@ impl WorkbenchState {
     }
 
     #[cfg(target_os = "android")]
-    fn validate_endpoint_package(&self, policy: &proto::Endpoint, revision: u64) -> Result<()> {
+    pub(crate) fn validate_endpoint_package(&self, policy: &proto::Endpoint, revision: u64) -> Result<()> {
         if revision != crate::android::BUNDLED_CATALOG_REVISION {
             return Err("plugin registry changed; refresh before saving".into());
         }

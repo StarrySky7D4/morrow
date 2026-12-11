@@ -95,6 +95,21 @@ pub fn validate_endpoint_policy(
 fn validated_transport_policy(
     value: &morrow_core::outbound_authority::proto::Endpoint,
 ) -> Result<(NetworkProfile, Limits)> {
+    transport_for_policy(value, value.timeout_ms).map(|(profile, limits, _)| (profile, limits))
+}
+
+#[cfg(target_os = "android")]
+pub fn android_client(
+    value: &morrow_core::outbound_authority::proto::Endpoint,
+    timeout_ms: u64,
+) -> Result<Client> {
+    transport_for_policy(value, timeout_ms).map(|(_, _, client)| client)
+}
+
+fn transport_for_policy(
+    value: &morrow_core::outbound_authority::proto::Endpoint,
+    timeout_ms: u64,
+) -> Result<(NetworkProfile, Limits, Client)> {
     let profile = match value.profile {
         1 => NetworkProfile::PublicHttps,
         2 => NetworkProfile::LoopbackHttp,
@@ -115,7 +130,7 @@ fn validated_transport_policy(
             .try_into()
             .map_err(|_| Error::Limit)?,
         max_concurrent: value.max_concurrent.try_into().map_err(|_| Error::Limit)?,
-        timeout: Duration::from_millis(value.timeout_ms),
+        timeout: Duration::from_millis(timeout_ms.min(value.timeout_ms)),
     };
     limits.validate()?;
     if value.max_frame_bytes == 0
@@ -149,12 +164,12 @@ fn validated_transport_policy(
         NetworkProfile::LoopbackHttps => EndpointPolicy::local_https(&value.origin, &names),
     }?;
     // Parse TLS trust before opening a credential. This builds no connection.
-    if !value.root_certificate.is_empty() {
-        Client::with_root_certificate(policy, limits, &value.root_certificate)?;
+    let client = if !value.root_certificate.is_empty() {
+        Client::with_root_certificate(policy, limits, &value.root_certificate)?
     } else {
-        Client::new(policy, limits)?;
-    }
-    Ok((profile, limits))
+        Client::new(policy, limits)?
+    };
+    Ok((profile, limits, client))
 }
 impl StoredHttpEndpoint {
     /// Hold the original Store authority pin while resolving both records.
