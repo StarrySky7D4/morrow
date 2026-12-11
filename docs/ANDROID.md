@@ -98,7 +98,12 @@ Android 的 PDF 引用通过只读文件描述符把已导出的附件交给隔�
 
 从 `e656ac56` 离线编译了启用工作台和审计验证的 ARM64 APK。验证包使用独立应用 ID `dev.starrysky7d4.daemon.armqual`，版本码 `2062`。APK 的 SHA-256 为 `aab8ff7671e9874007900a265a276132899928da6f2d500cdfc6c638c66349e2`。APK v2 签名、ZIP 的 16 KiB 对齐及包内 11 个 AArch64 ELF 的 `LOAD`／GNU RELRO 检查均通过。Irondash 沿用锁定源码重建的 16 KiB ARM64 动态库。[Android 页面大小检查](https://developer.android.com/guide/practices/page-sizes)
 
-APK 通过 API 36 x86_64 模拟器的 `libndk_translation.so` 安装，系统选择 `arm64-v8a`，页面大小为 4 KiB。应用进程启动并通过随包 Rust 核心 ABI 检查。工作台第一次打开时报 `Invalid Android workbench reply size`，独立资料库只生成了保护种子和所有者锁，数据库尚未创建。另一份本地诊断包显式检查 JNI 启动返回值，确认返回了 `0`。ARM64 工作台首次打开与冷启动恢复仍待验证，日常开发已返回通过验证的 x86_64 模拟器应用。
+APK 通过 API 36 x86_64 模拟器的 `libndk_translation.so` 安装，系统选择 `arm64-v8a`，页面大小为 4 KiB。应用进程启动并通过随包 Rust 核心 ABI 检查。工作台第一次打开时报 `Invalid Android workbench reply size`，独立资料库只生成了保护种子和所有者锁，数据库尚未创建。另一份本地诊断包显式检查 JNI 启动返回值，确认返回了 `0`。
+
+后续探针复现了 JNI 的 `ExceptionCheck` 误判。ARM64 转译层将有效的布尔值放在低字节，返回寄存器的高位也可能有值。提交 `d0d49b8b14faf3dd03979f72cb2a7e638714f6a6` 固定了当前 Android 工作区使用的 JNI 0.22.4 源码，并在 Android ARM64 上按无符号字节读取 JNI 布尔返回值。带修复的首个验证包因宿主 D 盘空间耗尽而触发 Keystore 持久化错误。腾出空间后使用新的验证应用 ID，原失败环境保留。
+
+- 修复包 `dev.starrysky7d4.daemon.armqual4` 在同一模拟器上通过 ARM64 工作台首次创建和冷启动恢复。两次均通过随包 Rust ABI、审计卡片及附件、隔离 Codex 卡片转换、Keystore 凭据、端点审批和 HTTP/SSE 环回验证。原预览应用的 SharedPreferences 文件哈希保持一致。
+- 修复包的 SHA-256 为 `84c06eddc9529171546866886c36ccd5ded9d4b8ed355eb368432da84adb0234`。APK v2 调试签名、ZIP 16 KiB 对齐和 11 个 AArch64 ELF 的 `LOAD`／GNU RELRO 检查均通过。实际运行环境为 4 KiB 转译模拟器。
 
 ## test.58 ARM64 调试预览（2026-12-10）
 
@@ -115,9 +120,9 @@ APK 通过 API 36 x86_64 模拟器的 `libndk_translation.so` 安装，系统选
 - 本地候选包为 `dist/morrow-0.1.9-test.58-android-arm64-debug-16k-candidate.apk`，SHA-256 为 `fdd4a57065f68e7db72ef899ebc97f1e17bb28ba1c107bc0846022504eca630f`。候选包通过 APK v2 签名、ZIP 对齐及全部 8 个原生库的 `LOAD` 和 GNU RELRO 静态检查。逐条比较 APK 内的文件时，只有 Irondash ARM64 库的内容发生变化。
 - 原始调试包仍可用于基线对照。候选包使用本机临时 Gradle 配置，真机安装、冷启动和 16 KiB 设备运行均待验证。
 
-### Windows 对照（2026-12-10）
+### Windows 对照（2026-12-11）
 
-GitHub 最新公开 Windows 应用预览仍是 `v0.1.9-test.58-windows-prebuild.1`，源码为 `fb901c5b`。发布记录涵盖模型选择、长输入、流式回复、引用卡片及附件和重启恢复会话。Windows 验收单仍开放，SDK4700 的历史 ACK 仍记为 `Unknown`。Android 现有启动入口仍使用 `SharedPreferences` 卡库。在模拟器上按 AND-01/02 验证随包 Rust 核心和唯一内容宿主，再用这些 Windows 流程逐项验证 Android。[Windows 预览](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.58-windows-prebuild.1) · [Windows 验收单](https://github.com/StarrySky7D4/morrow/issues/3) · [Android 实施顺序](ANDROID_PLUGIN_RUNTIME.md#5-and-0106-实施任务)
+GitHub 最新公开 Windows 应用预览仍是 `v0.1.9-test.58-windows-prebuild.1`，源码为 `fb901c5b`。发布记录涵盖模型选择、长输入、流式回复、引用卡片及附件和重启恢复会话。Windows 验收单仍开放，SDK4700 的历史 ACK 仍记为 `Unknown`。Android 工作台在模拟器上已验证随包 Rust 核心和经审计的内容宿主，Codex 界面已在 x86_64 模拟器上完成环回验证。真实模型服务和其余附件格式仍待按 Windows 预览流程逐项核对。[Windows 预览](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.58-windows-prebuild.1) · [Windows 验收单](https://github.com/StarrySky7D4/morrow/issues/3) · [Android 实施顺序](ANDROID_PLUGIN_RUNTIME.md#5-and-0106-实施任务)
 
 ## test.58 接手检查（2026-12-05 至 12-06）
 
