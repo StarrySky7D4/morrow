@@ -11,6 +11,7 @@ export const ATTACHMENT_IMPORT_BUDGET: number = 64 * 1024 * 1024;
 export const ATTACHMENT_EXPORT_LIMIT: number = 200 * 1024 * 1024;
 export const ATTACHMENT_INLINE_PREVIEW_BUDGET: number = 64 * 1024 * 1024;
 export const ATTACHMENT_INLINE_PREVIEW_LIMIT: number = 8;
+export const ATTACHMENT_OPEN_PREVIEW_LIMIT: number = 20;
 const MAX_SPOOLS: number = 20;
 const MAX_REQUEST_BYTES: number = 512 * 1024;
 // Reserve room for a future unknown-operation journal as well as metadata, so
@@ -703,18 +704,19 @@ export class AttachmentFiles {
       }
     });
     if (purpose === 'dialog' && count > 0) { throw new Error('请先关闭当前附件预览。'); }
-    if (purpose === 'open' && count > 0) { throw new Error('请先结束查看并清理当前文件预览。'); }
+    if (purpose === 'open' && count >= ATTACHMENT_OPEN_PREVIEW_LIMIT) { throw new Error('请先结束查看并清理一份附件副本。'); }
     if (purpose === 'codex' && count > 0) { throw new Error('请先清理上一个助手附件副本。'); }
     if (purpose === 'inline' && count >= ATTACHMENT_INLINE_PREVIEW_LIMIT) { throw new Error('当前内容最多同时显示 8 张附件图片。'); }
     const limit = purpose === 'inline' ? ATTACHMENT_INLINE_PREVIEW_BUDGET - used :
-      purpose === 'cover' ? ATTACHMENT_EXPORT_LIMIT - used : ATTACHMENT_EXPORT_LIMIT;
+      purpose === 'cover' || purpose === 'open' ? ATTACHMENT_EXPORT_LIMIT - used : ATTACHMENT_EXPORT_LIMIT;
     // The export ABI has no caller byte-limit argument. Pre-admit exact
-    // metadata before reading into either of the shared image pools.
+    // metadata before reading into any shared preview pool.
     if (purpose !== 'dialog' || expectedByteLength !== '') {
       const bytes = Number(expectedByteLength);
       if (!/^(0|[1-9][0-9]*)$/.test(expectedByteLength) || !Number.isSafeInteger(bytes) || bytes > limit) {
         const message = purpose === 'inline' ? '附件图片超过当前 64 MiB 预览额度，或长度无法确认。' :
-          purpose === 'cover' ? '封面超过当前预览额度，或长度无法确认。' : '附件超过 200 MiB 预览上限，或长度无法确认。';
+          purpose === 'cover' ? '封面超过当前预览额度，或长度无法确认。' :
+          purpose === 'open' ? '附件超过剩余的打开额度，或长度无法确认。' : '附件超过 200 MiB 预览上限，或长度无法确认。';
         throw new Error(message);
       }
     }

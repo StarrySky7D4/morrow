@@ -16,7 +16,7 @@ import { MusicLyricsSearchView, MusicUiCallbacks, MusicUiView } from '../model/M
 import { MusicPanelContent } from './MusicPanel';
 import { MusicFooterContent, LyricsDialogContent } from './MusicFooter';
 import { MusicLyricsSearchDialog } from './MusicLyricsSearchDialog';
-import { AttachmentOpen, AttachmentOpenState, attachmentOpenBlocked } from '../model/AttachmentOpen';
+import { AttachmentOpen, AttachmentOpenState, AttachmentOpenView, attachmentOpenBlocked } from '../model/AttachmentOpen';
 import { AttachmentFullscreen, AttachmentScreenAwake, AttachmentScreenWriter, FullscreenView, FullscreenWindow,
   createAttachmentScreenWriter, createFullscreenWindow } from '../model/AttachmentFullscreen';
 import { AttachmentImportSelection, AttachmentImportBoundary, AttachmentImportIdentity, AttachmentImportReceipt,
@@ -3338,7 +3338,7 @@ struct Index {
   private canOpenPreviewExternally(): boolean {
     return this.pageAlive && this.foreground && !this.busy && !this.attachmentWorking &&
       this.attachmentPreviewOpen && !this.attachmentPreviewExiting() && !this.mediaFullscreen &&
-      !!this.attachmentPreview && !!this.attachmentPreviewFallback && !this.fileOpenState.retained && !this.fileOpenState.busy &&
+      !!this.attachmentPreview && !!this.attachmentPreviewFallback && this.fileOpenState.can_open_default &&
       (this.attachmentPreviewIsDocument() ||
         this.mediaView.phase === 'failed' && this.mediaView.token === this.attachmentPreview.token);
   }
@@ -3407,7 +3407,7 @@ struct Index {
   private async openSystemAttachment(asset: AssetView, defaultApp: boolean, c?: CardView, review?: DraftRecord): Promise<void> {
     const files = this.attachmentFiles, opener = this.fileOpen;
     if (!files || !opener || !this.foreground || this.attachmentWorking || this.busy || this.attachmentPreviewOpen ||
-      this.fileOpenState.retained || this.fileOpenState.busy) { return; }
+      !(defaultApp ? this.fileOpenState.can_open_default : this.fileOpenState.can_open_preview)) { return; }
     if (review && !this.draftActionsAvailable()) { return; }
     if (attachmentOpenBlocked(asset.name)) { this.message = '此文件类型不直接打开，请导出后查看。'; return; }
     const draft = this.editorDraft;
@@ -3421,7 +3421,7 @@ struct Index {
       if (!this.pageAlive || !this.foreground || (c ? this.detailId !== c.id : this.editorDraft !== draft) ||
         this.attachmentReadRequest(asset, c, review) !== original) { return; }
       if (await opener.open(verified, defaultApp)) { candidate = undefined; }
-      else { this.message = '已有文件正在查看，请先结束本次查看。'; }
+      else { this.message = defaultApp ? '文件打开操作未能开始，请重新选择附件。' : '已有系统预览窗口，请先结束查看。'; }
     } catch (error) {
       if (this.pageAlive && review) { this.draftDrawerStatus = '文件打开未完成。'; }
       else if (this.pageAlive) { this.message = '文件打开未完成：' + String(error); }
@@ -3433,25 +3433,51 @@ struct Index {
       this.attachmentWorking = false; this.previewCleanupPending = files.previewCleanupPending();
     }
   }
+
+  @Builder
+  FileOpenEntries() {
+    ForEach(this.fileOpenState.files, (entry: AttachmentOpenView) => {
+      Column({ space: 5 }) {
+        Text(entry.name).fontSize(12).fontColor(this.ink()).width('100%').maxLines(2)
+        Text(this.t(entry.message)).fontSize(11).fontColor(this.muted()).width('100%')
+        Flex({ wrap: FlexWrap.Wrap }) {
+          if (!entry.default_app) {
+            Button(this.t('关闭系统预览'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent())
+              .backgroundColor(Color.Transparent).enabled(!this.fileOpenState.busy)
+              .onClick(() => this.fileOpen?.close(entry.token)).id('attachment-system-close')
+            Button(this.t('核对'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent())
+              .backgroundColor(Color.Transparent).enabled(!this.fileOpenState.busy)
+              .onClick(() => this.fileOpen?.reconcile(entry.token)).id('attachment-system-reconcile')
+          }
+          if (entry.can_finish) {
+            Button(this.t('已结束查看，清理临时文件'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent())
+              .backgroundColor(Color.Transparent).enabled(!this.fileOpenState.busy)
+              .accessibilityText(this.t('已结束查看，清理临时文件') + ' · ' + entry.name)
+              .onClick(() => this.fileOpen?.finishReadersClosed(entry.token))
+              .id(this.fileOpenState.files.length === 1 ? 'attachment-system-finish' : 'attachment-system-finish:' + entry.token)
+          }
+        }.width('100%')
+      }.width('100%').id('attachment-open-file:' + entry.token)
+    }, (entry: AttachmentOpenView): string => entry.token + ':' + entry.can_finish.toString() + ':' + entry.message)
+  }
+
   @Builder
   FileOpenNotice() {
     if (this.fileOpenState.phase !== 'idle' || this.fileOpenState.retained) {
-      Column({ space: 5 }) {
-        Text(this.fileOpenState.name).fontSize(12).fontColor(this.ink()).width('100%').maxLines(2)
-        Text(this.t(this.fileOpenState.message)).fontSize(11).fontColor(this.muted()).width('100%')
-        if (this.fileOpenState.retained) {
-          Flex({ wrap: FlexWrap.Wrap }) {
-            if (!this.fileOpenState.default_app) {
-              Button('关闭系统预览', { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
-                .enabled(!this.fileOpenState.busy).onClick(() => this.fileOpen?.close()).id('attachment-system-close')
-              Button('核对', { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
-                .enabled(!this.fileOpenState.busy).onClick(() => this.fileOpen?.reconcile()).id('attachment-system-reconcile')
-            }
-            if (this.fileOpenState.can_finish) {
-              Button('已结束查看，清理临时文件', { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
-                .enabled(!this.fileOpenState.busy).onClick(() => this.fileOpen?.finishReadersClosed()).id('attachment-system-finish')
-            }
-          }.width('100%')
+      Column({ space: 8 }) {
+        if (this.fileOpenState.phase !== 'idle' &&
+          !this.fileOpenState.files.some((entry: AttachmentOpenView): boolean => entry.token === this.fileOpenState.notice_token)) {
+          Text(this.fileOpenState.name).fontSize(12).fontColor(this.ink()).width('100%').maxLines(2)
+          Text(this.t(this.fileOpenState.message)).fontSize(11).fontColor(this.muted()).width('100%')
+        }
+        if (this.fileOpenState.files.length > 1) {
+          Scroll() {
+            Column({ space: 8 }) { this.FileOpenEntries() }.width('100%')
+          }.width('100%').constraintSize({ maxHeight: 220 }).align(Alignment.TopStart)
+            .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
+            .id('attachment-open-files')
+        } else {
+          this.FileOpenEntries()
         }
       }.width('100%').padding(10).backgroundColor(alpha(this.accent(), .05)).borderRadius(this.round(10)).id('attachment-system-state')
     }
@@ -9325,7 +9351,7 @@ struct Index {
         .enabled(attachmentPreviewable(asset) ?
           (review ? this.draftActionsAvailable() : !this.attachmentWorking && (!!card || !this.busy)) :
           this.canUseAttachmentActions(card, review) && (attachmentOpenBlocked(asset.name) ||
-            !this.fileOpenState.retained && !this.fileOpenState.busy))
+            this.fileOpenState.can_open_default))
         .onClick(() => {
           if (attachmentPreviewable(asset)) { this.previewAttachment(asset, card, review, true); }
           else if (attachmentOpenBlocked(asset.name)) { this.saveAttachmentCopy(asset, card, review); }
@@ -9335,7 +9361,7 @@ struct Index {
         Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf4a1, 18, () => this.accent()) }
           .backgroundColor(Color.Transparent).padding(0).width(44).height(44).borderRadius(this.round(10))
           .id('attachment-system-preview:' + asset.id).accessibilityText(this.t('点击预览') + ' · ' + asset.name)
-          .enabled(this.canUseAttachmentActions(card, review) && !this.fileOpenState.retained && !this.fileOpenState.busy)
+          .enabled(this.canUseAttachmentActions(card, review) && this.fileOpenState.can_open_preview)
           .onClick(() => this.openSystemAttachment(asset, false, card, review))
       }
       Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xeff2, 18, () => this.accent()) }

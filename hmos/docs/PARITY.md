@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+**v233 / dev223** 对齐 Flutter 连续打开卡片附件的操作。鸿蒙按文件保留经校验的只读副本，结束查看后可逐份清理。宽窄屏模拟器验证两份附件可先后打开并独立清理。[v233 验证](../reports/ui-source/v233/validation.md)
+
 **v232 / dev222** 对齐 Flutter 的 Markdown 图片交互。正文和表格中每个远程图片位置独立等待点选，失败提示带原说明，长标签按单元格宽度换行。宽窄屏复测实际 HTTP 响应和画面。[v232 验证](../reports/ui-source/v232/validation.md)
 
 **v231 / dev221** 对齐 Flutter 的 Codex 长回复排版与滚动跟随。宽窄屏均验证长回答末尾的表格及代码、翻阅旧消息时保持位置，以及回到末尾附近后继续跟随。 [v231 验证](../reports/ui-source/v231/validation.md)

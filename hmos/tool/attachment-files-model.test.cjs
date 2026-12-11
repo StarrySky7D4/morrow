@@ -653,25 +653,46 @@ test('safe system preview filename preserves suffix under Unicode truncation', (
   assert.ok(value.length <= 128); assert.ok(value.endsWith('.pdf')); assert.ok(!/[\uD800-\uDBFF]\.pdf$/.test(value));
   assert.equal(h.attachmentPreviewName('..'), '附件'); assert.equal(h.attachmentPreviewName('a/\u0000b.pdf'), 'a__b.pdf');
 });
-test('system open admission is shared but independent of image dialog and inline leases', async () => {
+test('multiple system open leases share the byte budget across adapters and preserve other preview pools', async () => {
   const h = harness(), owner = h.create(), next = h.create();
   const open = await owner.previewFile('open', 'doc.pdf', h.sendBytes('a'), 'open', '1');
+  const available = 200 * 1024 * 1024 - 1;
+  const second = await next.previewFile('second-open', 'other.pdf', async (_request, fd) => {
+    h.nodes.get(h.fdPath(fd)).size = available;
+    return JSON.stringify({ ok: true, byte_length: String(available), sha256: '1'.repeat(64) });
+  }, 'open', String(available), '1'.repeat(64));
   const dialog = await next.previewFile('audio', 'sound.wav', h.sendBytes('b'), 'dialog', '1');
   const inline = await next.previewFile('inline', 'image.png', h.sendBytes('c'), 'inline', '1');
   const readCount = h.logs.filter(x => x[0] === 'send').length;
-  await assert.rejects(next.previewFile('second-open', 'other.pdf', h.sendBytes('d'), 'open', '1'), /结束查看/);
+  await assert.rejects(next.previewFile('third-open', 'third.pdf', h.sendBytes('d'), 'open', '1'), /剩余的打开额度/);
   assert.equal(h.logs.filter(x => x[0] === 'send').length, readCount);
   await owner.releasePreview(open.token); await next.releasePreview(dialog.token); await next.releasePreview(inline.token);
-  assert.ok(await next.previewFile('new-open', 'other.pdf', h.sendBytes('d'), 'open', '1'));
+  assert.ok(next.isPreviewActive(second));
+  assert.ok(await next.previewFile('new-open', 'third.pdf', h.sendBytes('d'), 'open', '1'));
 });
 test('failed system open cleanup retains immutable admission until explicit retry', async () => {
   const h = harness(), owner = h.create(), next = h.create();
-  const open = await owner.previewFile('open', 'doc.pdf', h.sendBytes('a'), 'open', '1');
+  const limit = 200 * 1024 * 1024;
+  const open = await owner.previewFile('open', 'doc.pdf', async (_request, fd) => {
+    h.nodes.get(h.fdPath(fd)).size = limit;
+    return JSON.stringify({ ok: true, byte_length: String(limit), sha256: '1'.repeat(64) });
+  }, 'open', String(limit), '1'.repeat(64));
   const dir = path.posix.dirname(open.path); h.faults.set('rmdir:' + dir, error(13900012));
   await assert.rejects(owner.releasePreview(open.token)); assert.equal(next.previewCleanupPending(), true);
   open.purpose = 'inline'; await assert.rejects(next.previewFile('second-open', 'other.pdf', h.sendBytes('a'), 'open', '1'));
   h.faults.delete('rmdir:' + dir); await next.retryPreviewCleanup(); assert.equal(next.previewCleanupPending(), false);
   assert.ok(await next.previewFile('replacement', 'other.pdf', h.sendBytes('a'), 'open', '1'));
+});
+
+test('twenty empty external files still consume their bounded preview slots', async () => {
+  const h = harness(), owner = h.create(), next = h.create();
+  const leases = [];
+  for (let index = 0; index < 20; index++) {
+    leases.push(await owner.previewFile('empty', 'empty-' + index + '.txt', h.sendBytes(''), 'open', '0'));
+  }
+  await assert.rejects(next.previewFile('overflow', 'empty.txt', h.sendBytes(''), 'open', '0'), /清理一份附件副本/);
+  await owner.releasePreview(leases[0].token);
+  assert.ok(await next.previewFile('replacement', 'empty.txt', h.sendBytes(''), 'open', '0'));
 });
 
 test('named system preview cleanup refuses foreign sidecars before deleting its verified file', async () => {
