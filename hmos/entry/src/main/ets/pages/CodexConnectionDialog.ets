@@ -5,7 +5,7 @@ import { shortCredential } from '../model/PluginCredentials';
 import { EndpointRecord } from '../model/PluginEndpoints';
 import { InputAppearance, defaultInputAppearance } from '../model/Appearance';
 import { StyledInputFrame } from './StyledInputFrame';
-import { CodexHardwareKeyboard } from './CodexHardwareKeyboard';
+import { HardwareKeyboard } from './HardwareKeyboard';
 
 @CustomDialog
 export struct CodexConnectionDialog {
@@ -151,7 +151,7 @@ export struct CodexConnectionDialog {
       .fontFamily(this.family).fontColor(this.ink).placeholderColor(this.muted).backgroundColor(Color.Transparent)
       .fontSize(14).height(44).width('100%').type(id === 'codex-api-key' ? InputType.Password : InputType.Normal)
       .enableKeyboardOnFocus(this.openKeyboardOnFocus)
-      .customKeyboard(this.openKeyboardOnFocus ? undefined : CodexHardwareKeyboard)
+      .customKeyboard(this.openKeyboardOnFocus ? undefined : HardwareKeyboard)
       .showPasswordIcon(false).enableAutoFill(id === 'codex-model').enabled(this.canEdit()).onChange(changed)
       .onFocus(() => { this.focusedInput = id; })
       .onBlur(() => { if (this.focusedInput === id) { this.focusedInput = ''; } })

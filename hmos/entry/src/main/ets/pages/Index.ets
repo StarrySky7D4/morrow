@@ -100,6 +100,7 @@ import { CodexHistory } from '../model/CodexHistory';
 import { CodexWorkspace } from '../model/CodexWorkspace';
 import { PluginWorkbench } from '../model/PluginWorkbench';
 import { CodexAssistant } from './CodexAssistant';
+import { HardwareKeyboard } from './HardwareKeyboard';
 import { mergeWorkspaceCard } from '../model/WorkspaceCatalog';
 import { CardDataSource, WorkspaceCard } from '../model/CardDataSource';
 import { cardAttachmentLabel, cardCoverKey, cardCoverTargets, firstCardImage } from '../model/CardAttachments';
@@ -549,6 +550,7 @@ struct Index {
   @State draftCaptureIncomplete: boolean = false;
   private titleController: RichEditorStyledStringController = new RichEditorStyledStringController();
   private workspaceSearchController: TextInputController = new TextInputController();
+  @State private workspaceSoftKeyboard: boolean = false;
   private descriptionController: RichEditorStyledStringController = new RichEditorStyledStringController();
   private hypothesisController: RichEditorStyledStringController = new RichEditorStyledStringController();
   private conclusionController: RichEditorStyledStringController = new RichEditorStyledStringController();
@@ -1066,6 +1068,16 @@ struct Index {
     if (this.keyboardMenuAnchor || !this.workbenchShortcutAvailable()) { return; }
     try { this.getUIContext().getFocusController().requestFocus('workbench-search'); }
     catch (_) { /* The header can be unmounted while focus transfers. */ }
+  }
+  private workspaceUsesHardwareKeyboard(): boolean {
+    return this.viewportWidth >= 1050 && !this.workspaceSoftKeyboard;
+  }
+  private toggleWorkspaceSoftKeyboard(): void {
+    if (!this.workbenchShortcutAvailable()) { return; }
+    const focus = this.getUIContext().getFocusController();
+    try { focus.requestFocus('workspace-soft-keyboard'); }
+    catch (_) { focus.clearFocus(); }
+    this.workspaceSoftKeyboard = !this.workspaceSoftKeyboard;
   }
   private trackWorkbenchFocus(id: string, focused: boolean): void {
     if (focused) { this.workbenchFocusedId = id; }
@@ -7119,7 +7131,8 @@ struct Index {
           .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).placeholderFont({ size: 11 }).fontColor(this.ink())
           .caretColor(this.accent()).selectedBackgroundColor(alpha(this.accent(), .22))
           .placeholderColor(this.muted()).backgroundColor(Color.Transparent).padding(0).height(38).layoutWeight(1)
-          .id('workbench-search').enableKeyboardOnFocus(false)
+          .id('workbench-search').enableKeyboardOnFocus(this.viewportWidth >= 1050 && this.workspaceSoftKeyboard)
+          .customKeyboard(this.workspaceUsesHardwareKeyboard() ? HardwareKeyboard : undefined)
           .onFocus(() => this.trackWorkbenchFocus('workbench-search', true))
           .onBlur(() => this.trackWorkbenchFocus('workbench-search', false))
           .onKeyPreIme((event: KeyEvent) => this.showKeyboardMenu(event, 'search'))
@@ -7141,6 +7154,15 @@ struct Index {
         .bindContextMenuByResponseType(this.surfaceMenu('search'), ResponseType.RightClick)
         .bindMenu(this.keyboardMenuAnchor === 'search', this.surfaceMenu('search'),
           { onDisappear: () => this.keyboardMenuDismissed('search') })
+      if (this.viewportWidth >= 1050) {
+        Button({ type: ButtonType.Normal }) {
+          this.Glyph(() => this.workspaceSoftKeyboard ? 0xe359 : 0xe351, 19,
+            () => this.workspaceSoftKeyboard ? this.accent() : this.muted())
+        }.id('workspace-soft-keyboard').width(36).height(38).padding(0).focusOnTouch(true)
+          .backgroundColor(Color.Transparent).focusBox(this.appearanceFocusBox())
+          .accessibilityText(this.t(this.workspaceSoftKeyboard ? '停用软键盘' : '启用软键盘'))
+          .enabled(this.workbenchShortcutAvailable()).onClick(() => this.toggleWorkspaceSoftKeyboard())
+      }
       Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf7ef, 19, () => this.muted()) }
         .width(40).height(38).backgroundColor(Color.Transparent).id('workspace-drafts').focusOnTouch(true)
         .accessibilityText(this.t('待核对编辑')).enabled(this.editorRecoveryAvailable())
@@ -7460,6 +7482,10 @@ struct Index {
           .fontColor(this.ink()).placeholderColor(this.muted()).caretColor(this.accent())
           .selectedBackgroundColor(alpha(this.accent(), .22))
           .padding({ left: 14, right: 14 }).height(48).backgroundColor(Color.Transparent).layoutWeight(1).id('quick-capture-input')
+          .enableKeyboardOnFocus(!this.workspaceUsesHardwareKeyboard())
+          .customKeyboard(this.workspaceUsesHardwareKeyboard() ? HardwareKeyboard : undefined)
+          .onFocus(() => this.trackWorkbenchFocus('quick-capture-input', true))
+          .onBlur(() => this.trackWorkbenchFocus('quick-capture-input', false))
           .onKeyPreIme((event: KeyEvent) => this.showKeyboardMenu(event, 'quick'))
           .onChange((s: string, preview?: PreviewText) => this.captureChanged(s, preview)).onSubmit(() => { this.captureIdea(); })
         Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf57e, 18, () => this.accent()) }

@@ -1,5 +1,5 @@
 import { validCodexModelId } from '../model/CodexModels';
-import { CodexHardwareKeyboard } from './CodexHardwareKeyboard';
+import { HardwareKeyboard } from './HardwareKeyboard';
 
 @CustomDialog
 export struct CodexModelPicker {
@@ -86,7 +86,7 @@ export struct CodexModelPicker {
       TextInput({ text: this.custom, placeholder: this.t('其他模型 ID', 'Other model ID') }).id('codex-model-custom')
         .fontFamily(this.family).fontSize(14).fontColor(this.ink).width('100%').height(46).enterKeyType(EnterKeyType.Done)
         .enableKeyboardOnFocus(this.openKeyboardOnFocus)
-        .customKeyboard(this.openKeyboardOnFocus ? undefined : CodexHardwareKeyboard)
+        .customKeyboard(this.openKeyboardOnFocus ? undefined : HardwareKeyboard)
         .onChange((value: string): void => { this.custom = value; this.saveFailed = false; })
         .onSubmit(() => this.choose(this.custom))
       if (this.saveFailed) {

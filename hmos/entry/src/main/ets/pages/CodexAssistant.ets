@@ -12,7 +12,7 @@ import { CodexSessionDialog, CodexSessionDialogKind } from './CodexSessionDialog
 import { CodexMessageDialog } from './CodexMessageDialog';
 import { CodexModelPicker } from './CodexModelPicker';
 import { CodexConnectionDialog } from './CodexConnectionDialog';
-import { CodexHardwareKeyboard } from './CodexHardwareKeyboard';
+import { HardwareKeyboard } from './HardwareKeyboard';
 import { CodexTranscript } from './CodexTranscript';
 import { StyledInputFrame } from './StyledInputFrame';
 import { CodexModelScope, chooseCodexModel, codexModelsTarget, modelForScope, validCodexModelId } from '../model/CodexModels';
@@ -834,7 +834,7 @@ export struct CodexAssistant {
     TextInput({ text: this.search, placeholder: this.t('搜索要引用的卡片', 'Find a card to link') }).id('codex-find-card')
       .fontFamily(this.family).fontSize(12).fontColor(this.ink).placeholderColor(this.muted).backgroundColor(Color.Transparent)
       .enableKeyboardOnFocus(this.useSystemKeyboard())
-      .customKeyboard(this.useSystemKeyboard() ? undefined : CodexHardwareKeyboard)
+      .customKeyboard(this.useSystemKeyboard() ? undefined : HardwareKeyboard)
       .width('100%').enabled(this.canEditSessions()).onChange((value: string): void => this.updateLinkSearch(value))
       .onFocus(() => { this.focusedInput = 'reference'; })
       .onBlur(() => { if (this.focusedInput === 'reference') { this.focusedInput = ''; } })
@@ -912,7 +912,7 @@ export struct CodexAssistant {
         .minLines(1).lineHeight(19).maxLines(4, { overflowMode: MaxLinesMode.SCROLL }).textOverflow(TextOverflow.Clip)
         .constraintSize({ minHeight: 42, maxHeight: 100 }).layoutWeight(1).enabled(this.canEditSessions())
         .enableKeyboardOnFocus(this.useSystemKeyboard())
-        .customKeyboard(this.useSystemKeyboard() ? undefined : CodexHardwareKeyboard)
+        .customKeyboard(this.useSystemKeyboard() ? undefined : HardwareKeyboard)
         .onChange((value: string, preview?: PreviewText): void => this.promptChanged(id, value, preview))
         .onKeyPreIme((event: KeyEvent): boolean => this.composerKey(id, event))
         .onKeyEvent((event: KeyEvent): boolean => this.composerKey(id, event))
