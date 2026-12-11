@@ -12,7 +12,7 @@ use morrow_plugin_runtime::Limits;
 
 // The Android catalog is immutable for an open APK. Package digests fence a
 // caller that retained a catalog across an app upgrade.
-const BUNDLED_CATALOG_REVISION: u64 = 1;
+pub(crate) const BUNDLED_CATALOG_REVISION: u64 = 2;
 
 impl crate::Workbench {
     pub(crate) fn android_codex_catalog(
@@ -24,11 +24,18 @@ impl crate::Workbench {
             return Err("Android bundled catalog changed or has an invalid cursor".into());
         }
         let state = self.local_state()?;
+        let mut entries: Vec<_> = state.android_codex.iter()
+            .map(|package| state.android_bundled_entry(package))
+            .collect();
+        if let Some(package) = &state.android_http_forward {
+            let mut entry = state.android_bundled_entry(package);
+            // Policy administration is available before Android task admission.
+            entry.enabled = false;
+            entries.push(entry);
+        }
         Ok(PluginCatalogPage {
             revision: BUNDLED_CATALOG_REVISION,
-            entries: state.android_codex.iter()
-                .map(|package| state.android_bundled_entry(package))
-                .collect(),
+            entries,
             cursor: String::new(),
         })
     }

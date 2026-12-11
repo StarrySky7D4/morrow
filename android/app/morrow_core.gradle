@@ -64,6 +64,7 @@ abstract class BuildMorrowAndroidCore extends DefaultTask {
             def plugins = [
                 'workbench': ['MORROW_ANDROID_GUEST', 'morrow_workbench_plugin'],
                 'codex_assist': ['MORROW_ANDROID_CODEX_GUEST', 'morrow_codex_assist'],
+                'http_forward': ['MORROW_ANDROID_HTTP_FORWARD', 'morrow_http_forward_plugin'],
             ]
             plugins.each { crate, module ->
                 def arguments = ['cargo', 'build', '--manifest-path', "plugins/${crate}/Cargo.toml".toString(),

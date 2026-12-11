@@ -13,9 +13,11 @@ import 'attachments/attachment.dart';
 import 'main.dart' show Idea, MorrowApp;
 import 'media/texture_source.dart';
 import 'plugins/codex_assist.dart';
+import 'plugins/codex_connection.dart' show CodexAddress, CodexApi;
 import 'plugins/credential_manager.dart' show StoredCredential;
 import 'plugins/editor_recovery.dart';
 import 'plugins/editor_session.dart';
+import 'plugins/endpoint_control.dart';
 import 'plugins/studio_storage.dart';
 import 'plugins/versioned_content.dart';
 import 'plugins/workbench_channel_android.dart';
@@ -66,8 +68,9 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
         await _verifyAttachment(opened, channel);
         await _verifyVersionedEditor(opened);
         await _verifyLegacyImport(opened, channel);
-        await _verifyCodexTransforms(opened);
+        final catalog = await _verifyCodexTransforms(opened);
         await _verifyCredentials(opened);
+        await _verifyEndpoints(opened, catalog);
         final lyrics = await opened.studio.parseLyrics('[00:01.25]Android');
         if (lyrics.length != 1 ||
             lyrics.single.time != const Duration(milliseconds: 1250) ||
@@ -143,7 +146,121 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
     debugPrint('Morrow Android protected credential lifecycle verified.');
   }
 
-  Future<void> _verifyCodexTransforms(RustWorkbench host) async {
+  Future<void> _verifyEndpoints(
+    RustWorkbench host,
+    CodexCatalog catalog,
+  ) async {
+    final transport = catalog.find(codexTransportId);
+    if (transport == null ||
+        !transport.builtin ||
+        transport.enabled ||
+        !transport.ioHandlers.contains('morrow.http.forward.v1') ||
+        !transport.declaredIo.contains('credential-use') ||
+        catalog.ready) {
+      throw StateError('Android endpoint catalog differs from the contract');
+    }
+    final credentials = (await host.credentialPage()).entries;
+    final active = credentials.singleWhere((entry) => !entry.disabled);
+    final disabled = credentials.singleWhere((entry) => entry.disabled);
+    final public = CodexAddress.parse(
+      'https://qualification.morrow.invalid/v1/responses',
+      CodexApi.responses,
+    );
+    final local = CodexAddress.parse('http://127.0.0.1:43218', CodexApi.chat);
+
+    Future<List<StoredEndpoint>> list() async {
+      final entries = <StoredEndpoint>[];
+      Uint8List? after, snapshot;
+      do {
+        final page = await host.endpointPage(after: after, snapshot: snapshot);
+        entries.addAll(page.entries);
+        after = page.next;
+        snapshot = page.snapshot;
+      } while (after != null);
+      return entries;
+    }
+
+    Future<StoredEndpoint> approve(
+      CodexAddress address, {
+      Uint8List? credential,
+      Uint8List? digest,
+      BigInt? revision,
+    }) => host.saveEndpoint(
+      reference: Uint8List(0),
+      expectedRevision: BigInt.zero,
+      registryRevision: revision ?? catalog.revision,
+      lifetimeDays: 1,
+      policy: EndpointPolicy(
+        packageId: transport.id,
+        packageDigest: digest ?? transport.digest,
+        origin: address.origin,
+        profile: address.profile,
+        methods: const ['GET', 'POST'],
+        credentialReference: credential ?? Uint8List(0),
+        rootCertificate: Uint8List(0),
+        maxRequestBytes: 65536,
+        maxResponseBytes: 65536,
+        maxHeaderBytes: 16384,
+        maxConcurrent: 1,
+        timeoutMs: 30000,
+        maxFrameBytes: 131072,
+      ),
+    );
+
+    Future<void> reject(Future<StoredEndpoint> attempt, String reason) async {
+      try {
+        await attempt;
+      } catch (error) {
+        if (error.toString().contains(reason)) return;
+        rethrow;
+      }
+      throw StateError('Android endpoint qualification accepted $reason');
+    }
+
+    final original = await list();
+    if (!original.any((entry) => entry.policy.origin == public.origin)) {
+      await reject(
+        approve(public, revision: catalog.revision - BigInt.one),
+        'plugin registry changed',
+      );
+      final wrongDigest = Uint8List.fromList(transport.digest);
+      wrongDigest[0] ^= 1;
+      await reject(
+        approve(public, digest: wrongDigest),
+        'plugin digest changed',
+      );
+      await reject(
+        approve(public, credential: disabled.reference),
+        'disabled outbound authority',
+      );
+      await approve(public, credential: active.reference);
+    }
+    final localEntry = original
+        .where((entry) => entry.policy.origin == local.origin)
+        .firstOrNull;
+    if (localEntry == null || !localEntry.disabled) {
+      await host.disableEndpoint(localEntry ?? await approve(local));
+    }
+    final saved = await list();
+    final bound = saved.singleWhere(
+      (entry) => entry.policy.origin == public.origin,
+    );
+    final revoked = saved.singleWhere(
+      (entry) => entry.policy.origin == local.origin,
+    );
+    if (saved.length != 2 ||
+        bound.disabled ||
+        bound.revision != BigInt.one ||
+        !listEquals(bound.policy.credentialReference, active.reference) ||
+        !listEquals(bound.policy.packageDigest, transport.digest) ||
+        !revoked.disabled ||
+        revoked.revision != BigInt.from(2)) {
+      throw StateError('Android endpoint approval persistence failed');
+    }
+    debugPrint('Morrow Android endpoint approval lifecycle verified.');
+  }
+
+  Future<CodexCatalog> _verifyCodexTransforms(RustWorkbench host) async {
     final assist = CodexAssist(
       host,
       host,
@@ -152,8 +269,8 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
       bundlePath: (_) => null,
     );
     final catalog = await assist.catalog();
-    final entry = catalog.entries.single;
-    if (entry.id != codexPluginId ||
+    final entry = catalog.find(codexPluginId);
+    if (entry == null ||
         entry.version != '0.4.0' ||
         !entry.builtin ||
         entry.declared.isNotEmpty ||
@@ -254,6 +371,7 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
       }
     }
     debugPrint('Morrow Android isolated Codex card transforms verified.');
+    return catalog;
   }
 
   Future<void> _verifySettingsReadOnly(RustWorkbench host) async {

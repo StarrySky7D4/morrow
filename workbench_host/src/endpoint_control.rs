@@ -2,12 +2,21 @@
 use crate::{Result, Workbench, WorkbenchState};
 use morrow_core::{
     outbound_authority::{
-        Record, WINDOWS_DPAPI_PROVIDER,
+        Record,
         proto::{self, record::Kind},
     },
     plugin_package::io::IoCapability,
 };
 use std::time::{SystemTime, UNIX_EPOCH};
+
+fn required_io(policy: &proto::Endpoint) -> impl Iterator<Item = IoCapability> {
+    [
+        Some(IoCapability::HttpRequest),
+        (!policy.credential_reference.is_empty()).then_some(IoCapability::CredentialUse),
+    ]
+    .into_iter()
+    .flatten()
+}
 
 pub struct EndpointInfo {
     pub reference: [u8; 32],
@@ -134,37 +143,7 @@ impl WorkbenchState {
         })?;
         let result = info(&record)?;
         let policy = &result.policy;
-        let manager = self.manager.as_ref().ok_or("plugin manager unavailable")?;
-        if manager.revision() != update.registry_revision {
-            return Err("plugin registry changed; refresh before saving".into());
-        }
-        let selection = manager
-            .selection(&policy.package_id)
-            .ok_or("plugin is not selected")?;
-        if policy.package_sha256.as_slice() != selection.digest {
-            return Err("plugin digest changed".into());
-        }
-        let package = self
-            .manager
-            .as_ref()
-            .ok_or("plugin catalog unavailable")?
-            .installed_package(selection.digest)?;
-        if package.manifest().package_id != policy.package_id {
-            return Err("plugin package identity mismatch".into());
-        }
-        for capability in [
-            Some(IoCapability::HttpRequest),
-            (!policy.credential_reference.is_empty()).then_some(IoCapability::CredentialUse),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if !selection.approved_io.contains(&capability)
-                || !package.io_capabilities().contains(&capability)
-            {
-                return Err("endpoint requires declared and approved IO capabilities".into());
-            }
-        }
+        self.validate_endpoint_package(policy, update.registry_revision)?;
         morrow_network_node::stored_http::validate_endpoint_policy(policy)?;
         if !policy.credential_reference.is_empty() {
             let key = reference(&policy.credential_reference)?;
@@ -176,20 +155,14 @@ impl WorkbenchState {
             let Some(Kind::Credential(value)) = credential.value().kind.as_ref() else {
                 return Err("credential reference has a different record type".into());
             };
-            if !cfg!(target_os = "windows")
-                || !matches!(
-                    value.provider.as_str(),
-                    WINDOWS_DPAPI_PROVIDER
-                        | morrow_core::outbound_authority::WINDOWS_OAUTH_PROVIDER
-                )
-            {
+            if !supports_credential_provider(&value.provider) {
                 return Err("protected credentials are unavailable on this platform".into());
             }
             #[cfg(windows)]
             if value.provider == morrow_core::outbound_authority::WINDOWS_OAUTH_PROVIDER {
                 let scope = morrow_audit::oauth_credentials::resource_scope(
                     &self.host.store_local().tls_store_identity()?,
-                    &selection.digest,
+                    policy.package_sha256.as_slice().try_into()?,
                     &policy.origin,
                 );
                 let (expected, _) = morrow_audit::oauth_credentials::access_policy(&credential)?;
@@ -201,13 +174,59 @@ impl WorkbenchState {
             if expires > credential.value().expires_ms {
                 return Err("endpoint lifetime exceeds credential lifetime".into());
             }
-            // No plaintext or DPAPI access: only a bound live instance may decrypt.
+            // The live broker opens the credential after checking current authority.
         }
         self.host.prepare_write()?;
         self.host
             .store_local_mut()
             .save_outbound_authority_local(&record, update.expected_revision)?;
         Ok(result)
+    }
+
+    #[cfg(target_os = "android")]
+    fn validate_endpoint_package(&self, policy: &proto::Endpoint, revision: u64) -> Result<()> {
+        if revision != crate::android::BUNDLED_CATALOG_REVISION {
+            return Err("plugin registry changed; refresh before saving".into());
+        }
+        let package = self
+            .android_http_forward
+            .as_ref()
+            .ok_or("Android HTTP-forward package unavailable")?;
+        if package.manifest().package_id != policy.package_id {
+            return Err("plugin package identity mismatch".into());
+        }
+        if policy.package_sha256.as_slice() != package.digest() {
+            return Err("plugin digest changed".into());
+        }
+        if !required_io(policy).all(|capability| package.io_capabilities().contains(&capability)) {
+            return Err("endpoint requires declared IO capabilities".into());
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn validate_endpoint_package(&self, policy: &proto::Endpoint, revision: u64) -> Result<()> {
+        let manager = self.manager.as_ref().ok_or("plugin manager unavailable")?;
+        if manager.revision() != revision {
+            return Err("plugin registry changed; refresh before saving".into());
+        }
+        let selection = manager
+            .selection(&policy.package_id)
+            .ok_or("plugin is not selected")?;
+        if policy.package_sha256.as_slice() != selection.digest {
+            return Err("plugin digest changed".into());
+        }
+        let package = manager.installed_package(selection.digest)?;
+        if package.manifest().package_id != policy.package_id {
+            return Err("plugin package identity mismatch".into());
+        }
+        if !required_io(policy).all(|capability| {
+            selection.approved_io.contains(&capability)
+                && package.io_capabilities().contains(&capability)
+        }) {
+            return Err("endpoint requires declared and approved IO capabilities".into());
+        }
+        Ok(())
     }
 
     pub fn disable_endpoint(&mut self, key: &[u8], expected_revision: u64) -> Result<EndpointInfo> {
@@ -239,10 +258,20 @@ impl WorkbenchState {
     }
 }
 
+fn supports_credential_provider(provider: &str) -> bool {
+    use morrow_core::outbound_authority as authority;
+    (cfg!(windows)
+        && matches!(provider, authority::WINDOWS_DPAPI_PROVIDER | authority::WINDOWS_OAUTH_PROVIDER))
+        || (cfg!(target_os = "android") && provider == authority::ANDROID_KEYSTORE_PROVIDER)
+}
+
 #[cfg(all(test, target_os = "windows"))]
 mod tests {
     use super::*;
-    use morrow_core::plugin_package::{Package, catalog, io};
+    use morrow_core::{
+        outbound_authority::WINDOWS_DPAPI_PROVIDER,
+        plugin_package::{Package, catalog, io},
+    };
     use std::path::Path;
 
     fn setup(dir: &Path) -> (Workbench, proto::Endpoint) {

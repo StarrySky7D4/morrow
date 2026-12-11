@@ -103,10 +103,18 @@ fn open(
                 )))
             })
             .transpose()?;
+        let http_forward = can_run_guest
+            .then(|| {
+                morrow_workbench_host::builtin_http_forward_package::build(include_bytes!(env!(
+                    "MORROW_ANDROID_HTTP_FORWARD"
+                )))
+            })
+            .transpose()?;
         *owner = Some(Workbench::open_android_preview(
             session,
             package,
             codex,
+            http_forward,
             transport,
             Box::new(move |packed| credentials(packed, false).map(|sealed| sealed.to_vec())),
         )?);
@@ -228,7 +236,11 @@ fn verify_credential_fixture(
     let Some(record) = page
         .records
         .iter()
-        .find(|item| !item.value().disabled && item.value().revision == 2)
+        .find(|item| {
+            matches!(item.value().kind, Some(Kind::Credential(_)))
+                && !item.value().disabled
+                && item.value().revision == 2
+        })
     else {
         return Ok(());
     };

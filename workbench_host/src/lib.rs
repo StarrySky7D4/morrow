@@ -22,6 +22,8 @@ const STUDIO_OUTPUT: &str = "morrow.studio.response.v1";
 mod platform;
 pub mod builtin_package;
 pub mod builtin_codex_package;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod builtin_http_forward_package;
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(not(target_arch = "wasm32"))]
@@ -191,6 +193,8 @@ pub(crate) struct WorkbenchState {
     #[cfg(target_os = "android")]
     android_codex: Option<Package>,
     #[cfg(target_os = "android")]
+    android_http_forward: Option<Package>,
+    #[cfg(target_os = "android")]
     android_credential_sealer: Option<credential_control::AndroidCredentialSealer>,
     plugin: Option<Session>,
     pool: Pool,
@@ -323,6 +327,8 @@ impl WorkbenchState {
             android_credential_sealer: None,
             #[cfg(target_os = "android")]
             android_codex: None,
+            #[cfg(target_os = "android")]
+            android_http_forward: None,
             plugin,
             pool,
             manager,
@@ -1048,6 +1054,7 @@ impl Workbench {
         session: morrow_core::audit::android::AndroidAuditSession,
         package: Option<Package>,
         codex: Option<Package>,
+        http_forward: Option<Package>,
         transport: impl FnMut(&[u8], &[u8]) -> Result<Vec<u8>> + Send + 'static,
         credential_sealer: credential_control::AndroidCredentialSealer,
     ) -> Result<Self> {
@@ -1062,6 +1069,7 @@ impl Workbench {
             let connection = state.host.connect_package_approved(package, &approved)?;
             state.android_guest = Some(android::AndroidGuest::new(connection, transport));
             state.android_codex = codex;
+            state.android_http_forward = http_forward;
         }
         Ok(Self::from_native_state(state))
     }

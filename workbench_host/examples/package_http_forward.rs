@@ -1,16 +1,10 @@
 //! Package the real Rust HTTP-forward Wasm guest. This does not install or run it.
-use morrow_core::plugin_package::{
-    MAX_MODULE_BYTES, Package,
-    io::{self, IoCapability},
-};
-use morrow_plugin_runtime::{Limits, Runner};
+use morrow_core::plugin_package::MAX_MODULE_BYTES;
+use morrow_workbench_host::builtin_http_forward_package::{HANDLER, PACKAGE_ID, build};
 use std::{
     fs::{File, OpenOptions},
     io::{Read, Write},
 };
-
-const PACKAGE_ID: &str = "org.example.morrow.http-forward";
-const HANDLER: &str = "morrow.http.forward.v1";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -24,35 +18,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if module.len() > MAX_MODULE_BYTES {
         return Err("Wasm module exceeds package size limit".into());
     }
-    // Static ABI validation neither executes the guest nor grants IO/network access.
-    Runner::new_io_task(
-        &module,
-        Limits {
-            host_calls: 1,
-            memory_bytes: 4 * 1024 * 1024,
-            ..Limits::default()
-        },
-    )
-    .map_err(|e| format!("unsupported HTTP-forward guest ABI: {e:?}"))?;
-
-    let mut manifest = Package::manifest_for_task(PACKAGE_ID, "0.1.0", &module, vec![]);
-    manifest.display_name = "Experimental HTTP forward".into();
-    let execution = manifest.budget.as_mut().ok_or("missing execution budget")?;
-    execution.host_calls = 1;
-    execution.memory_bytes = 4 * 1024 * 1024;
-    manifest.required_features.push(io::FEATURE.into());
-    let mut declaration = io::declaration(
-        vec![IoCapability::HttpRequest, IoCapability::CredentialUse],
-        vec![HANDLER.into()],
-    );
-    let budget = declaration.budget.as_mut().ok_or("missing IO budget")?;
-    budget.max_resources = 2;
-    budget.max_jobs = 1;
-    budget.max_job_bytes = 1024 * 1024;
-    budget.max_bytes = 4 * 1024 * 1024;
-    budget.max_duration_ms = 30_000;
-    manifest.io_declaration = Some(declaration);
-    let package = Package::build(manifest, &module)?;
+    let package = build(&module)?;
     // Never overwrite an existing package or a preserved compatibility artifact.
     let mut output = OpenOptions::new()
         .write(true)
