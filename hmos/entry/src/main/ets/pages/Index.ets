@@ -3840,6 +3840,12 @@ struct Index {
   }
   private dismissCompactCodex(): void { this.codexInitial = null; this.compactCodexOpen = false; }
   private closeCodex(): void {
+    if (this.viewportWidth >= 1050 && this.codexFace) {
+      const focus = this.getUIContext().getFocusController();
+      focus.clearFocus();
+      try { focus.requestFocus('workspace-codex'); }
+      catch (_) { /* The launcher may be unavailable while the workbench is changing. */ }
+    }
     this.dismissCompactCodex();
     if (this.codexFace) { this.codexFace = false; this.persistAppearance(); }
   }

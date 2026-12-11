@@ -1,4 +1,5 @@
 import { CodexChat } from '../model/CodexHistory';
+import { CodexHardwareKeyboard } from './CodexHardwareKeyboard';
 
 export type CodexSessionDialogKind = 'rename' | 'archive' | 'delete';
 
@@ -8,6 +9,7 @@ export struct CodexSessionDialog {
   kind: CodexSessionDialogKind = 'archive';
   selected?: CodexChat;
   archived: CodexChat[] = [];
+  openKeyboardOnFocus: boolean = true;
   locale: string = 'zh';
   family: string = 'HarmonyOS Sans';
   surface: string = '#F8F7FC';
@@ -45,7 +47,8 @@ export struct CodexSessionDialog {
   Rename() {
     TextInput({ text: this.name, placeholder: this.t('会话名称', 'Conversation name') })
       .id('codex-name-field').fontFamily(this.family).fontSize(14).fontColor(this.ink).width('100%').height(46)
-      .enterKeyType(EnterKeyType.Done).defaultFocus(true)
+      .enterKeyType(EnterKeyType.Done).defaultFocus(true).enableKeyboardOnFocus(this.openKeyboardOnFocus)
+      .customKeyboard(this.openKeyboardOnFocus ? undefined : CodexHardwareKeyboard)
       .onChange((value: string): void => { this.name = value; this.failed = false; })
       .onSubmit((): void => this.submitName())
     Row({ space: 8 }) {

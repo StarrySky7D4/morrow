@@ -1,5 +1,6 @@
 import { InputAppearance, defaultInputAppearance } from '../model/Appearance';
 import { StyledInputFrame } from './StyledInputFrame';
+import { CodexHardwareKeyboard } from './CodexHardwareKeyboard';
 
 @CustomDialog
 export struct CodexMessageDialog {
@@ -38,6 +39,7 @@ export struct CodexMessageDialog {
   private messageInput() {
     TextArea({ text: this.draft, placeholder: this.t('输入问题…', 'Ask a question…') })
       .id('codex-long-field').defaultFocus(true).enableKeyboardOnFocus(this.openKeyboardOnFocus).width('100%').height('100%')
+      .customKeyboard(this.openKeyboardOnFocus ? undefined : CodexHardwareKeyboard)
       .fontFamily(this.family).fontSize(15).fontColor(this.ink).placeholderColor(this.muted).textAlign(TextAlign.Start)
       .backgroundColor(Color.Transparent).copyOption(CopyOptions.LocalDevice)
       .onChange((value: string, preview?: PreviewText): void => this.editDraft(value, preview))

@@ -1,4 +1,5 @@
 import { validCodexModelId } from '../model/CodexModels';
+import { CodexHardwareKeyboard } from './CodexHardwareKeyboard';
 
 @CustomDialog
 export struct CodexModelPicker {
@@ -6,6 +7,7 @@ export struct CodexModelPicker {
   current: string = '';
   saved: string[] = [];
   origin: string = '';
+  openKeyboardOnFocus: boolean = true;
   locale: string = 'zh';
   family: string = 'HarmonyOS Sans';
   surface: string = '#F8F7FC';
@@ -83,6 +85,8 @@ export struct CodexModelPicker {
       }.id('codex-model-options').width('100%').constraintSize({ maxHeight: '45%' }).scrollBar(BarState.Auto)
       TextInput({ text: this.custom, placeholder: this.t('其他模型 ID', 'Other model ID') }).id('codex-model-custom')
         .fontFamily(this.family).fontSize(14).fontColor(this.ink).width('100%').height(46).enterKeyType(EnterKeyType.Done)
+        .enableKeyboardOnFocus(this.openKeyboardOnFocus)
+        .customKeyboard(this.openKeyboardOnFocus ? undefined : CodexHardwareKeyboard)
         .onChange((value: string): void => { this.custom = value; this.saveFailed = false; })
         .onSubmit(() => this.choose(this.custom))
       if (this.saveFailed) {

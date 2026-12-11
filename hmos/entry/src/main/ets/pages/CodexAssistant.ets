@@ -12,6 +12,7 @@ import { CodexSessionDialog, CodexSessionDialogKind } from './CodexSessionDialog
 import { CodexMessageDialog } from './CodexMessageDialog';
 import { CodexModelPicker } from './CodexModelPicker';
 import { CodexConnectionDialog } from './CodexConnectionDialog';
+import { CodexHardwareKeyboard } from './CodexHardwareKeyboard';
 import { CodexTranscript } from './CodexTranscript';
 import { StyledInputFrame } from './StyledInputFrame';
 import { CodexModelScope, chooseCodexModel, codexModelsTarget, modelForScope, validCodexModelId } from '../model/CodexModels';
@@ -92,6 +93,8 @@ export struct CodexAssistant {
   @State private question: string = '';
   @State private action: string = 'codex.assist.ask';
   @State private promptComposing: boolean = false;
+  @State private softKeyboard: boolean = false;
+  @State private messageOpen: boolean = false;
   @State private focusedInput: string = '';
   @State private preview: string = '';
   @State private workspaceSaveFailed: boolean = false;
@@ -113,6 +116,7 @@ export struct CodexAssistant {
   private previousKeyboardMode?: KeyboardAvoidMode;
 
   private t(zh: string, en: string): string { return this.locale.startsWith('zh') ? zh : en; }
+  private useSystemKeyboard(): boolean { return this.openKeyboardOnFocus || this.softKeyboard; }
   private canEditSessions(): boolean { return this.active && (!this.busy || !!this.runningChat); }
   private requestBusy(): boolean { return this.busy || !!this.runningChat; }
   private chat(): CodexChat | undefined {
@@ -221,7 +225,7 @@ export struct CodexAssistant {
 
   private updateKeyboardLayout(active: boolean): void {
     const context = this.getUIContext();
-    if (active && this.openKeyboardOnFocus) {
+    if (active && this.useSystemKeyboard()) {
       if (this.previousKeyboardMode === undefined) {
         this.previousKeyboardMode = context.getKeyboardAvoidMode();
         context.setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
@@ -446,7 +450,7 @@ export struct CodexAssistant {
     if (!this.canEditSessions() || !chat || chat.id !== id || (kind === 'delete' && id === this.runningChat) ||
       this.sessionDialog || this.messageDialog) { return; }
     const dialog = new CustomDialogController({
-      builder: CodexSessionDialog({ kind, selected: chat,
+      builder: CodexSessionDialog({ kind, selected: chat, openKeyboardOnFocus: this.useSystemKeyboard(),
         archived: this.journal?.chats.filter((item: CodexChat): boolean => item.archived === true) ?? [],
         locale: this.locale, family: this.family, surface: this.surface, ink: this.ink, muted: this.muted, accent: this.accent,
         onRename: (session: string, name: string): boolean => this.sessionDialog === dialog && this.renameSession(session, name),
@@ -472,7 +476,7 @@ export struct CodexAssistant {
       this.messageDialog || this.sessionDialog) { return; }
     const save = (): boolean => this.messageDialog === dialog && (!edit || this.journal?.current === id && this.flushDraft());
     const dialog = new CustomDialogController({
-      builder: CodexMessageDialog({ edit, text, openKeyboardOnFocus: this.openKeyboardOnFocus,
+      builder: CodexMessageDialog({ edit, text, openKeyboardOnFocus: this.useSystemKeyboard(),
         locale: this.locale, family: this.family, surface: this.surface,
         ink: this.ink, muted: this.muted, accent: this.accent, inputTheme: this.inputTheme,
         onEdit: (value: string): void => { if (this.messageDialog === dialog) { this.editPrompt(id, value, this.action); } },
@@ -484,15 +488,19 @@ export struct CodexAssistant {
       }),
       alignment: DialogAlignment.Center, customStyle: true,
       onWillDismiss: (action: DismissDialogAction): void => { if (save()) { action.dismiss(); } },
-      onDidDisappear: (): void => { if (this.messageDialog === dialog) { this.messageDialog = undefined; } }
+      onDidDisappear: (): void => {
+        if (this.messageDialog === dialog) { this.messageDialog = undefined; this.messageOpen = false; }
+      }
     });
     this.messageDialog = dialog;
+    this.messageOpen = true;
     dialog.open();
   }
 
   private closeMessageDialog(): void {
     const dialog = this.messageDialog;
     this.messageDialog = undefined;
+    this.messageOpen = false;
     dialog?.close();
   }
 
@@ -548,6 +556,7 @@ export struct CodexAssistant {
     const dialog = new CustomDialogController({
       builder: CodexModelPicker({ current, saved, origin: scope.origin, locale: this.locale, family: this.family,
         surface: this.surface, ink: this.ink, muted: this.muted, accent: this.accent,
+        openKeyboardOnFocus: this.useSystemKeyboard(),
         loadModels: discover ? (): Promise<string[]> => this.loadModelOptions(connection, owned) : undefined,
         onSelect: (model: string): boolean => {
           if (!owned() || !validCodexModelId(model) || !this.flushDraft() ||
@@ -609,7 +618,7 @@ export struct CodexAssistant {
     const dialog = new CustomDialogController({
       builder: CodexConnectionDialog({ endpoints: this.choices(), initial, initialAddress: origin && initial ? origin + initial.target : '',
         locale: this.locale, family: this.family, surface: this.surface, ink: this.ink, muted: this.muted, accent: this.accent,
-        inputTheme: this.inputTheme,
+        inputTheme: this.inputTheme, openKeyboardOnFocus: this.useSystemKeyboard(),
         onApprove: (plan: CodexConnectionPlan, key: string): Promise<CodexConnection> => this.approveConnection(plan, key, digest, owns),
         onSave: (connection: CodexConnection): boolean => owns() && this.saveConnection(connection),
         onManage: (): void => { if (owns()) { this.closeConnection(); this.onSetup(); } },
@@ -682,7 +691,7 @@ export struct CodexAssistant {
     return codexActions.slice(1).map((action: string): MenuElement => ({ value: this.label(action), action: (): void => {
       if (!this.canEditSessions() || this.journal?.current !== id || this.promptComposing) { return; }
       this.editPrompt(id, this.question, action);
-      if (!this.openKeyboardOnFocus) { this.getUIContext().getFocusController().requestFocus('codex-prompt'); }
+      if (!this.useSystemKeyboard()) { this.getUIContext().getFocusController().requestFocus('codex-prompt'); }
     } }));
   }
 
@@ -693,7 +702,7 @@ export struct CodexAssistant {
   private canConfirmSend(): boolean {
     const chat = this.chat();
     const connection = this.selectedConnection();
-    return this.active && this.alive && !this.requestBusy() && !this.pendingReview && !this.promptComposing && !this.messageDialog &&
+    return this.active && this.alive && !this.requestBusy() && !this.pendingReview && !this.promptComposing && !this.messageOpen &&
       !this.readingReference && !this.reviewingReferences &&
       !!chat?.turns && !!this.assistant() && !!connection && !!this.connectionEndpoint(connection) &&
       canAskCodex(this.action, chat.links.length, this.prompt());
@@ -824,6 +833,8 @@ export struct CodexAssistant {
   private ReferenceSearchInput() {
     TextInput({ text: this.search, placeholder: this.t('搜索要引用的卡片', 'Find a card to link') }).id('codex-find-card')
       .fontFamily(this.family).fontSize(12).fontColor(this.ink).placeholderColor(this.muted).backgroundColor(Color.Transparent)
+      .enableKeyboardOnFocus(this.useSystemKeyboard())
+      .customKeyboard(this.useSystemKeyboard() ? undefined : CodexHardwareKeyboard)
       .width('100%').enabled(this.canEditSessions()).onChange((value: string): void => this.updateLinkSearch(value))
       .onFocus(() => { this.focusedInput = 'reference'; })
       .onBlur(() => { if (this.focusedInput === 'reference') { this.focusedInput = ''; } })
@@ -851,7 +862,7 @@ export struct CodexAssistant {
                 .onClick((): void => { this.chooseReference(choice); })
             }.width('100%')
           }, (choice: CodexReferenceChoice): string => choice.id + ':' + choice.title)
-        }.id('codex-reference-results').width('100%').height(Math.min(this.openKeyboardOnFocus ? 108 : 216, this.referenceCount * 36))
+        }.id('codex-reference-results').width('100%').height(Math.min(this.useSystemKeyboard() ? 108 : 216, this.referenceCount * 36))
           .cachedCount(2).scrollBar(BarState.Auto).edgeEffect(EdgeEffect.None)
       }
     }.width('100%')
@@ -900,7 +911,8 @@ export struct CodexAssistant {
         .fontFamily(this.family).fontColor(this.ink).placeholderColor(this.muted).backgroundColor(Color.Transparent)
         .minLines(1).lineHeight(19).maxLines(4, { overflowMode: MaxLinesMode.SCROLL }).textOverflow(TextOverflow.Clip)
         .constraintSize({ minHeight: 42, maxHeight: 100 }).layoutWeight(1).enabled(this.canEditSessions())
-        .enableKeyboardOnFocus(this.openKeyboardOnFocus)
+        .enableKeyboardOnFocus(this.useSystemKeyboard())
+        .customKeyboard(this.useSystemKeyboard() ? undefined : CodexHardwareKeyboard)
         .onChange((value: string, preview?: PreviewText): void => this.promptChanged(id, value, preview))
         .onKeyPreIme((event: KeyEvent): boolean => this.composerKey(id, event))
         .onKeyEvent((event: KeyEvent): boolean => this.composerKey(id, event))
@@ -986,6 +998,16 @@ export struct CodexAssistant {
     Column({ space: 10 }) {
       Row({ space: 6 }) {
         Text('Codex').fontFamily(this.family).fontSize(17).fontWeight(600).fontColor(this.ink).layoutWeight(1)
+        if (!this.openKeyboardOnFocus) {
+          Button(this.softKeyboard ? this.t('停用软键盘', 'Disable soft keyboard') : this.t('启用软键盘', 'Enable soft keyboard'),
+            { type: ButtonType.Normal }).id('codex-soft-keyboard').fontSize(11)
+            .fontColor(this.softKeyboard ? this.accent : this.muted).backgroundColor(Color.Transparent)
+            .onClick((): void => {
+              this.getUIContext().getFocusController().clearFocus();
+              this.softKeyboard = !this.softKeyboard;
+              this.updateKeyboardLayout(this.active);
+            })
+        }
         Button(this.t('模型连接', 'Model connection'), { type: ButtonType.Normal }).id('codex-connection').fontSize(11)
           .backgroundColor(Color.Transparent).fontColor(this.accent).enabled(!!this.digest && !this.requestBusy())
           .onClick(() => this.showConnection())
