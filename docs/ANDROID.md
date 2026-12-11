@@ -92,7 +92,7 @@ Android 从「外观」打开 Codex 会话，复用 API 地址与模型配置、
 
 Android 的 PDF 引用通过只读文件描述符把已导出的附件交给隔离服务。每次返回请求页的有界图像，API 35 起同时返回页内文字。API 36 模拟器通过界面导入双页 PDF、保存并引用卡片，把 24,543 字符的合成长草稿交给 Codex。Chat Completions 测试服务通过三轮调用读到了问题中段、卡片附件列表和 PDF 第 2 页的文字与图像。冷启动恢复了完整问答及对应的卡片引用，未重发请求。[Android PDF 页接口](https://developer.android.com/reference/android/graphics/pdf/PdfRenderer.Page)
 
-同一模拟器从 Chat Completions 切换到 Responses，沿用已批准的端点与凭据，通过界面上传 DOCX、ODT 和 PNG 并引用卡片。Responses 环回测试服务经工具调用取得 DOCX 和 ODT 原文，收回的 PNG 与导入文件的 SHA-256 一致。界面在请求完成前显示首段回复。会话改名和归档后，冷启动仍可从归档列表恢复，并核对完整回复和原卡片引用。真实模型服务及其余附件格式仍待 Android 端验证。
+同一模拟器从 Chat Completions 切换到 Responses，沿用已批准的端点与凭据，通过界面上传 DOCX、ODT 和 PNG 并引用卡片。Responses 环回测试服务经工具调用取得 DOCX 和 ODT 原文，收回的 PNG 与导入文件的 SHA-256 一致。界面在请求完成前显示首段回复。会话改名和归档后，冷启动仍可从归档列表恢复，并核对完整回复和原卡片引用。
 
 #### ARM64 普通工作台的 Codex 会话与附件（2026-12-11）
 
@@ -105,6 +105,16 @@ Android 的 PDF 引用通过只读文件描述符把已导出的附件交给隔�
 在同一普通 ARM64 调试包中，通过长文编辑器输入并读回 24,531 个 Unicode 码点的合成问题，包含中文和表情。通过系统选档导入双页 PDF 后引用卡片。Chat Completions 环回服务核对了问题首尾摘要、原文中段、返回的下一页偏移和末尾。PDF 两页分别返回预期的正文、页码和不同的图像，运行日志显示两次渲染均在与应用 UID 不同的隔离进程完成。界面在服务端发出末段前显示首段。冷启动后恢复完整问答和 PDF 卡片引用，原问题的 SHA-256 一致，服务端未收到重发请求。
 
 按 Windows 预览发布记录中的长问题测试长度，另在 ARM64 长文编辑器中输入并读回 45,531 个 Unicode 码点。服务端按返回的偏移读取全部 19 页并逐字重组，原文 SHA-256 一致。最大请求体为 54,264 字节，低于该连接批准的 65,536 字节上限。界面显示了中间回复及最终结果。[Windows 预览记录](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.58-windows-prebuild.1)
+
+同一 ARM64 工作台通过系统选档导入一张合成 PNG 并保存为卡片。通过 Chat Completions 和 Responses 在各自的会话中引用同一张卡，服务端检查了各格式的图像字段。两次收到的图片原始字节的 SHA-256 均为 `1010b1fd5d91fbcdad94762a6d84d4ecf0c1460889bdff101c0aec3e420f47bf`，界面均显示了完整回复。
+
+#### ARM64 模拟器调用本机生成模型（2026-12-11）
+
+同一普通工作台 APK 经 ADB 端口转发连接 Windows 本机独立运行的 Ollama，使用 `qwen3:0.6b` 对 18,878 个字符的合成问题做实际推理。模型按要求返回了原文中段和末尾的两个标记。默认启用思考输出的一个复测响应为 72,654 字节，超过连接的 65,536 字节响应预算，应用保留了部分预览并记录失败。
+
+测试转发器按 Ollama 接口设置 `reasoning_effort=none` 后，使用相同问题和同一模型复测。实际响应为 45,495 字节，记录了 199 个回复增量和正常结束事件。应用保存了完整问题和最终回复，冷启动后两者的 SHA-256 一致，模型服务未收到重发请求。[Ollama 接口参数](https://docs.ollama.com/api/openai-compatibility)
+
+在另一个会话中引用带合成核对标记的卡片。Qwen 实际发出 `morrow_read` 工具调用。Android 把引用卡片的内容作为工具结果提交到下一轮，模型回复中的标记与原卡片一致。
 
 ### 当前 ARM64 工作台调试验证
 
@@ -134,7 +144,7 @@ APK 通过 API 36 x86_64 模拟器的 `libndk_translation.so` 安装，系统选
 
 ### Windows 对照（2026-12-11）
 
-GitHub 最新公开 Windows 应用预览仍是 `v0.1.9-test.58-windows-prebuild.1`，源码为 `fb901c5b`。发布记录涵盖模型选择、长输入、流式回复、引用卡片及附件和重启恢复会话。Windows 验收单仍开放，SDK4700 的历史 ACK 仍记为 `Unknown`。Android 工作台在模拟器上已验证随包 Rust 核心和经审计的内容宿主，Codex 界面在原生 x86_64 和转译 ARM64 模拟器上均有环回验证记录。真实模型服务和其余附件格式仍待核对。[Windows 预览](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.58-windows-prebuild.1) · [Windows 验收单](https://github.com/StarrySky7D4/morrow/issues/3) · [Android 实施顺序](ANDROID_PLUGIN_RUNTIME.md#5-and-0106-实施任务)
+GitHub 最新公开 Windows 应用预览仍是 `v0.1.9-test.58-windows-prebuild.1`，源码为 `fb901c5b`。发布记录涵盖模型选择、长输入、流式回复、引用卡片及附件和重启恢复会话。Windows 验收单仍开放，SDK4700 的历史 ACK 仍记为 `Unknown`。Android 工作台在模拟器上已验证随包 Rust 核心和经审计的内容宿主，Codex 界面在原生 x86_64 和转译 ARM64 模拟器上均有环回验证记录。ARM64 模拟器也通过了本机 Ollama 的真实推理验证，远端模型服务及 16 KiB 运行仍待核对。[Windows 预览](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.58-windows-prebuild.1) · [Windows 验收单](https://github.com/StarrySky7D4/morrow/issues/3) · [Android 实施顺序](ANDROID_PLUGIN_RUNTIME.md#5-and-0106-实施任务)
 
 ## test.58 接手检查（2026-12-05 至 12-06）
 
