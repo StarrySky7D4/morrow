@@ -94,6 +94,14 @@ Android 的 PDF 引用通过只读文件描述符把已导出的附件交给隔�
 
 同一模拟器从 Chat Completions 切换到 Responses，沿用已批准的端点与凭据，通过界面上传 DOCX、ODT 和 PNG 并引用卡片。Responses 环回测试服务经工具调用取得 DOCX 和 ODT 原文，收回的 PNG 与导入文件的 SHA-256 一致。界面在请求完成前显示首段回复。会话改名和归档后，冷启动仍可从归档列表恢复，并核对完整回复和原卡片引用。真实模型服务及其余附件格式仍待 Android 端验证。
 
+#### ARM64 普通工作台的 Codex 会话与附件（2026-12-11）
+
+从 `11646fca1c53e5ce2c74223936b813cad8c9ee39` 离线构建普通工作台调试包 `dev.starrysky7d4.daemon.armui`。SHA-256 为 `9a2af5ab0a2a1f32a3b664406eb9162d63dba481e4a7e3efc102c689d8293130`。APK v2 签名、ZIP 16 KiB 对齐及 11 个 AArch64 ELF 的 `LOAD`／GNU RELRO 检查均通过。安装在 API 36 的 4 KiB x86_64 转译模拟器上，系统为应用选择 `arm64-v8a`。
+
+通过 Android 系统选档器将合成的 UTF-16 TXT、XLSX、PPTX、ODS 和 ODP 保存到一张卡片，再从 Codex 会话中引用该卡。Responses 环回服务确认请求采用界面选中的模型，并逐项核对五个文件名与读取结果，覆盖 Unicode 文本、XLSX 共享字符串和内联单元格、PPTX 幻灯片的数字顺序，以及 ODS 单元格和 ODP 幻灯片的正文。首段回复在服务端发送最后一段前已经显示。会话改名及归档后，结束应用并冷启动，从归档列表恢复完整问答、卡片引用及未发送草稿。服务端未收到重发请求。
+
+同一流程在审计验证包内也通过了附件读取，但新增模型凭据后冷启动触发预置凭据的数量检查。这一失败已保留。普通工作台包使用独立应用 ID 和新建资料库完成了上述冷启动复测。
+
 ### 当前 ARM64 工作台调试验证
 
 从 `e656ac56` 离线编译了启用工作台和审计验证的 ARM64 APK。验证包使用独立应用 ID `dev.starrysky7d4.daemon.armqual`，版本码 `2062`。APK 的 SHA-256 为 `aab8ff7671e9874007900a265a276132899928da6f2d500cdfc6c638c66349e2`。APK v2 签名、ZIP 的 16 KiB 对齐及包内 11 个 AArch64 ELF 的 `LOAD`／GNU RELRO 检查均通过。Irondash 沿用锁定源码重建的 16 KiB ARM64 动态库。[Android 页面大小检查](https://developer.android.com/guide/practices/page-sizes)
@@ -122,7 +130,7 @@ APK 通过 API 36 x86_64 模拟器的 `libndk_translation.so` 安装，系统选
 
 ### Windows 对照（2026-12-11）
 
-GitHub 最新公开 Windows 应用预览仍是 `v0.1.9-test.58-windows-prebuild.1`，源码为 `fb901c5b`。发布记录涵盖模型选择、长输入、流式回复、引用卡片及附件和重启恢复会话。Windows 验收单仍开放，SDK4700 的历史 ACK 仍记为 `Unknown`。Android 工作台在模拟器上已验证随包 Rust 核心和经审计的内容宿主，Codex 界面已在 x86_64 模拟器上完成环回验证。真实模型服务和其余附件格式仍待按 Windows 预览流程逐项核对。[Windows 预览](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.58-windows-prebuild.1) · [Windows 验收单](https://github.com/StarrySky7D4/morrow/issues/3) · [Android 实施顺序](ANDROID_PLUGIN_RUNTIME.md#5-and-0106-实施任务)
+GitHub 最新公开 Windows 应用预览仍是 `v0.1.9-test.58-windows-prebuild.1`，源码为 `fb901c5b`。发布记录涵盖模型选择、长输入、流式回复、引用卡片及附件和重启恢复会话。Windows 验收单仍开放，SDK4700 的历史 ACK 仍记为 `Unknown`。Android 工作台在模拟器上已验证随包 Rust 核心和经审计的内容宿主，Codex 界面在原生 x86_64 和转译 ARM64 模拟器上均有环回验证记录。真实模型服务、其余附件格式及 ARM64 上的长问题分页和 PDF 按页读取仍待核对。[Windows 预览](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.58-windows-prebuild.1) · [Windows 验收单](https://github.com/StarrySky7D4/morrow/issues/3) · [Android 实施顺序](ANDROID_PLUGIN_RUNTIME.md#5-and-0106-实施任务)
 
 ## test.58 接手检查（2026-12-05 至 12-06）
 
