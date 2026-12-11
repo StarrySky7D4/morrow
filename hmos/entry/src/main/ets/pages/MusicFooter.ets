@@ -36,7 +36,7 @@ export struct MusicFooterContent {
       RotatingTip({ lines: this.tipLines, overrideText: this.lyricOverride(), rotationEnabled: this.rotateTips,
         family: this.fontFamily || 'HarmonyOS Sans', color: this.muted }).layoutWeight(1)
       Button({ type: ButtonType.Normal }) { Text(String.fromCodePoint(0xf06f9)).fontFamily('MorrowIcons').fontSize(17).fontColor(this.view.library.show_lyrics ? this.accent : this.muted) }
-        .id('footer-lyrics-toggle').width(32).height(32).padding(0).backgroundColor(Color.Transparent).enabled(this.canToggle())
+        .id('footer-lyrics-toggle').width(48).height(48).padding(0).backgroundColor(Color.Transparent).enabled(this.canToggle())
         .accessibilityText(uiText(this.view.library.show_lyrics ? '底部显示提示语' : '底部显示歌词', this.locale)).onClick((): void => this.toggleLyrics())
     }.width('100%').padding({ left: 14, right: 14, top: 4, bottom: 4 })
   }

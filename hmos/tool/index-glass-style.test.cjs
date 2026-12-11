@@ -100,6 +100,29 @@ test('the live material and draft preview use the theme radius after restoring i
   assert.equal(p.material('hero').color, '#224466');
 });
 
+test('the floating footer is clear until its own material is enabled', () => {
+  const { p, material } = page();
+  p.mode = '液体玻璃';
+  p.visualStyle = 'neumorphism';
+  const bare = plain(p.glassPaintTarget('panel:footer'));
+  assert.equal(bare.blur, 0);
+  assert.equal(bare.border.width, 0);
+  assert.equal(bare.liquid, 0);
+  assert.deepEqual(bare.shadows, []);
+  assert.ok(bare.gradient.colors.every(([color]) => color === '#00000000'));
+
+  const custom = material('footer', { color: '#224466', opacity: 50, blur: 9 });
+  p.materials = [custom];
+  const painted = plain(p.glassPaintTarget('panel:footer'));
+  assert.equal(painted.blur, 9);
+  assert.equal(painted.liquid, 1);
+  assert.ok(painted.shadows.length > 0);
+  assert.equal(painted.gradient.colors[0][0], '#80224466');
+
+  custom.enabled = false;
+  assert.deepEqual(plain(p.glassPaintTarget('panel:footer')), bare);
+});
+
 test('theme plugin tokens follow light and dark while material override is independently reversible', () => {
   const { p, material } = page();
   const own = material('hero', { opacity: 48, radius: 8 });

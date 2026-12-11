@@ -716,6 +716,12 @@ struct Index {
   private materialListTopInset: number = 0;
   private settingsScrollTimer: number = -1;
   private workspaceScroller: Scroller = new Scroller();
+  @State private workspaceKeyboardVisible: boolean = false;
+  private workspaceKeyboardWindow: window.Window | undefined;
+  private workspaceKeyboardEpoch: number = 0;
+  private workspaceKeyboardChanged: (height: number) => void = (height: number): void => {
+    if (this.workspaceKeyboardWindow) { this.workspaceKeyboardVisible = height > 0; }
+  };
   private detailScroller: Scroller = new Scroller();
   private detailOffset: number = 0;
   private detailBeforePluginOffset: number = 0;
@@ -842,6 +848,25 @@ struct Index {
   private cancelWorkspaceRestore(): void {
     this.workspaceRestoreEpoch++;
     this.restoringWorkspace = false;
+  }
+  private async watchWorkspaceKeyboard(): Promise<void> {
+    if (this.workspaceKeyboardWindow) { return; }
+    const epoch = ++this.workspaceKeyboardEpoch;
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    try {
+      const main = await window.getLastWindow(context);
+      if (!this.pageAlive || epoch !== this.workspaceKeyboardEpoch) { return; }
+      main.on('keyboardHeightChange', this.workspaceKeyboardChanged);
+      this.workspaceKeyboardWindow = main;
+      this.workspaceKeyboardChanged(main.getWindowAvoidArea(window.AvoidAreaType.TYPE_KEYBOARD).bottomRect.height);
+    } catch (_) { /* The window may detach before the keyboard service responds. */ }
+  }
+  private stopWorkspaceKeyboard(): void {
+    this.workspaceKeyboardEpoch++;
+    const main = this.workspaceKeyboardWindow;
+    this.workspaceKeyboardWindow = undefined;
+    this.workspaceKeyboardVisible = false;
+    try { main?.off('keyboardHeightChange', this.workspaceKeyboardChanged); } catch (_) {}
   }
   private settingsRouteChanged(): void {
     this.revokeFontRoute();
@@ -5152,6 +5177,7 @@ struct Index {
   }
   private glassPaintTarget(id: string): GlassPaint {
     const component = id.startsWith('panel:') ? id.substring('panel:'.length) : '';
+    const bareFooter = component === 'footer' && !this.material(component);
     const preview = id === 'preview' ? this.previewMaterial() : undefined;
     const mode = id === 'preview' ? this.previewMode() : this.modeFor(component);
     const depth = id === 'preview' ? this.previewDepth() : this.depthFor(component);
@@ -5160,6 +5186,10 @@ struct Index {
       case 'dialog': gradient = this.dialogGradient(); break;
       case 'readable': gradient = this.gradient('', true); break;
       case 'preview': gradient = this.materialGradient(preview, mode); break;
+      case 'panel:footer':
+        gradient = bareFooter ? { direction: GradientDirection.RightBottom,
+          colors: [['#00000000', 0], ['#00000000', .5], ['#00000000', 1]] } : this.gradient(component);
+        break;
       default: gradient = this.gradient(component);
     }
     const shadows: GlassShadowPaint[] = [];
@@ -5167,10 +5197,11 @@ struct Index {
     const shade = this.surfaceShadow(component, this.visualStyle, depth, mode);
     if (light) { shadows.push(light); }
     if (shade) { shadows.push(shade); }
-    return { blur: preview?.blur ?? this.materialBlur(component), gradient, shadows,
+    return { blur: bareFooter ? 0 : preview?.blur ?? this.materialBlur(component), gradient, shadows,
       radius: id === 'preview' ? this.previewRadius() : this.round(20, component),
       relief: reliefFrame(this.visualStyle, depth, this.dark, this.surface()),
-      border: this.targetGlassBorder(mode), liquid: this.hasLiquidRim(component, mode) ? 1 : 0 };
+      border: bareFooter ? { width: 0, color: '#00000000' } : this.targetGlassBorder(mode),
+      liquid: this.hasLiquidRim(component, mode) ? 1 : 0 };
   }
   private captureGlassPaint(): GlassPaintScene {
     const specific = new Map<string, GlassPaint>();
@@ -7314,21 +7345,26 @@ struct Index {
   @Builder
   WorkspaceFooter() {
     Column() {
-      Row({ space: 12 }) {
-        this.Glyph(() => 0xf00d,  17, () => this.muted())
-        TextInput({ text: this.capture, placeholder: this.t('脑海中闪过了什么？') }).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).placeholderFont({ size: 11 }).fontColor(this.ink()).placeholderColor(this.muted())
-          .padding(0).height(46).backgroundColor(Color.Transparent).layoutWeight(1).id('quick-capture-input')
+      Row() {
+        this.Glyph(() => 0xf00d, 22, () => this.accent())
+        Blank().width(10).flexGrow(0)
+        TextInput({ text: this.capture, placeholder: this.t('脑海中闪过了什么？') })
+          .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).placeholderFont({ size: 11 })
+          .fontColor(this.ink()).placeholderColor(this.muted()).caretColor(this.accent())
+          .selectedBackgroundColor(alpha(this.accent(), .22))
+          .padding({ left: 14, right: 14 }).height(48).backgroundColor(Color.Transparent).layoutWeight(1).id('quick-capture-input')
           .onKeyPreIme((event: KeyEvent) => this.showKeyboardMenu(event, 'quick'))
           .onChange((s: string, preview?: PreviewText) => this.captureChanged(s, preview)).onSubmit(() => { this.captureIdea(); })
-        Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf57e,  17, () => this.accent()) }
-          .width(30).height(30).borderRadius(this.round(10)).backgroundColor('#147662BA').accessibilityText('记录想法')
+        Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf57e, 18, () => this.accent()) }
+          .width(48).height(48).padding(0).borderRadius(this.glassCorner(12)).backgroundColor(Color.Transparent)
+          .focusBox(this.appearanceFocusBox()).accessibilityText(this.t('记录想法'))
           .id('quick-capture-save').enabled(this.canCaptureIdea()).onClick(() => { this.captureIdea(); })
       }.padding({ left: 16, right: 9, top: 8, bottom: 8 }).width('100%').backgroundColor(this.glass())
         .backdropBlur(this.backdropRadius(this.glassPaint('panel:quick').blur)).linearGradient(this.glassPaint('panel:quick').gradient)
         .overlay(this.Rim('quick', 17))
         .onAreaChange((_, area: Area) => this.rememberSurface('quick', 17, area))
         .borderRadius(this.glassCorner(17, 'panel:quick')).border(this.glassBorder('quick'))
-        .margin({ top: 22, bottom: 46 })
+        .margin({ top: 22, bottom: 94 })
         .id('component-menu-quick').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'quick'))
         .bindContextMenuByResponseType(this.surfaceMenu('quick'), ResponseType.RightClick)
         .bindMenu(this.keyboardMenuAnchor === 'quick', this.surfaceMenu('quick'),
@@ -7342,7 +7378,7 @@ struct Index {
   }
   @Builder
   Workspace() {
-    Column() {
+    Stack({ alignContent: Alignment.Bottom }) {
       Scroll(this.workspaceScroller) {
         LazyColumnLayout() {
           this.WorkspaceHeader()
@@ -7368,7 +7404,7 @@ struct Index {
             .accessibilityLevel(this.workspaceQueryPending() ? 'no-hide-descendants' : 'auto')
           this.WorkspaceFooter()
         }.width('100%')
-      }.scrollBar(BarState.Off).width('100%').layoutWeight(1).clip(true).align(Alignment.TopStart).id('workspace-scroll')
+      }.scrollBar(BarState.Off).width('100%').height('100%').clip(true).align(Alignment.TopStart).id('workspace-scroll')
         .onAppear(() => this.restoreWorkspace()).onDidScroll((): void => this.workspaceScrolled())
         // Scrolling and the drop target outlive the lazy source card.
         .onDragEnter((event: DragEvent, extra?: string): void => this.hoverWorkspace(event, extra))
@@ -7376,19 +7412,29 @@ struct Index {
         .onDragLeave((): void => this.leaveWorkspaceDrag())
         .onDrop((event: DragEvent, extra?: string): void => this.dropWorkspace(event, extra))
         .onDisAppear((): void => this.endCardDrag())
-      MusicFooterContent({ view: this.musicView, callbacks: this.musicCallbacks, fontFamily: this.fontFamily,
-        locale: this.locale, accent: this.accent(), muted: this.muted(), tipLines: this.tipLines('footer'),
-        rotateTips: this.workbenchShortcutAvailable() && !this.textureMotionReduced })
-        .width('100%').margin({ top: 8 }).borderRadius(this.glassCorner(14, 'panel:footer'))
-        .backgroundColor(this.material('footer') ? alpha(this.material('footer')?.color || this.surface(), (this.material('footer')?.opacity ?? 0) / 100) : Color.Transparent)
-        .backdropBlur(this.backdropRadius(this.material('footer')?.blur ?? 0)).overlay(this.Rim('footer', 14))
-        .onAreaChange((_, area: Area) => this.rememberSurface('footer', 14, area))
-        .border(this.material('footer') ? this.glassBorder('footer') : { width: 0, color: Color.Transparent })
-        .id('component-menu-footer').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'footer'))
-        .bindContextMenuByResponseType(this.surfaceMenu('footer'), ResponseType.RightClick)
-        .bindMenu(this.keyboardMenuAnchor === 'footer', this.surfaceMenu('footer'),
-          { onDisappear: () => this.keyboardMenuDismissed('footer') })
+      this.WorkspaceFooterOverlay()
     }.layoutWeight(1).height('100%').onAreaChange((_, area: Area) => { this.contentWidth = Number(area.width); })
+      .onAppear((): void => { this.watchWorkspaceKeyboard(); })
+      .onDisAppear(() => this.stopWorkspaceKeyboard())
+  }
+  @Builder
+  WorkspaceFooterOverlay() {
+    MusicFooterContent({ view: this.musicView, callbacks: this.musicCallbacks, fontFamily: this.fontFamily,
+      locale: this.locale, accent: this.accent(), muted: this.muted(), tipLines: this.tipLines('footer'),
+      rotateTips: this.workbenchShortcutAvailable() && !this.textureMotionReduced && !this.workspaceKeyboardVisible })
+      .width('100%').margin({ top: 8 }).borderRadius(this.glassCorner(14, 'panel:footer'))
+      .visibility(this.workspaceKeyboardVisible ? Visibility.Hidden : Visibility.Visible)
+      .enabled(!this.workspaceKeyboardVisible)
+      .accessibilityLevel(this.workspaceKeyboardVisible ? 'no-hide-descendants' : 'auto')
+      .linearGradient(this.glassPaint('panel:footer').gradient)
+      .backdropBlur(this.backdropRadius(this.glassPaint('panel:footer').blur)).overlay(this.Rim('footer', 14))
+      .onAreaChange((_, area: Area) => this.rememberSurface('footer', 14, area))
+      .border(this.glassBorder('footer'))
+      .hitTestBehavior(this.workspaceKeyboardVisible ? HitTestMode.None : HitTestMode.Default)
+      .id('component-menu-footer').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'footer'))
+      .bindContextMenuByResponseType(this.surfaceMenu('footer'), ResponseType.RightClick)
+      .bindMenu(this.keyboardMenuAnchor === 'footer', this.surfaceMenu('footer'),
+        { onDisappear: () => this.keyboardMenuDismissed('footer') })
   }
   @Builder
   StageMenu(c: CardView) {
