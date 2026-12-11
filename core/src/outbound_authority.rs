@@ -15,6 +15,7 @@ pub const MAX_CIPHERTEXT_BYTES: usize = 32 * 1024;
 pub const MAX_CERTIFICATE_BYTES: usize = 32 * 1024;
 pub const WINDOWS_DPAPI_PROVIDER: &str = "windows-current-user-dpapi-http-v1";
 pub const WINDOWS_OAUTH_PROVIDER: &str = "windows-current-user-dpapi-oauth-v1";
+pub const ANDROID_KEYSTORE_PROVIDER: &str = "android-keystore-http-v1";
 // No Debug: ciphertext and endpoint metadata must not appear in diagnostics.
 #[derive(Clone)]
 pub struct Record {
@@ -192,7 +193,7 @@ fn validate(value: &proto::Record) -> Result<[u8; 32]> {
         proto::record::Kind::Credential(credential) => {
             if !matches!(
                 credential.provider.as_str(),
-                WINDOWS_DPAPI_PROVIDER | WINDOWS_OAUTH_PROVIDER
+                WINDOWS_DPAPI_PROVIDER | WINDOWS_OAUTH_PROVIDER | ANDROID_KEYSTORE_PROVIDER
             ) {
                 return Err(Error::Invalid("outbound credential provider"));
             }
@@ -296,7 +297,8 @@ fn preflight(mut raw: &[u8], level: u8) -> Result<()> {
             (0, 2) | (2, 2 | 6) => 32,
             (1, 1) => WINDOWS_DPAPI_PROVIDER
                 .len()
-                .max(WINDOWS_OAUTH_PROVIDER.len()),
+                .max(WINDOWS_OAUTH_PROVIDER.len())
+                .max(ANDROID_KEYSTORE_PROVIDER.len()),
             (1, 2) => MAX_CIPHERTEXT_BYTES,
             (2, 1) => 256,
             (2, 3) => 2048,

@@ -190,6 +190,8 @@ pub(crate) struct WorkbenchState {
     android_guest: Option<android::AndroidGuest>,
     #[cfg(target_os = "android")]
     android_codex: Option<Package>,
+    #[cfg(target_os = "android")]
+    android_credential_sealer: Option<credential_control::AndroidCredentialSealer>,
     plugin: Option<Session>,
     pool: Pool,
     manager: Option<Manager>,
@@ -317,6 +319,8 @@ impl WorkbenchState {
             host,
             #[cfg(target_os = "android")]
             android_guest: None,
+            #[cfg(target_os = "android")]
+            android_credential_sealer: None,
             #[cfg(target_os = "android")]
             android_codex: None,
             plugin,
@@ -1045,12 +1049,14 @@ impl Workbench {
         package: Option<Package>,
         codex: Option<Package>,
         transport: impl FnMut(&[u8], &[u8]) -> Result<Vec<u8>> + Send + 'static,
+        credential_sealer: credential_control::AndroidCredentialSealer,
     ) -> Result<Self> {
         let mut state = WorkbenchState::with_manager(
             storage::Storage::open_android(session),
             Ok(None),
             package,
         )?;
+        state.android_credential_sealer = Some(credential_sealer);
         if let Some(package) = &state.bundle {
             let approved = [GrantKind::ReadContent, GrantKind::CreateContent, GrantKind::EditContent].into();
             let connection = state.host.connect_package_approved(package, &approved)?;

@@ -13,6 +13,7 @@ license = "AGPL-3.0-only"
 crate-type = ["cdylib"]
 
 [target.'cfg(target_os = "android")'.dependencies]
+morrow-audit = { path = "../audit", optional = true }
 morrow-core = { path = "../core" }
 morrow-workbench-host = { path = "../workbench_host", optional = true }
 morrow-workbench-plugin = { path = "../plugins/workbench", default-features = false, optional = true }
@@ -20,7 +21,7 @@ jni = { version = "=0.22.4", default-features = false }
 zeroize = "=1.9.0"
 
 [features]
-audit-qualification = []
+audit-qualification = ["dep:morrow-audit"]
 embedded-workbench = ["dep:morrow-workbench-host", "dep:morrow-workbench-plugin"]
 
 # Preserve the workbench host's pinned native dependency forks in this workspace.

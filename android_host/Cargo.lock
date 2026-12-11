@@ -5084,6 +5084,7 @@ name = "morrow-android-host"
 version = "0.1.9-test.58"
 dependencies = [
  "jni",
+ "morrow-audit",
  "morrow-core",
  "morrow-workbench-host",
  "morrow-workbench-plugin",

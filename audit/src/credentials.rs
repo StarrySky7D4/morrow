@@ -1,7 +1,8 @@
-//! Current-user DPAPI protection for outbound HTTP credentials. Only ciphertext
+//! Platform protection for outbound HTTP credentials. Only ciphertext
 //! records leave this codec for the original Store's CAS API; no secret files.
 //! Opening is decryption and metadata validation, not live authority or a clock
 //! check. The original runtime must check current authorization and expiry.
+#[cfg(windows)]
 use crate::keys;
 use morrow_core::{
     io,
@@ -88,6 +89,7 @@ fn validate_header(name: &str, value: &str) -> Result<()> {
 /// Values support printable ASCII plus spaces; tabs, controls and non-ASCII
 /// values are rejected. Names are canonicalized to lowercase.
 #[allow(clippy::too_many_arguments)]
+#[cfg(windows)]
 pub fn seal(
     reference: [u8; 32],
     revision: u64,
@@ -95,6 +97,52 @@ pub fn seal(
     expires_ms: u64,
     header_name: &str,
     header_value: &str,
+) -> Result<Record> {
+    seal_with(
+        outbound_authority::WINDOWS_DPAPI_PROVIDER,
+        reference,
+        revision,
+        created_ms,
+        expires_ms,
+        header_name,
+        header_value,
+        |packed| keys::protect_http_credential(packed).map_err(|_| Error::Protection),
+    )
+}
+
+#[cfg(target_os = "android")]
+#[allow(clippy::too_many_arguments)]
+pub fn seal_android(
+    reference: [u8; 32],
+    revision: u64,
+    created_ms: u64,
+    expires_ms: u64,
+    header_name: &str,
+    header_value: &str,
+    protect: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
+) -> Result<Record> {
+    seal_with(
+        outbound_authority::ANDROID_KEYSTORE_PROVIDER,
+        reference,
+        revision,
+        created_ms,
+        expires_ms,
+        header_name,
+        header_value,
+        protect,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn seal_with(
+    provider: &str,
+    reference: [u8; 32],
+    revision: u64,
+    created_ms: u64,
+    expires_ms: u64,
+    header_name: &str,
+    header_value: &str,
+    protect: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
 ) -> Result<Record> {
     // Bound before normalization or any secret-owning allocation.
     if header_name.len() > io::MAX_HEADER_NAME_BYTES
@@ -129,7 +177,7 @@ pub fn seal(
     if packed.len() > MAX_PACKED {
         return Err(Error::Format);
     }
-    let ciphertext = keys::protect_http_credential(&packed).map_err(|_| Error::Protection)?;
+    let ciphertext = protect(&packed)?;
     if ciphertext.len() > MAX_CIPHERTEXT {
         return Err(Error::Format);
     }
@@ -141,7 +189,7 @@ pub fn seal(
         expires_ms,
         disabled: false,
         kind: Some(Kind::Credential(authority::Credential {
-            provider: outbound_authority::WINDOWS_DPAPI_PROVIDER.into(),
+            provider: provider.into(),
             ciphertext,
         })),
     })
@@ -149,7 +197,27 @@ pub fn seal(
 }
 /// Decrypt only the expected provider/kind and exactly matching metadata. A
 /// successful return does not validate current time or grant credential use.
+#[cfg(windows)]
 pub fn open(record: &Record) -> Result<SecretHeader> {
+    open_with(record, outbound_authority::WINDOWS_DPAPI_PROVIDER, |ciphertext| {
+        keys::unprotect_http_credential(ciphertext).map_err(|_| Error::Protection)
+    })
+}
+
+/// The Android service supplies its app-private Keystore decryptor.
+#[cfg(target_os = "android")]
+pub fn open_android(
+    record: &Record,
+    unprotect: impl FnOnce(&[u8]) -> Result<Zeroizing<Vec<u8>>>,
+) -> Result<SecretHeader> {
+    open_with(record, outbound_authority::ANDROID_KEYSTORE_PROVIDER, unprotect)
+}
+
+fn open_with(
+    record: &Record,
+    provider: &str,
+    unprotect: impl FnOnce(&[u8]) -> Result<Zeroizing<Vec<u8>>>,
+) -> Result<SecretHeader> {
     let value = record.value();
     if value.disabled {
         return Err(Error::Format);
@@ -157,14 +225,13 @@ pub fn open(record: &Record) -> Result<SecretHeader> {
     let Some(Kind::Credential(credential)) = value.kind.as_ref() else {
         return Err(Error::Format);
     };
-    if credential.provider != outbound_authority::WINDOWS_DPAPI_PROVIDER
+    if credential.provider != provider
         || credential.ciphertext.is_empty()
         || credential.ciphertext.len() > MAX_CIPHERTEXT
     {
         return Err(Error::Format);
     }
-    let packed =
-        keys::unprotect_http_credential(&credential.ciphertext).map_err(|_| Error::Protection)?;
+    let packed = unprotect(&credential.ciphertext)?;
     let raw = unpack(&packed)?;
     preflight(&raw, record)?;
     let secret = proto::SecretHeader::decode(raw.as_slice()).map_err(|_| Error::Format)?;
@@ -249,7 +316,7 @@ fn preflight(mut bytes: &[u8], record: &Record) -> Result<()> {
     validate_header(name.ok_or(Error::Format)?, value.ok_or(Error::Format)?)
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use morrow_core::store::{EventBudget, Store};

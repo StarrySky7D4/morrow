@@ -35,6 +35,13 @@ pub extern "system" fn Java_dev_morrow_morrow_1studio_AndroidWorkbenchNative_sta
             let transport = move |task: &[u8], digest: &[u8]| {
                 vm.attach_current_thread(|env| run_workbench_task(env, owner.as_obj(), task, digest))
             };
+            let credential_vm = env.get_java_vm()?;
+            let credential_owner = env.new_global_ref(&receiver)?;
+            let credentials = move |input: &[u8], decrypt: bool| {
+                credential_vm.attach_current_thread(|env| {
+                    crypt_workbench_credential(env, credential_owner.as_obj(), input, decrypt, qualify)
+                })
+            };
             open(
                 Path::new(&directory.to_string()),
                 &secret,
@@ -42,6 +49,7 @@ pub extern "system" fn Java_dev_morrow_morrow_1studio_AndroidWorkbenchNative_sta
                 qualify,
                 can_run_guest,
                 transport,
+                credentials,
             )
         } else {
             Err("Android seed length is invalid".into())
@@ -64,6 +72,7 @@ fn open(
     qualify: bool,
     can_run_guest: bool,
     transport: impl FnMut(&[u8], &[u8]) -> sealing::Result<Vec<u8>> + Send + 'static,
+    credentials: impl Fn(&[u8], bool) -> sealing::Result<Zeroizing<Vec<u8>>> + Send + 'static,
 ) -> sealing::Result<()> {
     if qualify && !cfg!(feature = "audit-qualification") {
         return Err("Android workbench qualification is disabled".into());
@@ -78,6 +87,7 @@ fn open(
         #[cfg(feature = "audit-qualification")]
         if qualify {
             verify_fixture(&mut session, create)?;
+            verify_credential_fixture(&mut session, |sealed| credentials(sealed, true))?;
         }
         let package = can_run_guest
             .then(|| {
@@ -94,7 +104,11 @@ fn open(
             })
             .transpose()?;
         *owner = Some(Workbench::open_android_preview(
-            session, package, codex, transport,
+            session,
+            package,
+            codex,
+            transport,
+            Box::new(move |packed| credentials(packed, false).map(|sealed| sealed.to_vec())),
         )?);
         Ok(())
     })
@@ -112,7 +126,7 @@ pub extern "system" fn Java_dev_morrow_morrow_1studio_AndroidWorkbenchNative_exc
 ) -> JByteArray<'local> {
     env.with_env(|env| -> Result<JByteArray<'local>, Error> {
         let result = if frame.len(env)? <= 128 * 1024 {
-            let bytes = env.convert_byte_array(&frame)?;
+            let bytes = Zeroizing::new(env.convert_byte_array(&frame)?);
             OWNER.with(|owner| -> sealing::Result<Vec<u8>> {
                 let mut owner = owner.borrow_mut();
                 let host = owner.as_mut().ok_or("Android workbench is closed")?;
@@ -163,6 +177,91 @@ fn run_workbench_task(
         return Err("Android 独立插件服务未返回有效结果。".into());
     }
     Ok(env.convert_byte_array(&reply)?)
+}
+
+fn crypt_workbench_credential(
+    env: &mut Env<'_>,
+    receiver: &JObject<'_>,
+    bytes: &[u8],
+    decrypt: bool,
+    qualify: bool,
+) -> sealing::Result<Zeroizing<Vec<u8>>> {
+    let input = env.byte_array_from_slice(bytes)?;
+    let reply = env.call_method(
+        receiver,
+        jni::jni_str!("cryptWorkbenchCredential"),
+        jni::jni_sig!("([BZZ)[B"),
+        &[JValue::Object(&input), JValue::Bool(decrypt), JValue::Bool(qualify)],
+    );
+    let reply = match reply {
+        Ok(value) => value.l()?,
+        Err(Error::JavaException) => {
+            env.exception_clear();
+            return Err("Android credential protection failed".into());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let reply = JByteArray::cast_local(env, reply)?;
+    let size = reply.len(env)?;
+    if !(1..=10 * 1024 + 28).contains(&size) {
+        return Err("Android credential protection returned an invalid size".into());
+    }
+    let bytes = env.convert_byte_array(&reply).map(Zeroizing::new);
+    if decrypt {
+        reply.set_region(env, 0, &vec![0; size])?;
+    }
+    Ok(bytes?)
+}
+
+#[cfg(feature = "audit-qualification")]
+fn verify_credential_fixture(
+    session: &mut AndroidAuditSession,
+    decrypt: impl Fn(&[u8]) -> sealing::Result<Zeroizing<Vec<u8>>>,
+) -> sealing::Result<()> {
+    use morrow_audit::credentials::{Error, open_android};
+    use morrow_core::outbound_authority::{Record, proto::record::Kind};
+
+    let page = session
+        .runtime()
+        .store_local_mut()
+        .list_outbound_authorities_local(None, None, 16)?;
+    let Some(record) = page
+        .records
+        .iter()
+        .find(|item| !item.value().disabled && item.value().revision == 2)
+    else {
+        return Ok(());
+    };
+    let open = |record: &Record| {
+        open_android(record, |sealed| decrypt(sealed).map_err(|_| Error::Protection))
+    };
+    let reopened = open(record)?;
+    if reopened.header_name() != "authorization"
+        || reopened.value() != "Bearer morrow-android-credential-qualification-replaced"
+    {
+        return Err("Android credential qualification did not reopen the replaced secret".into());
+    }
+    let mut changed = record.value().clone();
+    changed.revision += 1;
+    if open(&Record::encode(changed)?).is_ok() {
+        return Err("Android credential accepted changed revision metadata".into());
+    }
+    let mut changed = record.value().clone();
+    let Some(Kind::Credential(value)) = changed.kind.as_mut() else {
+        return Err("Android credential qualification record kind is invalid".into());
+    };
+    value.ciphertext[0] ^= 1;
+    if open(&Record::encode(changed)?).is_ok() {
+        return Err("Android credential accepted changed ciphertext".into());
+    }
+    if page
+        .records
+        .iter()
+        .any(|item| item.value().disabled && open(item).is_ok())
+    {
+        return Err("Android credential accepted a disabled record".into());
+    }
+    Ok(())
 }
 
 #[allow(unsafe_code)]

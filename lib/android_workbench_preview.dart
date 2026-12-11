@@ -13,6 +13,7 @@ import 'attachments/attachment.dart';
 import 'main.dart' show Idea, MorrowApp;
 import 'media/texture_source.dart';
 import 'plugins/codex_assist.dart';
+import 'plugins/credential_manager.dart' show StoredCredential;
 import 'plugins/editor_recovery.dart';
 import 'plugins/editor_session.dart';
 import 'plugins/studio_storage.dart';
@@ -66,6 +67,7 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
         await _verifyVersionedEditor(opened);
         await _verifyLegacyImport(opened, channel);
         await _verifyCodexTransforms(opened);
+        await _verifyCredentials(opened);
         final lyrics = await opened.studio.parseLyrics('[00:01.25]Android');
         if (lyrics.length != 1 ||
             lyrics.single.time != const Duration(milliseconds: 1250) ||
@@ -89,6 +91,56 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
       if (opened != null) await _close(opened);
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<void> _verifyCredentials(RustWorkbench host) async {
+    final page = await host.credentialPage();
+    final secondRevision = BigInt.from(2);
+    final active = page.entries.where((entry) => !entry.disabled);
+    final ready = active.where((entry) => entry.revision == secondRevision);
+    final pending = active.where((entry) => entry.revision == BigInt.one);
+    Future<StoredCredential> save(String value, {StoredCredential? expected}) {
+      return host.saveCredential(
+        reference: expected?.reference ?? Uint8List(0),
+        expectedRevision: expected?.revision ?? BigInt.zero,
+        headerName: 'Authorization',
+        headerValue: 'Bearer morrow-android-credential-qualification-$value',
+        lifetimeDays: 7,
+      );
+    }
+
+    if (ready.isEmpty) {
+      final first = pending.isEmpty ? await save('original') : pending.single;
+      final replaced = await save('replaced', expected: first);
+      if (replaced.revision != secondRevision ||
+          !listEquals(replaced.reference, first.reference)) {
+        throw StateError('Android credential replacement changed its identity');
+      }
+      var staleRejected = false;
+      try {
+        await save('stale', expected: first);
+      } catch (error) {
+        if (!error.toString().contains('credential changed')) rethrow;
+        staleRejected = true;
+      }
+      if (!staleRejected) {
+        throw StateError('Android accepted a stale credential replacement');
+      }
+    }
+    if (!page.entries.any((entry) => entry.disabled)) {
+      final disposable = ready.isNotEmpty && pending.isNotEmpty
+          ? pending.single
+          : await save('disposable');
+      await host.disableCredential(disposable);
+    }
+    final saved = await host.credentialPage();
+    if (saved.next != null ||
+        saved.entries.length != 2 ||
+        !saved.entries.every((entry) => entry.revision == secondRevision) ||
+        saved.entries.where((entry) => entry.disabled).length != 1) {
+      throw StateError('Android credential metadata failed validation');
+    }
+    debugPrint('Morrow Android protected credential lifecycle verified.');
   }
 
   Future<void> _verifyCodexTransforms(RustWorkbench host) async {
@@ -195,7 +247,9 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
       );
       throw StateError('Android Codex accepted a stale catalog revision');
     } catch (error) {
-      if (!error.toString().contains('Android bundled Codex selection changed')) {
+      if (!error.toString().contains(
+        'Android bundled Codex selection changed',
+      )) {
         rethrow;
       }
     }

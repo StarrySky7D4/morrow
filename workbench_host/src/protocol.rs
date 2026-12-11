@@ -255,6 +255,7 @@ pub fn respond_android_preview(
                 | wire::Action::AbortPreferences
                 | wire::Action::ReadUiLocale
                 | wire::Action::ReadUiFont
+                | wire::Action::CredentialPage
                 | wire::Action::Capture
                 | wire::Action::Service => self.0.dispatch(request, response),
                 wire::Action::Mutate
@@ -263,6 +264,8 @@ pub fn respond_android_preview(
                 | wire::Action::EditCard
                 | wire::Action::FinishCapturedSave
                 | wire::Action::FinishCapturedCard
+                | wire::Action::CredentialSave
+                | wire::Action::CredentialDisable
                 | wire::Action::ResumeEditorRecovery
                 | wire::Action::AcknowledgeEditorRecovery
                 | wire::Action::AbandonEditorRecovery => {

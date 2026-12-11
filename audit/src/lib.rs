@@ -30,7 +30,7 @@ pub mod library;
 /// Local engineering receipts; independent of application audit signing.
 pub mod build_receipt;
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "android"))]
 pub mod credentials;
 
 #[cfg(target_os = "windows")]

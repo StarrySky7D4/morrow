@@ -1,7 +1,11 @@
 //! Trusted application administration. Only redacted metadata crosses back to UI.
 use crate::{Result, Workbench, WorkbenchState};
 use morrow_core::outbound_authority::{Record, proto::record::Kind};
+#[cfg(any(windows, target_os = "android"))]
 use std::time::{SystemTime, UNIX_EPOCH};
+
+#[cfg(target_os = "android")]
+pub type AndroidCredentialSealer = Box<dyn Fn(&[u8]) -> Result<Vec<u8>> + Send>;
 
 pub struct CredentialInfo {
     pub reference: [u8; 32],
@@ -16,7 +20,14 @@ pub struct CredentialPage {
     pub next: Option<[u8; 32]>,
 }
 fn is_header_credential(record: &Record) -> bool {
-    matches!(&record.value().kind, Some(Kind::Credential(value)) if value.provider == morrow_core::outbound_authority::WINDOWS_DPAPI_PROVIDER)
+    use morrow_core::outbound_authority::{ANDROID_KEYSTORE_PROVIDER, WINDOWS_DPAPI_PROVIDER};
+    matches!(&record.value().kind, Some(Kind::Credential(value)) if
+        if cfg!(target_os = "android") {
+            value.provider == ANDROID_KEYSTORE_PROVIDER
+        } else {
+            value.provider == WINDOWS_DPAPI_PROVIDER
+        }
+    )
 }
 fn info(record: &Record) -> Result<CredentialInfo> {
     if !is_header_credential(record) {
@@ -75,7 +86,7 @@ impl WorkbenchState {
         header_value: &str,
         lifetime_days: u32,
     ) -> Result<CredentialInfo> {
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(windows, target_os = "android")))]
         {
             let _ = (
                 requested_reference,
@@ -86,7 +97,7 @@ impl WorkbenchState {
             );
             Err("protected credentials are unavailable on this platform".into())
         }
-        #[cfg(target_os = "windows")]
+        #[cfg(any(windows, target_os = "android"))]
         {
             if !(1..=30).contains(&lifetime_days) {
                 return Err("credential lifetime must be between 1 and 30 days".into());
@@ -132,6 +143,7 @@ impl WorkbenchState {
             let expires = created
                 .checked_add(u64::from(lifetime_days) * 86_400_000)
                 .ok_or("credential expiry overflow")?;
+            #[cfg(windows)]
             let record = morrow_audit::credentials::seal(
                 key,
                 revision,
@@ -140,6 +152,23 @@ impl WorkbenchState {
                 header_name,
                 header_value,
             )?;
+            #[cfg(target_os = "android")]
+            let record = {
+                use morrow_audit::credentials::{Error, seal_android};
+                let protect = self
+                    .android_credential_sealer
+                    .as_ref()
+                    .ok_or("Android credential protection is unavailable")?;
+                seal_android(
+                    key,
+                    revision,
+                    created,
+                    expires,
+                    header_name,
+                    header_value,
+                    |packed| protect(packed).map_err(|_| Error::Protection),
+                )?
+            };
             self.host.prepare_write()?;
             self.host
                 .store_local_mut()

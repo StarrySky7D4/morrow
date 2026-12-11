@@ -54,7 +54,7 @@ impl AndroidAuditSession {
                 return Err("Android library audit key mismatch".into());
             }
         }
-        let store = Store::open_audited(&database, Default::default(), create, trust.clone())?;
+        let store = Store::open_android_audited(&database, Default::default(), create, trust.clone())?;
         Ok(Self {
             runtime: HostRuntime::new(store)?,
             trust,

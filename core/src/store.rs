@@ -465,6 +465,13 @@ fn native_service_authority_supported(
 fn native_service_authority_supported(_: &Connection, _: &Path, _: Option<&str>) -> Result<bool> {
     Ok(false)
 }
+
+enum AuthorityProfile {
+    Native,
+    #[cfg(target_os = "android")]
+    AndroidLocal,
+}
+
 impl Store {
     /// Reserved fail-closed Linux private storage entry point. Usable admission
     /// requires a reviewed proof of SQLite's actually opened inode before SQL,
@@ -547,7 +554,7 @@ impl Store {
     }
     #[cfg(not(target_arch = "wasm32"))]
     fn open_mode(path: &Path, budget: EventBudget, create: bool) -> Result<Self> {
-        Self::open_adapter(path, budget, create, None, false, None)
+        Self::open_adapter(path, budget, create, None, false, None, AuthorityProfile::Native)
     }
     /// Independent native verification: no creation, migration or journal changes.
     #[cfg(not(target_arch = "wasm32"))]
@@ -586,12 +593,20 @@ impl Store {
     /// Host-selected OPFS adapter; missing named VFS is an error, never memory fallback.
     #[cfg(all(target_arch = "wasm32", feature = "web-storage"))]
     pub fn open_opfs(path: &Path, budget: EventBudget, create: bool) -> Result<Self> {
-        Self::open_adapter(path, budget, create, Some("morrow-opfs"), true, None)
+        Self::open_adapter(
+            path,
+            budget,
+            create,
+            Some("morrow-opfs"),
+            true,
+            None,
+            AuthorityProfile::Native,
+        )
     }
     /// Native qualification of the exclusive rollback-journal transaction profile.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open_exclusive(path: &Path, budget: EventBudget, create: bool) -> Result<Self> {
-        Self::open_adapter(path, budget, create, None, true, None)
+        Self::open_adapter(path, budget, create, None, true, None, AuthorityProfile::Native)
     }
     /// Host-pinned identity for reading or sealing an audited database.
     #[cfg(not(target_arch = "wasm32"))]
@@ -601,7 +616,34 @@ impl Store {
         create: bool,
         trust: crate::audit::TrustedLog,
     ) -> Result<Self> {
-        Self::open_adapter(path, budget, create, None, false, Some(trust))
+        Self::open_adapter(
+            path,
+            budget,
+            create,
+            None,
+            false,
+            Some(trust),
+            AuthorityProfile::Native,
+        )
+    }
+    /// The Android bootstrap holds an app-private owner lease for the audited library.
+    /// This profile exposes local authority records without native service restore leases.
+    #[cfg(target_os = "android")]
+    pub(crate) fn open_android_audited(
+        path: &Path,
+        budget: EventBudget,
+        create: bool,
+        trust: crate::audit::TrustedLog,
+    ) -> Result<Self> {
+        Self::open_adapter(
+            path,
+            budget,
+            create,
+            None,
+            false,
+            Some(trust),
+            AuthorityProfile::AndroidLocal,
+        )
     }
     #[cfg(all(target_arch = "wasm32", feature = "web-storage"))]
     pub fn open_opfs_audited(
@@ -610,7 +652,15 @@ impl Store {
         create: bool,
         trust: crate::audit::TrustedLog,
     ) -> Result<Self> {
-        Self::open_adapter(path, budget, create, Some("morrow-opfs"), true, Some(trust))
+        Self::open_adapter(
+            path,
+            budget,
+            create,
+            Some("morrow-opfs"),
+            true,
+            Some(trust),
+            AuthorityProfile::Native,
+        )
     }
     fn open_adapter(
         path: &Path,
@@ -619,6 +669,7 @@ impl Store {
         vfs: Option<&str>,
         exclusive: bool,
         audit_trust: Option<crate::audit::TrustedLog>,
+        authority_profile: AuthorityProfile,
     ) -> Result<Self> {
         let mut flags =
             rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
@@ -630,7 +681,11 @@ impl Store {
             None => Connection::open_with_flags(path, flags),
         })?;
         sql(connection.busy_timeout(Duration::ZERO))?;
-        let authority_native = native_service_authority_supported(&connection, path, vfs)?;
+        let authority_native = match authority_profile {
+            AuthorityProfile::Native => native_service_authority_supported(&connection, path, vfs)?,
+            #[cfg(target_os = "android")]
+            AuthorityProfile::AndroidLocal => false,
+        };
         // Reject unrelated and future databases before changing their pragmas/schema.
         let app: i64 = sql(connection.query_row("PRAGMA application_id", [], |r| r.get(0)))?;
         let version: i64 = sql(connection.query_row("PRAGMA user_version", [], |r| r.get(0)))?;
@@ -1474,9 +1529,16 @@ mod disk_tests {
         let copy = dir.path().join("vfs-copy.db");
         owner.snapshot_to(&copy, 32 * 1024 * 1024).unwrap();
         let vfs = if cfg!(windows) { "win32" } else { "unix" };
-        let mut other =
-            Store::open_adapter(&copy, EventBudget::default(), false, Some(vfs), false, None)
-                .unwrap();
+        let mut other = Store::open_adapter(
+            &copy,
+            EventBudget::default(),
+            false,
+            Some(vfs),
+            false,
+            None,
+            AuthorityProfile::Native,
+        )
+        .unwrap();
         assert!(other.snapshot_origin.is_none());
         let config =
             crate::service_config::Config::encode(crate::service_config::proto::Configuration {
@@ -1508,7 +1570,8 @@ mod disk_tests {
                 false,
                 Some("morrow-unregistered-vfs"),
                 false,
-                None
+                None,
+                AuthorityProfile::Native,
             ),
             Err(Error::Storage)
         ));

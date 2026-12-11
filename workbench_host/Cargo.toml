@@ -56,6 +56,9 @@ rusqlite = "=0.40.2"
 tempfile = "=3.27.0"
 wat = "=1.239.0"
 
+[target.'cfg(any(target_os = "android", target_os = "windows"))'.dependencies]
+morrow-audit = {path = "../audit"}
+
 [target.'cfg(target_os = "windows")'.dependencies]
 base64 = "=0.22.1"
 serde = { version = "=1.0.229", features = ["derive"] }
@@ -63,7 +66,6 @@ tokio-util = { version = "=0.7.19", features = ["rt"] }
 morrow-agent-session-exec-v1-r2 = {path = "../extensions/agent-session-exec-v1-r2"}
 morrow-agent-process-control-v1 = {path = "../extensions/agent-process-control-v1"}
 morrow-codex-session-exec-windows-v1 = {path = "../companions/morrow-codex/session-exec-windows-v1"}
-morrow-audit = {path = "../audit"}
 morrow-native-pipe-win = {path = "../native_pipe_win_001"}
 rusqlite = { version = "=0.40.2", features = ["backup"] }
 tempfile = "=3.27.0"

@@ -24,6 +24,16 @@ internal class AndroidWorkbenchNative(private val context: Context) {
     private external fun exportFile(card: String, attachment: String, path: String): ByteArray
     private external fun finishHost()
 
+    @Keep
+    @Suppress("unused")
+    private fun cryptWorkbenchCredential(packed: ByteArray, decrypt: Boolean, qualify: Boolean): ByteArray {
+        try {
+            return AndroidCredentialKey.crypt(packed, decrypt, qualify)
+        } finally {
+            packed.fill(0)
+        }
+    }
+
     // The native owner calls this only after validating the bounded invocation.
     @Keep
     @Suppress("unused")
@@ -69,7 +79,11 @@ internal class AndroidWorkbenchNative(private val context: Context) {
 
     fun exchange(frame: ByteArray): ByteArray {
         check(lease != null) { "Android 内容库尚未打开。" }
-        return exchangeHost(frame, checkNotNull(draftCache).path)
+        try {
+            return exchangeHost(frame, checkNotNull(draftCache).path)
+        } finally {
+            frame.fill(0)
+        }
     }
 
     fun ownsDraftDocument(file: File, bundle: Boolean): Boolean {
