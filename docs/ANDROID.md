@@ -90,7 +90,9 @@ Android 的 HTTP 任务由可信工作台宿主执行，沿用受限 HTTP 客户
 
 Android 从「外观」打开 Codex 会话，复用 API 地址与模型配置、对话流、卡片引用和会话管理界面。Android 的模型连接和会话文件保存在当前工作台的私有目录，API Key 由工作台凭据库加密保存。API 36 x86_64 模拟器在独立应用中通过了界面保存连接、读取模型列表、切换模型、逐段显示回复和冷启动恢复问答及未发送草稿。模型请求使用环回测试服务，冷启动时未重发。
 
-Android 的 PDF 引用通过只读文件描述符把已导出的附件交给隔离服务。每次返回请求页的有界图像，API 35 起同时返回页内文字。API 36 模拟器通过界面导入双页 PDF、保存并引用卡片，把 24,543 字符的合成长草稿交给 Codex。测试服务通过三轮调用读到了问题中段、卡片附件列表和 PDF 第 2 页的文字与图像。冷启动恢复了完整问答及对应的卡片引用，未重发请求。真实模型服务及其他附件格式的 Android 端验证仍在进行。[Android PDF 页接口](https://developer.android.com/reference/android/graphics/pdf/PdfRenderer.Page)
+Android 的 PDF 引用通过只读文件描述符把已导出的附件交给隔离服务。每次返回请求页的有界图像，API 35 起同时返回页内文字。API 36 模拟器通过界面导入双页 PDF、保存并引用卡片，把 24,543 字符的合成长草稿交给 Codex。Chat Completions 测试服务通过三轮调用读到了问题中段、卡片附件列表和 PDF 第 2 页的文字与图像。冷启动恢复了完整问答及对应的卡片引用，未重发请求。[Android PDF 页接口](https://developer.android.com/reference/android/graphics/pdf/PdfRenderer.Page)
+
+同一模拟器从 Chat Completions 切换到 Responses，沿用已批准的端点与凭据，通过界面上传 DOCX、ODT 和 PNG 并引用卡片。Responses 环回测试服务经工具调用取得 DOCX 和 ODT 原文，收回的 PNG 与导入文件的 SHA-256 一致。界面在请求完成前显示首段回复。会话改名和归档后，冷启动仍可从归档列表恢复，并核对完整回复和原卡片引用。真实模型服务及其余附件格式仍待 Android 端验证。
 
 ## test.58 ARM64 调试预览（2026-12-10）
 
