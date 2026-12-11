@@ -3924,7 +3924,9 @@ struct Index {
     this.submittedRename = cmd.action === 'task_rename' ? copyText(rename) : undefined;
     this.submittedRenameEpoch = inputEpoch; this.submittedRenameEditor = editor;
     this.submittedTaskCard = taskSnapshot; this.submittedDetailTaskInput = detailInput;
-    this.clearDeleteNotice();
+    if (cmd.action === 'restore' && this.deleteNotice?.id === cmd.id && this.deleteNotice?.source === cmd.source) {
+      this.clearDeleteNotice();
+    }
     this.pending = JSON.stringify(cmd); await this.retry();
   }
   private async retry(): Promise<void> {
@@ -3986,7 +3988,7 @@ struct Index {
         this.submittedRenameEditor === this.attachmentEditorIdentity && this.submittedRenameEpoch === this.editorInputEpoch &&
         this.taskRenameValue.composing_start === -1 && this.taskRenameValue.composing_end === -1 &&
         samePasteTarget(this.submittedRename, this.taskRenameValue)) { this.finishEditorTaskRename(); }
-      this.message = result.receipt_revision.length > 0 ? `已保存 · 操作修订 ${result.receipt_revision}` : '已刷新';
+      this.message = '';
       const completionValues = this.editorDraft?.current;
       // Ordinary body/favorite/stage commands do not consume pending todo text.
       // Keep its raw journal until an explicit task submission or handoff.
@@ -4462,7 +4464,8 @@ struct Index {
       binding.parent.dispose(); this.editorDraft = undefined; this.editorOpen = false; this.editorBoundary = '';
       this.dirty = false; this.taskText = ''; this.taskEditId = ''; this.taskRenameText = '';
       this.businessHandoff = undefined; this.businessCloseExact = false;
-      this.message = this.completeQuickCapture(binding.parent.scope.draft_id) ? this.t('灵感已收好。') : '卡片已保存，原草稿已确认关闭。';
+      this.completeQuickCapture(binding.parent.scope.draft_id);
+      this.message = '';
     } else {
       if (this.businessCurrent(binding)) { this.completeQuickCapture(binding.parent.scope.draft_id); }
       this.draftRetiredIdentity = binding.parent.scope.draft_id; this.draftConflict = true;
@@ -4477,7 +4480,10 @@ struct Index {
       if (!result.ok) { throw new Error(result.error); }
       this.setWorkspaceCards(this.workspaceReplyCards(result, cardId));
       this.workspaceConditionsChanged(); await this.loadDrafts();
-    } catch (_) { this.message += ' 已确认的保存保持成立，列表刷新失败，请重新读取。'; }
+    } catch (_) {
+      const warning = '已确认的保存保持成立，列表刷新失败，请重新读取。';
+      this.message = this.message ? this.message + ' ' + warning : warning;
+    }
     await this.loadBusinessIntents(); this.businessChanged();
   }
   private async reconcileBusinessHandoff(): Promise<void> {
@@ -10895,14 +10901,21 @@ struct Index {
             .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.ink()).layoutWeight(1)
           if (this.pending.length > 0 && !this.busy) {
             Button(this.t('核对')).fontSize(11).backgroundColor(this.accent()).onClick(() => this.retry())
+              .id('workspace-status-reconcile')
           } else {
             if (this.deleteNotice && !this.message) { this.UndoDeleteButton(this.deleteNotice) }
-            Text(this.t('×')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(18).fontColor(this.muted())
-              .onClick(() => { this.message = ''; this.clearDeleteNotice(); })
+            Button('×', { type: ButtonType.Normal }).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(18)
+              .fontColor(this.muted()).backgroundColor(Color.Transparent).padding(0).width(40).height(40)
+              .accessibilityText(this.t('关闭')).id('workspace-status-dismiss')
+              .onClick(() => {
+                if (this.message) { this.message = ''; }
+                else { this.clearDeleteNotice(); }
+              })
           }
         }.padding(14).width('90%').backgroundColor(this.dark ? '#F5292634' : '#F5FFFFFF').borderRadius(this.round(12))
           .focusable(this.topStudioDialog() === '')
           .border({ width: this.styleEdgeWidth(), color: this.line() }).position({ x: '5%', y: Math.max(0, this.viewportHeight - 124) })
+          .id('workspace-status-notice')
       }
     }.width('100%').height('100%').id('studio-primary-scene')
   }

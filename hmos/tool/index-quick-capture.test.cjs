@@ -81,7 +81,25 @@ test('quick capture directly saves a project through the original draft and inte
   assert.equal(h.page.capture, '');
   assert.equal(h.page.search, '');
   assert.equal(h.page.filter, '全部');
-  assert.equal(h.page.message, '灵感已收好。');
+  assert.equal(h.page.message, '');
+});
+
+test('a confirmed quick capture still reports a failed workspace read without resubmitting the save', async t => {
+  const h = workbench(t, '概览');
+  h.setIntercept((_, command, run) => {
+    if (command.action === 'list' && command.id) {
+      return { ok: false, effect: 'not_committed', error: 'controlled read failure', cards: [] };
+    }
+    return run();
+  });
+  const { running } = await mountedCapture(h, '保留已提交的记录');
+  await running;
+  assert.equal(requests(h, 'editor_save').length, 1);
+  assert.equal(requests(h, 'editor_intent_close').length, 1);
+  assert.equal(requests(h, 'list').filter(command => command.id).length, 1);
+  assert.equal(h.page.editorOpen, false);
+  assert.equal(h.page.capture, '');
+  assert.match(h.page.message, /已确认的保存保持成立，列表刷新失败/);
 });
 
 test('the new-card category selector preserves experiment input and writes the Flutter draft stage', async t => {

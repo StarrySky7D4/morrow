@@ -78,3 +78,25 @@ test('the workbench shows undo after the same ambiguous delete is confirmed', as
   assert.equal(page.deleteNotice?.source, deleted.source);
   assert.equal(page.deleteNotice?.deletedAt, JSON.parse(wire).now_ms);
 });
+
+test('an unrelated confirmed card change keeps the original delete undo available', async t => {
+  const { harness } = require('./index-business-test-harness.cjs');
+  const h = harness({ mode: 'edit' });
+  t.after(() => h.dispose());
+  const page = h.page;
+  const other = page.cards[0];
+  const now = String(Date.now());
+  const earlierDeletion = { id: 'earlier-card', source: 'earlier-revision', title: 'Earlier card', deletedAt: now };
+  page.editorOpen = false;
+  page.showDeleteNotice(earlierDeletion);
+  h.setIntercept((_, pending) => {
+    assert.equal(pending.id, other.id);
+    return { ok: true, effect: 'committed', receipt_revision: '8',
+      cards: [{ ...other, favorite: true, revision: '8', source: 'favorite-revision' }] };
+  });
+  await page.submit({ action: 'favorite', id: other.id, source: other.source, operation: 'mark-favorite', now_ms: now, flag: true });
+  assert.equal(page.cards[0].favorite, true);
+  assert.equal(page.pending, '');
+  assert.equal(page.message, '');
+  assert.equal(page.deleteNotice, earlierDeletion);
+});
