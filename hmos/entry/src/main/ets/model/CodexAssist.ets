@@ -84,6 +84,20 @@ interface ProposalInput { action: string; text?: string; text_ref?: string; }
 interface ProposalReply extends CodexProposal { body_ref?: string; }
 type ReadCard = (id: string) => Promise<CardView | undefined>;
 
+export async function readCodexLinks(links: CodexLink[], readCard: ReadCard, untitled: string,
+  current: () => boolean): Promise<CodexLink[] | undefined> {
+  const ids = links.map((link: CodexLink): string => link.id);
+  const result: CodexLink[] = [];
+  for (const id of ids) {
+    if (!current()) { return undefined; }
+    const card = await readCard(id);
+    if (!current()) { return undefined; }
+    if (!card || card.id !== id || card.deleted || !card.source) { throw new Error('CodexReferenceUnavailable'); }
+    result.push({ id, title: card.title || untitled, source: card.source });
+  }
+  return result;
+}
+
 const encoder = new util.TextEncoder();
 const readFunction: ReadFunction = {
   name: 'morrow_read', description: 'Read a page of the full question (question), a linked card (card:N), an attachment listed on that card (card:N/attachment:M), an earlier turn (turn:N), or the history index (history). Start at offset 0 and follow next_offset for further text or PDF pages. Image reads return the actual image.',

@@ -17,7 +17,8 @@ import { CodexModelScope, chooseCodexModel, codexModelsTarget, modelForScope, va
 import { scalarPrefix } from '../model/CodexText';
 import { CodexConnection, CodexLink, CodexLinkRequest, CodexProposal, CodexProvider, CodexReferenceChoice, CodexRun, CodexTurn,
   canAskCodex, canReviewCodexOriginal, codexActions,
-  codexPackage, codexPackageId, codexPackageVersion, codexProposal, codexTransport, codexTransportId, validCodexConnection } from '../model/CodexAssist';
+  codexPackage, codexPackageId, codexPackageVersion, codexProposal, codexTransport, codexTransportId, readCodexLinks,
+  validCodexConnection } from '../model/CodexAssist';
 import { CodexConnectionPlan, codexConnectionFromPlan, codexHttpBundle, codexHttpDigest, codexTransportReady,
   saveCodexApproval } from '../model/CodexSetup';
 import { EndpointRecord, readEndpointApprovals } from '../model/PluginEndpoints';
@@ -56,6 +57,7 @@ export struct CodexAssistant {
   @Prop libraryScope: string = '';
   @Prop openKeyboardOnFocus: boolean = true;
   @Prop @Watch('activityChanged') active: boolean = false;
+  @Prop transportActive: boolean = false;
   @Prop @Watch('initialChanged') initial: CodexLinkRequest | null = null;
   @Prop ink: string = '#302D43';
   @Prop muted: string = '#6C667A';
@@ -86,6 +88,7 @@ export struct CodexAssistant {
   @State private search: string = '';
   @State private referenceCount: number = 0;
   @State private readingReference: boolean = false;
+  @State private reviewingReferences: boolean = false;
   @State private question: string = '';
   @State private action: string = 'codex.assist.ask';
   @State private promptComposing: boolean = false;
@@ -154,7 +157,7 @@ export struct CodexAssistant {
     this.closeModelPicker();
     this.closeConnection();
     this.closeLinkPicker();
-    this.pendingReview = undefined;
+    this.clearSendReview();
     this.historyRead++;
     this.alive = false;
     this.runner?.stop();
@@ -232,7 +235,7 @@ export struct CodexAssistant {
     else {
       this.historyRead++;
       this.loadingTurns = false;
-      this.pendingReview = undefined;
+      this.clearSendReview();
       this.closeLinkPicker();
       this.flushDraft(); this.closeSessionDialog(); this.closeMessageDialog(); this.closeModelPicker(); this.closeConnection();
     }
@@ -248,7 +251,7 @@ export struct CodexAssistant {
     this.question = chat?.draft ?? '';
     this.action = chat?.action ?? codexActions[0];
     this.promptComposing = false;
-    this.pendingReview = undefined;
+    this.clearSendReview();
     this.closeLinkPicker();
     this.status = '';
     this.readCurrentTurns();
@@ -689,32 +692,53 @@ export struct CodexAssistant {
   private canConfirmSend(): boolean {
     const chat = this.chat();
     const connection = this.selectedConnection();
-    return this.active && this.alive && !this.busy && !this.pendingReview && !this.promptComposing && !this.messageDialog && !this.readingReference &&
+    return this.active && this.alive && !this.busy && !this.pendingReview && !this.promptComposing && !this.messageDialog &&
+      !this.readingReference && !this.reviewingReferences &&
       !!chat?.turns && !!this.assistant() && !!connection && !!this.connectionEndpoint(connection) &&
       canAskCodex(this.action, chat.links.length, this.prompt());
   }
 
-  private confirmSend(): void {
+  private clearSendReview(review?: SendReview): void {
+    if (!this.pendingReview || (review && this.pendingReview !== review)) { return; }
+    this.pendingReview = undefined;
+    this.reviewingReferences = false;
+  }
+
+  private async confirmSend(): Promise<void> {
     if (!this.canConfirmSend() || !this.flushDraft()) { return; }
     const connection = this.selectedConnection();
     const endpoint = connection ? this.connectionEndpoint(connection) : undefined;
     const chat = this.chat()!;
     const history = chat.turns!;
     if (!connection || !endpoint) { return; }
-    const turn: CodexTurn = { number: history.length + 1, question: this.prompt(), action: this.action,
-      references: chat.links.slice(), state: 'sending', answer: '', error: '' };
+    const question = this.prompt(), action = this.action;
+    const current = (): boolean => this.active && this.alive && this.chat() === chat && !this.busy &&
+      !this.promptComposing && !this.messageDialog && this.prompt() === question && this.action === action &&
+      sameConnection(this.selectedConnection(), connection);
+    let references: CodexLink[] | undefined;
+    this.reviewingReferences = true;
+    try {
+      references = await readCodexLinks(chat.links, this.readCard, uiText('还没起名字的想法', this.locale), current);
+    } catch (_) {
+      if (current()) { this.status = 'CodexReferenceUnavailable'; }
+    }
+    if (!references || !current()) { this.reviewingReferences = false; return; }
+    const turn: CodexTurn = { number: history.length + 1, question, action, references,
+      state: 'sending', answer: '', error: '' };
     const review: SendReview = { connection, origin: endpoint.policy.origin, chat, history, turn };
-    const scope = turn.references.map((link: CodexLink): string => link.title).join('\n');
+    const scope = references.map((link: CodexLink, index: number): string =>
+      link.title + (link.source !== chat.links[index].source ? this.t('（已更新）', ' (updated)') : '')).join('\n');
     const previous = chat.lastDestination;
     const switched = history.length > 0 && !!previous &&
       (previous.origin !== review.origin || !sameConnection(previous.connection, connection));
-    const clear = (): void => { if (this.pendingReview === review) { this.pendingReview = undefined; } };
+    const clear = (): void => { this.clearSendReview(review); };
+    this.status = '';
     this.pendingReview = review;
     try {
       this.getUIContext().showAlertDialog({
         title: switched ? this.t('使用新连接继续此会话？', 'Continue this conversation with a new connection?') : this.t('确认发送', 'Confirm send'),
-        message: this.t('本次发送允许模型按需读取此会话的历史、列出的卡片和这些卡片的附件。',
-          'This send allows the model to read this conversation, the linked cards, and their attachments as needed.') + '\n\n' +
+        message: this.t('本次发送允许模型按需读取此会话的历史、列出卡片的当前版本及其附件。',
+          'This send allows the model to read this conversation, the listed card versions, and their attachments as needed.') + '\n\n' +
           review.origin + connection.target + '\n' + connection.model + (scope ? '\n\n' + scope : ''),
         primaryButton: { value: this.t('取消', 'Cancel'), action: clear },
         secondaryButton: { value: this.t('确认发送', 'Confirm send'), action: (): void => {
@@ -727,8 +751,10 @@ export struct CodexAssistant {
 
   private async send(review: SendReview): Promise<void> {
     const library = this.library;
-    if (!this.active || !this.alive || this.busy || !library || this.chat() !== review.chat ||
-      !sameConnection(this.selectedConnection(), review.connection)) { return; }
+    const current = (): boolean => this.active && this.alive && this.chat() === review.chat &&
+      !this.promptComposing && this.prompt() === review.turn.question && this.action === review.turn.action &&
+      sameConnection(this.selectedConnection(), review.connection);
+    if (!current() || this.busy || !library) { return; }
     this.busy = true;
     this.status = ''; this.preview = '';
     const turn = review.turn;
@@ -743,22 +769,23 @@ export struct CodexAssistant {
       const endpoint = this.connectionEndpoint(review.connection);
       const assistant = this.assistant();
       const transport = endpoint ? codexTransport(endpoint, this.catalog.entries) : undefined;
-      if (!this.active || !this.alive || this.chat() !== review.chat || !sameConnection(this.selectedConnection(), review.connection) ||
-        !assistant || !this.catalog.ready || !endpoint || !transport ||
+      if (!current()) { return; }
+      if (!assistant || !this.catalog.ready || !endpoint || !transport ||
         review.origin !== endpoint.policy.origin) { throw new Error('CodexConnectionChanged'); }
       for (const reference of turn.references) {
         const card = await this.readCard(reference.id);
-        if (!card || card.deleted || card.source !== reference.source) { throw new Error('CodexReferenceChanged'); }
+        if (!current()) { return; }
+        if (!card || card.id !== reference.id || card.deleted || card.source !== reference.source) { throw new Error('CodexReferenceChanged'); }
       }
-      if (!this.active || !this.alive) { return; }
-      admitted = this.changeChat(review.chat.id, { title, draft: '', action: codexActions[0], turns: review.history.concat(turn),
+      admitted = this.changeChat(review.chat.id, { title, draft: '', action: codexActions[0], links: turn.references,
+        turns: review.history.concat(turn),
         lastDestination: { origin: review.origin, connection: review.connection } });
       if (!admitted) { return; }
       this.useCurrentChat();
       const provider: CodexProvider = { endpoint, transport, revision: this.catalog.revision, connection: review.connection };
       const id = review.chat.id;
       this.runningChat = id;
-      this.runner = new CodexRun(provider, (): boolean => this.alive && this.active && this.runningChat === id);
+      this.runner = new CodexRun(provider, (): boolean => this.alive && this.transportActive && this.runningChat === id);
       answer = await this.runner.run(library, assistant, turn, review.history, this.readCard, (value: string): void => {
         if (!this.alive || this.runningChat !== id || this.preview === value) { return; }
         this.preview = value;
@@ -769,7 +796,7 @@ export struct CodexAssistant {
         }
       }, this.readAttachment);
     } catch (error) {
-      state = this.runner?.cancelled() || !this.active ? 'stopped' : 'failed';
+      state = this.runner?.cancelled() || !this.transportActive ? 'stopped' : 'failed';
       answer = this.preview;
       notice = state === 'stopped' ? 'CodexStopped' : (error as Error).message || 'CodexRequestFailed';
       if (!admitted) { this.status = notice; }
@@ -812,7 +839,7 @@ export struct CodexAssistant {
       case 'CodexTurnsUnavailable': return this.t('此会话的问答加载失败。', 'The messages for this conversation could not be loaded.');
       case 'CodexCopyFailed': return this.t('未能复制回答。', 'Could not copy the answer.');
       case 'CodexInvalidConnection': return this.t('请检查模型名称和请求路径。', 'Check the model name and request path.');
-      case 'CodexReferenceChanged': return this.t('卡片已更新，请重新引用后发送。', 'A card changed. Link it again before sending.');
+      case 'CodexReferenceChanged': return this.t('卡片在确认后更新，请再次发送以核对当前版本。', 'A card changed after confirmation. Review its current version by sending again.');
       case 'CodexReferenceUnavailable': return this.t('无法读取所选卡片，请重新选择。', 'Could not read the selected card. Choose a card again.');
       case 'CodexOriginalChanged': return this.t('原卡片已更新。请用当前版本重新生成建议，或存为新卡。', 'The original card changed. Generate a suggestion from its current version or save this as a new card.');
       case 'CodexOriginalHasDraft': return this.t('原卡片已有编辑草稿。请从草稿列表继续编辑，或将建议存为新卡。', 'The original card already has a draft. Resume it from Drafts or save this suggestion as a new card.');

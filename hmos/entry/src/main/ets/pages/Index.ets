@@ -10676,6 +10676,7 @@ struct Index {
       surface: this.surface(), line: this.line(), family: this.fontFamily || 'HarmonyOS Sans', inputTheme: this.inputAppearance(),
       active: this.pageAlive && this.foreground && this.ready && this.codexVisible() && !this.detailId && !this.settingsOpen &&
         !this.draftsOpen && !this.editorOpen && !this.attachmentPreviewOpen,
+      transportActive: this.pageAlive && this.foreground && this.ready && this.codexVisible() && !this.settingsOpen,
       findCards: (query: string): CodexReferenceChoice[] => this.codexCards(query),
       readCard: (id: string): Promise<CardView | undefined> => this.readCodexCard(id),
       readAttachment: (card: CardView, asset: AssetView, offset: number, imageBudget: number): Promise<CodexAttachmentPage> =>
@@ -10683,7 +10684,7 @@ struct Index {
       onOpenLink: (href: string): void => { this.openMarkdownLink(href, true); },
       onOpenCard: (id: string): void => {
         const card = this.cards.find((item: CardView): boolean => item.id === id && !item.deleted);
-        if (card) { this.dismissCompactCodex(); this.openDetail(card); }
+        if (card) { this.openDetail(card); }
       },
       onReviewDraft: (turn: CodexTurn, proposal: CodexProposal, create: boolean): Promise<void> => this.reviewCodexDraft(turn, proposal, create),
       onSetup: (): void => { this.dismissCompactCodex(); this.openSettings('网络与文件访问'); },
@@ -10858,6 +10859,14 @@ struct Index {
   private StudioPrimaryScene() {
     Stack() {
       this.StudioUnderlay()
+      if (this.compactCodexOpen && !this.settingsOpen && this.viewportWidth < 1050) {
+        Stack() {
+          StudioDialogLayer({ animate: this.studioDialogsAnimate(), dimColor: this.studioBarrierColor(),
+            focusEnabled: this.topStudioDialog() === 'codex',
+            content: (): void => { this.CodexCompact(); }, onDismiss: (): void => this.dismissCompactCodex() }).id('codex-compact-dialog')
+        }.width('100%').height('100%')
+          .visibility(this.draftsOpen || this.editorOpen || this.detailId ? Visibility.Hidden : Visibility.Visible)
+      }
       if (this.draftsOpen) {
         StudioDialogLayer({ animate: this.studioDialogsAnimate(), closing: this.studioClosing === 'drafts',
           focusEnabled: this.topStudioDialog() === 'drafts',
@@ -10890,11 +10899,7 @@ struct Index {
           dimColor: this.studioBarrierColor(), content: (): void => { this.StudioDetailBody(); },
           onDismiss: (): void => { this.closeDetail(); },
           onExitComplete: (): void => { this.finishStudioExit('detail'); } })
-      } else if (this.compactCodexOpen && !this.settingsOpen && this.viewportWidth < 1050) {
-        StudioDialogLayer({ animate: this.studioDialogsAnimate(), dimColor: this.studioBarrierColor(),
-          focusEnabled: this.topStudioDialog() === 'codex',
-          content: (): void => { this.CodexCompact(); }, onDismiss: (): void => this.dismissCompactCodex() }).id('codex-compact-dialog')
-      } else if (this.ready && (this.message.length > 0 || this.deleteNotice)) {
+      } else if (this.ready && this.topStudioDialog() !== 'codex' && (this.message.length > 0 || this.deleteNotice)) {
         Row({ space: 8 }) {
           Text(this.t(this.message) || this.t('已删除「{title}」').replace('{title}',
             (): string => this.deleteNotice?.title || this.t('还没起名字的想法')))

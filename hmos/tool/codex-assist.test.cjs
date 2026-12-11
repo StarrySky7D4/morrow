@@ -133,6 +133,44 @@ function assistant(http = {}) {
     './CodexText': codexText, './CodexModels': codexModels });
 }
 
+test('send review reads current card versions in the selected order and leaves the saved links intact', async () => {
+  const model = assistant();
+  const links = [
+    { id: 'first', title: 'Previous name', source: 'initial-revision' },
+    { id: 'second', title: 'Previous second name', source: 'second-initial' }
+  ];
+  const checked = [];
+  const referenced = await model.readCodexLinks(links, async id => {
+    checked.push(id);
+    return { id, title: id === 'first' ? 'Updated name' : '', source: 'current-' + id, deleted: false };
+  }, 'Untitled', () => true);
+  assert.deepEqual(checked, ['first', 'second']);
+  assert.deepEqual(plain(referenced), [
+    { id: 'first', title: 'Updated name', source: 'current-first' },
+    { id: 'second', title: 'Untitled', source: 'current-second' }
+  ]);
+  assert.equal(links[0].source, 'initial-revision');
+  assert.equal(links[0].title, 'Previous name');
+});
+
+test('review neither skips an unavailable reference nor reads a second card after ownership changes', async () => {
+  const model = assistant();
+  const links = [{ id: 'first', title: 'First', source: 'first' }, { id: 'second', title: 'Second', source: 'second' }];
+  for (const invalid of [undefined, { id: 'another', source: 'some' }, { id: 'first', source: 'some', deleted: true }]) {
+    await assert.rejects(model.readCodexLinks(links, async id => {
+      assert.equal(id, 'first');
+      return invalid;
+    }, 'Untitled', () => true), /CodexReferenceUnavailable/);
+  }
+  let current = true;
+  const abandoned = await model.readCodexLinks(links, async id => {
+    assert.equal(id, 'first');
+    current = false;
+    return { id, title: 'First', source: 'first-current' };
+  }, 'Untitled', () => current);
+  assert.equal(abandoned, undefined);
+});
+
 test('the original-draft action accepts a completed breakdown or rewrite of one pinned card', () => {
   const model = assistant();
   const reference = { id: 'card', title: 'Original', source: 'pinned-revision' };
@@ -664,41 +702,52 @@ test('a detail exit cannot queue a stale reference, and ordinary close only dism
   assert.equal(view.codexInitial, null);
 });
 
-function composerForTest() {
+function composerForTest(useActualSend = false) {
   const source = readFileSync(resolve(__dirname, '../entry/src/main/ets/pages/CodexAssistant.ets'), 'utf8');
   const header = source.slice(source.indexOf('class CodexReferenceSource '), source.indexOf('\n@Component'))
     .replace('class CodexReferenceSource', 'export class CodexReferenceSource');
-  const members = privateMethods(source, ['promptChanged', 'composerKey', 'label', 'prompt', 'canConfirmSend', 'confirmSend', 'canEditSessions',
+  const members = privateMethods(source, ['promptChanged', 'composerKey', 'label', 'prompt', 'canConfirmSend', 'clearSendReview', 'confirmSend', 'send', 'canEditSessions',
     'updateLinkSearch', 'closeLinkPicker', 'chooseReference']);
   const exported = {};
   const model = assistant();
+  const sent = [];
+  const admissions = [];
   const KeyCode = { KEYCODE_ENTER: 2054, KEYCODE_NUMPAD_ENTER: 2119 };
   const KeyType = { Down: 1, Up: 2 };
   const code = ts.transpileModule(header + '\nexport class Composer {\n' + members + '\n}', {
     compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS }
   });
   vm.runInNewContext(code.outputText, { exports: exported, KeyCode, KeyType, ScrollAlign: { START: 0 },
-    canAskCodex: model.canAskCodex, codexActions: model.codexActions, uiText: load('UiStrings').uiText });
+    canAskCodex: model.canAskCodex, codexActions: model.codexActions, readCodexLinks: model.readCodexLinks,
+    scalarPrefix: codexText.scalarPrefix, uiText: load('UiStrings').uiText,
+    codexTransport: () => ({ id: 'local-fixture-transport' }),
+    CodexRun: class {
+      cancelled() { return false; }
+      async run(_, _assistant, turn) { sent.push(plain(turn)); return 'Fixture answer'; }
+    } });
   const connection = { reference: modelScope.reference, revision: '1', model: 'fixture-default', format: 'chat', target: '/v1/chat/completions' };
-  const chat = { ...savedSession };
+  const chat = { ...savedSession, links: savedSession.links.map(link => ({ ...link })) };
   const alerts = [];
-  const sent = [];
   const scrolls = [];
   const view = Object.assign(new exported.Composer(), {
     active: true, alive: true, busy: false, journal: { current: chat.id }, question: 'Saved draft', action: model.codexActions[0],
-    choosing: true, referenceCount: 0, referenceRead: 0, readingReference: false,
+    choosing: true, referenceCount: 0, referenceRead: 0, readingReference: false, transportActive: true,
     references: new exported.CodexReferenceSource(), referenceScroller: { scrollToIndex: (...args) => scrolls.push(args) },
     chat: () => chat, selectedConnection: () => connection, connectionEndpoint: () => ({ policy: { origin: modelScope.origin } }),
     assistant: () => true, flushDraft: () => true, t: (_, en) => en, getUIContext: () => ({ showAlertDialog: alert => alerts.push(alert) }),
     editPrompt(id, value, action) { assert.equal(id, chat.id); this.question = value; this.action = action; },
-    send(review) { sent.push(review); }
+    readCard: async id => chat.links.find(link => link.id === id),
+    library: {}, catalog: { ready: true, entries: [], revision: '1' }, async refresh() {},
+    changeChat(id, update) { assert.equal(id, chat.id); admissions.push(plain(update)); return true; },
+    useCurrentChat() {}, recordReply() {}
   });
+  if (!useActualSend) { view.send = review => sent.push(review); }
   const key = (keyCode, flags = [], extra = {}) => ({ keyCode, type: KeyType.Down,
     getModifierKeyState: wanted => wanted.every(flag => flags.includes(flag)), ...extra });
-  return { view, chat, alerts, sent, connection, scrolls, key, KeyCode, KeyType };
+  return { view, chat, alerts, sent, admissions, connection, scrolls, key, KeyCode, KeyType };
 }
 
-test('the exact composer shortcut opens one review, respects IME composition, and leaves plain Enter to the editor', () => {
+test('the exact composer shortcut opens one review, respects IME composition, and leaves plain Enter to the editor', async () => {
   const { view, chat, alerts, sent, key, KeyCode, KeyType } = composerForTest();
   assert.equal(view.composerKey(chat.id, key(KeyCode.KEYCODE_ENTER)), false);
   assert.equal(view.composerKey(chat.id, key(KeyCode.KEYCODE_ENTER, ['Ctrl', 'Shift'])), false);
@@ -713,6 +762,7 @@ test('the exact composer shortcut opens one review, respects IME composition, an
   assert.equal(view.composerKey('other-chat', key(KeyCode.KEYCODE_ENTER, ['Ctrl'])), false);
   assert.equal(view.composerKey(chat.id, key(KeyCode.KEYCODE_NUMPAD_ENTER, ['Ctrl'])), true);
   view.composerKey(chat.id, key(KeyCode.KEYCODE_ENTER, ['Ctrl']));
+  await new Promise(setImmediate);
   assert.equal(alerts.length, 1);
   assert.equal(sent.length, 0);
   alerts[0].secondaryButton.action();
@@ -720,10 +770,10 @@ test('the exact composer shortcut opens one review, respects IME composition, an
   assert.deepEqual(sent.map(review => review.turn.question), ['Committed question']);
 });
 
-test('a destination change is named at review, and a dismissed review cannot dispatch the request', () => {
+test('a destination change is named at review, and a dismissed review cannot dispatch the request', async () => {
   const { view, chat, alerts, sent, connection } = composerForTest();
   chat.lastDestination = { origin: modelScope.origin, connection: { ...connection, model: 'previous model' } };
-  view.confirmSend();
+  await view.confirmSend();
   assert.equal(alerts[0].title, 'Continue this conversation with a new connection?');
   assert.match(alerts[0].message, /127\.0\.0\.1:18743\/v1\/chat\/completions\nfixture-default/);
   let dismissed = false;
@@ -731,9 +781,39 @@ test('a destination change is named at review, and a dismissed review cannot dis
   alerts[0].secondaryButton.action();
   assert.equal(dismissed, true);
   assert.equal(sent.length, 0);
+  assert.equal(view.canConfirmSend(), true);
   chat.lastDestination = { origin: modelScope.origin, connection };
-  view.confirmSend();
+  await view.confirmSend();
   assert.equal(alerts[1].title, 'Confirm send');
+});
+
+test('a renamed linked card is shown before consent, and a revision change after consent requires a fresh review', async () => {
+  const { view, chat, alerts, sent, admissions } = composerForTest(true);
+  chat.turns = [{ ...chat.turns[0], references: chat.links.slice() }];
+  let card = { id: chat.links[0].id, title: 'Current card name', source: 'revision-two', deleted: false };
+  view.readCard = async () => card;
+  await view.confirmSend();
+  assert.match(alerts[0].message, /Current card name \(updated\)/);
+  assert.equal(chat.links[0].source, 'revision');
+  assert.equal(admissions.length, 0);
+  const original = view.pendingReview;
+  alerts[0].primaryButton.action();
+  assert.equal(view.canConfirmSend(), true);
+  card = { ...card, source: 'revision-three' };
+  await view.send(original);
+  assert.equal(view.status, 'CodexReferenceChanged');
+  assert.equal(admissions.length, 0);
+  assert.equal(sent.length, 0);
+  assert.equal(view.question, 'Saved draft');
+
+  await view.confirmSend();
+  alerts[1].secondaryButton.action();
+  await new Promise(setImmediate);
+  assert.equal(admissions.length, 1);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(admissions[0].links, sent[0].references);
+  assert.equal(admissions[0].links[0].source, 'revision-three');
+  assert.equal(admissions[0].turns[0].references[0].source, 'revision');
 });
 
 test('the reference picker keeps all matching titles, excludes linked cards, and returns to the start on a new search', () => {
