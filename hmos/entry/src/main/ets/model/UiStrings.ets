@@ -1,6 +1,9 @@
 // Generated from the active Flutter ARB catalogs; protocol values remain Chinese.
 const messages: Record<string, Record<string, string>> = {
   "en": {
+    "加载图片 · {name}": "Load image · {name}",
+    "{name}（图片未导入）": "{name} (image not imported)",
+    "图片无法加载：{name}": "Image could not be loaded: {name}",
     "删除待办“{task}”？": "Remove task “{task}”?",
     "将所有待办标为完成，并将阶段设为“{stage}”？": "Mark every task complete and set the stage to “{stage}”?",
     "退役已存草稿": "Retire saved draft",
@@ -1173,6 +1176,9 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "View lyrics"
   },
   "ja": {
+    "加载图片 · {name}": "画像を読み込む · {name}",
+    "{name}（图片未导入）": "{name}（画像未読み込み）",
+    "图片无法加载：{name}": "画像を読み込めませんでした: {name}",
     "删除待办“{task}”？": "タスク「{task}」を削除しますか？",
     "将所有待办标为完成，并将阶段设为“{stage}”？": "すべてのタスクを完了にして、段階を「{stage}」に設定しますか？",
     "退役已存草稿": "保存済み下書きを終了",
@@ -2345,6 +2351,9 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "歌詞を表示"
   },
   "ko": {
+    "加载图片 · {name}": "이미지 불러오기 · {name}",
+    "{name}（图片未导入）": "{name}(가져오지 않은 이미지)",
+    "图片无法加载：{name}": "이미지를 불러오지 못했습니다: {name}",
     "删除待办“{task}”？": "작업 “{task}”을(를) 삭제할까요?",
     "将所有待办标为完成，并将阶段设为“{stage}”？": "모든 작업을 완료로 표시하고 단계를 “{stage}”(으)로 설정할까요?",
     "退役已存草稿": "저장된 초안 종료",
@@ -3517,6 +3526,9 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "가사 보기"
   },
   "de": {
+    "加载图片 · {name}": "Bild laden · {name}",
+    "{name}（图片未导入）": "{name} (Bild nicht importiert)",
+    "图片无法加载：{name}": "Bild konnte nicht geladen werden: {name}",
     "删除待办“{task}”？": "Aufgabe „{task}“ entfernen?",
     "将所有待办标为完成，并将阶段设为“{stage}”？": "Alle Aufgaben als erledigt markieren und die Phase auf „{stage}“ setzen?",
     "退役已存草稿": "Gespeicherten Entwurf abschließen",
@@ -4689,6 +4701,9 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "Liedtext ansehen"
   },
   "fr": {
+    "加载图片 · {name}": "Charger l’image · {name}",
+    "{name}（图片未导入）": "{name} (image non importée)",
+    "图片无法加载：{name}": "Impossible de charger l’image : {name}",
     "删除待办“{task}”？": "Supprimer la tâche « {task} » ?",
     "将所有待办标为完成，并将阶段设为“{stage}”？": "Marquer toutes les tâches comme terminées et définir l’étape sur « {stage} » ?",
     "退役已存草稿": "Retirer le brouillon enregistré",
@@ -5861,6 +5876,9 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "Voir les paroles"
   },
   "es": {
+    "加载图片 · {name}": "Cargar imagen · {name}",
+    "{name}（图片未导入）": "{name} (imagen no importada)",
+    "图片无法加载：{name}": "No se pudo cargar la imagen: {name}",
     "删除待办“{task}”？": "¿Eliminar la tarea «{task}»?",
     "将所有待办标为完成，并将阶段设为“{stage}”？": "¿Marcar todas las tareas como completadas y fijar la etapa en «{stage}»?",
     "退役已存草稿": "Retirar borrador guardado",
@@ -7033,6 +7051,9 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "Ver letras"
   },
   "pt": {
+    "加载图片 · {name}": "Carregar imagem · {name}",
+    "{name}（图片未导入）": "{name} (imagem não importada)",
+    "图片无法加载：{name}": "Não foi possível carregar a imagem: {name}",
     "删除待办“{task}”？": "Remover a tarefa “{task}”?",
     "将所有待办标为完成，并将阶段设为“{stage}”？": "Marcar todas as tarefas como concluídas e definir a etapa como “{stage}”?",
     "退役已存草稿": "Retirar rascunho salvo",
@@ -8205,6 +8226,9 @@ const messages: Record<string, Record<string, string>> = {
     "查看歌词": "Ver letras"
   },
   "ru": {
+    "加载图片 · {name}": "Загрузить изображение · {name}",
+    "{name}（图片未导入）": "{name} (изображение не импортировано)",
+    "图片无法加载：{name}": "Не удалось загрузить изображение: {name}",
     "删除待办“{task}”？": "Удалить задачу «{task}»?",
     "将所有待办标为完成，并将阶段设为“{stage}”？": "Отметить все задачи выполненными и задать этап «{stage}»?",
     "退役已存草稿": "Завершить сохранённый черновик",

@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+**v232 / dev222** 对齐 Flutter 的 Markdown 图片交互。正文和表格中每个远程图片位置独立等待点选，失败提示带原说明，长标签按单元格宽度换行。宽窄屏复测实际 HTTP 响应和画面。[v232 验证](../reports/ui-source/v232/validation.md)
+
 **v231 / dev221** 对齐 Flutter 的 Codex 长回复排版与滚动跟随。宽窄屏均验证长回答末尾的表格及代码、翻阅旧消息时保持位置，以及回到末尾附近后继续跟随。 [v231 验证](../reports/ui-source/v231/validation.md)
 
 **v230 / dev220** 对齐 Flutter 工作台筛选的结果核对、终止重试和历史容量提示。鸿蒙复用 Rust 卡片快照和读取台账保存请求与筛选结果。窄屏模拟器复测两种重试，宽窄屏常规包均复测筛选。 [v230 验证](../reports/ui-source/v230/validation.md)

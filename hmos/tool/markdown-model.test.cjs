@@ -35,6 +35,42 @@ function harness(debounce = 150) {
   return { api, coordinator, calls, states, timers, tick, doc };
 }
 
+test('linked image instances independently authorize loads and ignore errors from the old source', () => {
+  const preview = fs.readFileSync(path.resolve(__dirname, '../entry/src/main/ets/pages/MarkdownPreview.ets'), 'utf8');
+  const start = preview.indexOf('struct MarkdownLinkedImage {');
+  const end = preview.indexOf('  build() {', start);
+  assert.ok(start >= 0 && end > start);
+  const classBody = preview.slice(start, end).replace('struct', 'export class')
+    .replace(/@(?:Prop|State)\s+|@Watch\('[^']+'\)\s+/g, '');
+  const exports = {};
+  const uiText = (value, locale) => locale === 'en' && value === '图片无法加载：{name}'
+    ? 'Image could not be loaded: {name}' : value;
+  vm.runInNewContext(ts.transpileModule(classBody + '}', {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText, { exports, uiText });
+  const left = new exports.MarkdownLinkedImage();
+  const right = new exports.MarkdownLinkedImage();
+  left.href = right.href = 'https://example.com/inline.png';
+  left.alt = 'First'; right.alt = 'Second $&'; right.locale = 'en';
+  left.load();
+  assert.equal(left.phase, 'requested');
+  assert.equal(right.phase, 'idle');
+  right.load();
+  const oldLeftError = left.fail(left.sourceGeneration);
+  left.href += '?updated=1'; left.resetSource(); left.load();
+  oldLeftError();
+  assert.equal(left.phase, 'requested');
+  right.fail(right.sourceGeneration)();
+  assert.equal(right.phase, 'failed');
+  assert.equal(right.caption('图片无法加载：{name}'), 'Image could not be loaded: Second $&');
+  const removedError = left.fail(left.sourceGeneration);
+  left.aboutToDisappear(); removedError();
+  assert.equal(left.phase, 'requested');
+  const blocked = new exports.MarkdownLinkedImage();
+  blocked.load();
+  assert.equal(blocked.phase, 'idle');
+});
+
 test('enabled preview debounces and sends only latest input', async () => {
   const h = harness(); h.coordinator.update('e1', 'off', false); await h.tick(500);
   assert.equal(h.calls.length, 0); assert.equal(h.coordinator.phase, 'idle');

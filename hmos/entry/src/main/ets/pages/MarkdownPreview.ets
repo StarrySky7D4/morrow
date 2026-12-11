@@ -12,6 +12,86 @@ const listItemGutter: number = listMarkerWidth + listMarkerPadding;
 const blockSpacing: number = 8;
 
 @Component
+struct MarkdownLinkedImage {
+  @Prop @Watch('resetSource') href: string = '';
+  @Prop alt: string = '';
+  @Prop locale: string = 'zh';
+  @Prop family: string = 'HarmonyOS Sans';
+  @Prop ink: string = '#302D43';
+  @Prop muted: string = '#81798F';
+  @Prop accent: string = '#7662BA';
+  @Prop line: string = '#227662BA';
+  @State private phase: string = 'idle';
+  @State private availableWidth: number = 0;
+  private sourceGeneration: number = 0;
+
+  aboutToDisappear(): void { this.sourceGeneration++; }
+
+  private resetSource(): void {
+    this.sourceGeneration++;
+    this.phase = 'idle';
+  }
+
+  private load(): void {
+    if (this.href && this.phase === 'idle') { this.phase = 'requested'; }
+  }
+
+  private fail(generation: number): () => void {
+    return (): void => {
+      if (generation === this.sourceGeneration && this.phase === 'requested') { this.phase = 'failed'; }
+    };
+  }
+
+  private imageName(): string { return this.alt || uiText('图片', this.locale); }
+  private caption(template: string): string {
+    return uiText(template, this.locale).replace('{name}', (): string => this.imageName());
+  }
+
+  private offerCaption(): string { return this.caption(this.href ? '加载图片 · {name}' : '{name}（图片未导入）'); }
+
+  private offerWidth(): number {
+    const context = this.getUIContext();
+    const textWidth = context.getMeasureUtils().measureText({
+      textContent: this.offerCaption(), fontSize: 13, fontFamily: this.family
+    });
+    // The icon, gap, border, and both sides of the horizontal padding.
+    const naturalWidth = Math.ceil(context.px2vp(textWidth)) + 50;
+    return this.availableWidth > 0 ? Math.min(this.availableWidth, naturalWidth) : naturalWidth;
+  }
+
+  build() {
+    if (this.phase === 'failed') {
+      Text(this.caption('图片无法加载：{name}')).id('markdown-linked-image-error')
+        .fontFamily(this.family).fontColor(this.ink).fontSize(13).width('100%')
+    } else if (this.phase === 'requested') {
+      Image(this.href).width('100%').height(220).objectFit(ImageFit.Contain).id('markdown-linked-image')
+        .accessibilityText(this.imageName()).onError(this.fail(this.sourceGeneration))
+    } else {
+      Column() {
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 6 }) {
+            Text(String.fromCodePoint(0xf120)).fontFamily('MorrowIcons').fontSize(17).width(18)
+              .fontColor(this.href ? this.accent : this.muted).copyOption(CopyOptions.None)
+              .hitTestBehavior(HitTestMode.None)
+            Text(this.offerCaption()).fontFamily(this.family).fontSize(13).wordBreak(WordBreak.BREAK_WORD)
+              .fontColor(this.href ? this.accent : this.muted).layoutWeight(1)
+              .copyOption(CopyOptions.None).hitTestBehavior(HitTestMode.None)
+          }.width('100%').hitTestBehavior(HitTestMode.None)
+        }.id('markdown-linked-image-load').backgroundColor(Color.Transparent)
+          .width(this.offerWidth()).constraintSize({ maxWidth: '100%' }).height(LayoutPolicy.wrapContent)
+          .padding({ left: 12, right: 12, top: 8, bottom: 8 }).borderRadius(20)
+          .border({ width: 1, color: this.line }).enabled(!!this.href)
+          .accessibilityText(this.offerCaption()).onClick(() => this.load())
+      }.width('100%').alignItems(HorizontalAlign.Start)
+        .onAreaChange((_, area: Area) => {
+          const width = Math.floor(Number(area.width));
+          if (width > 0 && this.availableWidth !== width) { this.availableWidth = width; }
+        })
+    }
+  }
+}
+
+@Component
 export struct MarkdownPreview {
   @Prop @Watch('documentChanged') document: MarkdownDoc = new MarkdownDoc();
   @Prop ink: string = '#302D43';
@@ -27,8 +107,6 @@ export struct MarkdownPreview {
   openImage: (id: string) => void = (): void => {};
   retryImage: (id: string) => void = (): void => {};
   imageError: (id: string, path: string) => void = (): void => {};
-  @State requestedImages: string[] = [];
-  @State failedImages: string[] = [];
   @State tableWidths: number[] = [];
   @State private sections: MarkdownSection[] = [];
   @State private layoutWidth: number = 320;
@@ -44,8 +122,6 @@ export struct MarkdownPreview {
     this.selection.clearTextSelection();
     this.imageEpoch++;
     this.updateSections();
-    this.requestedImages = [];
-    this.failedImages = [];
     this.tableWidths = [];
   }
 
@@ -60,12 +136,10 @@ export struct MarkdownPreview {
     if (!this.selectionEnabled) { this.selection.clearTextSelection(); }
   }
 
-  private imageFailure(run: MarkdownRun, epoch: number): () => void {
-    return (): void => {
-      if (epoch === this.imageEpoch && this.requestedImages.includes(run.href)) { this.failedImages = this.failedImages.concat([run.href]); }
-    };
+  private remoteImageHref(run: MarkdownRun): string {
+    const resolved = resolveMarkdownImage(run.href, this.attachments);
+    return resolved.kind === 'remote' ? resolved.href : '';
   }
-  private canLoadImage(run: MarkdownRun): boolean { return resolveMarkdownImage(run.href, this.attachments).kind === 'remote'; }
   private attachmentId(run: MarkdownRun): string { return resolveMarkdownImage(run.href, this.attachments).attachment_id; }
   private imageView(run: MarkdownRun): VerifiedImageView | undefined {
     return this.images.find((value: VerifiedImageView): boolean => value.id === this.attachmentId(run));
@@ -115,15 +189,9 @@ export struct MarkdownPreview {
           Text(this.imageView(run)!.error).fontSize(11).fontColor(this.muted).copyOption(CopyOptions.None)
         }
       }
-    } else if (this.canLoadImage(run) && this.requestedImages.includes(run.href) && !this.failedImages.includes(run.href)) {
-      Image(resolveMarkdownImage(run.href, this.attachments).href).objectFit(ImageFit.Contain).constraintSize({ maxHeight: 220 }).width('100%')
-        .accessibilityText(run.text || this.t('图片'))
-        .onError(this.imageFailure(run, this.imageEpoch))
     } else {
-      Button(this.failedImages.includes(run.href) ? this.t('图片读取失败') : this.canLoadImage(run) ? this.t('读取图片') + ' · ' + (run.text || this.t('图片')) : this.t('图片未导入') + ' · ' + (run.text || this.t('图片')), { type: ButtonType.Normal })
-        .fontSize(12).fontColor(this.muted).backgroundColor(Color.Transparent).border({ width: 1, color: this.line })
-        .padding(10).borderRadius(8).enabled(this.canLoadImage(run) && !this.failedImages.includes(run.href))
-        .onClick(() => { if (this.canLoadImage(run)) { this.requestedImages = this.requestedImages.concat([run.href]); } })
+      MarkdownLinkedImage({ href: this.remoteImageHref(run), alt: run.text, locale: this.locale, family: this.family,
+        ink: this.ink, muted: this.muted, accent: this.accent, line: this.line })
     }
   }
   @Builder
@@ -131,7 +199,7 @@ export struct MarkdownPreview {
     ForEach(markdownRunGroups(runs), (group: MarkdownRun[]) => {
       if (group[0].image) { this.ImageRun(group[0]) }
       else { this.Runs(group, size, strong, alignment) }
-    })
+    }, (_group: MarkdownRun[], index: number): string => index.toString())
   }
   @Builder
   Table(block: MarkdownBlock, index: number, columns: number[]) {

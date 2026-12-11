@@ -39,7 +39,7 @@ function readonly(){assert.ok(f.id('card-detail'));const identities=new Set();
  for(let i=0;i<8;i++){for(const n of f.nodes()){if(n.id?.startsWith('markdown-attachment-image:'))identities.add(n.id);}
   const s=f.id('detail-scroll');assert.ok(s);f.d.run('swipe',String(s.bounds[2]-20),String(s.bounds[3]-100),String(s.bounds[2]-20),String(s.bounds[1]+100));}
  assert.equal(identities.size,1,'three references share exactly one image identity');
- f.seek(n=>n.text==='图片未导入 · 缺失','missing reference',false,'detail');f.capture('published-missing-and-remote');
+ f.seek(n=>n.text==='缺失（图片未导入）','missing reference',false,'detail');f.capture('published-missing-and-remote');
  f.click(f.id('detail-close'));f.assertNoDraft(name);f.restart();f.assertNoDraft(name);f.search(name);assert.equal(f.cards().length,1);f.click(f.seek(n=>n.type==='Text'&&n.text===name,'restart fixture'));f.capture('reopened-inline');
  record('duplicate/table references share one verified image; missing and remote placeholders stay explicit; read-only restart creates no journal');}
 if(require.main===module){if(process.argv.includes('--seed'))seed();else if(process.argv.includes('--choose-image'))selectObservedPicker(image,'image');else if(process.argv.includes('--import-image'))pickerOwn(image,'image');else if(process.argv.includes('--import-invalid'))pickerOwn(invalid,'invalid');else if(process.argv.includes('--preview'))preview();else if(process.argv.includes('--publish'))publish();else if(process.argv.includes('--readonly'))readonly();else throw Error('explicit observed stage required');}
