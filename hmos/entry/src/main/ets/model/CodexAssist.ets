@@ -82,7 +82,7 @@ interface TaskText { text: string; completed: boolean | null; }
 interface CardText { title: string; body: string; category: string; stage: string; tasks: TaskText[]; attachments?: AttachmentReference[]; }
 interface ProposalInput { action: string; text?: string; text_ref?: string; }
 interface ProposalReply extends CodexProposal { body_ref?: string; }
-type ReadCard = (id: string) => Promise<CardView | undefined>;
+export type ReadCard = (id: string) => Promise<CardView | undefined>;
 
 export async function readCodexLinks(links: CodexLink[], readCard: ReadCard, untitled: string,
   current: () => boolean): Promise<CodexLink[] | undefined> {

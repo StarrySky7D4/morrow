@@ -388,6 +388,94 @@ const savedSession = { id: 'a', title: 'Previous', links: [{ id: 'card', title: 
   turns: [{ number: 1, question: 'Previous question', action: 'codex.assist.ask', state: 'complete',
     answer: 'Previous answer', error: '', references: [] }] };
 
+function controlledWorkspace() {
+  const fixture = sessionHistory({ version: 1, current: 'a', chats: [savedSession,
+    { id: 'b', title: 'Another conversation', links: [], turns: [] }] });
+  const activity = [];
+  let release;
+  const gate = new Promise(resolveGate => { release = resolveGate; });
+  const model = assistant();
+  const { CodexWorkspace } = load('CodexWorkspace', { './CodexHistory': fixture, './CodexAssist': {
+    codexActions: model.codexActions,
+    CodexRun: class {
+      constructor(_, current) { this.current = current; }
+      stop() { this.stopped = true; }
+      cancelled() { return !!this.stopped; }
+      async run(_, _assistant, turn, history, readCard, preview) {
+        assert.equal(this.current(), true);
+        assert.equal(history.length, 1);
+        activity.push('started-' + turn.number);
+        preview('Partial answer');
+        await gate;
+        if (this.stopped || !this.current()) { throw new Error('CodexStopped'); }
+        const card = await readCard(turn.references[0].id);
+        assert.equal(card.source, turn.references[0].source);
+        return 'Answer from the original turn';
+      }
+    }
+  } });
+  const workspace = new CodexWorkspace(fixture.open(), () => ({
+    async refresh() { activity.push('transport-open'); },
+    dispose() { activity.push('transport-disposed'); }
+  }), () => true);
+  const request = {
+    chatId: 'a', title: 'Previous',
+    turn: { ...savedSession.turns[0], number: 2, question: 'Read the linked card', answer: '', state: 'sending',
+      references: savedSession.links },
+    provider: { endpoint: { policy: { origin: 'http://127.0.0.1:18743' } },
+      connection: { reference: '2'.repeat(64), revision: '1', model: 'fixture', format: 'responses', target: '/v1/responses' } },
+    assistant: {},
+    async readCard(id) { activity.push('read-' + id); return { id, source: 'revision' }; }
+  };
+  return { fixture, workspace, request, release, activity };
+}
+
+test('the confirmed workspace turn survives a panel remount and saves to its original conversation', async () => {
+  const { fixture, workspace, request, release, activity } = controlledWorkspace();
+  let firstView;
+  const detach = workspace.subscribe(view => { firstView = view; });
+  assert.equal(workspace.start(request), true);
+  await new Promise(setImmediate);
+  assert.equal(firstView.runningChat, 'a');
+  detach();
+  const detachedView = firstView;
+  assert.equal(workspace.start(request), false, 'the same request cannot start in a reopened surface');
+  let secondView;
+  workspace.subscribe(view => { secondView = view; });
+  assert.equal(secondView.preview, 'Partial answer');
+  assert.equal(secondView.runningChat, 'a');
+  const journal = secondView.journal;
+  workspace.save({ ...journal, current: 'b', chats: [journal.chats[0], { ...journal.chats[1], draft: 'Another unsent question' }] });
+  release();
+  await new Promise(setImmediate);
+  assert.equal(firstView, detachedView);
+  assert.equal(secondView.runningChat, '');
+  const cold = await readConversationBook(fixture.open());
+  assert.equal(cold.current, 'b');
+  assert.equal(cold.chats[1].draft, 'Another unsent question');
+  assert.equal(cold.chats[0].turns[1].answer, 'Answer from the original turn');
+  assert.deepEqual(activity, ['transport-open', 'started-2', 'read-card', 'transport-disposed']);
+});
+
+test('a reopened panel can stop the original workspace request without read or replay', async () => {
+  const { fixture, workspace, request, release, activity } = controlledWorkspace();
+  const detach = workspace.subscribe(() => {});
+  assert.equal(workspace.start(request), true);
+  await new Promise(setImmediate);
+  detach();
+  let current;
+  workspace.subscribe(view => { current = view; });
+  assert.equal(current.runningChat, 'a');
+  workspace.stop();
+  release();
+  await new Promise(setImmediate);
+  const cold = await readConversationBook(fixture.open());
+  assert.equal(cold.chats[0].turns[1].state, 'stopped');
+  assert.equal(cold.chats[0].turns[1].answer, 'Partial answer');
+  assert.equal(current.runningChat, '');
+  assert.deepEqual(activity, ['transport-open', 'started-2', 'transport-disposed']);
+});
+
 test('legacy conversation survives archive, restart and restore with replies, links and unsent draft', async () => {
   const fixture = sessionHistory({ version: 1, current: 'a', chats: [savedSession, { id: 'b', title: '', links: [], turns: [] }] });
   const store = fixture.open();
@@ -706,7 +794,7 @@ function composerForTest(useActualSend = false) {
   const source = readFileSync(resolve(__dirname, '../entry/src/main/ets/pages/CodexAssistant.ets'), 'utf8');
   const header = source.slice(source.indexOf('class CodexReferenceSource '), source.indexOf('\n@Component'))
     .replace('class CodexReferenceSource', 'export class CodexReferenceSource');
-  const members = privateMethods(source, ['promptChanged', 'composerKey', 'label', 'prompt', 'canConfirmSend', 'clearSendReview', 'confirmSend', 'send', 'canEditSessions',
+  const members = privateMethods(source, ['promptChanged', 'composerKey', 'label', 'prompt', 'canConfirmSend', 'clearSendReview', 'confirmSend', 'send', 'canEditSessions', 'requestBusy',
     'updateLinkSearch', 'closeLinkPicker', 'chooseReference']);
   const exported = {};
   const model = assistant();
@@ -720,26 +808,26 @@ function composerForTest(useActualSend = false) {
   vm.runInNewContext(code.outputText, { exports: exported, KeyCode, KeyType, ScrollAlign: { START: 0 },
     canAskCodex: model.canAskCodex, codexActions: model.codexActions, readCodexLinks: model.readCodexLinks,
     scalarPrefix: codexText.scalarPrefix, uiText: load('UiStrings').uiText,
-    codexTransport: () => ({ id: 'local-fixture-transport' }),
-    CodexRun: class {
-      cancelled() { return false; }
-      async run(_, _assistant, turn) { sent.push(plain(turn)); return 'Fixture answer'; }
-    } });
+    codexTransport: () => ({ id: 'local-fixture-transport' }) });
   const connection = { reference: modelScope.reference, revision: '1', model: 'fixture-default', format: 'chat', target: '/v1/chat/completions' };
   const chat = { ...savedSession, links: savedSession.links.map(link => ({ ...link })) };
   const alerts = [];
   const scrolls = [];
   const view = Object.assign(new exported.Composer(), {
     active: true, alive: true, busy: false, journal: { current: chat.id }, question: 'Saved draft', action: model.codexActions[0],
-    choosing: true, referenceCount: 0, referenceRead: 0, readingReference: false, transportActive: true,
+    choosing: true, referenceCount: 0, referenceRead: 0, readingReference: false,
     references: new exported.CodexReferenceSource(), referenceScroller: { scrollToIndex: (...args) => scrolls.push(args) },
     chat: () => chat, selectedConnection: () => connection, connectionEndpoint: () => ({ policy: { origin: modelScope.origin } }),
     assistant: () => true, flushDraft: () => true, t: (_, en) => en, getUIContext: () => ({ showAlertDialog: alert => alerts.push(alert) }),
     editPrompt(id, value, action) { assert.equal(id, chat.id); this.question = value; this.action = action; },
     readCard: async id => chat.links.find(link => link.id === id),
     library: {}, catalog: { ready: true, entries: [], revision: '1' }, async refresh() {},
-    changeChat(id, update) { assert.equal(id, chat.id); admissions.push(plain(update)); return true; },
-    useCurrentChat() {}, recordReply() {}
+    workspace: { start(request) {
+      admissions.push(plain({ chatId: request.chatId, references: request.turn.references }));
+      sent.push(plain(request.turn));
+      return true;
+    } },
+    useCurrentChat() {}
   });
   if (!useActualSend) { view.send = review => sent.push(review); }
   const key = (keyCode, flags = [], extra = {}) => ({ keyCode, type: KeyType.Down,
@@ -811,9 +899,10 @@ test('a renamed linked card is shown before consent, and a revision change after
   await new Promise(setImmediate);
   assert.equal(admissions.length, 1);
   assert.equal(sent.length, 1);
-  assert.deepEqual(admissions[0].links, sent[0].references);
-  assert.equal(admissions[0].links[0].source, 'revision-three');
-  assert.equal(admissions[0].turns[0].references[0].source, 'revision');
+  assert.equal(admissions[0].chatId, chat.id);
+  assert.deepEqual(admissions[0].references, sent[0].references);
+  assert.equal(admissions[0].references[0].source, 'revision-three');
+  assert.equal(chat.turns[0].references[0].source, 'revision');
 });
 
 test('the reference picker keeps all matching titles, excludes linked cards, and returns to the start on a new search', () => {

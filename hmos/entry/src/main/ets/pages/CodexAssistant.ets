@@ -5,8 +5,9 @@ import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { KeyCode } from '@kit.InputKit';
 import { InputAppearance, alpha, defaultInputAppearance } from '../model/Appearance';
 import { ReadCodexAttachment } from '../model/CodexAttachment';
-import { CodexChat, CodexChatUpdate, CodexHistory, CodexJournal, CodexSessionChange, changeCodexSession, newCodexChat,
+import { CodexChat, CodexChatUpdate, CodexJournal, CodexSessionChange, changeCodexSession, newCodexChat,
   updateCodexChat } from '../model/CodexHistory';
+import { CodexWorkspace, CodexWorkspaceView } from '../model/CodexWorkspace';
 import { CodexSessionDialog, CodexSessionDialogKind } from './CodexSessionDialog';
 import { CodexMessageDialog } from './CodexMessageDialog';
 import { CodexModelPicker } from './CodexModelPicker';
@@ -26,7 +27,7 @@ import { PluginEntry, PluginView, PluginWorkbench } from '../model/PluginWorkben
 import { uiText } from '../model/UiStrings';
 import { CardView } from '../model/Workbench';
 
-interface SendReview { connection: CodexConnection; origin: string; chat: CodexChat; history: CodexTurn[]; turn: CodexTurn; }
+interface SendReview { connection: CodexConnection; origin: string; chat: CodexChat; turn: CodexTurn; }
 
 class CodexReferenceSource implements IDataSource {
   private choices: CodexReferenceChoice[] = [];
@@ -54,10 +55,8 @@ function sameConnection(left: CodexConnection | undefined, right: CodexConnectio
 @Component
 export struct CodexAssistant {
   @Prop locale: string = 'zh';
-  @Prop libraryScope: string = '';
   @Prop openKeyboardOnFocus: boolean = true;
   @Prop @Watch('activityChanged') active: boolean = false;
-  @Prop transportActive: boolean = false;
   @Prop @Watch('initialChanged') initial: CodexLinkRequest | null = null;
   @Prop ink: string = '#302D43';
   @Prop muted: string = '#6C667A';
@@ -66,6 +65,7 @@ export struct CodexAssistant {
   @Prop line: string = '#237662BA';
   @Prop family: string = 'HarmonyOS Sans';
   @Prop inputTheme: InputAppearance = defaultInputAppearance;
+  workspace?: CodexWorkspace;
   findCards: (query: string) => CodexReferenceChoice[] = (): CodexReferenceChoice[] => [];
   readCard: (id: string) => Promise<CardView | undefined> = async (): Promise<CardView | undefined> => undefined;
   readAttachment?: ReadCodexAttachment;
@@ -94,13 +94,13 @@ export struct CodexAssistant {
   @State private promptComposing: boolean = false;
   @State private focusedInput: string = '';
   @State private preview: string = '';
+  @State private workspaceSaveFailed: boolean = false;
   private library?: PluginWorkbench;
-  private history?: CodexHistory;
+  private unsubscribeWorkspace?: () => void;
   private historyRead: number = 0;
   private referenceRead: number = 0;
   private readonly references: CodexReferenceSource = new CodexReferenceSource();
   private readonly referenceScroller: Scroller = new Scroller();
-  private runner?: CodexRun;
   private alive: boolean = false;
   private appliedInitial: string = '';
   private draftTimer: number = -1;
@@ -114,6 +114,7 @@ export struct CodexAssistant {
 
   private t(zh: string, en: string): string { return this.locale.startsWith('zh') ? zh : en; }
   private canEditSessions(): boolean { return this.active && (!this.busy || !!this.runningChat); }
+  private requestBusy(): boolean { return this.busy || !!this.runningChat; }
   private chat(): CodexChat | undefined {
     return this.journal?.chats.find((item: CodexChat): boolean => item.id === this.journal?.current);
   }
@@ -136,10 +137,15 @@ export struct CodexAssistant {
     this.alive = true;
     this.updateKeyboardLayout(this.active);
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-    this.history = new CodexHistory(context.filesDir, this.libraryScope);
     this.library = new PluginWorkbench(context, (value: PluginView): void => { if (this.alive) { this.catalog = value; } }, true);
     try {
-      this.journal = this.history.load();
+      if (!this.workspace) { throw new Error('CodexHistoryUnavailable'); }
+      this.unsubscribeWorkspace = this.workspace.subscribe((view: CodexWorkspaceView): void => {
+        this.journal = view.journal;
+        this.runningChat = view.runningChat;
+        this.preview = view.preview;
+        this.workspaceSaveFailed = view.saveFailed;
+      });
       this.useCurrentChat();
       this.initialChanged();
     } catch (_) {
@@ -160,7 +166,8 @@ export struct CodexAssistant {
     this.clearSendReview();
     this.historyRead++;
     this.alive = false;
-    this.runner?.stop();
+    this.unsubscribeWorkspace?.();
+    this.unsubscribeWorkspace = undefined;
     this.library?.dispose();
   }
 
@@ -186,7 +193,7 @@ export struct CodexAssistant {
   }
 
   private async enable(): Promise<void> {
-    if (!this.active || this.busy || !this.digest || !this.library) { return; }
+    if (!this.active || this.requestBusy() || !this.digest || !this.library) { return; }
     this.busy = true;
     this.status = '';
     try {
@@ -196,10 +203,9 @@ export struct CodexAssistant {
   }
 
   private save(next: CodexJournal): boolean {
-    if (!this.alive || !this.history) { return false; }
+    if (!this.alive || !this.workspace) { return false; }
     try {
-      this.history.save(next);
-      this.journal = next;
+      this.workspace.save(next);
       if (this.status === 'CodexHistoryUnavailable') { this.status = ''; }
       return true;
     }
@@ -259,20 +265,15 @@ export struct CodexAssistant {
 
   private async readCurrentTurns(): Promise<void> {
     const request = ++this.historyRead;
-    const history = this.history;
+    const workspace = this.workspace;
     const chat = this.chat();
-    if (!this.alive || !this.active || !history || !chat || chat.turns) { this.loadingTurns = false; return; }
+    if (!this.alive || !this.active || !workspace || !chat || chat.turns) { this.loadingTurns = false; return; }
     const id = chat.id;
     const current = (): boolean => this.alive && this.active && this.historyRead === request && this.journal?.current === id;
     this.loadingTurns = true;
     if (this.status === 'CodexTurnsUnavailable') { this.status = ''; }
     try {
-      const turns = await history.readTurns(id, current);
-      const journal = this.journal;
-      if (!turns || !current() || !journal) { return; }
-      // A draft or another conversation's running reply may have changed during the read.
-      this.journal = { version: journal.version, current: journal.current, connection: journal.connection,
-        chats: journal.chats.map((item: CodexChat): CodexChat => item.id === id ? updateCodexChat(item, { turns }) : item) };
+      await workspace.loadTurns(id, current);
     } catch (_) {
       if (current()) { this.status = 'CodexTurnsUnavailable'; }
     } finally {
@@ -510,7 +511,7 @@ export struct CodexAssistant {
   }
 
   private async loadModelOptions(connection: CodexConnection, ownsPicker: () => boolean): Promise<string[]> {
-    if (!ownsPicker() || this.busy) { throw new Error('CodexModelListUnavailable'); }
+    if (!ownsPicker() || this.requestBusy()) { throw new Error('CodexModelListUnavailable'); }
     this.busy = true;
     try {
       await this.refresh();
@@ -529,7 +530,7 @@ export struct CodexAssistant {
   }
 
   private openModelPicker(id: string): void {
-    if (!this.alive || !this.active || this.busy || this.journal?.current !== id ||
+    if (!this.alive || !this.active || this.requestBusy() || this.journal?.current !== id ||
       this.modelDialog || this.messageDialog || this.sessionDialog) { return; }
     const connection = this.journal.connection;
     const endpoint = connection ? this.connectionEndpoint(connection) : undefined;
@@ -593,7 +594,7 @@ export struct CodexAssistant {
   }
 
   private async showConnection(): Promise<void> {
-    if (!this.alive || !this.active || this.busy || !this.journal || this.connectionDialog || this.modelDialog ||
+    if (!this.alive || !this.active || this.requestBusy() || !this.journal || this.connectionDialog || this.modelDialog ||
       this.messageDialog || this.sessionDialog) { return; }
     this.busy = true;
     try { await this.refresh(); }
@@ -630,7 +631,7 @@ export struct CodexAssistant {
 
   private async approveConnection(plan: CodexConnectionPlan, key: string, digest: string, owns: () => boolean): Promise<CodexConnection> {
     const library = this.library;
-    if (!library || !owns() || this.busy) { throw new Error('CodexServiceChanged'); }
+    if (!library || !owns() || this.requestBusy()) { throw new Error('CodexServiceChanged'); }
     this.busy = true;
     try {
       await this.refresh();
@@ -692,7 +693,7 @@ export struct CodexAssistant {
   private canConfirmSend(): boolean {
     const chat = this.chat();
     const connection = this.selectedConnection();
-    return this.active && this.alive && !this.busy && !this.pendingReview && !this.promptComposing && !this.messageDialog &&
+    return this.active && this.alive && !this.requestBusy() && !this.pendingReview && !this.promptComposing && !this.messageDialog &&
       !this.readingReference && !this.reviewingReferences &&
       !!chat?.turns && !!this.assistant() && !!connection && !!this.connectionEndpoint(connection) &&
       canAskCodex(this.action, chat.links.length, this.prompt());
@@ -712,7 +713,7 @@ export struct CodexAssistant {
     const history = chat.turns!;
     if (!connection || !endpoint) { return; }
     const question = this.prompt(), action = this.action;
-    const current = (): boolean => this.active && this.alive && this.chat() === chat && !this.busy &&
+    const current = (): boolean => this.active && this.alive && this.chat() === chat && !this.requestBusy() &&
       !this.promptComposing && !this.messageDialog && this.prompt() === question && this.action === action &&
       sameConnection(this.selectedConnection(), connection);
     let references: CodexLink[] | undefined;
@@ -725,7 +726,7 @@ export struct CodexAssistant {
     if (!references || !current()) { this.reviewingReferences = false; return; }
     const turn: CodexTurn = { number: history.length + 1, question, action, references,
       state: 'sending', answer: '', error: '' };
-    const review: SendReview = { connection, origin: endpoint.policy.origin, chat, history, turn };
+    const review: SendReview = { connection, origin: endpoint.policy.origin, chat, turn };
     const scope = references.map((link: CodexLink, index: number): string =>
       link.title + (link.source !== chat.links[index].source ? this.t('（已更新）', ' (updated)') : '')).join('\n');
     const previous = chat.lastDestination;
@@ -750,19 +751,14 @@ export struct CodexAssistant {
   }
 
   private async send(review: SendReview): Promise<void> {
-    const library = this.library;
+    const workspace = this.workspace;
     const current = (): boolean => this.active && this.alive && this.chat() === review.chat &&
       !this.promptComposing && this.prompt() === review.turn.question && this.action === review.turn.action &&
       sameConnection(this.selectedConnection(), review.connection);
-    if (!current() || this.busy || !library) { return; }
+    if (!current() || this.requestBusy() || !workspace || !this.library) { return; }
     this.busy = true;
-    this.status = ''; this.preview = '';
+    this.status = '';
     const turn = review.turn;
-    let admitted = false;
-    let answer = '';
-    let state = 'complete';
-    let notice = '';
-    let lastWrite = 0;
     const title = review.chat.title || turn.question.slice(0, scalarPrefix(turn.question, 42).end);
     try {
       await this.refresh();
@@ -777,48 +773,16 @@ export struct CodexAssistant {
         if (!current()) { return; }
         if (!card || card.id !== reference.id || card.deleted || card.source !== reference.source) { throw new Error('CodexReferenceChanged'); }
       }
-      admitted = this.changeChat(review.chat.id, { title, draft: '', action: codexActions[0], links: turn.references,
-        turns: review.history.concat(turn),
-        lastDestination: { origin: review.origin, connection: review.connection } });
-      if (!admitted) { return; }
-      this.useCurrentChat();
       const provider: CodexProvider = { endpoint, transport, revision: this.catalog.revision, connection: review.connection };
-      const id = review.chat.id;
-      this.runningChat = id;
-      this.runner = new CodexRun(provider, (): boolean => this.alive && this.transportActive && this.runningChat === id);
-      answer = await this.runner.run(library, assistant, turn, review.history, this.readCard, (value: string): void => {
-        if (!this.alive || this.runningChat !== id || this.preview === value) { return; }
-        this.preview = value;
-        const now = Date.now();
-        if (now - lastWrite >= 500) {
-          lastWrite = now;
-          this.recordReply(id, turn.number, 'sending', value, '');
-        }
-      }, this.readAttachment);
+      if (workspace.start({ chatId: review.chat.id, title, turn, provider, assistant,
+        readCard: this.readCard, readAttachment: this.readAttachment })) { this.useCurrentChat(); }
     } catch (error) {
-      state = this.runner?.cancelled() || !this.transportActive ? 'stopped' : 'failed';
-      answer = this.preview;
-      notice = state === 'stopped' ? 'CodexStopped' : (error as Error).message || 'CodexRequestFailed';
-      if (!admitted) { this.status = notice; }
-    } finally {
-      if (admitted) { this.recordReply(review.chat.id, turn.number, state, answer, notice); }
-      this.runner = undefined; this.preview = ''; this.runningChat = ''; this.busy = false;
-    }
-  }
-
-  private recordReply(id: string, number: number, state: string, answer: string, error: string): void {
-    const chat = this.journal?.chats.find((item: CodexChat): boolean => item.id === id);
-    const turns = chat?.turns;
-    if (!turns) { return; }
-    const pending = turns[turns.length - 1];
-    if (!pending || pending.number !== number || pending.state !== 'sending') { return; }
-    const turn: CodexTurn = { number, question: pending.question, action: pending.action, references: pending.references,
-      state, answer, error };
-    this.changeChat(id, { turns: turns.slice(0, -1).concat(turn) });
+      if (current()) { this.status = (error as Error).message || 'CodexRequestFailed'; }
+    } finally { this.busy = false; }
   }
 
   private async review(turn: CodexTurn, create: boolean): Promise<void> {
-    if (!this.active || this.busy || !this.library || (!create && !canReviewCodexOriginal(turn))) { return; }
+    if (!this.active || this.requestBusy() || !this.library || (!create && !canReviewCodexOriginal(turn))) { return; }
     this.busy = true;
     this.status = '';
     try {
@@ -982,10 +946,10 @@ export struct CodexAssistant {
             Text('⌄').fontSize(12).fontColor(this.muted)
           }.width('100%')
         }.id('codex-model-picker').accessibilityText(this.t('选择模型', 'Choose model')).layoutWeight(1)
-          .backgroundColor(Color.Transparent).height(36).padding({ left: 3, right: 3 }).enabled(!this.busy)
+          .backgroundColor(Color.Transparent).height(36).padding({ left: 3, right: 3 }).enabled(!this.requestBusy())
           .onClick(() => this.openModelPicker(id))
         if (this.runningChat === id) {
-          Button(this.t('停止', 'Stop')).fontSize(11).id('codex-stop').onClick(() => this.runner?.stop())
+          Button(this.t('停止', 'Stop')).fontSize(11).id('codex-stop').onClick(() => this.workspace?.stop())
         } else {
           Button(this.t('发送', 'Send')).id('codex-send').fontSize(11).backgroundColor(this.accent)
             .enabled(this.canConfirmSend())
@@ -1023,21 +987,24 @@ export struct CodexAssistant {
       Row({ space: 6 }) {
         Text('Codex').fontFamily(this.family).fontSize(17).fontWeight(600).fontColor(this.ink).layoutWeight(1)
         Button(this.t('模型连接', 'Model connection'), { type: ButtonType.Normal }).id('codex-connection').fontSize(11)
-          .backgroundColor(Color.Transparent).fontColor(this.accent).enabled(!!this.digest && !this.busy)
+          .backgroundColor(Color.Transparent).fontColor(this.accent).enabled(!!this.digest && !this.requestBusy())
           .onClick(() => this.showConnection())
         Button('×', { type: ButtonType.Normal }).id('codex-close').fontSize(15).fontColor(this.muted).backgroundColor(Color.Transparent)
           .accessibilityText(this.t('返回外观', 'Return to appearance')).onClick(() => { if (this.flushDraft()) { this.onClose(); } })
       }.width('100%')
       if (this.status) { Text(this.message(this.status)).fontSize(12).fontColor(this.muted).width('100%') }
+      else if (this.workspaceSaveFailed) {
+        Text(this.message('CodexHistoryUnavailable')).fontSize(12).fontColor(this.muted).width('100%')
+      }
       if (!this.assistant() && this.digest && this.catalog.ready) {
         Button(this.t('启用 Codex 卡片', 'Enable Codex card')).id('codex-enable').fontSize(13).backgroundColor(this.accent)
-          .enabled(!this.busy && !!this.journal).onClick(() => this.enable())
+          .enabled(!this.requestBusy() && !!this.journal).onClick(() => this.enable())
       } else if (this.chat() && this.assistant()) {
         this.SessionBar()
         ForEach([this.chat()!], (chat: CodexChat) => {
           if (this.chat()?.turns) {
             CodexTranscript({ turns: this.chat()?.turns ?? [], preview: this.runningChat === chat.id ? this.preview : '',
-              busy: this.busy, locale: this.locale,
+              busy: this.requestBusy(), locale: this.locale,
               family: this.family, ink: this.ink, muted: this.muted, accent: this.accent, line: this.line,
               onReadQuestion: (turn: CodexTurn): void => this.openMessageDialog(chat.id, turn.question, false),
               onCopyAnswer: (text: string): void => { this.copyAnswer(text); }, onOpenLink: this.onOpenLink,

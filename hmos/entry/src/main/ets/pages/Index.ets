@@ -96,6 +96,9 @@ import { LibraryBackupAppearance, windowsAppearanceSeed } from '../model/Library
 import { CardDeletion, confirmedCardDeletion, deletionUndoRemaining } from '../model/CardDeletion';
 import { CodexLink, CodexLinkRequest, CodexProposal, CodexReferenceChoice, CodexTurn, canReviewCodexOriginal } from '../model/CodexAssist';
 import { CodexAttachmentPage, readCodexAttachment } from '../model/CodexAttachment';
+import { CodexHistory } from '../model/CodexHistory';
+import { CodexWorkspace } from '../model/CodexWorkspace';
+import { PluginWorkbench } from '../model/PluginWorkbench';
 import { CodexAssistant } from './CodexAssistant';
 import { mergeWorkspaceCard } from '../model/WorkspaceCatalog';
 import { CardDataSource, WorkspaceCard } from '../model/CardDataSource';
@@ -360,6 +363,7 @@ struct Index {
   @State busy: boolean = false;
   @State ready: boolean = false;
   @State private libraryScope: string = '';
+  private codexWorkspace?: CodexWorkspace;
   @State message: string = '';
   @State private deleteNotice: CardDeletion | null = null;
   private deleteNoticeTimer: number = -1;
@@ -1193,6 +1197,7 @@ struct Index {
     this.musicEpoch++;
     this.music?.dispose().catch((): void => {});
     this.pageAlive = false;
+    this.codexWorkspace?.dispose();
     this.finishStudioExit(this.studioClosing);
     const detach = this.editorDetachResolve; this.editorDetachResolve = undefined;
     if (detach) { detach(); } // Cancels the wait; pageAlive=false rejects cleanup.
@@ -1217,6 +1222,7 @@ struct Index {
     this.appearanceEpoch++;
     if (this.workspaceCovers || this.section === '收藏') { this.refreshWorkspaceCovers(); }
     if (!this.foreground) {
+      this.codexWorkspace?.stop();
       this.finishGlassPaint();
       this.stopWorkspaceReveal();
       if (this.heldCard) { this.endCardDrag(); }
@@ -1360,6 +1366,8 @@ struct Index {
         return;
       }
       if (scope !== this.libraryScope) {
+        this.codexWorkspace?.dispose();
+        this.codexWorkspace = undefined;
         this.cancelWorkspaceRestore();
         this.workspaceOffsets.clear();
         this.queryNeedsRestore = false;
@@ -1371,6 +1379,11 @@ struct Index {
       if (!this.pageAlive) { return; }
       await this.restoreAppearance();
       if (!this.music) { this.initializeLibrary(context); }
+      if (!this.codexWorkspace) {
+        this.codexWorkspace = new CodexWorkspace(new CodexHistory(context.filesDir, scope),
+          (): PluginWorkbench => new PluginWorkbench(context, (): void => {}, true),
+          (): boolean => this.pageAlive && this.ready && this.foreground && this.libraryScope === scope);
+      }
       this.setWorkspaceCards(result.cards); this.ready = true; this.message = ''; this.workspaceConditionsChanged();
       this.refreshFont();
       this.themeWorkbench?.refresh();
@@ -3833,16 +3846,18 @@ struct Index {
   private codexVisible(): boolean {
     return this.viewportWidth >= 1050 ? this.showAppearance && this.codexFace : this.compactCodexOpen;
   }
-  private async readCodexCard(id: string): Promise<CardView | undefined> {
-    if (!this.pageAlive || !this.ready || !this.foreground || !this.codexVisible()) { return undefined; }
+  private async readCodexCard(id: string, owner?: CodexWorkspace): Promise<CardView | undefined> {
+    if (!owner || this.codexWorkspace !== owner || !this.pageAlive || !this.ready || !this.foreground) { return undefined; }
     const command = new Command(); command.id = id;
     const result = await workbench.send(JSON.stringify(command));
+    if (this.codexWorkspace !== owner || !this.pageAlive || !this.foreground) { return undefined; }
     const card = result.ok ? result.cards?.find((value: CardView): boolean => value.id === id) : undefined;
     return this.currentEditorCardComplete(card) && !card?.deleted ? card : undefined;
   }
-  private async readCodexAsset(card: CardView, asset: AssetView, offset: number, imageBudget: number): Promise<CodexAttachmentPage> {
+  private async readCodexAsset(card: CardView, asset: AssetView, offset: number, imageBudget: number,
+    owner?: CodexWorkspace): Promise<CodexAttachmentPage> {
     const files = this.attachmentFiles;
-    if (!files || !this.pageAlive || !this.foreground || !this.codexVisible()) { throw new Error('CodexStopped'); }
+    if (!files || !owner || this.codexWorkspace !== owner || !this.pageAlive || !this.foreground) { throw new Error('CodexStopped'); }
     return readCodexAttachment(files, card, asset, offset, imageBudget);
   }
   private async reviewCodexDraft(turn: CodexTurn, proposal: CodexProposal, create: boolean): Promise<void> {
@@ -10667,20 +10682,19 @@ struct Index {
   }
   @Builder
   WorkspaceCodexPanel() {
-    Column() { this.CodexBody() }.width('100%').height('100%').id('codex-workspace-rail')
+    Column() { this.CodexBody(this.codexWorkspace) }.width('100%').height('100%').id('codex-workspace-rail')
   }
   @Builder
-  CodexBody() {
-    CodexAssistant({ locale: this.locale, libraryScope: this.libraryScope, openKeyboardOnFocus: this.viewportWidth < 1050, initial: this.codexInitial,
+  CodexBody(owner?: CodexWorkspace) {
+    CodexAssistant({ locale: this.locale, workspace: owner, openKeyboardOnFocus: this.viewportWidth < 1050, initial: this.codexInitial,
       ink: this.ink(), muted: this.muted(), accent: this.accent(),
       surface: this.surface(), line: this.line(), family: this.fontFamily || 'HarmonyOS Sans', inputTheme: this.inputAppearance(),
       active: this.pageAlive && this.foreground && this.ready && this.codexVisible() && !this.detailId && !this.settingsOpen &&
         !this.draftsOpen && !this.editorOpen && !this.attachmentPreviewOpen,
-      transportActive: this.pageAlive && this.foreground && this.ready && this.codexVisible() && !this.settingsOpen,
       findCards: (query: string): CodexReferenceChoice[] => this.codexCards(query),
-      readCard: (id: string): Promise<CardView | undefined> => this.readCodexCard(id),
+      readCard: (id: string): Promise<CardView | undefined> => this.readCodexCard(id, owner),
       readAttachment: (card: CardView, asset: AssetView, offset: number, imageBudget: number): Promise<CodexAttachmentPage> =>
-        this.readCodexAsset(card, asset, offset, imageBudget),
+        this.readCodexAsset(card, asset, offset, imageBudget, owner),
       onOpenLink: (href: string): void => { this.openMarkdownLink(href, true); },
       onOpenCard: (id: string): void => {
         const card = this.cards.find((item: CardView): boolean => item.id === id && !item.deleted);
@@ -10693,7 +10707,7 @@ struct Index {
   }
   @Builder
   CodexCompact() {
-    Column() { this.CodexBody() }.width('94%').constraintSize({ maxWidth: 480 })
+    Column() { this.CodexBody(this.codexWorkspace) }.width('94%').constraintSize({ maxWidth: 480 })
       .height('94%')
   }
 
