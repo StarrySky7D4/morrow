@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+**v231 / dev221** 对齐 Flutter 的 Codex 长回复排版与滚动跟随。宽窄屏均验证长回答末尾的表格及代码、翻阅旧消息时保持位置，以及回到末尾附近后继续跟随。 [v231 验证](../reports/ui-source/v231/validation.md)
+
 **v230 / dev220** 对齐 Flutter 工作台筛选的结果核对、终止重试和历史容量提示。鸿蒙复用 Rust 卡片快照和读取台账保存请求与筛选结果。窄屏模拟器复测两种重试，宽窄屏常规包均复测筛选。 [v230 验证](../reports/ui-source/v230/validation.md)
 
 **v229 / dev219** 对齐 Flutter 工作台切换分区时的 180 ms 淡入。就绪和等待视图共用同一进度，快速切换以最新分区为准。宽窄屏复测返回原卡片位置。 [v229 验证](../reports/ui-source/v229/validation.md)

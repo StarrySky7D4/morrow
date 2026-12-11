@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 
 pub const MAX_GRAPHEMES: usize = 20_000;
 const MAX_INPUT_BYTES: usize = 512 * 1024;
+const MAX_CODEX_REPLY_BYTES: usize = 64 * 1024;
 const MAX_DEPTH: usize = 32;
 const MAX_EVENTS: usize = 8_192;
 const MAX_BLOCKS: usize = 2_048;
@@ -599,6 +600,19 @@ impl Projector {
 
 pub fn project(input: &str) -> Result<MarkdownDoc> {
     text_limit(input)?;
+    project_with_link_fallback(input)
+}
+
+pub(crate) fn project_codex_reply(input: &str) -> Result<MarkdownDoc> {
+    // Allow full replies within the transport budget. For larger historical
+    // replies use the established projection limits.
+    if input.len() > MAX_CODEX_REPLY_BYTES {
+        text_limit(input)?;
+    }
+    project_with_link_fallback(input)
+}
+
+fn project_with_link_fallback(input: &str) -> Result<MarkdownDoc> {
     match project_document(input, true) {
         // Optional link metadata must not hide an otherwise readable body.
         Err(reason)

@@ -44,6 +44,60 @@ const call = (ref, id = 'read-1', name = 'morrow_read') => ({
 });
 const plain = value => JSON.parse(JSON.stringify(value));
 
+test('the transcript follows within 40 vp after a user scroll and preserves older reading positions', () => {
+  const source = readFileSync(resolve(__dirname, '../entry/src/main/ets/pages/CodexTranscript.ets'), 'utf8')
+    .replace(/\r\n/g, '\n');
+  const start = source.indexOf('  private keepLatestInView()');
+  const end = source.indexOf('\n  @Builder\n  Turn(', start);
+  assert.ok(start >= 0 && end > start);
+  const methods = source.slice(start, end);
+  const exports = {};
+  const timers = [];
+  const scrolled = [];
+  const ScrollSource = { DRAG: 1, FLING: 2, OTHER_USER_INPUT: 3, SCROLL_BAR: 4, SCROLL_BAR_FLING: 5, SCROLLER: 6 };
+  vm.runInNewContext(ts.transpileModule('export class Transcript {\n' + methods + '\n}', {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
+  }).outputText, {
+    exports, ScrollSource, ScrollAlign: { END: 'end' },
+    setTimeout: callback => { timers.push(callback); return timers.length; }
+  });
+  let row = { y: 210, height: 330 };
+  let atEnd = false;
+  const transcript = Object.assign(new exports.Transcript(), {
+    live: true, following: true, viewportHeight: 500, followTimer: -1, userScrollPending: false,
+    data: { totalCount: () => 5 },
+    scroller: {
+      isAtEnd: () => atEnd, getItemRect: index => { assert.equal(index, 4); return row; },
+      scrollToIndex: (...args) => scrolled.push(args),
+    }
+  });
+
+  transcript.keepLatestInView();
+  transcript.willScroll(-40, ScrollSource.DRAG);
+  timers.shift()();
+  assert.deepEqual(scrolled, [], 'a pending user scroll suspends a queued follow');
+  transcript.didScroll();
+  assert.equal(transcript.following, false, '40 vp is outside the follow distance');
+
+  atEnd = true;
+  transcript.willScroll(1, ScrollSource.SCROLLER);
+  transcript.didScroll();
+  assert.equal(transcript.following, false, 'programmatic positioning does not resume follow');
+  atEnd = false;
+  row = { y: 209, height: 330 };
+  transcript.willScroll(1, ScrollSource.FLING);
+  transcript.didScroll();
+  transcript.keepLatestInView();
+  timers.shift()();
+  assert.deepEqual(scrolled, [[4, false, 'end']]);
+
+  row = { y: 0, height: 0 };
+  transcript.willScroll(-10, ScrollSource.OTHER_USER_INPUT);
+  transcript.didScroll();
+  transcript.keepLatestInView();
+  assert.equal(timers.length, 0, 'an offscreen latest turn cannot trigger follow');
+});
+
 test('Responses preview only becomes an answer after the original complete event agrees', () => {
   const stream = new response.CodexResponse('responses', false);
   const wire = delta('你好 🧪') + end([message('你好 🧪')]) + done;

@@ -55,7 +55,7 @@ struct CodexCompletedReply {
   private async project(): Promise<void> {
     const generation = ++this.generation;
     this.document = null;
-    const command = new Command(); command.action = 'markdown'; command.text = this.text;
+    const command = new Command(); command.action = 'codex_reply_markdown'; command.text = this.text;
     try {
       const result = await workbench.send(JSON.stringify(command));
       if (generation === this.generation && result.ok && validMarkdownDoc(result.markdown) && result.markdown.blocks.length) {
@@ -98,10 +98,13 @@ export struct CodexTranscript {
   private live: boolean = false;
   private following: boolean = true;
   private followTimer: number = -1;
+  private viewportHeight: number = 0;
+  private userScrollPending: boolean = false;
 
   aboutToAppear(): void { this.live = true; this.turnsChanged(); }
   aboutToDisappear(): void {
     this.live = false;
+    this.userScrollPending = false;
     if (this.followTimer >= 0) { clearTimeout(this.followTimer); this.followTimer = -1; }
   }
 
@@ -120,14 +123,34 @@ export struct CodexTranscript {
     this.followTimer = setTimeout((): void => {
       this.followTimer = -1;
       const last = this.data.totalCount() - 1;
-      if (this.live && this.following && last >= 0) { this.scroller.scrollToIndex(last, false, ScrollAlign.END); }
+      if (this.live && this.following && !this.userScrollPending && last >= 0) {
+        this.scroller.scrollToIndex(last, false, ScrollAlign.END);
+      }
     }, 16);
   }
 
-  private userScroll(offset: number, source: ScrollSource): void {
-    if (source === ScrollSource.DRAG || source === ScrollSource.FLING || source === ScrollSource.OTHER_USER_INPUT ||
-      source === ScrollSource.SCROLL_BAR || source === ScrollSource.SCROLL_BAR_FLING) {
-      this.following = offset > 0 && this.scroller.isAtEnd();
+  private willScroll(offset: number, source: ScrollSource): void {
+    this.userScrollPending = offset !== 0 && (source === ScrollSource.DRAG || source === ScrollSource.FLING ||
+      source === ScrollSource.OTHER_USER_INPUT || source === ScrollSource.SCROLL_BAR || source === ScrollSource.SCROLL_BAR_FLING);
+  }
+
+  private didScroll(): void {
+    if (!this.userScrollPending) { return; }
+    this.userScrollPending = false;
+    if (this.scroller.isAtEnd()) {
+      this.following = true;
+      return;
+    }
+    this.following = false;
+    const last = this.data.totalCount() - 1;
+    if (last < 0 || this.viewportHeight <= 0) { return; }
+    // getItemRect reports visible rows in vp. A last row outside the viewport
+    // cannot be within Flutter's 40 logical pixel follow distance.
+    try {
+      const row = this.scroller.getItemRect(last);
+      this.following = row.height > 0 && row.y + row.height - this.viewportHeight < 40;
+    } catch (_) {
+      // A virtualized last row has no usable bounds yet.
     }
   }
 
@@ -188,7 +211,9 @@ export struct CodexTranscript {
       }, (turn: CodexTurn): string => turn.number + ':' + turn.state)
     }.width('100%').layoutWeight(1).cachedCount(1).scrollBar(BarState.Auto).edgeEffect(EdgeEffect.None)
       .stackFromEnd(true).maintainVisibleContentPosition(true).id('codex-transcript')
-      .onAppear(() => this.keepLatestInView()).onReachEnd(() => { this.following = true; })
-      .onWillScroll((offset: number, _state: ScrollState, source: ScrollSource): void => this.userScroll(offset, source))
+      .onAppear(() => this.keepLatestInView())
+      .onAreaChange((_previous: Area, current: Area): void => { this.viewportHeight = Number(current.height); })
+      .onWillScroll((offset: number, _state: ScrollState, source: ScrollSource): void => this.willScroll(offset, source))
+      .onDidScroll((): void => this.didScroll())
   }
 }

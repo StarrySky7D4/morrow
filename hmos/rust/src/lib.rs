@@ -719,16 +719,16 @@ impl Engine {
             };
             return Ok(self.import_reply(imports));
         }
-        if r.action == "markdown" || r.action == "paste_plain" {
+        if matches!(r.action.as_str(), "markdown" | "codex_reply_markdown" | "paste_plain") {
             // Inert, bounded projection only. No Store lookup, host grant,
             // transaction, URL launch or filesystem access is involved.
-            let (markdown, paste_text) = if r.action == "markdown" {
-                (markdown::project(&r.text)?, String::new())
-            } else {
-                (
+            let (markdown, paste_text) = match r.action.as_str() {
+                "markdown" => (markdown::project(&r.text)?, String::new()),
+                "codex_reply_markdown" => (markdown::project_codex_reply(&r.text)?, String::new()),
+                _ => (
                     markdown::MarkdownDoc::default(),
                     markdown::paste_plain(&r.text, &r.section)?,
-                )
+                ),
             };
             return Ok(Reply {
                 markdown,
@@ -1691,6 +1691,31 @@ mod tests {
         assert!(e.commit_result(Err(morrow_core::Error::Storage)).is_err());
         assert_eq!(e.effect, "unknown");
     }
+    #[test]
+    fn codex_reply_markdown_preserves_long_answers_and_existing_field_limits() {
+        let root = tempfile::tempdir().unwrap();
+        let mut engine = Engine::open(&root.path().join("hmos-development.sqlite")).unwrap();
+        let paragraph = "Readable sentence. ".repeat(1_150);
+        let answer = format!("# Summary\n\n{paragraph}\n\n| Item | Detail |\n| --- | --- |\n| A | B |\n");
+        assert!(answer.len() > markdown::MAX_GRAPHEMES);
+        let execute = |engine: &mut Engine, action: &str, text: &str| {
+            engine.execute(req(serde_json::json!({ "action": action, "text": text })))
+        };
+        let reply = execute(&mut engine, "codex_reply_markdown", &answer).unwrap();
+        assert_eq!(reply.effect, "not_committed");
+        let blocks = reply.markdown.blocks;
+        assert_eq!(blocks[0].kind, "heading");
+        assert_eq!(blocks[1].runs[0].text, paragraph.trim_end());
+        assert_eq!(blocks[2].kind, "table");
+        assert!(execute(&mut engine, "markdown", &answer).is_err());
+        assert!(execute(&mut engine, "codex_reply_markdown", &"a".repeat(65_537)).is_err());
+        // Older replies within the original grapheme limit can exceed 64 KiB
+        // in UTF-8 and should still use the original Markdown projection.
+        let archived = "🧪".repeat(18_000);
+        let existing = execute(&mut engine, "codex_reply_markdown", &archived).unwrap();
+        assert_eq!(existing.markdown.blocks[0].runs[0].text, archived);
+    }
+
     #[test]
     fn markdown_and_plain_paste_are_read_only_and_have_complete_json_defaults() {
         let dir = tempfile::tempdir().unwrap();
