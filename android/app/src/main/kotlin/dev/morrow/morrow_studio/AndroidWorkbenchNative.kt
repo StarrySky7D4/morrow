@@ -2,6 +2,7 @@ package dev.morrow.morrow_studio
 
 import android.content.Context
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.annotation.Keep
 import java.io.File
@@ -130,6 +131,21 @@ internal class AndroidWorkbenchNative(private val context: Context) {
             "bytes" to ByteBuffer.wrap(receipt).order(ByteOrder.LITTLE_ENDIAN).long,
             "sha256" to receipt.drop(8).joinToString("") { "%02x".format(it.toInt() and 0xff) },
         )
+    }
+
+    fun renderAttachmentPdf(path: String, index: Int, expectedBytes: Long): Map<String, Any> {
+        check(lease != null)
+        val root = File(context.cacheDir, PREVIEW_DIRECTORY).canonicalFile
+        val requested = File(path)
+        val file = requested.canonicalFile
+        require(root.parentFile == context.cacheDir.canonicalFile &&
+            file == requested.absoluteFile && file.parentFile == root &&
+            file.name.matches(Regex("[0-9a-f-]{36}\\.pdf")) && file.isFile &&
+            expectedBytes in 1L..(200L * 1024 * 1024) && index >= 0)
+        return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use {
+            require(it.statSize == expectedBytes)
+            runner.renderPdf(it, index)
+        }
     }
 
     fun close() {

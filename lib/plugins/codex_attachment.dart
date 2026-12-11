@@ -43,7 +43,11 @@ Future<CodexAttachmentDocument> readCodexAttachment(
     throw const FormatException('Attachment exceeds the local import limit');
   }
   if (asset.extension == 'pdf') {
-    final page = await pdf.readPage(asset.source.location, offset);
+    final page = await pdf.readPage(
+      asset.source.location,
+      offset,
+      expectedBytes: asset.byteLength.toInt(),
+    );
     return CodexAttachmentDocument(
       text: page.text,
       pages: page.pages,

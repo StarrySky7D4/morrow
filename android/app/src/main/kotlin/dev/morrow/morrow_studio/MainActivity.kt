@@ -59,6 +59,11 @@ class MainActivity : FlutterActivity() {
                                     requireNotNull(call.argument<String>("asset")),
                                     requireNotNull(call.argument<String>("name")),
                                 )
+                                "renderAttachmentPdf" -> workbench.renderAttachmentPdf(
+                                    requireNotNull(call.argument<String>("path")),
+                                    requireNotNull(call.argument<Number>("index")).toInt(),
+                                    requireNotNull(call.argument<Number>("bytes")).toLong(),
+                                )
                                 "close" -> workbench.close().let { null }
                                 else -> {
                                     result.notImplemented()

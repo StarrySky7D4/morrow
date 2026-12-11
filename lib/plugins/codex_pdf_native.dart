@@ -3,10 +3,38 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
+
 Future<({int pages, String text, Uint8List bytes})> readPage(
   String path,
-  int index,
-) async {
+  int index, {
+  required int expectedBytes,
+}) async {
+  if (Platform.isAndroid) {
+    try {
+      final result = await const MethodChannel('dev.morrow/android-workbench')
+          .invokeMapMethod<String, Object>('renderAttachmentPdf', {
+            'path': path,
+            'index': index,
+            'bytes': expectedBytes,
+          });
+      final pages = result?['pages'],
+          text = result?['text'],
+          image = result?['image'];
+      if (pages is! int ||
+          pages <= index ||
+          text is! String ||
+          image is! Uint8List ||
+          image.isEmpty) {
+        throw const FormatException('PDF page unavailable or unreadable');
+      }
+      return (pages: pages, text: text, bytes: image);
+    } on PlatformException {
+      throw const FormatException(
+        'PDF page unavailable, encrypted or unreadable',
+      );
+    }
+  }
   final helper = File.fromUri(
     File(Platform.resolvedExecutable).parent.uri
         .resolve('morrow-document-page.exe'),

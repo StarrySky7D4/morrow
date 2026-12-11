@@ -11,6 +11,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
+import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.util.Log
 import java.util.concurrent.Executors
@@ -27,14 +28,20 @@ class AndroidPluginService : Service() {
     }
 
     private fun receive(message: Message): Boolean {
-        if (received || message.what != AndroidRunnerMessage.RUN || message.sendingUid != applicationInfo.uid) return true
+        if (received || message.sendingUid != applicationInfo.uid) return true
         val callback = message.replyTo ?: return true
         val generation = message.data.getString(AndroidRunnerMessage.GENERATION) ?: return true
+        if (generation.length != 32) return true
+        if (message.what == AndroidRunnerMessage.PDF_PAGE) {
+            receivePdf(message.data, generation, callback)
+            return true
+        }
+        if (message.what != AndroidRunnerMessage.RUN) return true
         val digest = message.data.getString(AndroidRunnerMessage.DIGEST) ?: return true
         val task = message.data.getByteArray(AndroidRunnerMessage.FRAME) ?: return true
         val probePath = message.data.getString(AndroidRunnerMessage.PROBE_FILE)
         val probePort = message.data.getInt(AndroidRunnerMessage.PROBE_PORT)
-        if (generation.length != 32 || digest.length != 64 || task.size !in 1..AndroidRunnerMessage.MAX_FRAME_BYTES) return true
+        if (digest.length != 64 || task.size !in 1..AndroidRunnerMessage.MAX_FRAME_BYTES) return true
         received = true
         worker.execute {
             val result = try {
@@ -59,13 +66,36 @@ class AndroidPluginService : Service() {
                     putByteArray(AndroidRunnerMessage.FRAME, result)
                 }
             }
-            try {
-                callback.send(response)
-            } catch (_: android.os.RemoteException) {
-                // The Activity stopped waiting before the task completed.
-            }
+            send(callback, response)
         }
         return true
+    }
+
+    @Suppress("DEPRECATION")
+    private fun receivePdf(data: Bundle, generation: String, callback: Messenger) {
+        val document = data.getParcelable<ParcelFileDescriptor>(AndroidRunnerMessage.DOCUMENT) ?: return
+        val index = data.getInt(AndroidRunnerMessage.PAGE_INDEX, -1)
+        received = true
+        worker.execute {
+            val result = try {
+                AndroidPdfPage.render(document, index)
+            } catch (_: Exception) {
+                Bundle()
+            }
+            result.putString(AndroidRunnerMessage.GENERATION, generation)
+            send(callback, Message.obtain().apply {
+                what = AndroidRunnerMessage.PDF_FINISHED
+                this.data = result
+            })
+        }
+    }
+
+    private fun send(callback: Messenger, response: Message) {
+        try {
+            callback.send(response)
+        } catch (_: android.os.RemoteException) {
+            // The Activity stopped waiting before the task completed.
+        }
     }
 
     override fun onDestroy() {

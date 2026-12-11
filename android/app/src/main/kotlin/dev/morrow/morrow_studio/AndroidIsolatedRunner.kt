@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Message
 import android.os.Messenger
+import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.util.Log
 import java.util.UUID
@@ -19,6 +20,8 @@ import java.util.concurrent.TimeUnit
 internal object AndroidRunnerMessage {
     const val RUN = 1
     const val FINISHED = 2
+    const val PDF_PAGE = 3
+    const val PDF_FINISHED = 4
     const val MAX_FRAME_BYTES = 128 * 1024
     const val MAX_RESULT_BYTES = MAX_FRAME_BYTES + 8
     const val GENERATION = "generation"
@@ -26,6 +29,12 @@ internal object AndroidRunnerMessage {
     const val FRAME = "frame"
     const val PROBE_FILE = "probeFile"
     const val PROBE_PORT = "probePort"
+    const val DOCUMENT = "document"
+    const val PAGE_INDEX = "pageIndex"
+    const val PAGE_COUNT = "pageCount"
+    const val PAGE_TEXT = "pageText"
+    const val PAGE_IMAGE = "pageImage"
+    const val MAX_PAGE_IMAGE_BYTES = 384 * 1024
 }
 
 /** A fresh callback and isolated instance carry exactly one read-only task. */
@@ -44,20 +53,52 @@ internal class AndroidIsolatedRunner(private val context: Context) {
     }
 
     private fun runBound(task: ByteArray, digest: String, qualification: AndroidRunnerQualification?): ByteArray {
+        return exchange(AndroidRunnerMessage.RUN, AndroidRunnerMessage.FINISHED, digest, {
+            putByteArray(AndroidRunnerMessage.FRAME, task)
+            qualification?.attach(this)
+        }) { reply, uid ->
+            val completion = reply.getByteArray(AndroidRunnerMessage.FRAME)
+            check(completion != null && completion.size in 9..AndroidRunnerMessage.MAX_RESULT_BYTES)
+            Log.i("MorrowAndroidRunner", "Workbench task completed with host UID ${Process.myUid()} and isolated UID $uid")
+            completion
+        }
+    }
+
+    fun renderPdf(document: ParcelFileDescriptor, index: Int): Map<String, Any> {
+        check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+        return exchange(AndroidRunnerMessage.PDF_PAGE, AndroidRunnerMessage.PDF_FINISHED, null, {
+            putParcelable(AndroidRunnerMessage.DOCUMENT, document)
+            putInt(AndroidRunnerMessage.PAGE_INDEX, index)
+        }) { reply, uid ->
+            val count = reply.getInt(AndroidRunnerMessage.PAGE_COUNT)
+            val text = reply.getString(AndroidRunnerMessage.PAGE_TEXT)
+            val image = reply.getByteArray(AndroidRunnerMessage.PAGE_IMAGE)
+            check(count > index && text != null && text.length <= 12000 &&
+                image != null && image.size in 1..AndroidRunnerMessage.MAX_PAGE_IMAGE_BYTES)
+            Log.i("MorrowAndroidRunner", "PDF page rendered with host UID ${Process.myUid()} and isolated UID $uid")
+            mapOf("pages" to count, "text" to text, "image" to image)
+        }
+    }
+
+    private fun <T> exchange(
+        requestKind: Int,
+        resultKind: Int,
+        digest: String?,
+        write: Bundle.() -> Unit,
+        read: (Bundle, Int) -> T,
+    ): T {
         val generation = UUID.randomUUID().toString().replace("-", "")
-        val answer = CompletableFuture<ByteArray>()
+        val answer = CompletableFuture<T>()
         val callback = Messenger(Handler(context.mainLooper) { message ->
-            if (!answer.isDone && message.what == AndroidRunnerMessage.FINISHED &&
+            if (!answer.isDone && message.what == resultKind &&
                 message.sendingUid >= 0 && message.sendingUid != Process.myUid() &&
                 message.data.getString(AndroidRunnerMessage.GENERATION) == generation &&
                 message.data.getString(AndroidRunnerMessage.DIGEST) == digest
             ) {
-                val completion = message.data.getByteArray(AndroidRunnerMessage.FRAME)
-                if (completion != null && completion.size in 9..AndroidRunnerMessage.MAX_RESULT_BYTES) {
-                    Log.i("MorrowAndroidRunner", "Workbench task completed with host UID ${Process.myUid()} and isolated UID ${message.sendingUid}")
-                    answer.complete(completion)
-                } else {
-                    answer.completeExceptionally(IllegalStateException("Isolated workbench task returned no completion"))
+                try {
+                    answer.complete(read(message.data, message.sendingUid))
+                } catch (error: Exception) {
+                    answer.completeExceptionally(error)
                 }
             }
             true
@@ -69,13 +110,12 @@ internal class AndroidIsolatedRunner(private val context: Context) {
                 if (sent || answer.isDone) return
                 sent = true
                 val request = Message.obtain().apply {
-                    what = AndroidRunnerMessage.RUN
+                    what = requestKind
                     replyTo = callback
                     data = Bundle().apply {
                         putString(AndroidRunnerMessage.GENERATION, generation)
                         putString(AndroidRunnerMessage.DIGEST, digest)
-                        putByteArray(AndroidRunnerMessage.FRAME, task)
-                        qualification?.attach(this)
+                        write()
                     }
                 }
                 try {
