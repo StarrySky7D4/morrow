@@ -13,11 +13,12 @@ import 'workbench_device_files.dart';
 
 final class AndroidWorkbenchChannel
     implements WorkbenchChannel, WorkbenchDeviceFiles, WorkbenchDraftDocuments {
-  AndroidWorkbenchChannel._(this.draftCache);
+  AndroidWorkbenchChannel._(this.draftCache, this.codexLibrary);
 
   static const _native = MethodChannel('dev.morrow/android-workbench');
   static const _files = MethodChannel('dev.morrow/files');
   final Directory draftCache;
+  final String? codexLibrary;
   final _output = StreamController<List<int>>();
   final _exit = Completer<int>();
   final _selectedFiles = <String>{};
@@ -33,15 +34,18 @@ final class AndroidWorkbenchChannel
     required bool create,
     required bool qualify,
   }) async {
-    final cache = await _native.invokeMethod<String>('start', {
+    final opened = await _native.invokeMapMethod<String, String?>('start', {
       'create': create,
       'qualify': qualify,
     });
-    if (cache == null || !Directory(cache).isAbsolute) {
+    final cache = opened?['draftCache'], library = opened?['codexLibrary'];
+    if (cache == null ||
+        !Directory(cache).isAbsolute ||
+        (library != null && !Directory(library).isAbsolute)) {
       await _native.invokeMethod<void>('close');
       throw const FormatException('Invalid Android draft cache');
     }
-    return AndroidWorkbenchChannel._(Directory(cache));
+    return AndroidWorkbenchChannel._(Directory(cache), library);
   }
 
   @override

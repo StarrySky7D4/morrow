@@ -839,6 +839,7 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
         initialWarning: host.maintenanceWarning,
         pluginManagementAvailable: false,
         androidWorkbenchPreview: true,
+        androidCodexDirectory: channel.codexLibrary,
         cardAttachmentImport: channel.prepareAttachment,
         onImportLegacyCards: AndroidLegacyCardImport(
           host,

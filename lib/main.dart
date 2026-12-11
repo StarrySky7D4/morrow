@@ -140,6 +140,7 @@ class MorrowApp extends StatefulWidget {
     this.cardOrderPreferences,
     this.pluginManagementAvailable = true,
     this.androidWorkbenchPreview = false,
+    this.androidCodexDirectory,
     this.cardAttachmentImport,
     this.onImportLegacyCards,
   });
@@ -150,6 +151,7 @@ class MorrowApp extends StatefulWidget {
   final String? libraryDirectory;
   final bool pluginManagementAvailable;
   final bool androidWorkbenchPreview;
+  final String? androidCodexDirectory;
   final Future<IdeaAttachment> Function(XFile)? cardAttachmentImport;
   final Future<int> Function()? onImportLegacyCards;
 
@@ -675,6 +677,7 @@ class _MorrowAppState extends State<MorrowApp> {
         libraryDirectory: widget.libraryDirectory,
         pluginManagementAvailable: widget.pluginManagementAvailable,
         androidWorkbenchPreview: widget.androidWorkbenchPreview,
+        androidCodexDirectory: widget.androidCodexDirectory,
         cardAttachmentImport: widget.cardAttachmentImport,
         onImportLegacyCards: widget.onImportLegacyCards,
         desktopCaption: widget.nativeBackground != null && isWindowsDesktop,
@@ -915,6 +918,7 @@ class Studio extends StatefulWidget {
     this.onSurfaces,
     this.pluginManagementAvailable = true,
     this.androidWorkbenchPreview = false,
+    this.androidCodexDirectory,
     this.cardAttachmentImport,
     this.onImportLegacyCards,
   });
@@ -924,6 +928,7 @@ class Studio extends StatefulWidget {
   final bool desktopCaption;
   final bool pluginManagementAvailable;
   final bool androidWorkbenchPreview;
+  final String? androidCodexDirectory;
   final Future<IdeaAttachment> Function(XFile)? cardAttachmentImport;
   final Future<int> Function()? onImportLegacyCards;
   final ValueChanged<List<Idea>>? onWorkspaceCardsChanged;
@@ -1033,7 +1038,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   bool _hasDesktopRail = false;
   CodexSessions? _codexSessions;
   CodexSessions get codexBook =>
-      _codexSessions ??= CodexSessions(widget.libraryDirectory);
+      _codexSessions ??=
+          CodexSessions(widget.androidCodexDirectory ?? widget.libraryDirectory);
   bool compactSettingsOpen = false;
   final settingsNavigator = GlobalKey<NavigatorState>();
   bool sidebarExpanded = true;
@@ -1386,7 +1392,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   void didUpdateWidget(Studio oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(widget.workbench, oldWidget.workbench) ||
-        widget.libraryDirectory != oldWidget.libraryDirectory) {
+        widget.libraryDirectory != oldWidget.libraryDirectory ||
+        widget.androidCodexDirectory != oldWidget.androidCodexDirectory) {
       _codexSessions?.dispose();
       _codexSessions = null;
       codexFace = false;

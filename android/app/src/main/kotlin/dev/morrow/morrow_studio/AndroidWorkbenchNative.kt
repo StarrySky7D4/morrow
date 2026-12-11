@@ -53,7 +53,7 @@ internal class AndroidWorkbenchNative(private val context: Context) {
     fun exists(noBackupFilesDir: File, qualify: Boolean): Boolean =
         File(noBackupFilesDir, library(qualify).directory).exists()
 
-    fun start(noBackupFilesDir: File, create: Boolean, qualify: Boolean): String {
+    fun start(noBackupFilesDir: File, create: Boolean, qualify: Boolean): Map<String, String?> {
         check(lease == null) { "Android 内容库正在使用。" }
         System.loadLibrary("morrow_android_host")
         val acquired = AndroidAuditKey.acquire(noBackupFilesDir, create, library(qualify))
@@ -65,10 +65,14 @@ internal class AndroidWorkbenchNative(private val context: Context) {
             check(cache.mkdir()) { "无法创建草稿临时目录。" }
             draftCache = cache
             val material = acquired.material
-            startHost(material.directory, material.seed, material.create, qualify, Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+            val canRunGuest = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+            startHost(material.directory, material.seed, material.create, qualify, canRunGuest)
             lease = acquired
             qualifyRunner = qualify
-            return cache.path
+            return mapOf(
+                "draftCache" to cache.path,
+                "codexLibrary" to material.directory.takeIf { canRunGuest },
+            )
         } catch (error: Throwable) {
             runCatching { acquired.close() }.exceptionOrNull()?.let(error::addSuppressed)
             throw error

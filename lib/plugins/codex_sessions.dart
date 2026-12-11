@@ -185,6 +185,7 @@ class CodexSessions extends ChangeNotifier {
 
   Future<void> meta(CodexSession s) =>
       _removing.contains(s.id) ? Future.value() : _queue('s-${s.id}', s.meta());
+  Future<void> saveFace(bool visible) => _queue('face', {'visible': visible});
   Future<void> record(CodexSession s, CodexTurn t) =>
       _removing.contains(s.id) || !items.contains(s)
       ? Future.value()

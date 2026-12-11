@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'codex_assist.dart';
 import 'codex_connection.dart';
+import 'codex_session_files.dart';
 import 'credential_manager.dart';
 import 'endpoint_control.dart';
 
@@ -15,18 +16,21 @@ class CodexConnectionDialog extends StatefulWidget {
     required this.endpoints,
     required this.credentials,
     required this.library,
+    this.androidFiles,
   });
   final CodexConnection connection;
   final CodexAssist assist;
   final List<StoredEndpoint> endpoints;
   final WorkbenchCredentialControl? credentials;
   final String? library;
+  final CodexSessionFiles? androidFiles;
   @override
   State<CodexConnectionDialog> createState() => _CodexConnectionDialogState();
 }
 
 class _CodexConnectionDialogState extends State<CodexConnectionDialog> {
-  late bool login = widget.connection.subscription;
+  late bool login =
+      widget.androidFiles == null && widget.connection.subscription;
   late CodexApi api = widget.connection.api;
   final secret = TextEditingController();
   late final url = TextEditingController(text: widget.connection.url);
@@ -116,7 +120,7 @@ class _CodexConnectionDialogState extends State<CodexConnectionDialog> {
           api: address.api,
         );
       }
-      await next.save(widget.library);
+      await next.save(widget.library, androidFiles: widget.androidFiles);
       saved = true;
       if (mounted) Navigator.of(context).pop(next);
     } on FormatException catch (e) {
@@ -174,34 +178,35 @@ class _CodexConnectionDialogState extends State<CodexConnectionDialog> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    ChoiceChip(
-                      key: const ValueKey('codex-login-mode'),
-                      label: Text(t('Codex 登录', 'Codex sign-in')),
-                      selected: login,
-                      onSelected: busy
-                          ? null
-                          : (_) => setState(() {
-                              login = true;
-                              error = '';
-                            }),
-                    ),
-                    ChoiceChip(
-                      key: const ValueKey('codex-api-mode'),
-                      label: const Text('API'),
-                      selected: !login,
-                      onSelected: busy
-                          ? null
-                          : (_) => setState(() {
-                              login = false;
-                              error = '';
-                            }),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
+                if (widget.androidFiles == null)
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      ChoiceChip(
+                        key: const ValueKey('codex-login-mode'),
+                        label: Text(t('Codex 登录', 'Codex sign-in')),
+                        selected: login,
+                        onSelected: busy
+                            ? null
+                            : (_) => setState(() {
+                                login = true;
+                                error = '';
+                              }),
+                      ),
+                      ChoiceChip(
+                        key: const ValueKey('codex-api-mode'),
+                        label: const Text('API'),
+                        selected: !login,
+                        onSelected: busy
+                            ? null
+                            : (_) => setState(() {
+                                login = false;
+                                error = '';
+                              }),
+                      ),
+                    ],
+                  ),
+                if (widget.androidFiles == null) const SizedBox(height: 16),
                 if (login)
                   Text(
                     t(

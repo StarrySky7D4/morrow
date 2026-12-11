@@ -81,12 +81,14 @@ final class CodexAssist {
     this.io, {
     required this.isCurrent,
     required this.bundlePath,
+    this.androidBundled = false,
   });
   final ExternalPluginControl plugins;
   final WorkbenchEndpointControl endpoints;
   final WorkbenchIoTaskControl io;
   final bool Function() isCurrent;
   final String? Function(String) bundlePath;
+  final bool androidBundled;
   void check() {
     if (!isCurrent()) throw StateError('Card workspace closed');
   }
@@ -116,6 +118,11 @@ final class CodexAssist {
 
   /// The user enables the card or approves the API connection before installing.
   Future<CodexCatalog> enableBundled({bool withTransport = true}) async {
+    if (androidBundled) {
+      final state = await catalog();
+      await requireBundled(state, withTransport: withTransport);
+      return state;
+    }
     for (final spec in [
       (codexPluginId, 'codex-assist'),
       if (withTransport) (codexTransportId, 'http-forward'),
@@ -175,6 +182,23 @@ final class CodexAssist {
     CodexCatalog state, {
     bool withTransport = true,
   }) async {
+    if (androidBundled) {
+      check();
+      final card = state.find(codexPluginId);
+      final transport = state.find(codexTransportId);
+      if (!state.cardReady ||
+          card?.builtin != true ||
+          card!.declared.isNotEmpty ||
+          card.declaredIo.isNotEmpty ||
+          withTransport &&
+              (!state.ready ||
+                  transport?.builtin != true ||
+                  transport!.declared.isNotEmpty ||
+                  !transport.approvedIo.contains('credential-use'))) {
+        throw StateError('Android bundled Codex unavailable');
+      }
+      return;
+    }
     for (final spec in [
       (codexPluginId, 'codex-assist'),
       if (withTransport) (codexTransportId, 'http-forward'),

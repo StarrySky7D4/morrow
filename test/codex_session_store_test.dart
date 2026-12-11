@@ -2,12 +2,57 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:morrow_studio/plugins/codex_connection.dart';
+import 'package:morrow_studio/plugins/codex_session_files.dart';
 import 'package:morrow_studio/plugins/codex_sessions.dart';
 import 'package:morrow_studio/plugins/codex_reference.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'external_plugin_native_test.dart' show removeTestDirectory;
 
 void main() {
+  test('Android API connections stay with their workbench library', () async {
+    final root = await Directory.systemTemp.createTemp('morrow-external-codex-api-');
+    addTearDown(() => removeTestDirectory(root));
+    final first = CodexSessionFiles('${root.path}/first');
+    final other = CodexSessionFiles('${root.path}/other');
+    SharedPreferences.setMockInitialValues({
+      CodexConnection.key(null): jsonEncode({
+        'subscription': true,
+        'reference': '',
+        'url': '',
+        'model': 'desktop-model',
+        'api': 'responses',
+      }),
+    });
+
+    final initial = await CodexConnection.load(null, androidFiles: first);
+    expect(initial.subscription, isFalse);
+    expect(initial.url, isEmpty);
+
+    const connection = CodexConnection(
+      subscription: false,
+      reference: 'stored-endpoint',
+      url: 'https://models.example.invalid/v1/chat/completions',
+      model: 'library-model',
+      api: CodexApi.chat,
+    );
+    await connection.save(null, androidFiles: first);
+    final reopened = await CodexConnection.load(
+      null,
+      androidFiles: CodexSessionFiles('${root.path}/first'),
+    );
+    expect(reopened.reference, connection.reference);
+    expect(reopened.model, connection.model);
+    expect(reopened.api, CodexApi.chat);
+    expect((await CodexConnection.load(null, androidFiles: other)).url, isEmpty);
+    expect((await CodexConnection.load(null)).model, 'desktop-model');
+    await expectLater(
+      const CodexConnection().save(null, androidFiles: first),
+      throwsStateError,
+    );
+  });
+
   test('previous conversations, names and models survive restart; interrupted deletion purges only its owner', () async {
     final dir = await Directory.systemTemp.createTemp(
       'morrow-external-session-management-',

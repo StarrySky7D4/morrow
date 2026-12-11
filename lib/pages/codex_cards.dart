@@ -7,11 +7,12 @@ extension _StudioCodexCards on _StudioState {
       widget.workbench is WorkbenchEndpointControl &&
       widget.workbench is WorkbenchIoTaskControl &&
       widget.workbench is WorkbenchEditorSupport &&
-      widget.workbench is WorkbenchCodexBundle &&
-      (widget.workbench as WorkbenchCodexBundle).bundledCodexPackage(
-            'codex-assist',
-          ) !=
-          null;
+      (widget.androidCodexDirectory != null ||
+          widget.workbench is WorkbenchCodexBundle &&
+              (widget.workbench as WorkbenchCodexBundle).bundledCodexPackage(
+                    'codex-assist',
+                  ) !=
+                  null);
 
   double codexWidth(double viewport) =>
       (viewport * .31).clamp(330.0, 480.0).toDouble();
@@ -23,7 +24,9 @@ extension _StudioCodexCards on _StudioState {
     if (!canUseCodexCards) return;
     final key = facePreference;
     try {
-      final stored = (await SharedPreferences.getInstance()).getBool(key);
+      final stored = widget.androidCodexDirectory == null
+          ? (await SharedPreferences.getInstance()).getBool(key)
+          : (await codexBook.files.read('face'))?['visible'] == true;
       if (mounted && epoch == _codexFaceRevision && stored == true) {
         refreshPage(() => codexFace = true);
       }
@@ -34,6 +37,10 @@ extension _StudioCodexCards on _StudioState {
 
   void saveFace(bool value) {
     ++_codexFaceRevision;
+    if (widget.androidCodexDirectory != null) {
+      unawaited(codexBook.saveFace(value).catchError((Object _) {}));
+      return;
+    }
     final key = facePreference;
     unawaited(
       pendingUiWrites
@@ -185,7 +192,10 @@ extension _StudioCodexCards on _StudioState {
       backend as WorkbenchEndpointControl,
       backend as WorkbenchIoTaskControl,
       isCurrent: current,
-      bundlePath: (backend as WorkbenchCodexBundle).bundledCodexPackage,
+      bundlePath: backend is WorkbenchCodexBundle
+          ? (backend as WorkbenchCodexBundle).bundledCodexPackage
+          : (_) => null,
+      androidBundled: widget.androidCodexDirectory != null,
     );
     return CodexAssistCard(
       key: ObjectKey(codexBook),
@@ -199,7 +209,7 @@ extension _StudioCodexCards on _StudioState {
       openReference: (id) {
         if (current()) openIdea(findCard(id));
       },
-      libraryDirectory: widget.libraryDirectory,
+      libraryDirectory: widget.androidCodexDirectory ?? widget.libraryDirectory,
       credentials: backend is WorkbenchCredentialControl
           ? backend as WorkbenchCredentialControl
           : null,

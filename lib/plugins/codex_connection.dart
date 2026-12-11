@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'codex_assist.dart';
+import 'codex_session_files.dart';
 import 'credential_manager.dart';
 import 'endpoint_control.dart';
 
@@ -93,29 +94,48 @@ class CodexConnection {
   static String key(String? library) =>
       'morrow.codex-connection.v1:${Uri.encodeComponent(library ?? 'default')}';
   static String ref(StoredEndpoint entry) => base64UrlEncode(entry.reference);
-  static Future<CodexConnection> load(String? library) async {
-    final raw = (await SharedPreferences.getInstance()).getString(key(library));
-    if (raw == null) return const CodexConnection();
-    final m = jsonDecode(raw) as Map;
+  static Future<CodexConnection> load(
+    String? library, {
+    CodexSessionFiles? androidFiles,
+  }) async {
+    final Map? data;
+    if (androidFiles != null) {
+      data = await androidFiles.read('connection');
+      if (data == null || data['subscription'] == true) {
+        return const CodexConnection(subscription: false);
+      }
+    } else {
+      final raw = (await SharedPreferences.getInstance()).getString(
+        key(library),
+      );
+      data = raw == null ? null : jsonDecode(raw) as Map;
+      if (data == null) return const CodexConnection();
+    }
     return CodexConnection(
-      subscription: m['subscription'] as bool,
-      reference: m['reference'] as String,
-      url: m['url'] as String,
-      model: m['model'] as String,
-      api: CodexApi.values.byName(m['api'] as String),
+      subscription: data['subscription'] as bool,
+      reference: data['reference'] as String,
+      url: data['url'] as String,
+      model: data['model'] as String,
+      api: CodexApi.values.byName(data['api'] as String),
     );
   }
 
-  Future<void> save(String? library) async {
+  Future<void> save(String? library, {CodexSessionFiles? androidFiles}) async {
+    final data = <String, dynamic>{
+      'subscription': subscription,
+      'reference': reference,
+      'url': url,
+      'model': model,
+      'api': api.name,
+    };
+    if (androidFiles != null) {
+      if (subscription) throw StateError('Android requires an API connection');
+      await androidFiles.write('connection', data);
+      return;
+    }
     final ok = await (await SharedPreferences.getInstance()).setString(
       key(library),
-      jsonEncode({
-        'subscription': subscription,
-        'reference': reference,
-        'url': url,
-        'model': model,
-        'api': api.name,
-      }),
+      jsonEncode(data),
     );
     if (!ok) throw StateError('Could not save model connection');
   }

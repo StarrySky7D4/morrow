@@ -205,6 +205,9 @@ class _CodexAssistCardState extends State<CodexAssistCard> {
   @override
   void initState() {
     super.initState();
+    if (widget.assist.androidBundled) {
+      connection = const CodexConnection(subscription: false);
+    }
     book.addListener(update);
   }
 
@@ -267,7 +270,10 @@ class _CodexAssistCardState extends State<CodexAssistCard> {
     }
     try {
       await b.ready();
-      final config = await CodexConnection.load(lib);
+      final config = await CodexConnection.load(
+        lib,
+        androidFiles: service.androidBundled ? b.files : null,
+      );
       var state = enable
           ? await service.enableBundled(withTransport: !config.subscription)
           : await service.catalog();
@@ -308,6 +314,7 @@ class _CodexAssistCardState extends State<CodexAssistCard> {
         endpoints: endpoints,
         credentials: widget.credentials,
         library: widget.libraryDirectory,
+        androidFiles: widget.assist.androidBundled ? book.files : null,
       ),
     );
     if (saved != null && mounted) await load();
