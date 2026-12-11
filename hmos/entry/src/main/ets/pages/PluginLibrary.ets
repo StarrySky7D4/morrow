@@ -1,8 +1,10 @@
 import { common } from '@kit.AbilityKit';
+import { CardChangesWatch, ChangesWatchSelection } from '../model/CardChangesWatch';
 import { PluginDependency, PluginDependencyPicker, PluginEntry, PluginHandler, PluginProvider,
   PluginView, PluginWorkbench } from '../model/PluginWorkbench';
 import { contentKinds } from '../model/PluginContentWorkbench';
 import { PluginContentDialog } from './PluginContentDialog';
+import { PluginChangesWatch } from './PluginChangesWatch';
 import { PluginForm, PluginFormPalette } from './PluginForm';
 import { PluginEndpoints } from './PluginEndpoints';
 import { PluginServices } from './PluginServices';
@@ -109,6 +111,7 @@ export struct PluginLibrary {
   @Prop surface: string = '#FFFFFF';
   @Prop radius: number = 11;
   @Prop fontFamily: string = 'HarmonyOS Sans';
+  changesWatch?: CardChangesWatch;
   @State view: PluginView = new PluginView();
   @State private serviceApprovalChanges: number = 0;
   @State selectedId: string = '';
@@ -150,6 +153,12 @@ export struct PluginLibrary {
   private text(zh: string, en: string): string { return this.locale === 'zh' ? zh : en; }
 
   private available(): boolean { return this.foreground && this.view.ready && !this.view.busy; }
+
+  private canReviewChanges(selection: ChangesWatchSelection): boolean {
+    return this.workbench !== undefined && this.available() && !this.view.preview && this.view.revision === selection.revision &&
+      this.view.entries.some((entry: PluginEntry): boolean =>
+        entry.id === selection.id && entry.digest === selection.digest && entry.enabled && entry.supportsChangesWatch === true);
+  }
 
   private transforms(entry: PluginEntry): PluginHandler[] {
     return entry.handlers.filter((handler: PluginHandler): boolean => handler.name !== 'ui.form' && handler.name !== 'ui.edit');
@@ -445,9 +454,14 @@ export struct PluginLibrary {
       }
       ForEach(entry.dependencies, (dependency: PluginDependency) => { this.Dependency(entry, dependency) },
         (dependency: PluginDependency): string => dependency.slot)
-      if (!entry.ioOnly && entry.enabled && !entry.runnable) {
+      if (!entry.ioOnly && entry.enabled && !entry.runnable && !entry.supportsChangesWatch) {
         Text(this.text('请绑定并启用必需的依赖插件。', 'Bind and enable the required plugin dependencies.'))
           .id('plugin-dependency-required:' + entry.id).fontSize(11).fontColor(this.muted).width('100%')
+      }
+      if (entry.supportsChangesWatch && this.changesWatch) {
+        PluginChangesWatch({ entry, revision: this.view.revision, available: this.available() && !this.view.preview,
+          watch: this.changesWatch, canReview: (selection: ChangesWatchSelection): boolean => this.canReviewChanges(selection),
+          locale: this.locale, palette: this.formPalette(), surface: this.surface })
       }
       if (entry.supportsContentTask) {
         Button(this.text('卡片任务', 'Card task'), { type: ButtonType.Normal }).id('plugin-content:' + entry.id)

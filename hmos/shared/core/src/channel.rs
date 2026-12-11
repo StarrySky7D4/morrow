@@ -646,3 +646,90 @@ pub fn declaration(handlers: Vec<String>, kinds: Vec<Kind>) -> proto::ChannelDec
         budget: Some(Budget::default().to_proto()),
     }
 }
+pub(crate) fn validate_declaration(value: &proto::ChannelDeclaration) -> Result<()> {
+    if value.schema_version != VERSION
+        || value.channel_version != VERSION
+        || value.channel_schema_sha256 != schema_digest()
+    {
+        return Err(Error::UnsupportedVersion);
+    }
+    if value.handlers.is_empty()
+        || value.handlers.len() > 16
+        || value.kinds.is_empty()
+        || value.kinds.len() > 2
+    {
+        return Err(Error::Limit);
+    }
+    let mut handlers = BTreeSet::new();
+    for handler in &value.handlers {
+        crate::identity(handler)?;
+        if !handlers.insert(handler) {
+            return Err(Error::Invalid("duplicate channel handler"));
+        }
+    }
+    let mut kinds = BTreeSet::new();
+    for kind in &value.kinds {
+        if !matches!(kind, 1 | 2) || !kinds.insert(*kind) {
+            return Err(Error::Invalid("channel kind"));
+        }
+    }
+    Budget::from_proto(
+        value
+            .budget
+            .as_ref()
+            .ok_or(Error::Invalid("missing channel budget"))?,
+    )?;
+    Ok(())
+}
+pub(crate) fn validate_manifest_wire(
+    mut manifest: &[u8],
+    value: Option<&proto::ChannelDeclaration>,
+) -> Result<()> {
+    use prost::{
+        Message,
+        encoding::{
+            DecodeContext, WireType, decode_key, decode_varint, encode_key, encode_varint,
+            skip_field,
+        },
+    };
+    let mut seen = false;
+    while !manifest.is_empty() {
+        let original = manifest;
+        let (number, wire) =
+            decode_key(&mut manifest).map_err(|_| Error::Invalid("manifest key"))?;
+        if number != 21 {
+            skip_field(wire, number, &mut manifest, DecodeContext::default())
+                .map_err(|_| Error::Invalid("manifest field"))?;
+            continue;
+        }
+        if seen || wire != WireType::LengthDelimited {
+            return Err(Error::Invalid("duplicate or malformed channel declaration"));
+        }
+        seen = true;
+        let length = decode_varint(&mut manifest)
+            .map_err(|_| Error::Invalid("channel declaration length"))?;
+        if length > manifest.len() as u64 {
+            return Err(Error::Invalid("channel declaration length"));
+        }
+        let (bytes, rest) = manifest.split_at(length as usize);
+        manifest = rest;
+        let mut canonical_field = Vec::new();
+        encode_key(21, WireType::LengthDelimited, &mut canonical_field);
+        encode_varint(length, &mut canonical_field);
+        canonical_field.extend_from_slice(bytes);
+        if canonical_field != original[..original.len() - rest.len()] {
+            return Err(Error::Invalid("nonminimal channel declaration field"));
+        }
+        if value
+            .ok_or(Error::Invalid("missing channel declaration"))?
+            .encode_to_vec()
+            != bytes
+        {
+            return Err(Error::Invalid("noncanonical channel declaration"));
+        }
+    }
+    if seen != value.is_some() {
+        return Err(Error::Invalid("channel declaration presence"));
+    }
+    Ok(())
+}

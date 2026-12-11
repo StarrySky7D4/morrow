@@ -89,9 +89,10 @@ class Workbench {
       throw new Error('PluginFileLibraryChanged');
     }
   }
-  sendRaw(serialized: string, scope?: string): Promise<string> {
+  sendRaw(serialized: string, scope?: string, admit?: () => boolean): Promise<string> {
     return this.queue((): Promise<string> => {
       this.requireScope(scope);
+      if (admit && !admit()) { throw new Error('WorkbenchRequestCancelled'); }
       return native.request(serialized);
     });
   }

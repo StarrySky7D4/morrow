@@ -86,6 +86,7 @@ impl Package {
             dependencies: vec![],
             dependency_schema_sha256: vec![],
             io_declaration: None,
+            channel_declaration: None,
             fs_watch_declaration: None,
         }
     }
@@ -128,6 +129,32 @@ impl Package {
         manifest.fs_watch_declaration = Some(fs_watch::declaration(handlers));
         manifest
     }
+    /// Declare metadata-only card changes. A trusted host reviews each source separately.
+    pub fn manifest_for_changes_metadata(
+        id: &str,
+        version: &str,
+        module: &[u8],
+        handlers: Vec<proto::TransformHandler>,
+    ) -> proto::Manifest {
+        let names = handlers.iter().map(|handler| handler.handler.clone()).collect();
+        let mut manifest = Self::manifest_for_task(id, version, module, vec![]);
+        manifest.required_features.extend([
+            TRANSFORM_HANDLERS_FEATURE.into(),
+            crate::channel::FEATURE.into(),
+            crate::changes_metadata::FEATURE.into(),
+        ]);
+        manifest.transform_handlers = handlers;
+        manifest.channel_declaration = Some(crate::channel::declaration(
+            names,
+            vec![crate::channel::Kind::Events],
+        ));
+        manifest
+    }
+
+    pub fn is_changes_metadata(&self) -> bool {
+        self.manifest.required_features.iter().any(|feature| feature == crate::changes_metadata::FEATURE)
+    }
+
     /// Package declarations are not grants or proof that the guest implements the handler.
     pub fn transform_handler(
         &self,
@@ -137,6 +164,9 @@ impl Package {
         // the module also advertises a pure entrypoint. Never capture them as pure evidence.
         if self.io_declaration().is_some() {
             return Err(Error::Invalid("IO package requires IO execution"));
+        }
+        if self.is_changes_metadata() {
+            return Err(Error::Invalid("changes metadata requires channel execution"));
         }
         let handler = self
             .manifest
@@ -228,6 +258,8 @@ impl Package {
                     && f != io::SERVICE_RUN_FEATURE
                     && f != io::SERVICE_RUN_BUDGET_FEATURE
                     && f != crate::service_resources::FEATURE
+                    && f != crate::channel::FEATURE
+                    && f != crate::changes_metadata::FEATURE
             })
             || manifest
                 .required_features
@@ -313,6 +345,28 @@ impl Package {
                 || handler.max_output_bytes as usize > crate::task::MAX_VALUE_BYTES
             {
                 return Err(Error::Limit);
+            }
+        }
+        crate::channel::validate_manifest_wire(&package.manifest, manifest.channel_declaration.as_ref())?;
+        let changes = manifest.required_features.iter().any(|feature| feature == crate::changes_metadata::FEATURE);
+        let channel = manifest.required_features.iter().any(|feature| feature == crate::channel::FEATURE);
+        if changes != channel || channel != manifest.channel_declaration.is_some() {
+            return Err(Error::Invalid("changes metadata feature combination"));
+        }
+        if let Some(declaration) = &manifest.channel_declaration {
+            crate::channel::validate_declaration(declaration)?;
+            if manifest.guest_abi_version != 2
+                || !manifest.requested_capabilities.is_empty()
+                || !manifest.dependencies.is_empty()
+                || manifest.io_declaration.is_some()
+                || manifest.fs_watch_declaration.is_some()
+                || declaration.kinds != [2]
+                || manifest.required_features.iter().any(|feature| {
+                    !matches!(feature.as_str(), TRANSFORM_HANDLERS_FEATURE | crate::channel::FEATURE | crate::changes_metadata::FEATURE)
+                })
+                || declaration.handlers.iter().any(|handler| !handlers.contains(handler))
+            {
+                return Err(Error::Invalid("changes metadata feature combination"));
             }
         }
         io::validate_wire(&package.manifest, manifest.io_declaration.as_ref())?;

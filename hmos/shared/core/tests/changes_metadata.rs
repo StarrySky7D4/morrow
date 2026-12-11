@@ -1,11 +1,45 @@
 #![cfg(not(target_arch = "wasm32"))]
 use morrow_core::{
     Error,
-    changes_metadata::{self, Metadata},
+    changes_metadata::{self, Metadata}, channel,
     content::CardRecord,
+    plugin_package::{Package, proto::{Capability, TransformHandler}},
     store::{ChangesBudget, ChangesStart, Store},
 };
 use sha2::{Digest, Sha256};
+
+#[test]
+fn changes_profile_accepts_only_a_source_events_declaration() {
+    let module = b"\0asm\x01\0\0\0";
+    let handlers = vec![TransformHandler {
+        handler: "changes.metadata".into(),
+        input_type: "morrow.channel.directory.v1".into(),
+        output_type: "bytes".into(),
+        max_input_bytes: 4096,
+        max_output_bytes: 4096,
+    }];
+    let manifest = Package::manifest_for_changes_metadata("test.changes", "1.0.0", module, handlers.clone());
+    let package = Package::build(manifest.clone(), module).unwrap();
+    assert!(Package::decode(package.archive()).unwrap().is_changes_metadata());
+    let pure = Package::manifest_for_transform("test.pure", "1.0.0", module, handlers);
+    assert!(!Package::build(pure, module).unwrap().is_changes_metadata());
+    for case in 0..9 {
+        let mut rejected = manifest.clone();
+        match case {
+            0 => rejected.required_features.retain(|feature| feature != channel::FEATURE),
+            1 => rejected.required_features.retain(|feature| feature != changes_metadata::FEATURE),
+            2 => rejected.channel_declaration = None,
+            3 => rejected.guest_abi_version = 1,
+            4 => rejected.requested_capabilities.push(Capability::ReadContent as i32),
+            5 => rejected.channel_declaration.as_mut().unwrap().kinds = vec![1, 2],
+            6 => rejected.channel_declaration.as_mut().unwrap().handlers = vec!["unknown".into()],
+            7 => rejected.required_features.push("io-v1".into()),
+            _ => rejected.required_features.push("dependencies-v1".into()),
+        }
+        assert!(Package::build(rejected, module).is_err(), "case {case}");
+    }
+}
+
 fn ids() -> Vec<String> {
     vec!["a".into(), "b".into()]
 }

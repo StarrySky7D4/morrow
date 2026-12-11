@@ -110,6 +110,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     prost_build::Config::new()
         .protoc_executable(protoc_bin_vendored::protoc_bin_path()?)
         .extern_path(".morrow.plugin.io.v1", "crate::plugin_package::io::proto")
+        .extern_path(".morrow.plugin.channel.v1", "crate::channel::proto")
         .file_descriptor_set_path(out.join("plugin_package.descriptor.bin"))
         .compile_protos(&["schemas/plugin_package.proto"], &["schemas"])?;
     prost_build::Config::new()

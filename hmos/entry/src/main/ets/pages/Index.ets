@@ -98,6 +98,7 @@ import { CodexLink, CodexLinkRequest, CodexProposal, CodexReferenceChoice, Codex
 import { CodexAttachmentPage, readCodexAttachment } from '../model/CodexAttachment';
 import { CodexHistory } from '../model/CodexHistory';
 import { CodexWorkspace } from '../model/CodexWorkspace';
+import { CardChangesWatch } from '../model/CardChangesWatch';
 import { PluginWorkbench } from '../model/PluginWorkbench';
 import { CodexAssistant } from './CodexAssistant';
 import { HardwareKeyboard } from './HardwareKeyboard';
@@ -365,6 +366,7 @@ struct Index {
   @State ready: boolean = false;
   @State private libraryScope: string = '';
   private codexWorkspace?: CodexWorkspace;
+  private changesWatch?: CardChangesWatch;
   @State message: string = '';
   @State private deleteNotice: CardDeletion | null = null;
   private deleteNoticeTimer: number = -1;
@@ -1210,6 +1212,8 @@ struct Index {
     this.music?.dispose().catch((): void => {});
     this.pageAlive = false;
     this.codexWorkspace?.dispose();
+    this.changesWatch?.dispose();
+    this.changesWatch = undefined;
     this.finishStudioExit(this.studioClosing);
     const detach = this.editorDetachResolve; this.editorDetachResolve = undefined;
     if (detach) { detach(); } // Cancels the wait; pageAlive=false rejects cleanup.
@@ -1231,6 +1235,7 @@ struct Index {
     if (this.settingsScrollTimer !== -1) { clearTimeout(this.settingsScrollTimer); }
   }
   private foregroundChanged(): void {
+    this.changesWatch?.setForeground(this.foreground);
     this.appearanceEpoch++;
     if (this.workspaceCovers || this.section === '收藏') { this.refreshWorkspaceCovers(); }
     if (!this.foreground) {
@@ -1380,6 +1385,8 @@ struct Index {
       if (scope !== this.libraryScope) {
         this.codexWorkspace?.dispose();
         this.codexWorkspace = undefined;
+        this.changesWatch?.dispose();
+        this.changesWatch = undefined;
         this.cancelWorkspaceRestore();
         this.workspaceOffsets.clear();
         this.queryNeedsRestore = false;
@@ -1396,6 +1403,7 @@ struct Index {
           (): PluginWorkbench => new PluginWorkbench(context, (): void => {}, true),
           (): boolean => this.pageAlive && this.ready && this.foreground && this.libraryScope === scope);
       }
+      if (!this.changesWatch) { this.changesWatch = new CardChangesWatch(scope, this.foreground); }
       this.setWorkspaceCards(result.cards); this.ready = true; this.message = ''; this.workspaceConditionsChanged();
       this.refreshFont();
       this.themeWorkbench?.refresh();
@@ -7357,6 +7365,9 @@ struct Index {
         canChange, () => this.showCodex(c)));
     }
     items.push(this.menuItem('复制', current, () => { this.copyCard(c); }));
+    items.push(this.menuItem('复制卡片 ID', current, () => {
+      this.message = writeLocalPlainText(c.id) ? '已复制卡片 ID' : '卡片 ID 未能复制，请重试。';
+    }));
     if (c.category === '灵感' && !c.deleted) {
       items.push(this.menuItem('转为项目', canChange, () => this.cardAction(c, 'category')));
     }
@@ -9049,6 +9060,7 @@ struct Index {
               } else if (page === '插件管理' || page === '网络与文件访问') {
                 Column({ space: 12 }) {
                   PluginLibrary({ ioMode: page === '网络与文件访问', libraryScope: this.libraryScope,
+                    changesWatch: this.changesWatch,
                     foreground: this.foreground && this.appearancePaneActive(true, page), locale: this.locale, ink: this.ink(), muted: this.muted(),
                     accent: this.accent(), line: this.line(), surface: this.surface(),
                     radius: this.round(11), fontFamily: this.fontFamily || 'HarmonyOS Sans' })

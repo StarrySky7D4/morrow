@@ -3,6 +3,7 @@ use std::{collections::BTreeSet, io::Read, path::{Path, PathBuf}, time::Instant}
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use morrow_core::{
     Error,
+    changes_metadata::{BookmarkState, ChangesCursor},
     dispatch::HostRuntime,
     lifecycle::GrantKind,
     plugin_package::{MAX_PACKAGE_BYTES, Package, catalog::Catalog, io::IoCapability, registry::{Registry, Selection}},
@@ -18,6 +19,7 @@ use crate::{Result, err, hex, plugin_card_task, plugin_content_task, plugin_cred
 
 const PAGE_SIZE: usize = 12;
 const MAX_INPUT_BASE64: usize = MAX_VALUE_BYTES.div_ceil(3) * 4;
+const CHANGES_HANDLER: &str = "changes.metadata";
 const PERMISSIONS: [(GrantKind, &str); 7] = [
     (GrantKind::Rename, "rename"),
     (GrantKind::ReadSummary, "summary"),
@@ -56,6 +58,8 @@ pub(crate) struct Request {
     watch_task: Option<plugin_watch_task::Request>,
     #[serde(rename = "watchApproved")]
     watch_approved: Option<bool>,
+    #[serde(rename = "reviewedChanges")]
+    reviewed_changes: Option<ReviewedChanges>,
     handler: String,
     input: String,
     form: plugin_form::Request,
@@ -72,6 +76,25 @@ pub(crate) struct Request {
     provider_id: String,
     #[serde(rename = "providerDigest")]
     provider_digest: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewedChanges {
+    cards: Vec<String>,
+    bookmark: Option<String>,
+}
+
+fn decode_changes_bookmark(raw: &str) -> Result<ChangesCursor> {
+    if raw.len() != ChangesCursor::BYTES * 2 || !raw.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("PluginChangesBookmarkInvalid".into());
+    }
+    let mut bytes = [0; ChangesCursor::BYTES];
+    for (index, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&raw[index * 2..index * 2 + 2], 16)
+            .map_err(|_| "PluginChangesBookmarkInvalid")?;
+    }
+    ChangesCursor::decode(&bytes).map_err(|_| "PluginChangesBookmarkInvalid".into())
 }
 
 pub(crate) fn is_package_action(action: &str) -> bool {
@@ -156,6 +179,11 @@ fn parse_io_permissions(names: &[String]) -> Result<BTreeSet<IoCapability>> {
     Ok(approved)
 }
 
+fn supports_changes_watch(package: &Package) -> bool {
+    package.is_changes_metadata() && package.manifest().channel_declaration.as_ref()
+        .is_some_and(|declaration| declaration.handlers.iter().any(|handler| handler == CHANGES_HANDLER))
+}
+
 fn entry(package: &Package, selection: Option<&Selection>, runnable: bool, dependencies: Vec<Value>) -> Value {
     let manifest = package.manifest();
     let io_only = package.io_declaration().is_some();
@@ -172,10 +200,11 @@ fn entry(package: &Package, selection: Option<&Selection>, runnable: bool, depen
         "version": manifest.package_version,
         "digest": hex(&package.digest()),
         "enabled": selection.is_some_and(|selection| selection.enabled),
-        "runnable": runnable && !io_only,
+        "runnable": runnable && !io_only && !package.is_changes_metadata(),
         "declared": permission_names(package.capabilities()),
         "approved": selection.map_or_else(Vec::new, |selection| permission_names(&selection.approved)),
         "ioOnly": io_only,
+        "supportsChangesWatch": supports_changes_watch(package),
         "supportsHttp": plugin_http_task::supports(package),
         "serviceHandlers": plugin_service::handlers(package),
         "supportsServiceRun": plugin_service_run::supports(package),
@@ -412,21 +441,26 @@ impl Workspace {
         let approved = request.approved.as_deref().map(parse_permissions).transpose()?;
         if request.enabled {
             let package = self.catalog.load(digest).map_err(err)?;
-            let runtime = if package.fs_watch_declaration().is_some() {
-                Runtime::new_watch(package)?
-            } else if plugin_http_task::supports(&package) {
-                Runtime::new_http(package)?
-            } else if !plugin_file_task::handlers(&package).is_empty() {
-                Runtime::new_io(package)?
-            } else if !plugin_directory_task::handlers(&package).is_empty() {
-                Runtime::new_directory(package)?
-            } else if plugin_service_run::supports(&package) {
-                Runtime::new_service(package)?
-            } else if package.io_declaration().is_some() {
-                return Err("PluginIoRuntimeUnavailable".into());
-            } else { Runtime::new(package)? };
+            let declared = package.capabilities().clone();
+            if package.is_changes_metadata() {
+                pure_transform::validate_module(&package)?;
+            } else {
+                let _runtime = if package.fs_watch_declaration().is_some() {
+                    Runtime::new_watch(package)?
+                } else if plugin_http_task::supports(&package) {
+                    Runtime::new_http(package)?
+                } else if !plugin_file_task::handlers(&package).is_empty() {
+                    Runtime::new_io(package)?
+                } else if !plugin_directory_task::handlers(&package).is_empty() {
+                    Runtime::new_directory(package)?
+                } else if plugin_service_run::supports(&package) {
+                    Runtime::new_service(package)?
+                } else if package.io_declaration().is_some() {
+                    return Err("PluginIoRuntimeUnavailable".into());
+                } else { Runtime::new(package)? };
+            }
             if let Some(approved) = approved {
-                if !approved.is_subset(runtime.package().capabilities()) {
+                if !approved.is_subset(&declared) {
                     return Err("PluginApprovalInvalid".into());
                 }
                 self.registry.approve(&request.id, digest, approved, revision).map_err(err)?;
@@ -448,7 +482,7 @@ impl Workspace {
         let mut bytes = Vec::new();
         reader.take(MAX_PACKAGE_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(err)?;
         let package = Package::decode(&bytes).map_err(|_| "PluginPackageInvalid")?;
-        if package.io_declaration().is_some() {
+        if package.io_declaration().is_some() || package.is_changes_metadata() {
             pure_transform::validate_module(&package)?;
         } else {
             validate_tool(&package)?;
@@ -479,9 +513,29 @@ impl Workspace {
     fn enabled_package(&self, id: &str, digest: [u8; 32]) -> Result<Package> {
         let (package, selection) = self.registry.resolve_enabled(id).map_err(err)?;
         if selection.digest != digest { return Err("PluginSelectionChanged".into()); }
+        if package.is_changes_metadata() { return Err("PluginChangesChannelRequired".into()); }
         if package.io_declaration().is_some() { return Err("PluginIoRuntimeUnavailable".into()); }
         validate_tool(&package)?;
         Ok(package)
+    }
+
+    fn changes_checkpoint(&self, host: &HostRuntime, request: Request, digest: [u8; 32]) -> Result<Value> {
+        let scope = request.reviewed_changes.ok_or("PluginChangesSelectionRequired")?;
+        let (package, selection) = self.registry.resolve_enabled(&request.id).map_err(err)?;
+        if selection.digest != digest || !supports_changes_watch(&package) {
+            return Err("PluginChangesSelectionChanged".into());
+        }
+        let bookmark = scope.bookmark.as_deref().map(decode_changes_bookmark).transpose()?;
+        let progress = host.store_local().inspect_reviewed_changes(digest, &scope.cards, bookmark).map_err(err)?;
+        let state = match progress.bookmark {
+            BookmarkState::NotSupplied => "notSupplied",
+            BookmarkState::Current => "current",
+            BookmarkState::Retained => "retained",
+            BookmarkState::Unavailable => "unavailable",
+        };
+        Ok(json!({"revision": request.revision, "id": request.id, "digest": request.digest,
+            "bookmarkState": state, "pending": progress.pending,
+            "latest": progress.latest.map(|cursor| hex(&cursor.encode()))}))
     }
 
     fn transform(&self, host: &mut HostRuntime, request: Request, digest: [u8; 32]) -> Result<Value> {
@@ -593,6 +647,7 @@ impl Workspace {
                 return Ok(json!({"revision": self.registry.revision().to_string()}));
             }
             "plugin_dependency_candidates" => return self.candidates(&request, digest),
+            "plugin_changes_checkpoint" => return self.changes_checkpoint(host, request, digest),
             "plugin_transform" => return self.transform(host, request, digest),
             "plugin_ui_open" => {
                 let (form, reply) = Form::open(host, &self.registry, self.enabled_package(&request.id, digest)?, request.input)?;
@@ -835,6 +890,59 @@ mod tests {
     fn binding(workspace: &Fixture, caller: &Package, provider: &Package) -> Request {
         Request { slot: "reverse".into(), provider_id: provider.manifest().package_id.clone(),
             provider_digest: hex(&provider.digest()), ..selected(workspace, caller) }
+    }
+
+    #[test]
+    fn changes_checkpoints_follow_the_reviewed_plugin_and_cards() {
+        use morrow_core::{content::CardRecord, plugin_package::proto::TransformHandler};
+        let root = tempfile::tempdir().unwrap();
+        let mut fixture = Fixture::open(root.path()).unwrap();
+        let module = b"\0asm\x01\0\0\0";
+        let manifest = Package::manifest_for_changes_metadata("test.changes", "1.0.0", module, vec![TransformHandler {
+            handler: CHANGES_HANDLER.into(), input_type: "morrow.channel.directory.v1".into(),
+            output_type: "bytes".into(), max_input_bytes: 4096, max_output_bytes: 4096,
+        }]);
+        let package = Package::build(manifest, module).unwrap();
+        let install = selected(&fixture, &package);
+        fixture.import("plugin_import", install, &mut package.archive()).unwrap();
+        let checkpoint = "plugin_changes_checkpoint";
+        let request = |fixture: &Fixture, cards: &[&str], bookmark: Option<String>| Request {
+            reviewed_changes: Some(ReviewedChanges { cards: cards.iter().map(|id| (*id).into()).collect(), bookmark }),
+            ..selected(fixture, &package)
+        };
+        assert!(fixture.execute(checkpoint, request(&fixture, &["reviewed"], None)).is_err());
+
+        fixture.execute("plugin_enable", Request { enabled: true, ..selected(&fixture, &package) }).unwrap();
+        let list = fixture.execute("plugin_list", Request::default()).unwrap();
+        assert_eq!(list["entries"][0]["supportsChangesWatch"], true);
+        assert_eq!(list["entries"][0]["runnable"], false);
+        assert_eq!(fixture.execute("plugin_transform", input(&fixture, &package, CHANGES_HANDLER, b""))
+            .unwrap_err(), "PluginChangesChannelRequired");
+
+        for id in ["different", "reviewed"] {
+            let card = CardRecord::new(id, "text", 1, "title", b"body".to_vec()).unwrap();
+            fixture.host.store_local_mut().create_local(&format!("create-{id}"), &card).unwrap();
+            let reply = fixture.execute(checkpoint, request(&fixture, &["reviewed"], None)).unwrap();
+            assert_eq!(reply, json!({
+                "revision": selected(&fixture, &package).revision, "id": "test.changes",
+                "digest": hex(&package.digest()), "pending": id == "reviewed",
+                "bookmarkState": "notSupplied", "latest": null,
+            }));
+        }
+        let foreign = ChangesCursor { epoch: [1; 32], sequence: 1, metadata: [2; 32] };
+        let reply = fixture.execute(checkpoint, request(&fixture, &["reviewed"], Some(hex(&foreign.encode())))).unwrap();
+        assert_eq!(reply["bookmarkState"], "unavailable");
+        assert!(reply["latest"].is_null());
+        assert!(fixture.execute(checkpoint, request(&fixture, &["reviewed", "reviewed"], None)).is_err());
+        assert!(fixture.execute(checkpoint, request(&fixture, &["reviewed"], Some("01".into()))).is_err());
+
+        let mut unrelated = request(&fixture, &["reviewed"], None);
+        unrelated.digest = "00".repeat(32);
+        assert_eq!(fixture.execute(checkpoint, unrelated).unwrap_err(), "PluginSelectionChanged");
+        let stale = request(&fixture, &["reviewed"], None);
+        fixture.execute("plugin_enable", Request { enabled: false, ..selected(&fixture, &package) }).unwrap();
+        assert_eq!(fixture.execute(checkpoint, stale).unwrap_err(), "PluginLibraryRevisionChanged");
+        assert!(fixture.execute(checkpoint, request(&fixture, &["reviewed"], None)).is_err());
     }
 
     #[test]

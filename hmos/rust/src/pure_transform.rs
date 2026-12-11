@@ -24,6 +24,7 @@ fn dependency_abi(package: &Package) -> bool {
 }
 
 pub(crate) fn validate_profile(package: &Package) -> Result<()> {
+    if package.is_changes_metadata() { return Err("PluginChangesChannelRequired".into()); }
     let manifest = package.manifest();
     let dynamic = dependency_abi(package);
     if manifest.guest_abi_version != 2

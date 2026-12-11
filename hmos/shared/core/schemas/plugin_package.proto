@@ -1,6 +1,7 @@
 syntax = "proto3";
 package morrow.plugin.v1;
 import "io_manifest.proto";
+import "channel_manifest.proto";
 // Persistent package metadata. Declarations are ceilings, never grants.
 enum Capability {
   CAPABILITY_UNSPECIFIED = 0;
@@ -62,6 +63,7 @@ message Manifest {
   repeated DependencyRequirement dependencies = 16; // Requires dependencies-v1; guest ABI v2 only.
   morrow.plugin.io.v1.IoDeclaration io_declaration = 18; // Requires io-v1; never a grant.
   bytes dependency_schema_sha256 = 17; // Required only with dependency-calls-v1.
+  morrow.plugin.channel.v1.ChannelDeclaration channel_declaration = 21; // Requires channel-v1; declaration only.
   FsWatchDeclaration fs_watch_declaration = 24; // Requires fs-watch-v1 and exact-package watch approval.
 }
 message Package {

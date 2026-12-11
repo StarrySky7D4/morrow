@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+**v242 / dev231** 将 Windows 的卡片变更观察接入鸿蒙插件管理。用户复核插件版本和卡片 ID 后，可在一小时内查看待读状态与已确认游标。双 ABI HAP 已构建，设备交互待验。[v242 验证](../reports/ui-source/v242/validation.md)
+
 **v241 / Rust 核心** 复用 Windows 卡片变更元数据、ACK 回执和检查点。鸿蒙可以在同一资料库核对原游标与所选卡片的待读状态，插件宿主和观察面板待接入。[v241 验证](../reports/ui-source/v241/validation.md)
 
 **v240 / dev230** 将 Windows 工作台的键鼠输入延伸到鸿蒙卡片编辑、实验字段与待办。宽屏编辑器和待办表单提供软键盘入口，窄屏继续使用系统输入法。[v240 验证](../reports/ui-source/v240/validation.md)
