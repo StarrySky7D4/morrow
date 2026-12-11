@@ -99,6 +99,7 @@ struct PluginPermissions {
 @Component
 export struct PluginLibrary {
   @Prop ioMode: boolean = false;
+  @Prop libraryScope: string = '';
   @Prop foreground: boolean = true;
   @Prop locale: string = 'zh';
   @Prop ink: string = '#302D43';
@@ -525,7 +526,7 @@ export struct PluginLibrary {
         PluginServiceRun({ active: this.foreground, locale: this.locale, palette: this.formPalette(),
           catalogRevision: this.view.revision, plugins: this.view.entries, approvalChanges: this.serviceApprovalChanges })
         PluginEndpoints({ active: this.foreground, locale: this.locale, palette: this.formPalette(),
-          catalogRevision: this.view.revision, plugins: this.view.entries,
+          libraryScope: this.libraryScope, catalogRevision: this.view.revision, plugins: this.view.entries,
           onApprovalsChanged: (): void => { this.serviceApprovalChanges++; },
           onCatalogChanged: (): void => { this.workbench?.refresh(); } })
       }

@@ -1,7 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { choosePluginFileHandle, choosePluginFolderHandle, SelectedPluginFile } from '../model/PluginFiles';
-import { clearFilePendingSubmission, controlFileTask, FileTaskChoice, FileTaskCommand, FileTaskError, FileTaskReceipt,
-  filePendingSubmission, fileTaskChoices, FileTaskView, prepareFileTask, submitFileTask } from '../model/PluginFileTasks';
+import { FileTaskChoice, FileTaskCommand, FileTaskError, FileTaskReceipt, FileTaskSession,
+  fileTaskChoices, FileTaskView, prepareFileTask, ReadControl } from '../model/PluginFileTasks';
 import { PluginEntry } from '../model/PluginWorkbench';
 import { uiText } from '../model/UiStrings';
 import { PluginFormPalette } from './PluginForm';
@@ -15,6 +15,7 @@ function fileAction(palette: PluginFormPalette) {
 export struct PluginFileTasks {
   @Prop @Watch('visibilityChanged') active: boolean = true;
   @Prop @Watch('catalogChanged') catalogRevision: string = '';
+  @Prop @Watch('libraryChanged') libraryScope: string = '';
   @Prop plugins: PluginEntry[] = [];
   @Prop directoryMode: boolean = false;
   @Prop locale: string = 'zh';
@@ -30,17 +31,18 @@ export struct PluginFileTasks {
   @State private metadataCeiling: string = '1048576';
   @State private timeout: string = '10000';
   @State private notice: string = '';
-  @State private pending: string = '';
   @State private view: FileTaskView = new FileTaskView();
+  private session: FileTaskSession | undefined;
   private source: SelectedPluginFile | undefined;
   private alive: boolean = false;
   private pickerEpoch: number = 0;
   private timer: number = -1;
 
-  aboutToAppear(): void { this.alive = true; this.pending = filePendingSubmission(this.directoryMode); }
+  aboutToAppear(): void { this.alive = true; this.libraryChanged(); }
 
   aboutToDisappear(): void {
     this.alive = false;
+    this.session = undefined;
     this.stopTimer();
     this.clearSelection();
   }
@@ -49,7 +51,6 @@ export struct PluginFileTasks {
 
   private taskId(suffix: string): string { return (this.directoryMode ? 'directory-task-' : 'file-task-') + suffix; }
 
-  private taskAction(suffix: string): string { return (this.directoryMode ? 'plugin_directory_' : 'plugin_file_') + suffix; }
 
   private formError(): string {
     return this.directoryMode ? '请核对文件夹、插件、上限和任务有效时间。' : '无法选择或提交文件，请检查选择、字节上限与期限。';
@@ -61,7 +62,23 @@ export struct PluginFileTasks {
 
   private visibilityChanged(): void {
     this.stopTimer();
-    if (this.alive && this.active && this.open) { this.control(this.taskAction('status')); }
+    if (this.alive && this.active && this.open) { this.control('status'); }
+  }
+
+  private libraryChanged(): void {
+    if (!this.alive) { return; }
+    this.clearSelection();
+    this.handlerKey = '';
+    this.notice = '';
+    this.busy = false;
+    this.ready = false;
+    this.view = new FileTaskView();
+    this.session = undefined;
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      this.session = new FileTaskSession(context.filesDir, this.libraryScope, this.directoryMode);
+    } catch (_) { this.notice = '无法读取或保存任务记录。'; }
+    this.visibilityChanged();
   }
 
   private catalogChanged(): void {
@@ -90,14 +107,14 @@ export struct PluginFileTasks {
     this.stopTimer();
     if (this.alive && this.active && this.open && this.ready &&
       ((this.view.job && !this.view.job.terminal) || this.view.otherSession)) {
-      this.timer = setTimeout((): void => { this.control(this.taskAction('status')); }, 500);
+      this.timer = setTimeout((): void => { this.control('status'); }, 500);
     }
   }
 
-  private canControl(): boolean { return this.active && this.open && !this.busy && !this.picking; }
+  private canControl(): boolean { return this.active && this.open && !!this.session && !this.busy && !this.picking; }
 
   private canEdit(): boolean {
-    return this.canControl() && this.ready && !!this.catalogRevision && !this.pending && !this.view.job &&
+    return this.canControl() && this.ready && !!this.catalogRevision && !this.view.pending && !this.view.job &&
       !this.view.otherSession && (!this.directoryMode || canIUse('SystemCapability.FileManagement.UserFileService.FolderSelection'));
   }
 
@@ -135,58 +152,59 @@ export struct PluginFileTasks {
 
   private apply(view: FileTaskView): void {
     this.view = view;
-    this.pending = filePendingSubmission(this.directoryMode);
     this.ready = true;
   }
 
-  private async control(action: string): Promise<void> {
-    if (!this.canControl()) { return; }
+  private async control(action: ReadControl): Promise<void> {
+    const session = this.session;
+    if (!session || !this.canControl()) { return; }
     this.stopTimer();
     this.busy = true;
     try {
-      const next = await controlFileTask(action, this.view.job?.submission ?? '');
-      if (this.alive) {
+      const next = await session.control(action, this.view.pending);
+      if (this.alive && this.session === session) {
         const recovering = !this.ready;
         this.apply(next);
-        if (recovering || action !== this.taskAction('status')) { this.notice = ''; }
-        if (action === this.taskAction('acknowledge')) { this.fileName = ''; }
+        if (recovering || action !== 'status') { this.notice = ''; }
+        if ((action === 'acknowledge' || action === 'abandon') && !next.pending) { this.fileName = ''; }
       }
-    } catch (_) {
-      if (this.alive) {
+    } catch (error) {
+      if (this.alive && this.session === session) {
         this.ready = false;
-        this.notice = '无法确认控制操作结果，请刷新任务状态后再决定下一步。';
+        this.notice = (error as FileTaskError).message === 'PluginFileHistoryUnavailable' ?
+          '无法读取或保存任务记录。' : '无法确认控制操作结果，请刷新任务状态后再决定下一步。';
       }
     } finally {
-      if (this.alive) { this.busy = false; this.schedule(); }
+      if (this.alive && this.session === session) { this.busy = false; this.schedule(); }
     }
   }
 
   private start(): void {
     const choice = this.selected();
-    if (!this.canEdit() || !choice || !this.source) { return; }
+    if (!this.canEdit() || !choice || !this.source || !this.session) { return; }
     try {
       const command = prepareFileTask(this.catalogRevision, choice, this.directoryMode ? this.entryCeiling : this.ceiling,
         this.timeout, this.directoryMode ? this.metadataCeiling : undefined);
       const source = this.source;
       this.source = undefined;
-      this.submit(command, source);
+      this.submit(this.session, command, source);
     } catch (_) { this.notice = this.formError(); }
   }
 
-  private async submit(command: FileTaskCommand, source: SelectedPluginFile): Promise<void> {
+  private async submit(session: FileTaskSession, command: FileTaskCommand, source: SelectedPluginFile): Promise<void> {
     this.busy = true;
     this.notice = '';
     let retained = false;
     try {
-      const next = await submitFileTask(command, source);
-      if (this.alive) { this.apply(next); }
+      const next = await session.submit(command, source);
+      if (this.alive && this.session === session) { this.apply(next); }
     } catch (error) {
-      if (this.alive) {
+      if (this.alive && this.session === session) {
         const failure = error as FileTaskError;
-        this.pending = filePendingSubmission(this.directoryMode);
         if (failure.uncertain) {
           this.ready = false;
-          this.notice = '结果未知，不会自动重试';
+          this.notice = failure.message === 'PluginFileHistoryUnavailable' ?
+            '无法读取或保存任务记录。' : '结果未知，不会自动重试';
         } else {
           if (this.open && command.plugin.revision === this.catalogRevision) {
             this.source = source;
@@ -201,7 +219,7 @@ export struct PluginFileTasks {
       }
     } finally {
       if (!retained) { await source.close().catch((): void => {}); }
-      if (this.alive) { this.busy = false; this.schedule(); }
+      if (this.alive && this.session === session) { this.busy = false; this.schedule(); }
     }
   }
 
@@ -278,6 +296,10 @@ export struct PluginFileTasks {
   @Builder
   result() {
     Text(this.status(this.view.job!.phase)).id(this.taskId('state')).fontSize(13).fontColor(this.palette.ink).width('100%')
+    if (this.view.recovered) {
+      Text(this.t('已读回原任务的已保存回执')).id(this.taskId('recovered'))
+        .fontSize(12).fontColor(this.palette.muted).width('100%')
+    }
     if (this.fileName) { this.note(this.fileName) }
     if (this.directoryMode && this.view.job!.entries !== null) {
       Text(this.t('已捕获条目：{count}').replace('{count}', String(this.view.job!.entries)))
@@ -299,10 +321,10 @@ export struct PluginFileTasks {
     }
     if (this.view.job!.terminal) {
       Button(this.t('确认任务结束'), { type: ButtonType.Normal }).id(this.taskId('acknowledge')).fileAction(this.palette)
-        .enabled(this.canControl() && this.ready).onClick((): void => { this.control(this.taskAction('acknowledge')); })
+        .enabled(this.canControl() && this.ready).onClick((): void => { this.control('acknowledge'); })
     } else if (this.view.job!.phase !== 'stopping') {
       Button(this.t('请求取消'), { type: ButtonType.Normal }).id(this.taskId('cancel')).fileAction(this.palette)
-        .enabled(this.canControl() && this.ready).onClick((): void => { this.control(this.taskAction('cancel')); })
+        .enabled(this.canControl() && this.ready).onClick((): void => { this.control('cancel'); })
     }
   }
 
@@ -321,7 +343,7 @@ export struct PluginFileTasks {
           Text(this.t(this.notice)).id(this.taskId('notice')).fontSize(12).fontColor(this.palette.muted).width('100%')
         }
         Button(this.t('刷新任务状态'), { type: ButtonType.Normal }).id(this.taskId('refresh')).fileAction(this.palette)
-          .enabled(this.canControl()).onClick((): void => { this.control(this.taskAction('status')); })
+          .enabled(this.canControl()).onClick((): void => { this.control('status'); })
         if (this.busy || this.picking || (this.view.job && !this.view.job.terminal)) {
           Progress({ value: (this.directoryMode ? this.view.job?.listed : this.view.job?.received) ?? 0,
             total: Math.max(1, (this.directoryMode ? this.view.job?.entries : this.view.job?.length) ?? 0),
@@ -332,27 +354,24 @@ export struct PluginFileTasks {
           this.result()
         } else if (this.view.otherSession) {
           this.note(this.t('当前任务不属于此文件会话，请在原任务面板操作。'))
-        } else if (this.pending) {
+        } else if (this.view.pending) {
           this.note(this.t('结果未知，不会自动重试'))
+          Text(this.view.pending).id(this.taskId('unknown-submission')).fontSize(12).fontColor(this.palette.muted)
+            .wordBreak(WordBreak.BREAK_ALL).copyOption(CopyOptions.LocalDevice).width('100%')
           Button(this.t('结束本次尝试的观察'), { type: ButtonType.Normal })
             .id(this.taskId('clear-unknown')).fileAction(this.palette)
-            .enabled(this.canControl() && this.ready).onClick((): void => {
-              clearFilePendingSubmission(this.pending, this.directoryMode);
-              this.pending = '';
-              this.notice = '';
-              this.fileName = '';
-            })
+            .enabled(this.canControl() && this.ready).onClick((): void => { this.control('abandon'); })
         } else {
           this.form()
           if (!this.directoryMode) { this.note(this.t('尚未开始文件任务')) }
         }
         ForEach(this.view.history, (receipt: FileTaskReceipt): void => {
-          if (this.directoryMode) {
-            this.note(this.status(receipt.phase) + ' · ' + this.t('已捕获条目：{count}').replace('{count}', String(receipt.entries ?? '—')))
-          } else {
-            this.note(this.t('此前文件任务') + ' · ' + this.status(receipt.phase) + ' · ' +
-              receipt.received + ' / ' + (receipt.length ?? '—') + ' B' + (receipt.sha256 ? ' · ' + receipt.sha256 : ''))
-          }
+          Text(this.directoryMode ? this.status(receipt.phase) + ' · ' +
+            this.t('已捕获条目：{count}').replace('{count}', String(receipt.entries ?? '—')) :
+            this.t('此前文件任务') + ' · ' + this.status(receipt.phase) + ' · ' +
+            receipt.received + ' / ' + (receipt.length ?? '—') + ' B' + (receipt.sha256 ? ' · ' + receipt.sha256 : ''))
+            .id(this.taskId('history:') + receipt.submission).fontSize(12).fontColor(this.palette.muted)
+            .wordBreak(WordBreak.BREAK_ALL).copyOption(CopyOptions.LocalDevice).width('100%')
         }, (receipt: FileTaskReceipt): string => receipt.submission)
       }
     }.id(this.taskId('panel')).width('100%').alignItems(HorizontalAlign.Start)

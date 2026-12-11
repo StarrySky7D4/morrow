@@ -678,6 +678,8 @@ const messages: Record<string, Record<string, string>> = {
     "选择文件夹": "Choose folder",
     "正在读取选中文件夹": "Reading selected folder",
     "结果未知，不会自动重试": "Outcome unknown; no automatic retry",
+    "已读回原任务的已保存回执": "Recovered the original task receipt",
+    "无法读取或保存任务记录。": "Could not read or save the task record.",
     "文件字节校验通过；会话已结束": "File bytes verified; file session finished",
     "读取并校验": "Read and verify",
     "结束本次尝试的观察": "End observation of this attempt",

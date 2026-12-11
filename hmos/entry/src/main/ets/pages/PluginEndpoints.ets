@@ -24,6 +24,7 @@ function endpointAction(palette: PluginFormPalette) {
 @Component
 export struct PluginEndpoints {
   @Prop active: boolean = true;
+  @Prop libraryScope: string = '';
   @Prop locale: string = 'zh';
   @Prop palette: PluginFormPalette = new PluginFormPalette();
   @Prop plugins: PluginEntry[] = [];
@@ -396,9 +397,9 @@ export struct PluginEndpoints {
         oauthCredentials: this.oauthCredentials,
         plugins: this.plugins, catalogRevision: this.catalogRevision,
         locale: this.locale, palette: this.palette })
-      PluginFileTasks({ active: this.active, plugins: this.plugins, catalogRevision: this.catalogRevision,
+      PluginFileTasks({ active: this.active, libraryScope: this.libraryScope, plugins: this.plugins, catalogRevision: this.catalogRevision,
         locale: this.locale, palette: this.palette })
-      PluginFileTasks({ active: this.active, plugins: this.plugins, catalogRevision: this.catalogRevision,
+      PluginFileTasks({ active: this.active, libraryScope: this.libraryScope, plugins: this.plugins, catalogRevision: this.catalogRevision,
         locale: this.locale, palette: this.palette, directoryMode: true })
       PluginWatchTasks({ active: this.active, plugins: this.plugins, catalogRevision: this.catalogRevision,
         locale: this.locale, palette: this.palette })

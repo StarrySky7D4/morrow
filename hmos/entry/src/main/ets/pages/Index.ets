@@ -9026,7 +9026,7 @@ struct Index {
                 this.Quote()
               } else if (page === '插件管理' || page === '网络与文件访问') {
                 Column({ space: 12 }) {
-                  PluginLibrary({ ioMode: page === '网络与文件访问',
+                  PluginLibrary({ ioMode: page === '网络与文件访问', libraryScope: this.libraryScope,
                     foreground: this.foreground && this.appearancePaneActive(true, page), locale: this.locale, ink: this.ink(), muted: this.muted(),
                     accent: this.accent(), line: this.line(), surface: this.surface(),
                     radius: this.round(11), fontFamily: this.fontFamily || 'HarmonyOS Sans' })

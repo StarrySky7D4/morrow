@@ -84,8 +84,23 @@ class Workbench {
       return result;
     });
   }
-  sendRaw(serialized: string): Promise<string> { return this.queue((): Promise<string> => native.request(serialized)); }
-  importFd(serialized: string, fd: number): Promise<string> { return this.queue((): Promise<string> => native.importFile(serialized, fd)); }
+  private requireScope(scope?: string): void {
+    if (scope !== undefined && (!this.workspaceMode || scope !== this.libraryScope)) {
+      throw new Error('PluginFileLibraryChanged');
+    }
+  }
+  sendRaw(serialized: string, scope?: string): Promise<string> {
+    return this.queue((): Promise<string> => {
+      this.requireScope(scope);
+      return native.request(serialized);
+    });
+  }
+  importFd(serialized: string, fd: number, scope?: string): Promise<string> {
+    return this.queue((): Promise<string> => {
+      this.requireScope(scope);
+      return native.importFile(serialized, fd);
+    });
+  }
   exportFd(serialized: string, fd: number): Promise<string> { return this.queue((): Promise<string> => native.exportFile(serialized, fd)); }
   exportLibrarySnapshot(appearance: LibraryBackupAppearance, fd: number): Promise<string> {
     const request = new Command();
