@@ -86,7 +86,7 @@ import { GlassBorderPaint, GlassMaterialRim, GlassMaterialAnimator, GlassPaint, 
 import { RecessedGlassRelief } from './RecessedGlassRelief';
 import { AmbientBackdrop, IdeaOrb, GlassRim, PaperBackdrop } from './StudioArtwork';
 import { common, wantConstant } from '@kit.AbilityKit';
-import { LazyColumnLayout, LazyColumnLayoutAttribute, LazyVWaterFlowLayout, LazyVWaterFlowLayoutAttribute,
+import { LazyVWaterFlowLayout, LazyVWaterFlowLayoutAttribute,
   AnimatorResult, ColorMetrics, FrameCallback, LengthMetrics, KeyboardAvoidMode, window } from '@kit.ArkUI';
 import { KeyCode } from '@kit.InputKit';
 import { util } from '@kit.ArkTS';
@@ -7377,34 +7377,39 @@ struct Index {
     else { this.SpecializedCard(card, placement) }
   }
   @Builder
+  WorkspaceLeading() {
+    Column() {
+      this.WorkspaceHeader()
+      if (!this.workspaceQueryPending()) { this.WorkspaceStatus() }
+    }.width('100%')
+  }
+  @Builder
   Workspace() {
     Stack({ alignContent: Alignment.Bottom }) {
       Scroll(this.workspaceScroller) {
-        LazyColumnLayout() {
-          this.WorkspaceHeader()
-          this.WorkspaceStatus()
-          LazyVWaterFlowLayout() {
-            LazyForEach(this.workspaceCards, (item: WorkspaceCard) => {
-              Stack() {
-                WorkspaceCardSlot({ value: item, content: this.WorkspaceCardContent.bind(this) })
-                if (this.cardInsertion?.target === item.card.id) {
-                  this.ReorderGuide('card-insert:', this.cardInsertion!)
-                }
-              }.width('100%').opacity(this.dragSource === item.card.id ? .55 : 1).id('workspace-card:' + item.card.id)
-                .draggable(!item.card.deleted && this.canOrderCards())
-                .onDragStart((): DragItemInfo => this.beginCardDrag(item.card))
-                .onDragEnd((): void => this.endCardDrag())
-                .onVisibleAreaChange([0], (visible: boolean): void => this.rememberCardNode(item, visible))
-                .onDisAppear((): void => this.rememberCardNode(item, false))
-            }, (item: WorkspaceCard) => item.key)
-          }.columnsTemplate((this.section === '概览' && this.contentWidth >= 460) || (this.section === '进行中' && this.contentWidth >= 660) ? '1fr 1fr' : '1fr')
-            .columnsGap(LengthMetrics.vp(14)).rowsGap(LengthMetrics.vp(14)).width('100%')
-            .visibility(this.workspaceQueryPending() ? Visibility.None : Visibility.Visible)
-            .enabled(!this.workspaceQueryPending())
-            .accessibilityLevel(this.workspaceQueryPending() ? 'no-hide-descendants' : 'auto')
-          this.WorkspaceFooter()
-        }.width('100%')
-      }.scrollBar(BarState.Off).width('100%').height('100%').clip(true).align(Alignment.TopStart).id('workspace-scroll')
+        // Keep the waterfall directly under Scroll so it measures the end of both columns.
+        LazyVWaterFlowLayout() {
+          LazyForEach(this.workspaceCards, (item: WorkspaceCard) => {
+            Stack() {
+              WorkspaceCardSlot({ value: item, content: this.WorkspaceCardContent.bind(this) })
+              if (this.cardInsertion?.target === item.card.id) {
+                this.ReorderGuide('card-insert:', this.cardInsertion!)
+              }
+            }.width('100%').opacity(this.dragSource === item.card.id ? .55 : 1).id('workspace-card:' + item.card.id)
+              .draggable(!item.card.deleted && this.canOrderCards())
+              .onDragStart((): DragItemInfo => this.beginCardDrag(item.card))
+              .onDragEnd((): void => this.endCardDrag())
+              .onVisibleAreaChange([0], (visible: boolean): void => this.rememberCardNode(item, visible))
+              .onDisAppear((): void => this.rememberCardNode(item, false))
+          }, (item: WorkspaceCard) => item.key)
+        }.columnsTemplate((this.section === '概览' && this.contentWidth >= 460) || (this.section === '进行中' && this.contentWidth >= 660) ? '1fr 1fr' : '1fr')
+          .columnsGap(LengthMetrics.vp(14)).rowsGap(LengthMetrics.vp(14)).width('100%')
+          .header(this.WorkspaceLeading()).footer(this.WorkspaceFooter())
+      }.scrollBar(BarState.Off).width('100%').height('100%').clip(true).align(Alignment.TopStart)
+        .id(this.workspaceQueryPending() ? 'workspace-results' : 'workspace-scroll')
+        .opacity(this.workspaceQueryPending() ? 0 : 1).enabled(!this.workspaceQueryPending())
+        .accessibilityLevel(this.workspaceQueryPending() ? 'no-hide-descendants' : 'auto')
+        .hitTestBehavior(this.workspaceQueryPending() ? HitTestMode.None : HitTestMode.Default)
         .onAppear(() => this.restoreWorkspace()).onDidScroll((): void => this.workspaceScrolled())
         // Scrolling and the drop target outlive the lazy source card.
         .onDragEnter((event: DragEvent, extra?: string): void => this.hoverWorkspace(event, extra))
@@ -7412,6 +7417,17 @@ struct Index {
         .onDragLeave((): void => this.leaveWorkspaceDrag())
         .onDrop((event: DragEvent, extra?: string): void => this.dropWorkspace(event, extra))
         .onDisAppear((): void => this.endCardDrag())
+      if (this.workspaceQueryPending()) {
+        // The shorter waiting view can clamp independently while the results stay laid out.
+        Scroll() {
+          Column() {
+            this.WorkspaceHeader()
+            this.WorkspaceStatus()
+            this.WorkspaceFooter()
+          }.width('100%')
+        }.initialOffset({ xOffset: 0, yOffset: this.workspaceOffsets.get(this.section) ?? 0 })
+          .scrollBar(BarState.Off).width('100%').height('100%').clip(true).align(Alignment.TopStart).id('workspace-scroll')
+      }
       this.WorkspaceFooterOverlay()
     }.layoutWeight(1).height('100%').onAreaChange((_, area: Area) => { this.contentWidth = Number(area.width); })
       .onAppear((): void => { this.watchWorkspaceKeyboard(); })
