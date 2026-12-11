@@ -34,6 +34,7 @@ const methods = [
   section('  private async acceptPreparedImport(', '  private async retryAttachment('),
   section('  private async addImportedAsset(', '  private async selectPendingImport('),
   section('  private foregroundChanged():', '  private async switchMediaFullscreen('),
+  section('  private stopWorkspaceReveal():', '  private revealWorkspace():'),
   section('  private refreshFont():', '  private readFont():')
 ].join('\n');
 function compile(text, filename) {

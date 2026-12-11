@@ -9,7 +9,7 @@ const ts = require(process.env.HMOS_TYPESCRIPT_PATH || 'C:/Program Files/Huawei/
 const filename = path.resolve(__dirname, '../entry/src/main/ets/pages/Index.ets');
 const source = fs.readFileSync(filename, 'utf8');
 const methods = ['musicAction', 'musicReorder', 'beforeMusicPlay', 'toggleAttachmentMedia', 'attachmentPreviewExiting',
-  'foregroundChanged', 'start', 'setWorkspaceCards', 'refreshFont', 'cancelWorkspaceRestore'];
+  'foregroundChanged', 'stopWorkspaceReveal', 'start', 'setWorkspaceCards', 'refreshFont', 'cancelWorkspaceRestore'];
 function extract(name) {
   const match = new RegExp('^  private (?:async )?' + name + '\\(', 'm').exec(source);
   assert.ok(match, 'actual Index method ' + name);

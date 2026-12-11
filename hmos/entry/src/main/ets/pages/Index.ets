@@ -594,7 +594,10 @@ struct Index {
   private textureMotionChanged: (reduced: boolean) => void = (reduced: boolean): void => {
     if (!this.pageAlive) { return; }
     this.textureMotionReduced = reduced;
-    if (reduced) { this.finishGlassPaint(); }
+    if (reduced) {
+      this.finishGlassPaint();
+      this.stopWorkspaceReveal();
+    }
     this.textureVideo?.setPlaying(this.textureShouldPlay());
   };
   private textureKey: string = '';
@@ -716,6 +719,8 @@ struct Index {
   private materialListTopInset: number = 0;
   private settingsScrollTimer: number = -1;
   private workspaceScroller: Scroller = new Scroller();
+  @State private workspaceRevealOpacity: number = 1;
+  private workspaceRevealAnimator: AnimatorResult | undefined = undefined;
   @State private workspaceKeyboardVisible: boolean = false;
   private workspaceKeyboardWindow: window.Window | undefined;
   private workspaceKeyboardEpoch: number = 0;
@@ -1153,6 +1158,7 @@ struct Index {
   aboutToDisappear(): void {
     this.clearDeleteNotice();
     this.finishGlassPaint();
+    this.stopWorkspaceReveal();
     if (this.heldCard) { this.endCardDrag(); }
     if (this.savedTaskDrag) { this.finishSavedTaskDrag(); }
     this.unsubscribeFont?.();
@@ -1205,6 +1211,7 @@ struct Index {
     if (this.workspaceCovers || this.section === '收藏') { this.refreshWorkspaceCovers(); }
     if (!this.foreground) {
       this.finishGlassPaint();
+      this.stopWorkspaceReveal();
       if (this.heldCard) { this.endCardDrag(); }
       if (this.savedTaskDrag) { this.finishSavedTaskDrag(); }
     }
@@ -6676,12 +6683,45 @@ struct Index {
   }
   private navigate(section: string): void {
     this.rememberWorkspace();
-    if (section !== this.section) {
+    const changed = section !== this.section;
+    if (changed) {
       this.cancelWorkspaceRestore();
       this.queryNeedsRestore = section !== '回收站';
     }
     this.section = section; this.filter = '全部';
     this.restoreWorkspace();
+    if (changed) { this.revealWorkspace(); }
+  }
+  private stopWorkspaceReveal(): void {
+    const animator = this.workspaceRevealAnimator;
+    this.workspaceRevealAnimator = undefined;
+    this.workspaceRevealOpacity = 1;
+    if (animator) {
+      try { animator.cancel(); } catch (_) { /* The view can detach during cancellation. */ }
+    }
+  }
+  private revealWorkspace(): void {
+    this.stopWorkspaceReveal();
+    if (!this.pageAlive || !this.animateWorkspacePanels()) { return; }
+    try {
+      const animator = this.getUIContext().createAnimator({
+        duration: 180, easing: 'linear', delay: 0, begin: 0, end: 1,
+        fill: 'none', direction: 'normal', iterations: 1
+      });
+      this.workspaceRevealAnimator = animator;
+      this.workspaceRevealOpacity = 0;
+      animator.onFrame = (progress: number): void => {
+        if (this.workspaceRevealAnimator === animator) { this.workspaceRevealOpacity = progress; }
+      };
+      const finish = (): void => {
+        if (this.workspaceRevealAnimator !== animator) { return; }
+        this.workspaceRevealAnimator = undefined;
+        this.workspaceRevealOpacity = 1;
+      };
+      animator.onFinish = finish;
+      animator.onCancel = finish;
+      animator.play();
+    } catch (_) { this.stopWorkspaceReveal(); }
   }
   private animateWorkspacePanels(): boolean {
     return this.foreground && !this.textureMotionReduced && !this.settingsOpen && !this.settingsTransitionBusy;
@@ -7407,7 +7447,7 @@ struct Index {
           .header(this.WorkspaceLeading()).footer(this.WorkspaceFooter())
       }.scrollBar(BarState.Off).width('100%').height('100%').clip(true).align(Alignment.TopStart)
         .id(this.workspaceQueryPending() ? 'workspace-results' : 'workspace-scroll')
-        .opacity(this.workspaceQueryPending() ? 0 : 1).enabled(!this.workspaceQueryPending())
+        .opacity(this.workspaceQueryPending() ? 0 : this.workspaceRevealOpacity).enabled(!this.workspaceQueryPending())
         .accessibilityLevel(this.workspaceQueryPending() ? 'no-hide-descendants' : 'auto')
         .hitTestBehavior(this.workspaceQueryPending() ? HitTestMode.None : HitTestMode.Default)
         .onAppear(() => this.restoreWorkspace()).onDidScroll((): void => this.workspaceScrolled())
@@ -7427,6 +7467,7 @@ struct Index {
           }.width('100%')
         }.initialOffset({ xOffset: 0, yOffset: this.workspaceOffsets.get(this.section) ?? 0 })
           .scrollBar(BarState.Off).width('100%').height('100%').clip(true).align(Alignment.TopStart).id('workspace-scroll')
+          .opacity(this.workspaceRevealOpacity)
       }
       this.WorkspaceFooterOverlay()
     }.layoutWeight(1).height('100%').onAreaChange((_, area: Area) => { this.contentWidth = Number(area.width); })

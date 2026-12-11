@@ -8,11 +8,14 @@ const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEc
 const layoutFrame = source.match(/^class AfterLayoutFrame extends FrameCallback \{\r?\n[\s\S]*?^\}/m)?.[0];
 assert.ok(layoutFrame);
 const methods = ['acceptWorkspaceQuery', 'rememberWorkspace', 'restoreWorkspace', 'workspaceHasRestorableLayout',
-  'cancelWorkspaceRestore', 'workspaceQueryPending', 'updateWorkspaceCards'].map(name => member(name));
+  'cancelWorkspaceRestore', 'workspaceQueryPending', 'updateWorkspaceCards', 'navigate', 'animateWorkspacePanels',
+  'revealWorkspace', 'stopWorkspaceReveal'].map(name => member(name));
+const motionChanged = member('textureMotionChanged', true);
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const dataSource = readFileSync(join(__dirname, '../entry/src/main/ets/model/CardDataSource.ets'), 'utf8');
-const compiled = ts.transpileModule(dataSource + '\n' + layoutFrame + '\nexport class WorkspaceView {\n' + methods.join('\n') + '\n}', {
+const compiled = ts.transpileModule(dataSource + '\n' + layoutFrame + '\nexport class WorkspaceView {\n' +
+  [motionChanged, ...methods].join('\n') + '\n}', {
   compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, experimentalDecorators: true },
   reportDiagnostics: true
 });
@@ -26,14 +29,16 @@ function viewport() {
   const frames = [];
   const scrolls = [];
   const memberships = [];
+  const animators = [];
   const card = { id: 'card', revision: '1' };
   const workspaceCards = new exportsObject.CardDataSource();
   workspaceCards.replace('概览', [card]);
   const view = Object.assign(new exportsObject.WorkspaceView(), {
-    section: '概览', libraryScope: 'original', pageAlive: true, settingsOpen: false, queryPhase: 'ready',
+    section: '概览', libraryScope: 'original', pageAlive: true, foreground: true, settingsOpen: false, queryPhase: 'ready',
     queryNeedsRestore: false, queryRefreshing: false, queryIds: ['card'], workspaceRestoreEpoch: 0,
     workspaceOffsets: new Map(), restoringWorkspace: false, currentOffset: 487,
-    workspaceCards, workspaceResultScope: 'original:概览', keyboardMenuAnchor: '',
+    workspaceCards, workspaceResultScope: 'original:概览', keyboardMenuAnchor: '', workspaceRevealOpacity: 1,
+    finishGlassPaint() {},
     visibleCards: () => view.queryIds.length ? [card] : [],
     pageCards: () => [card],
     cardViewToken: () => 'token',
@@ -42,9 +47,20 @@ function viewport() {
       currentOffset: () => ({ yOffset: view.currentOffset }),
       scrollTo: ({ yOffset }) => { scrolls.push(yOffset); view.currentOffset = yOffset; }
     },
-    getUIContext: () => ({ postFrameCallback: frame => frames.push(frame) })
+    getUIContext: () => ({
+      postFrameCallback: frame => frames.push(frame),
+      createAnimator(options) {
+        const animator = {
+          options, playing: false, canceled: false,
+          play() { this.playing = true; },
+          cancel() { this.canceled = true; this.onFrame(1); this.onCancel(); }
+        };
+        animators.push(animator);
+        return animator;
+      }
+    })
   });
-  return { view, frames, scrolls, memberships };
+  return { view, frames, scrolls, memberships, animators };
 }
 
 const loading = { phase: 'loading', ids: [], refreshing: false };
@@ -120,5 +136,59 @@ test('retained rows never follow a pending query across a section or library cha
     Object.assign(view, scope);
     view.acceptWorkspaceQuery(loading);
     assert.equal(view.workspaceCards.totalCount(), 0);
+  }
+});
+
+test('section changes start a 180 ms reveal without restarting it for same-page updates', () => {
+  const { view, animators } = viewport();
+  view.navigate('概览');
+  assert.equal(animators.length, 0);
+  view.navigate('进行中');
+  const [first] = animators;
+  assert.equal(first.options.duration, 180);
+  assert.equal(first.options.easing, 'linear');
+  assert.equal(first.playing, true);
+  assert.equal(view.workspaceRevealOpacity, 0);
+  first.onFrame(0.4);
+  view.acceptWorkspaceQuery(loading);
+  view.acceptWorkspaceQuery(ready);
+  view.navigate('进行中');
+  assert.equal(animators.length, 1);
+  assert.equal(view.workspaceRevealOpacity, 0.4);
+
+  view.navigate('收藏');
+  const second = animators[1];
+  assert.ok(second.playing && first.canceled);
+  assert.equal(view.workspaceRevealOpacity, 0);
+  first.onFrame(0.8);
+  first.onFinish();
+  assert.equal(view.workspaceRevealOpacity, 0);
+  second.onFinish();
+  assert.equal(view.workspaceRevealOpacity, 1);
+  assert.equal(view.workspaceRevealAnimator, undefined);
+});
+
+test('reduced motion and a detached or background view settle at full opacity', () => {
+  const { view: reduced, animators: reducedAnimators } = viewport();
+  reduced.navigate('进行中');
+  reducedAnimators[0].onFrame(0.4);
+  reduced.textureMotionChanged(true);
+  assert.equal(reducedAnimators[0].canceled, true);
+  assert.equal(reduced.workspaceRevealOpacity, 1);
+  reduced.navigate('收藏');
+  assert.equal(reducedAnimators.length, 1);
+
+  for (const state of [{ pageAlive: false }, { foreground: false }]) {
+    const { view, animators } = viewport();
+    view.navigate('进行中');
+    const [first] = animators;
+    first.onFrame(0.4);
+    Object.assign(view, state);
+    view.navigate('收藏');
+    assert.equal(view.section, '收藏');
+    assert.equal(animators.length, 1);
+    assert.equal(first.canceled, true);
+    first.onFrame(0.2);
+    assert.equal(view.workspaceRevealOpacity, 1);
   }
 });
