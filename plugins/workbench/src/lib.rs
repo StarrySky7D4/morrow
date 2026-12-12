@@ -152,6 +152,87 @@ impl Idea {
         }
     }
 }
+fn matches_validated_idea(
+    idea: &Idea,
+    section: &str,
+    filter: &str,
+    needle: &str,
+) -> Result<bool, &'static str> {
+    if idea.deleted {
+        return Ok(false);
+    }
+    let in_section = match section {
+        "灵感收件箱" => idea.category == "灵感",
+        "小项目" => idea.category == "进行中",
+        "实验室" => idea.category == "实验",
+        "已收藏" => idea.favorite,
+        "概览" => true,
+        _ => return Err("unknown section"),
+    };
+    let passes_filter = match filter {
+        "全部" => true,
+        "有待办" => idea.todos.iter().any(|t| !idea.completed.contains(t)),
+        "含附件" => !idea.assets.is_empty(),
+        "仅收藏" => idea.favorite,
+        "图像" => idea
+            .assets
+            .iter()
+            .any(|a| matches!(a.kind.as_str(), "image" | "gif")),
+        "音视频" => idea
+            .assets
+            .iter()
+            .any(|a| matches!(a.kind.as_str(), "audio" | "video")),
+        "文件" => idea.assets.iter().any(|a| a.kind == "file"),
+        "文字" => idea.assets.is_empty(),
+        stage => {
+            (if section == "小项目" {
+                idea.project_stage()
+            } else {
+                &idea.stage
+            }) == stage
+        }
+    };
+    Ok(in_section
+        && passes_filter
+        && matches_query_text(
+            needle,
+            &idea.title,
+            &idea.description,
+            &idea.hypothesis,
+            &idea.conclusion,
+            idea.assets.iter().map(|a| a.name.as_str()),
+        ))
+}
+
+fn matches_query_text<'a>(
+    needle: &str,
+    title: &str,
+    description: &str,
+    hypothesis: &str,
+    conclusion: &str,
+    asset_names: impl Iterator<Item = &'a str>,
+) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    // Keep the original separators (including the last space without
+    // assets) and Unicode contextual casing across the entire string.
+    let mut text = String::with_capacity(
+        title.len() + description.len() + hypothesis.len() + conclusion.len() + 4,
+    );
+    for part in [title, description, hypothesis, conclusion] {
+        text.push_str(part);
+        text.push(' ');
+    }
+    for (index, name) in asset_names.enumerate() {
+        if index != 0 {
+            text.push(' ');
+        }
+        text.push_str(name);
+    }
+    text.to_lowercase().contains(needle)
+}
+
 pub fn execute(r: Request) -> Result<Response, &'static str> {
     if r.action == Action::Query {
         if r.ideas.len() > 128 || r.text.len() > 16384 {
@@ -161,54 +242,7 @@ pub fn execute(r: Request) -> Result<Response, &'static str> {
         let mut matches = Vec::new();
         for idea in &r.ideas {
             idea.validate()?;
-            if idea.deleted {
-                continue;
-            }
-            let section = match r.section.as_str() {
-                "灵感收件箱" => idea.category == "灵感",
-                "小项目" => idea.category == "进行中",
-                "实验室" => idea.category == "实验",
-                "已收藏" => idea.favorite,
-                "概览" => true,
-                _ => return Err("unknown section"),
-            };
-            let filter = match r.filter.as_str() {
-                "全部" => true,
-                "有待办" => idea.todos.iter().any(|t| !idea.completed.contains(t)),
-                "含附件" => !idea.assets.is_empty(),
-                "仅收藏" => idea.favorite,
-                "图像" => idea
-                    .assets
-                    .iter()
-                    .any(|a| matches!(a.kind.as_str(), "image" | "gif")),
-                "音视频" => idea
-                    .assets
-                    .iter()
-                    .any(|a| matches!(a.kind.as_str(), "audio" | "video")),
-                "文件" => idea.assets.iter().any(|a| a.kind == "file"),
-                "文字" => idea.assets.is_empty(),
-                stage => {
-                    (if r.section == "小项目" {
-                        idea.project_stage()
-                    } else {
-                        &idea.stage
-                    }) == stage
-                }
-            };
-            let searchable = format!(
-                "{} {} {} {} {}",
-                idea.title,
-                idea.description,
-                idea.hypothesis,
-                idea.conclusion,
-                idea.assets
-                    .iter()
-                    .map(|a| a.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            )
-            .to_lowercase();
-            if section && filter && searchable.contains(&q) {
+            if matches_validated_idea(idea, &r.section, &r.filter, &q)? {
                 matches.push(idea);
             }
         }

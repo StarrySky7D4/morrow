@@ -118,42 +118,56 @@ fn unique_ids<'a>(ids: impl Iterator<Item = &'a str>) -> Result<(), &'static str
     }
     Ok(())
 }
-pub fn sort_key(candidate: &Candidate) -> Result<SortKey, &'static str> {
+enum Decoded {
+    Legacy(crate::Idea),
+    Tasks(tasks_v2::Properties),
+}
+
+impl Decoded {
+    fn favorite(&self) -> bool {
+        match self {
+            Self::Legacy(idea) => idea.favorite,
+            Self::Tasks(properties) => properties.favorite,
+        }
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static CANDIDATE_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn decode_candidate(candidate: &Candidate) -> Result<Decoded, &'static str> {
+    #[cfg(test)]
+    CANDIDATE_DECODES.set(CANDIDATE_DECODES.get() + 1);
     if !crate::valid_id(&candidate.id)
         || candidate.title.len() > 16384
         || candidate.properties.len() > MAX_BYTES
     {
         return Err("invalid query candidate");
     }
-    let favorite = match candidate.format_version {
-        1 => persistence::decode(&candidate.id, &candidate.title, &candidate.properties)?.favorite,
-        2 => tasks_v2::decode(&candidate.id, &candidate.title, &candidate.properties)?.favorite,
-        _ => return Err("unsupported query format"),
-    };
+    match candidate.format_version {
+        1 => persistence::decode(&candidate.id, &candidate.title, &candidate.properties)
+            .map(Decoded::Legacy),
+        2 => tasks_v2::decode(&candidate.id, &candidate.title, &candidate.properties)
+            .map(Decoded::Tasks),
+        _ => Err("unsupported query format"),
+    }
+}
+pub fn sort_key(candidate: &Candidate) -> Result<SortKey, &'static str> {
+    let favorite = decode_candidate(candidate)?.favorite();
     Ok(SortKey {
         id: candidate.id.clone(),
         title: candidate.title.clone(),
         favorite,
     })
 }
-fn v1_matches(c: &Conditions, candidate: &Candidate) -> Result<bool, &'static str> {
-    let idea = persistence::decode(&candidate.id, &candidate.title, &candidate.properties)?;
-    let response = crate::execute(crate::Request {
-        action: crate::Action::Query,
-        current: Default::default(),
-        proposed: Default::default(),
-        text: c.text.clone(),
-        flag: false,
-        now_ms: 0,
-        ideas: vec![idea],
-        section: c.section.clone(),
-        filter: c.filter.clone(),
-        sort: "最近添加".into(),
-    })?;
-    Ok(response.ids.len() == 1)
-}
-fn v2_matches(c: &Conditions, candidate: &Candidate) -> Result<bool, &'static str> {
-    let p = tasks_v2::decode(&candidate.id, &candidate.title, &candidate.properties)?;
+fn v2_matches(
+    c: &Conditions,
+    title: &str,
+    p: &tasks_v2::Properties,
+    needle: &str,
+) -> Result<bool, &'static str> {
     if p.deleted {
         return Ok(false);
     }
@@ -165,10 +179,12 @@ fn v2_matches(c: &Conditions, candidate: &Candidate) -> Result<bool, &'static st
         "概览" => true,
         _ => return Err("unknown section"),
     };
-    let projection = tasks_v2::project_validated(&p);
     let filter = match c.filter.as_str() {
         "全部" => true,
-        "有待办" => projection.incomplete > 0 || projection.ambiguous > 0,
+        "有待办" => {
+            let projection = tasks_v2::project_validated(p);
+            projection.incomplete > 0 || projection.ambiguous > 0
+        }
         "含附件" => !p.assets.is_empty(),
         "仅收藏" => p.favorite,
         "图像" => p
@@ -183,20 +199,16 @@ fn v2_matches(c: &Conditions, candidate: &Candidate) -> Result<bool, &'static st
         "文字" => p.assets.is_empty(),
         stage => p.stage == stage, // V2 never infers stage from legacy checklist text.
     };
-    let searchable = format!(
-        "{} {} {} {} {}",
-        candidate.title,
-        p.description,
-        p.hypothesis,
-        p.conclusion,
-        p.assets
-            .iter()
-            .map(|a| a.name.as_str())
-            .collect::<Vec<_>>()
-            .join(" "),
-    )
-    .to_lowercase();
-    Ok(section && filter && searchable.contains(&c.text.to_lowercase()))
+    Ok(section
+        && filter
+        && crate::matches_query_text(
+            needle,
+            title,
+            &p.description,
+            &p.hypothesis,
+            &p.conclusion,
+            p.assets.iter().map(|a| a.name.as_str()),
+        ))
 }
 fn sort_keys(sort: &str, keys: &mut [SortKey]) -> Result<(), &'static str> {
     valid_sort(sort)?;
@@ -208,6 +220,11 @@ fn sort_keys(sort: &str, keys: &mut [SortKey]) -> Result<(), &'static str> {
     }
     Ok(())
 }
+fn validate_filter(conditions: &Conditions, candidates: &[Candidate]) -> Result<(), &'static str> {
+    valid_conditions(conditions)?;
+    unique_ids(candidates.iter().map(|candidate| candidate.id.as_str()))
+}
+
 /// Validate a request before encoding it, without running filtering or sorting.
 /// Host page fitting calls this repeatedly, so keep business execution separate.
 pub fn validate_request(request: &Request) -> Result<(), &'static str> {
@@ -217,10 +234,9 @@ pub fn validate_request(request: &Request) -> Result<(), &'static str> {
             conditions,
             candidates,
         } => {
-            valid_conditions(conditions)?;
-            unique_ids(candidates.iter().map(|candidate| candidate.id.as_str()))?;
+            validate_filter(conditions, candidates)?;
             for candidate in candidates {
-                sort_key(candidate)?;
+                decode_candidate(candidate)?;
             }
         }
         Request::Sort { sort, keys } => {
@@ -240,21 +256,29 @@ pub fn execute(request: Request) -> Result<Response, &'static str> {
             conditions,
             candidates,
         } => {
-            valid_conditions(&conditions)?;
-            if candidates.len() > MAX_ITEMS {
-                return Err("query item budget");
-            }
-            unique_ids(candidates.iter().map(|c| c.id.as_str()))?;
+            validate_filter(&conditions, &candidates)?;
+            let needle = conditions.text.to_lowercase();
             let mut selected = Vec::new();
-            for candidate in &candidates {
-                let key = sort_key(candidate)?;
-                let matches = match candidate.format_version {
-                    1 => v1_matches(&conditions, candidate)?,
-                    2 => v2_matches(&conditions, candidate)?,
-                    _ => return Err("unsupported query format"),
+            for candidate in candidates {
+                // Decode and validate even deleted and nonmatching cards.
+                // Never retain a second page of decoded bodies or re-encode
+                // their potentially extended protobufs for filtering.
+                let decoded = decode_candidate(&candidate)?;
+                let matches = match &decoded {
+                    Decoded::Legacy(idea) => crate::matches_validated_idea(
+                        idea,
+                        &conditions.section,
+                        &conditions.filter,
+                        &needle,
+                    )?,
+                    Decoded::Tasks(p) => v2_matches(&conditions, &candidate.title, p, &needle)?,
                 };
                 if matches {
-                    selected.push(key);
+                    selected.push(SortKey {
+                        id: candidate.id,
+                        title: candidate.title,
+                        favorite: decoded.favorite(),
+                    });
                 }
             }
             sort_keys(&conditions.sort, &mut selected)?;

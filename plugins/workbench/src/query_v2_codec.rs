@@ -107,7 +107,9 @@ fn encode_wire(request: &Request) -> Result<Vec<u8>, &'static str> {
     }
     Ok(bytes)
 }
-pub fn decode_request(bytes: &[u8]) -> Result<Request, &'static str> {
+// Private framing only. Callers must check the canonical wire encoding and
+// validate request semantics before returning a request or any result.
+fn parse_request(bytes: &[u8]) -> Result<Request, &'static str> {
     let message = frame(bytes)?;
     let r = message
         .get_root::<wire::request::Reader>()
@@ -164,9 +166,20 @@ pub fn decode_request(bytes: &[u8]) -> Result<Request, &'static str> {
             }
         }
     };
-    if encode_request(&request)? != bytes {
+    Ok(request)
+}
+
+fn check_wire(request: &Request, bytes: &[u8]) -> Result<(), &'static str> {
+    if encode_wire(request)? != bytes {
         return Err("noncanonical query request");
     }
+    Ok(())
+}
+
+pub fn decode_request(bytes: &[u8]) -> Result<Request, &'static str> {
+    let request = parse_request(bytes)?;
+    query_v2::validate_request(&request)?;
+    check_wire(&request, bytes)?;
     Ok(request)
 }
 pub fn encode_response(response: &Response) -> Result<Vec<u8>, &'static str> {
@@ -216,6 +229,18 @@ pub fn decode_response(bytes: &[u8]) -> Result<Response, &'static str> {
     Ok(response)
 }
 pub fn process(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
-    let request = decode_request(bytes)?;
+    let request = parse_request(bytes)?;
+    query_v2::input_budget(&request)?;
+    let canonical = check_wire(&request, bytes);
+    // On canonical filters, execute checks every candidate while matching it.
+    // Keep the original error precedence for malformed frames and sort keys.
+    if canonical.is_err() || matches!(request, Request::Sort { .. }) {
+        query_v2::validate_request(&request)?;
+    }
+    canonical?;
     encode_response(&query_v2::execute(request)?)
 }
+
+#[cfg(test)]
+#[path = "query_v2_codec_tests.rs"]
+mod tests;
