@@ -3,6 +3,8 @@
 Uses a fresh synthetic library and framework-injected input. Does not certify
 physical input, full P3, a VM runner, or release qualification. The resume
 scenario separately verifies eight original clients for new and V2 cards.
+--supervised also requires the Windows supervisor's durable release for every
+normal close. It cannot be used for the direct retirement or disk-full fixtures.
 """
 from __future__ import annotations
 import argparse
@@ -59,12 +61,58 @@ def check_windows_build_cache() -> None:
         raise ValueError('Existing Windows install destination is not the repository default')
 
 
+def verify_first_create(phases: list[dict], *, supervised: bool) -> None:
+    """Bind the original withheld save to two independent UI discoveries."""
+    if [p['phase'] for p in phases] != ['first-lost', 'first-discover', 'first-verify']:
+        raise ValueError('Missing first Create phase')
+    original = phases[0]['result']
+    identity = original['identity']
+    digest = identity['commit_digest']
+    if (identity['source_revision'] != '0' or identity['business_revision'] != '1'
+            or not all(isinstance(identity[k], str) and identity[k]
+                       for k in ('card_id', 'draft_id', 'operation', 'request_base64'))
+            or not isinstance(digest, list) or len(digest) != 32
+            or any(type(x) is not int or not 0 <= x <= 255 for x in digest)):
+        raise ValueError('Invalid first Create identity')
+    original_bytes = json.dumps(identity, sort_keys=True)
+    fault = ('withheld_first_create_reply_then_ordered_supervisor_close' if supervised
+             else 'withheld_first_create_reply_then_transport_eof')
+    if (type(original['business_submissions']) is not int or original['business_submissions'] != 1
+            or original['prepare_close_refused'] is not True or original['product_close_refused'] is not True
+            or original['dirty_successor_claimed_durable'] is not False or original['selected_path_deleted'] is not True
+            or original['fault'] != fault
+            or type(original['original_transport_exit']) is not int or original['original_transport_exit'] != 0):
+        raise ValueError('Missing first Create fault proof')
+    clients = set()
+    for n, phase in enumerate(phases):
+        result = phase['result']
+        if (phase['window']['pid'] != result['pid'] or result['pid'] in clients
+                or result['phase'] != phase['phase'] or result['complete'] is not True
+                or json.dumps(result['identity'], sort_keys=True) != original_bytes):
+            raise ValueError('Changed first Create receipt or unexpected submission')
+        clients.add(result['pid'])
+        if n and (result['previous_pid'] != original['pid']
+                  or result['discovery'] != 'workbench_menu_before_diagnostics'
+                  or result['resume_offered'] is not False
+                  or result['observed_revision'] != '1' or 'business_submissions' in result
+                  or any(type(result[k]) is not int or result[k] != 0
+                         for k in ('v2_recovery_count', 'save_controls', 'active_sessions'))
+                  or result['attachment_sha256'] != hashlib.sha256(bytes([31, 4, 255, 7])).hexdigest()):
+            raise ValueError('Invalid first Create recovery evidence')
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True, help='New evidence directory; never reused')
-    parser.add_argument('--scenario', choices=('history', 'resume', 'faults', 'retirement', 'diskfull', 'reselection', 'committed-history', 'import-cleanup', 'ui-context', 'workspace', 'capacity'), default='history')
+    parser.add_argument('--scenario', choices=('history', 'resume', 'faults', 'retirement', 'diskfull', 'reselection', 'committed-history', 'import-cleanup', 'ui-context', 'workspace', 'capacity', 'first-create'), default='history')
     parser.add_argument('--rust-toolchain', default='1.96.0')
+    parser.add_argument('--supervised', action='store_true',
+                        help='Use a managed test library and verify Windows supervisor release')
     args = parser.parse_args()
+    if args.supervised and args.scenario in ('retirement', 'diskfull'):
+        parser.error('This fault fixture requires its original direct transport')
+    if args.supervised:
+        from editor_supervision import verify_phase
     if os.name != 'nt':
         parser.error('Requires actual Windows application execution')
     flutter = shutil.which('flutter.bat') or shutil.which('flutter')
@@ -97,6 +145,12 @@ def main() -> int:
         CARGO_INCREMENTAL='0', CARGO_BUILD_JOBS='1', CMAKE_BUILD_PARALLEL_LEVEL='2',
         DART_DATA_HOME=str(output/'dart-data'), MORROW_WORKBENCH_HOST=str(host),
         MORROW_WORKBENCH_PACKAGE=str(package), MORROW_DRAFT_REVIEW_ROOT=str(output/'content'))
+    # An inherited environment variable cannot opt a direct fixture into
+    # supervision. Use the same binaries as the ordinary Windows build.
+    environment.pop('MORROW_DRAFT_REVIEW_SUPERVISOR', None)
+    if args.supervised:
+        supervisor = host.with_name('morrow-workbench-supervisor.exe')
+        selected_environment['MORROW_DRAFT_REVIEW_SUPERVISOR'] = str(supervisor)
     environment.update(selected_environment)
     if args.scenario in ('retirement', 'diskfull'):
         python = environment.get('MORROW_CLOSE_TEST_PYTHON')
@@ -131,6 +185,7 @@ def main() -> int:
     selected_phases = {
         'history': ('seed', 'recover', 'retire', 'archive', 'history', 'live-retire'),
         'resume': tuple(f'{kind}-{step}' for kind in ('new', 'v2') for step in ('seed', 'edit', 'commit', 'verify')),
+        'first-create': ('first-lost', 'first-discover', 'first-verify'),
         'faults': ('business', 'prepare', 'complete', 'child', 'retire'),
         'retirement': ('fail', 'recover', 'verify'),
         'diskfull': ('full', 'verify'),
@@ -144,6 +199,7 @@ def main() -> int:
     selected_test = {
         'history': TEST,
         'resume': 'integration_test/editor_draft_resume_windows_test.dart',
+        'first-create': 'integration_test/editor_draft_fault_windows_test.dart',
         'faults': 'integration_test/editor_draft_fault_windows_test.dart',
         'retirement': 'integration_test/editor_draft_retirement_windows_test.dart',
         'diskfull': 'integration_test/editor_draft_disk_full_windows_test.dart',
@@ -195,6 +251,19 @@ def main() -> int:
             client_artifacts = dict(executable=pin(executable), kernel=pin(installed_kernel),
                 engine=pin(executable.parent/'flutter_windows.dll'))
             artifacts = dict(host=pin(host), package=pin(package), theme=pin(theme))
+            if args.supervised:
+                artifacts['supervisor'] = pin(supervisor)
+                for label in ('host', 'supervisor', 'package'):
+                    artifact = artifacts[label]
+                    installed = executable.parent
+                    if label == 'package':
+                        installed = installed/'plugins'
+                    installed = installed/Path(artifact['path']).name
+                    if (installed.resolve(strict=True) != installed or
+                            pin(installed)['sha256'] != artifact['sha256']):
+                        raise RuntimeError('Installed editor artifact mismatch: ' + label)
+                row['supervision'] = verify_phase(
+                    content, args.scenario, phase, window['pid'], artifacts, phases)
             if not phases:
                 originals = artifacts
                 save('original-artifacts.json', originals)
@@ -205,6 +274,8 @@ def main() -> int:
                 pid=window['pid'])), flush=True)
         if len({phase['window']['pid'] for phase in phases}) != len(selected_phases):
             raise RuntimeError('Expected distinct independent client processes')
+        if args.scenario == 'first-create':
+            verify_first_create(phases, supervised=args.supervised)
     except Exception as error:
         failure = dict(kind=type(error).__name__, detail=str(error))
     after = source_snapshot()
@@ -217,16 +288,21 @@ def main() -> int:
         retirement='NATIVE_WINDOWS_FORMAL_RETIREMENT_FAILURE_RESTART_SCOPED_PASS',
         diskfull='NATIVE_WINDOWS_FORMAL_DISK_FULL_RECOVERY_RESTART_SCOPED_PASS',
         reselection='NATIVE_WINDOWS_FORMAL_ATTACHMENT_RESELECTION_RESTART_SCOPED_PASS',
-        **{'committed-history': 'NATIVE_WINDOWS_FORMAL_COMMITTED_PARENT_HISTORY_RESTART_SCOPED_PASS',
+        **{'first-create': 'NATIVE_WINDOWS_FIRST_CREATE_LOST_RECEIPT_RESTART_SCOPED_PASS',
+           'committed-history': 'NATIVE_WINDOWS_FORMAL_COMMITTED_PARENT_HISTORY_RESTART_SCOPED_PASS',
            'import-cleanup': 'NATIVE_WINDOWS_FORMAL_IMPORT_CLEANUP_LOST_REPLY_SCOPED_PASS',
            'ui-context': 'NATIVE_WINDOWS_FORMAL_LOCALE_FONT_PENDING_COMMIT_SCOPED_PASS',
            'workspace': 'NATIVE_WINDOWS_FORMAL_TWO_WORKSPACE_HANDOFF_SCOPED_PASS',
            'capacity': 'NATIVE_WINDOWS_FORMAL_CAPACITY_HISTORY_RESTART_SCOPED_PASS'})
     save('result.json', dict(status=statuses[args.scenario]
         if failure is None else 'FAILED_NOT_ACCEPTED', phases=phases, failure=failure,
+        host_mode='supervised' if args.supervised else 'direct',
+        managed_library_requested=args.supervised,
+        supervised_release_verified=args.supervised and failure is None,
         source_unchanged=before == after, physical_input_accepted=False, rendered_pixels_verified=False,
         retained_packages=retained, guest_source_accepted=False,
         editable_restart_accepted=args.scenario == 'resume' and failure is None,
+        first_create_lost_receipt_restart_accepted=args.scenario == 'first-create' and failure is None,
         formal_receipt_loss_accepted=args.scenario == 'faults' and failure is None,
         retirement_failure_restart_accepted=args.scenario == 'retirement' and failure is None,
         disk_full_recovery_restart_accepted=args.scenario == 'diskfull' and failure is None,

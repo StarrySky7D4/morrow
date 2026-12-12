@@ -2,6 +2,7 @@
 // library and evidence files cross process boundaries; no capture owner does.
 import 'dart:convert';
 import 'dart:io';
+
 import 'package:crypto/crypto.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -17,8 +18,10 @@ import 'package:morrow_studio/plugins/editor_session.dart';
 import 'package:morrow_studio/plugins/studio_storage.dart';
 import 'package:morrow_studio/plugins/versioned_editor_adapter.dart';
 import 'package:morrow_studio/plugins/workbench_native.dart';
+
 import 'package:morrow_studio/plugins/workbench_backend.dart';
 import 'editor_draft_review_process_test.dart' as fixture;
+import 'fixtures/editor_workbench.dart';
 
 final rootPath = fixture.rootPath, phase = fixture.phase;
 final available =
@@ -90,7 +93,7 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
       Idea? baseline;
       await t.runAsync(() async {
         expect(await store.exists(), action != 'seed');
-        host = await RustWorkbench.open(
+        host = await openEditorWorkbench(
           executable: fixture.hostPath!,
           package: fixture.packagePath!,
           directory: store,
@@ -427,7 +430,7 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
           });
         }
       }
-      await fixture.native(t, host.close());
+      await fixture.native(t, closeEditorWorkbench(host));
       result['complete'] = true;
       await t.runAsync(
         () => File(

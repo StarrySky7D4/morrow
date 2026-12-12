@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+
 import 'package:crypto/crypto.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,7 +11,9 @@ import 'package:morrow_studio/plugins/editor_draft.dart';
 import 'package:morrow_studio/plugins/editor_draft_codec.dart';
 import 'package:morrow_studio/plugins/studio_storage.dart';
 import 'package:morrow_studio/plugins/workbench_native.dart';
+
 import 'fixtures/editor_draft_handoff_proposal_fixture.dart';
+import 'fixtures/editor_workbench.dart';
 
 final hostPath = Platform.environment['MORROW_WORKBENCH_HOST'];
 final packagePath = Platform.environment['MORROW_WORKBENCH_PACKAGE'];
@@ -105,15 +108,15 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
             expect(await directory.exists(), false);
             await directory.create(recursive: true);
           }
-          backend = await RustWorkbench.open(
+          backend = await openEditorWorkbench(
             executable: hostPath!,
             package: packagePath!,
             directory: directory,
           );
           proposal = await seedHandoffProposal(backend!, directory);
           await backend!.editorDraftHandoffProposals.prepare(proposal);
-          await backend!.close();
-          backend = await RustWorkbench.open(
+          await closeEditorWorkbench(backend!);
+          backend = await openEditorWorkbench(
             executable: hostPath!,
             package: packagePath!,
             directory: directory,
@@ -121,7 +124,7 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
           storage = await RustStudioStorage.open(backend!);
           final otherDirectory = Directory('${directory.path}-other');
           expect(await otherDirectory.exists(), false);
-          other = await RustWorkbench.open(
+          other = await openEditorWorkbench(
             executable: hostPath!,
             package: packagePath!,
             directory: otherDirectory,
@@ -319,10 +322,10 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
         expect(t.takeException(), isNull);
         final childBytes = EditorDraftCodec.encodeWrite(child.request);
         await t.pumpWidget(const SizedBox());
-        await native(t, () => backend!.close());
+        await native(t, () => closeEditorWorkbench(backend!));
         backend = await native(
           t,
-          () => RustWorkbench.open(
+          () => openEditorWorkbench(
             executable: hostPath!,
             package: packagePath!,
             directory: directory,
@@ -367,8 +370,8 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
         if (completed) {
           await t.pumpWidget(const SizedBox());
           await native(t, () async {
-            await backend?.close();
-            await other?.close();
+            await closeEditorWorkbench(backend!);
+            await closeEditorWorkbench(other!);
           });
         }
       }

@@ -21,6 +21,8 @@ import 'package:morrow_studio/plugins/editor_session.dart';
 import 'package:morrow_studio/plugins/studio_storage.dart';
 import 'package:morrow_studio/plugins/workbench_native.dart';
 
+import 'fixtures/editor_workbench.dart';
+
 final hostPath = Platform.environment['MORROW_WORKBENCH_HOST'];
 final packagePath = Platform.environment['MORROW_WORKBENCH_PACKAGE'];
 final rootPath = Platform.environment['MORROW_DRAFT_REVIEW_ROOT'];
@@ -148,7 +150,7 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
         } else {
           expect(await store.exists(), isTrue);
         }
-        host = await RustWorkbench.open(
+        host = await openEditorWorkbench(
           executable: hostPath!,
           package: packagePath!,
           directory: store,
@@ -282,7 +284,7 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
           ),
         );
         await t.runAsync(unselected.delete);
-        await native(t, host!.close());
+        await native(t, closeEditorWorkbench(host!));
         await t.runAsync(
           () => File('${root.path}/seed.json').writeAsString(
             jsonEncode({
@@ -464,7 +466,7 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
           );
         }
         await t.pumpWidget(const SizedBox());
-        await native(t, host!.close());
+        await native(t, closeEditorWorkbench(host!));
         await t.runAsync(
           () => File('${root.path}/${phase!}-review.json').writeAsString(
             jsonEncode({
@@ -603,7 +605,7 @@ Future<void> _historyMaintenance(
   expect(await native(t, host.loadWorkspaceContent()), isEmpty);
   expect(host.editorDraftWorkspace.sessions, isEmpty);
   await t.pumpWidget(const SizedBox());
-  await native(t, host.close());
+  await native(t, closeEditorWorkbench(host));
   await t.runAsync(
     () => File('${root.path}/$phase.json').writeAsString(
       jsonEncode({
@@ -726,7 +728,7 @@ Future<void> _retireLiveOwner(
   expect(await native(t, host.loadWorkspaceContent()), isEmpty);
   final closing = await native(t, host.prepareEditorDraftClose());
   await native(t, host.finishEditorDraftClose(closing));
-  await native(t, host.close());
+  await native(t, closeEditorWorkbench(host));
   await t.runAsync(
     () => File('${root.path}/live-retire.json').writeAsString(
       jsonEncode({

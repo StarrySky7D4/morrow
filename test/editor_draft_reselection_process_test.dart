@@ -2,6 +2,7 @@
 // Windows-client restart. File choices are framework supplied, not physical.
 import 'dart:convert';
 import 'dart:io';
+
 import 'package:crypto/crypto.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
@@ -13,9 +14,11 @@ import 'package:morrow_studio/editor_draft_history_dialog.dart';
 import 'package:morrow_studio/plugins/editor_draft.dart';
 import 'package:morrow_studio/plugins/editor_draft_codec.dart';
 import 'package:morrow_studio/plugins/workbench_native.dart';
+
 import 'editor_draft_review_process_test.dart' as fixture;
 import 'editor_draft_resume_process_test.dart' show controllers;
 import 'fixtures/editor_draft_reply_faults.dart';
+import 'fixtures/editor_workbench.dart';
 
 final rootPath = fixture.rootPath, phase = fixture.phase;
 final available =
@@ -56,7 +59,7 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
       await t.runAsync(() async {
         expect(await store.exists(), phase != 'reselect');
         await root.create(recursive: true);
-        host = await RustWorkbench.open(
+        host = await openEditorWorkbench(
           executable: fixture.hostPath!,
           package: fixture.packagePath!,
           directory: store,
@@ -619,7 +622,7 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
       final prepared = await fixture.native(t, host.prepareEditorDraftClose());
       await t.pumpWidget(const SizedBox());
       await fixture.native(t, host.finishEditorDraftClose(prepared));
-      await fixture.native(t, host.close());
+      await fixture.native(t, closeEditorWorkbench(host));
       result['complete'] = true;
       await t.runAsync(
         () => File(

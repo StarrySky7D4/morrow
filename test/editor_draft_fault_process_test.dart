@@ -2,6 +2,7 @@
 // selected acknowledgement withheld after its actual effect. Evidence remains.
 import 'dart:convert';
 import 'dart:io';
+
 import 'package:crypto/crypto.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -11,12 +12,15 @@ import 'package:morrow_studio/plugins/editor_draft.dart';
 import 'package:morrow_studio/plugins/editor_draft_codec.dart';
 import 'package:morrow_studio/plugins/editor_draft_owner.dart';
 import 'package:morrow_studio/plugins/workbench_native.dart';
+
 import 'editor_draft_review_process_test.dart' as fixture;
 import 'editor_draft_resume_process_test.dart' show controllers;
 import 'fixtures/editor_draft_reply_faults.dart';
+import 'fixtures/editor_workbench.dart';
+import 'fixtures/first_create_receipt.dart';
 
 final rootPath = fixture.rootPath, phase = fixture.phase;
-final faultStage = phase == 'context' ? 'business' : phase;
+final faultStage = phase == 'context' || phase == 'first-lost' ? 'business' : phase;
 final available =
     Platform.isWindows &&
     fixture.hostPath != null &&
@@ -29,6 +33,9 @@ final available =
       'child',
       'retire',
       'imports',
+      'first-lost',
+      'first-discover',
+      'first-verify',
       'context',
     ].contains(phase);
 
@@ -44,6 +51,10 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
         addTearDown(t.view.reset);
       }
       final root = Directory(rootPath!), store = Directory('$rootPath/store');
+      if (phase == 'first-discover' || phase == 'first-verify') {
+        await discoverFirstCreate(t, root, store, phase!);
+        return;
+      }
       final target = 'formal-lost-$phase';
       late RustWorkbench host;
       late EditorDraftOwner owner;
@@ -64,7 +75,7 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
       await t.runAsync(() async {
         expect(await store.exists(), false);
         await root.create(recursive: true);
-        host = await RustWorkbench.open(
+        host = await openEditorWorkbench(
           executable: fixture.hostPath!,
           package: fixture.packagePath!,
           directory: store,
@@ -153,6 +164,10 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
       expect(proof.committedRevision, BigInt.one);
       // Inspecting the durable original is read-only and leaves the live UI intact.
       expect(fields[1].value, afterSubmit);
+      if (phase == 'first-lost') {
+        await loseFirstCreateClient(t, root, host, owner, proof, editor.saves);
+        return;
+      }
       if (phase == 'context') {
         final originalControllers = List<TextEditingController>.of(fields);
         final originalRequest = EditorDraftCodec.encodeWrite(
@@ -269,11 +284,11 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
       final prepared = await fixture.native(t, host.prepareEditorDraftClose());
       await t.pumpWidget(const SizedBox());
       await fixture.native(t, host.finishEditorDraftClose(prepared));
-      await fixture.native(t, host.close());
+      await fixture.native(t, closeEditorWorkbench(host));
       // A fresh actual host reopens only the durable library, not the old owner.
       final reopened = await fixture.native(
         t,
-        RustWorkbench.open(
+        openEditorWorkbench(
           executable: fixture.hostPath!,
           package: fixture.packagePath!,
           directory: store,
@@ -309,7 +324,7 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
         ),
       );
       expect(restoredProof.digest, proof.digest);
-      await fixture.native(t, reopened.close());
+      await fixture.native(t, closeEditorWorkbench(reopened));
       await t.runAsync(
         () => File('${root.path}/$phase.json').writeAsString(
           jsonEncode({
