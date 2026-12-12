@@ -27,7 +27,8 @@ function chromeSource() {
   assert.deepEqual(file.parseDiagnostics, []);
   const component = file.statements.find(n => n.name?.text === 'CodexAssistant');
   const methods = ['useSystemKeyboard', 'canEditSessions', 'requestBusy', 'chat', 'activeChats', 'ComposerIcon',
-    'ConversationHeader', 'References', 'ComposerField', 'modelPickerLabel', 'Compose', 'sessionLabel', 'SessionBar', 'build'];
+    'ConversationHeader', 'referenceChips', 'removeLink', 'References', 'ComposerField', 'modelPickerLabel', 'Compose',
+    'sessionLabel', 'SessionBar', 'build'];
   const bodies = methods.map(name => {
     const member = component.members.find(m => m.name?.text === name);
     const start = member.name.getStart(file);
@@ -53,6 +54,7 @@ vm.runInNewContext(compile(source('model/UiStrings.ets')), { exports: translatio
 
 function mount(props = {}) {
   const nodes = [], actions = [];
+  const keys = new Map();
   let parent;
   function record(type, value) {
     const node = { type, value, parent };
@@ -68,7 +70,11 @@ function mount(props = {}) {
     if (type === 'StyledInputFrame') chain.children(value.content);
     return chain;
   }
-  const globals = { exports: {}, ...translations, codexActions: ['ask'], ForEach: (items, draw) => items.forEach(draw) };
+  const globals = { exports: {}, ...translations, codexActions: ['ask'], alpha: color => color,
+    ForEach: (items, draw, key) => items.forEach(item => {
+      if (key) keys.set(item.id, key(item));
+      draw(item);
+    }) };
   for (const name of [...containers, 'Text', 'Select', 'TextArea', 'StyledInputFrame', 'Divider', 'CodexTranscript', 'HardwareKeyboard']) {
     globals[name] = arg => record(name, arg);
   }
@@ -76,7 +82,7 @@ function mount(props = {}) {
     'FlexWrap', 'ItemAlign', 'Alignment', 'BarState', 'MaxLinesMode']) globals[name] = {};
   vm.runInNewContext(chrome, globals);
   const view = Object.assign(new globals.exports.Chrome(), {
-    locale: 'zh', active: true, catalog: { ready: true }, digest: 'fixture', action: 'ask',
+    locale: 'zh', active: true, catalog: { ready: true }, digest: 'fixture', action: 'ask', cardListRevision: 0,
     journal: { current: 'active', chats: [{ id: 'active', title: '', links: [], turns: [] }, { id: 'old', archived: true }] },
     openKeyboardOnFocus: true, question: 'draft', assistant: () => true, selectedConnection: () => undefined,
     canConfirmSend: () => true, flushDraft: () => true, onClose: () => actions.push('back'),
@@ -86,7 +92,7 @@ function mount(props = {}) {
     getUIContext: () => ({ getFocusController: () => ({ clearFocus: () => actions.push('blur') }) }),
     updateKeyboardLayout: active => actions.push(['keyboard', active])
   }, props);
-  const render = () => { nodes.length = 0; view.build(); };
+  const render = () => { nodes.length = 0; keys.clear(); view.build(); };
   render();
   const byId = id => nodes.find(n => n.id === 'codex-' + id);
   function icon(id, label, code, size) {
@@ -96,7 +102,7 @@ function mount(props = {}) {
     assert.deepEqual([glyph.value.codePointAt(0), glyph.fontSize, glyph.accessibilityLevel], [code, size, 'no']);
     return button;
   }
-  return { view, nodes, actions, byId, icon, render };
+  return { view, nodes, actions, keys, byId, icon, render };
 }
 
 test('the compact header uses the Flutter conversation title and a guarded flip back to appearance', () => {
@@ -149,4 +155,71 @@ test('running requests keep the stop button and lock model and connection change
   assert.equal(byId('send'), undefined);
   icon('stop', 'Stop', 0xe606, 15).onClick();
   assert.deepEqual(actions, ['stop']);
+});
+
+test('linked chips track renames and deletion while the original consent snapshot stays intact', () => {
+  const snapshot = Object.freeze({ id: 'one', title: 'Saved title', source: 'private revision data' });
+  const chat = { id: 'active', links: [snapshot], turns: [{ references: [snapshot] }] };
+  const other = { id: 'elsewhere', links: [{ id: 'other' }], turns: [] };
+  const titles = new Map([['one', 'Live name']]);
+  const opened = [], lookedUp = [];
+  const { view, nodes, byId, keys, render } = mount({
+    journal: { current: chat.id, chats: [chat, other] },
+    currentCardTitle(id) { lookedUp.push(id); return titles.get(id); },
+    onOpenCard: id => opened.push(id),
+    changeChat(id, update) { assert.equal(id, chat.id); Object.assign(chat, update); return true; }
+  });
+  const button = () => byId('open-reference:one');
+  const title = () => nodes.find(node => node.type === 'Text' && node.parent === button()).value;
+  assert.deepEqual(lookedUp, ['one']);
+  assert.equal(title(), 'Live name');
+  assert.equal(button().enabled, true);
+  const firstKey = keys.get('one');
+  assert.ok(firstKey && !firstKey.includes(snapshot.source));
+  button().onClick();
+  assert.deepEqual(opened, ['one']);
+
+  titles.set('one', 'Renamed');
+  view.cardListRevision++;
+  render();
+  const renamedKey = keys.get('one');
+  assert.notEqual(renamedKey, firstKey);
+  assert.equal(title(), 'Renamed');
+  assert.equal(byId('unlink:one').accessibilityText, '移除引用卡片 Renamed');
+  titles.delete('one');
+  button().onClick(); // Deletion can precede the next rendered frame.
+  assert.deepEqual(opened, ['one']);
+  view.cardListRevision++;
+  render();
+  assert.notEqual(keys.get('one'), renamedKey);
+  assert.equal(title(), snapshot.title);
+  assert.equal(button().enabled, false);
+  assert.equal(byId('unlink:one').enabled, true);
+  assert.equal(chat.links[0], snapshot);
+  byId('unlink:one').onClick();
+  render();
+  assert.equal(button(), undefined);
+  assert.equal(chat.links.length, 0);
+  assert.equal(chat.turns[0].references[0], snapshot);
+});
+
+test('two chats retain distinct saved titles for the same unavailable card', () => {
+  const chats = ['Original title', 'Later title'].map((title, index) => ({
+    id: 'session-' + index, turns: [], links: [{ id: 'same', title, source: 'private source' }]
+  }));
+  const { view, byId, nodes, keys, render } = mount({
+    journal: { current: chats[0].id, chats }, currentCardTitle: () => undefined
+  });
+  const check = expected => {
+    const open = byId('open-reference:same');
+    assert.equal(open.enabled, false);
+    assert.equal(nodes.find(node => node.type === 'Text' && node.parent === open).value, expected);
+    assert.equal(byId('unlink:same').accessibilityText, '移除引用卡片 ' + expected);
+    assert.ok(!keys.get('same').includes('private source'));
+    return keys.get('same');
+  };
+  const first = check('Original title');
+  view.journal.current = chats[1].id;
+  render();
+  assert.notEqual(check('Later title'), first);
 });

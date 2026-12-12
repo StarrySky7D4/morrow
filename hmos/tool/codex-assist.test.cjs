@@ -727,7 +727,7 @@ function detailCodexForTest(viewportWidth = 440, textureMotionReduced = false) {
   const source = readFileSync(resolve(__dirname, '../entry/src/main/ets/pages/Index.ets'), 'utf8');
   const members = privateMethods(source, ['topStudioDialog', 'foregroundSurfaceAvailable', 'settingsSurfaceVisible', 'workbenchShortcutAvailable',
     'codexLink', 'showCodex', 'returnToCodexRail', 'codexVisible', 'openSettings', 'paneRoute', 'canChangeCard', 'closeDetail', 'canAskCodexFromDetail', 'askCodexFromDetail',
-    'studioDialogsAnimate', 'beginStudioExit', 'finishStudioExit']);
+    'studioDialogsAnimate', 'beginStudioExit', 'finishStudioExit', 'codexCardTitle', 'workspaceContentChanged']);
   const code = ts.transpileModule(`export class Detail {\n${members}\n}`, { compilerOptions: {
     target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS
   }});
@@ -755,6 +755,25 @@ function detailCodexForTest(viewportWidth = 440, textureMotionReduced = false) {
   });
   return { card, other, view, requests };
 }
+
+test('the card list generation advances and Codex resolves only live titles by ID', () => {
+  const { card, other, view } = detailCodexForTest();
+  Object.assign(view, { contentGeneration: 0, t: () => 'Untitled', refreshUndoWindows() {},
+    updateWorkspaceCards() {}, workspaceConditionsChanged() {} });
+  assert.equal(view.codexCardTitle(card.id), card.title);
+  const refresh = changes => {
+    view.cards = [other, { ...card, ...changes }];
+    view.workspaceContentChanged();
+    return view.codexCardTitle(card.id);
+  };
+  assert.equal(refresh({ title: 'New title' }), 'New title');
+  assert.equal(refresh({ title: '' }), 'Untitled');
+  assert.equal(refresh({ source: '' }), undefined);
+  assert.equal(refresh({ deleted: true }), undefined);
+  assert.equal(view.codexCardTitle('missing'), undefined);
+  assert.equal(view.codexCardTitle(other.id), other.title);
+  assert.equal(view.contentGeneration, 4);
+});
 
 test('read-only detail keeps the card open without queuing a Codex link', () => {
   const { card, view, requests } = detailCodexForTest();
@@ -1171,6 +1190,44 @@ test('reference reads expose only the selected card revision and completed conve
 const asset = { id: 'fixture', name: 'Review.pdf', byte_length: '1024', sha256: 'a'.repeat(64) };
 const card = { id: 'one', title: 'Linked', source: 'frozen', description: 'Approved content',
   category: 'idea', stage: 'inbox', tasks: [], assets: [asset] };
+
+test('a long card lists attachment handles before its body and reassembles across Unicode page boundaries', async () => {
+  const { CodexTurnReader } = assistant();
+  const ref = 'card:1';
+  const linked = { ...card, description: '📄'.repeat(5000) + '尾', tasks: [{ text: 'Check', completion: 1 }],
+    assets: [asset, { ...asset, id: 'second', name: '笔记📝.txt', byte_length: '42' }] };
+  const attachments = [
+    { ref: 'card:1/attachment:1', name: asset.name, bytes: asset.byte_length },
+    { ref: 'card:1/attachment:2', name: '笔记📝.txt', bytes: '42' }
+  ];
+  const reader = new CodexTurnReader(turn, [], async () => linked, async () => {
+    assert.fail('Listing attachment handles must not read the files');
+  });
+  const expected = { title: linked.title, attachments, body: linked.description, category: linked.category,
+    stage: linked.stage, tasks: [{ text: 'Check', completed: true }] };
+  const characters = [...JSON.stringify(expected)];
+  let offset = 0, text = '';
+  do {
+    const page = JSON.parse((await reader.read({ ...call(ref), arguments: JSON.stringify({ ref, offset }) })).text);
+    if (offset === 0) assert.ok(page.text.includes(JSON.stringify(attachments)), 'first page must list both attachments');
+    assert.equal(page.characters, characters.length);
+    assert.equal(page.text, characters.slice(offset, offset + 2400).join(''));
+    assert.equal(page.next_offset, offset + 2400 < characters.length ? offset + 2400 : null);
+    text += page.text;
+    offset = page.next_offset;
+  } while (offset !== null);
+  assert.deepEqual(JSON.parse(text), expected);
+});
+
+test('cards without attachments omit the attachment list', async () => {
+  const { CodexTurnReader } = assistant();
+  for (const assets of [[], undefined]) {
+    const reader = new CodexTurnReader(turn, [], async () => ({ ...card, assets }));
+    const page = JSON.parse((await reader.read(call('card:1'))).text);
+    assert.deepEqual(JSON.parse(page.text), { title: card.title, body: card.description,
+      category: card.category, stage: card.stage, tasks: [] });
+  }
+});
 
 test('attachment pagination follows Rust Unicode scalar offsets on ArkTS', async () => {
   const text = '界'.repeat(2398) + '🧪X';

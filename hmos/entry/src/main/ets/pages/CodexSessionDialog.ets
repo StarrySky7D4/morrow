@@ -62,19 +62,26 @@ export struct CodexSessionDialog {
 
   @Builder
   Delete(chat: CodexChat) {
-    Text(this.t('将永久删除「{name}」的问答、草稿和引用记录。',
-      'Permanently delete the messages, draft and references for “{name}”.').replace('{name}', (): string => this.title(chat)))
-      .fontFamily(this.family).fontSize(14).fontColor(this.muted).width('100%')
-    Row({ space: 8 }) {
-      Blank()
+    Scroll() {
+      Text(this.t('将永久删除「{name}」的问答、草稿和引用记录。',
+        'Permanently delete the messages, draft and references for “{name}”.').replace('{name}', (): string => this.title(chat)))
+        .fontFamily(this.family).fontSize(14).fontColor(this.muted).width('100%').wordBreak(WordBreak.BREAK_WORD)
+    }.id('codex-delete-scroll').width('100%').constraintSize({ maxHeight: '52%' }).align(Alignment.TopStart).scrollBar(BarState.Auto)
+    Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End }) {
       Button(this.t('取消', 'Cancel'), { type: ButtonType.Normal }).id('codex-session-cancel')
-        .backgroundColor(Color.Transparent).fontColor(this.muted).onClick(() => {
+        .backgroundColor(Color.Transparent).fontColor(this.muted).margin({ right: 8 }).onClick(() => {
           if (this.kind === 'archive') { this.deleteTarget = undefined; this.failed = false; }
           else { this.onClose(); }
         })
       Button(this.t('删除会话', 'Delete conversation')).id('codex-confirm-delete').backgroundColor(this.accent)
         .onClick(() => this.complete(this.onDelete(chat.id)))
     }.width('100%')
+  }
+
+  @Builder
+  private ArchiveIcon(code: number, color: string) {
+    Text(String.fromCodePoint(code)).fontFamily('MorrowIcons').fontSize(20).fontColor(color)
+      .width(20).height(20).textAlign(TextAlign.Center).accessibilityLevel('no')
   }
 
   @Builder
@@ -86,14 +93,15 @@ export struct CodexSessionDialog {
       List({ space: 4 }) {
         ForEach(this.archived, (chat: CodexChat) => {
           ListItem() {
-            Row({ space: 6 }) {
+            Row() {
               Text(this.title(chat)).fontFamily(this.family).fontSize(14).fontColor(this.ink).layoutWeight(1)
                 .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-              Button(this.t('恢复并打开', 'Restore and open'), { type: ButtonType.Normal }).id('codex-restore:' + chat.id)
-                .fontSize(12).fontColor(this.accent).backgroundColor(Color.Transparent).padding({ left: 6, right: 6 })
-                .onClick(() => this.complete(this.onRestore(chat.id)))
-              Button(this.t('删除', 'Delete'), { type: ButtonType.Normal }).id('codex-archive-delete:' + chat.id)
-                .fontSize(12).fontColor(this.muted).backgroundColor(Color.Transparent).padding({ left: 6, right: 6 })
+              Button({ type: ButtonType.Normal }) { this.ArchiveIcon(0xf46e, this.accent) }
+                .id('codex-restore:' + chat.id).width(48).height(48).padding(0).borderRadius(24).backgroundColor(Color.Transparent)
+                .accessibilityText(this.t('恢复并打开', 'Restore and open')).onClick(() => this.complete(this.onRestore(chat.id)))
+              Button({ type: ButtonType.Normal }) { this.ArchiveIcon(0xe1bb, this.muted) }
+                .id('codex-archive-delete:' + chat.id).width(48).height(48).padding(0).borderRadius(24).backgroundColor(Color.Transparent)
+                .accessibilityText(this.t('删除会话', 'Delete conversation'))
                 .onClick(() => { this.deleteTarget = chat; this.failed = false; })
             }.width('100%').constraintSize({ minHeight: 48 })
           }

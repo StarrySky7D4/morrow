@@ -172,8 +172,15 @@ export function attachmentPreviewName(value: string): string {
   return suffix ? safeName(cleaned.slice(0, 128 - suffix.length)) + suffix : safeName(cleaned);
 }
 
+// Only explicit preparation diagnostics are safe to display. Provider errors
+// can contain a private path or the selected URI.
+export class AttachmentPreparationError extends Error {}
+
 function streamReply(serialized: string, limit: number): FileStreamReply {
   const reply = JSON.parse(serialized) as FileStreamReply;
+  if (reply?.ok === false && reply.error === 'ImportByteLimit') {
+    throw new AttachmentPreparationError('附件超过暂存区剩余额度，请选取较小文件或先处理已有附件。');
+  }
   if (!reply || reply.ok !== true) { throw new Error('文件未能完成读取或验证。'); }
   const length = Number(reply.byte_length);
   if (typeof reply.byte_length !== 'string' || !/^(0|[1-9][0-9]*)$/.test(reply.byte_length) ||
@@ -281,7 +288,7 @@ export class AttachmentFiles {
     this.issues = cleaned.filter((issue: AttachmentRecoveryDiagnostic): boolean =>
       !this.issues.some((current: AttachmentRecoveryDiagnostic): boolean => current.spool_id === issue.spool_id)).concat(this.issues);
     const names = await fs.listFile(this.root);
-    if (names.length >= MAX_SPOOLS) { throw new Error('已有 20 份待处理附件，请先处理已有附件。'); }
+    if (names.length >= MAX_SPOOLS) { throw new AttachmentPreparationError('已有 20 份待处理附件，请先处理已有附件。'); }
     let used: number = 0;
     for (const name of names) {
       if (!/^import-[A-Za-z0-9]{6}$/.test(name)) { throw new Error('附件缓存需要核对，未开始新的导入。'); }
@@ -307,7 +314,7 @@ export class AttachmentFiles {
       used += Math.max(SPOOL_SIDECAR_RESERVE, sidecars);
     }
     const remaining = ATTACHMENT_IMPORT_BUDGET - used - SPOOL_SIDECAR_RESERVE;
-    if (remaining <= 0) { throw new Error('附件导入缓存已达到 64 MiB，请先处理已有附件。'); }
+    if (remaining <= 0) { throw new AttachmentPreparationError('附件导入缓存已达到 64 MiB，请先处理已有附件。'); }
     return remaining;
   }
 

@@ -133,7 +133,7 @@ function harness(records, options = {}) {
     draftRetiring: false, draftRetirementUnknown: false, draftCaptureIncomplete: false, draftConflict: false,
     attachmentPending: '', pending: '', importRecords: [], cards: [], selected: '', lastDraftField: options.target || 'description',
     title: values.title.text, description: values.description.text, hypothesis: values.hypothesis.text, conclusion: values.conclusion.text,
-    category: values.category, taskText: values.todos.text, viewportWidth: 1000, previewBody: false, message: '',
+    category: values.category, taskText: values.todos.text, viewportWidth: 1000, previewBody: false, message: '', editorPasteNotice: '',
     t: text => text,
     draftCaptureBlocked: new Set(), draftSelectionPending: new Set(),
     draftChanged: () => {}, refreshEditorAssets: () => {}, updateMarkdown: () => {}, restoreSelection: () => {},
@@ -164,7 +164,7 @@ function harness(records, options = {}) {
   });
   if (options.image) files.setImage(options.image(files));
   return { page, draft, files, clipboard, events, models, imported, importedMetadata,
-    async paste() { await page.pasteContent(); return { values: plain(draft.current), message: page.message, events }; },
+    async paste() { await page.pasteContent(); return { values: plain(draft.current), message: page.editorPasteNotice, events }; },
     close() { draft.dispose(); } };
 }
 const imageBytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -342,7 +342,7 @@ test('native body table paste replaces the verified selection and retains exact 
     assert.equal(imported.request.name, 'clipboard-record-1.tsv');
     assert.equal(imported.request.sha256, sha(Buffer.from(tsv)));
     assert.equal(h.draft.confirmed.values.description.text, value.text);
-    assert.match(h.page.message, /表格已转换/);
+    assert.match(h.page.editorPasteNotice, /表格已转换/);
   } finally { gate.resolve(); h.close(); }
 });
 test('native table paste accepts the confirmed caret of an untouched empty body', async () => {
@@ -364,14 +364,14 @@ test('native table paste accepts the confirmed caret of an untouched empty body'
     h.page.descriptionController = { getSelection: () => undefined };
     assert.equal(h.page.pasteBodyTable(h.page.editorViewOwner, tsv), true);
     assert.equal(work, undefined);
-    assert.match(h.page.message, /选区无法确认/);
+    assert.match(h.page.editorPasteNotice, /选区无法确认/);
     h.page.descriptionController = { getSelection: () => ({ start: -1, end: -1 }), getCaretOffset: () => 0 };
     assert.equal(h.page.pasteBodyTable(h.page.editorViewOwner, tsv), true);
     assert.ok(work);
     await work;
     assert.equal(h.draft.confirmed.values.description.text, table);
     assert.equal(h.draft.current.assets.length, 1);
-    assert.match(h.page.message, /表格已转换/);
+    assert.match(h.page.editorPasteNotice, /表格已转换/);
   } finally { h.close(); }
 });
 
@@ -388,7 +388,7 @@ test('native body table paste refuses an uncertain selection and stops when the 
     h.page.descriptionController = { getSelection: () => ({ start: 12, end: 12 }) };
     assert.equal(h.page.pasteBodyTable(h.page.editorViewOwner, tsv), true);
     assert.equal(work, undefined);
-    assert.match(h.page.message, /选区无法确认/);
+    assert.match(h.page.editorPasteNotice, /选区无法确认/);
     h.page.descriptionController = { getSelection: () => ({ start: 7, end: 12 }) };
     assert.equal(h.page.pasteBodyTable(h.page.editorViewOwner, tsv), true);
     assert.ok(work);
@@ -703,10 +703,73 @@ test('selection, IME, other field, clipboard or foreground changing during read 
     } finally { h.close(); }
   }
 });
+test('editor paste feedback is owned by the original field and is independent of the shared footer', async () => {
+  const h = harness([{ 'text/plain': 'note' }]);
+  try {
+    h.page.message = 'unrelated footer';
+    const translated = new Map([['正文', 'Body'], ['内容已保留 · {target}', 'Saved to {target}'],
+      ['内容已保留 · {target} · 附件 {count}', 'Saved to {target} · Files {count}'],
+      ['内容已保留 · 附件 {count}', 'Files {count} saved'], ['表格已转换，原始 TSV 已保留。', 'TSV kept.'],
+      ['粘贴已停止 · 已确认附件 {count}', 'Stopped · Confirmed {count}'],
+      ['剪贴板格式 {type} 未读取：{reason}', 'Cannot read {type} ({reason})'], ['剪贴板已变化。', 'Clipboard changed.']]);
+    h.page.t = text => translated.get(text) ?? text;
+    const result = await h.paste();
+    assert.equal(result.message, 'Saved to Body');
+    assert.equal(h.page.message, 'unrelated footer');
+    h.page.message = 'another footer';
+    h.page.lastDraftField = 'title';
+    assert.equal(h.page.editorPasteNotice, 'Saved to Body');
+    const done = { phase: 'complete', total: 2, selected: 2, text_inserted: true,
+      warnings: ['表格已转换，原始 TSV 已保留。', '表格已转换，原始 TSV 已保留。'] };
+    assert.equal(h.page.pasteFeedback(done, 'description'), 'Saved to Body · Files 2/2\nTSV kept.');
+    assert.equal(h.page.pasteFeedback({ ...done, text_inserted: false, warnings: [] }, 'title'), 'Files 2/2 saved');
+    assert.equal(h.page.pasteFeedback({ ...done, phase: 'stopped', selected: 1,
+      error: 'Error: 剪贴板格式 $& 未读取：剪贴板已变化。' }, 'description'),
+    'Stopped · Confirmed 1/2\nCannot read $& (Clipboard changed.)');
+  } finally { h.close(); }
+});
+
+test('only an offscreen paste result is repeated in the footer and visibility belongs to this editor', async () => {
+  const h = harness([{ 'text/plain': 'note' }]);
+  try {
+    const page = h.page;
+    assert.equal(page.pasteFooterVisible(), false);
+    await h.paste();
+    assert.equal(page.pasteFooterVisible(), true);
+    page.pasteVisibilityChanged(page.editorViewOwner, true);
+    assert.equal(page.pasteFooterVisible(), false);
+    page.pasteVisibilityChanged('previous-editor', false);
+    assert.equal(page.pasteFooterVisible(), false);
+    page.pasteVisibilityChanged(page.editorViewOwner, false);
+    assert.equal(page.pasteFooterVisible(), true);
+    page.pasteWorking = true;
+    assert.equal(page.pasteFooterVisible(), false);
+  } finally { h.close(); }
+});
+
+test('a new paste clears the previous notice and a late read cannot replace a new editor notice', async () => {
+  const gate = deferred(), entered = deferred();
+  const h = harness([rich], { clipboard: { read: async () => { entered.resolve(); await gate.promise; } } });
+  try {
+    h.page.editorPasteNotice = 'previous notice';
+    const pending = h.page.pasteContent();
+    await entered.promise;
+    assert.equal(h.page.editorPasteNotice, '');
+    assert.equal(h.page.pasteWorking, true);
+    h.page.attachmentEditorIdentity = 'other-editor';
+    h.page.editorPasteNotice = 'new editor';
+    gate.resolve();
+    await pending;
+    assert.equal(h.page.editorPasteNotice, 'new editor');
+    assert.equal(h.draft.current.description.text, 'before after');
+    assert.equal(h.events.filter(item => item.kind === 'native-import').length, 0);
+  } finally { gate.resolve(); h.close(); }
+});
+
 test('IME candidate present before paste never reads clipboard', async () => {
   const h = harness([{ 'text/plain': 'must not insert' }]);
   try { h.page.editorValues.description.composing_start = 0; h.page.editorValues.description.composing_end = 1;
-    await h.paste(); assert.equal(h.clipboard.logs.some(item => item[0] === 'getData'), false); assert.match(h.page.message, /输入法候选/);
+    await h.paste(); assert.equal(h.clipboard.logs.some(item => item[0] === 'getData'), false); assert.match(h.page.editorPasteNotice, /输入法候选/);
   } finally { h.close(); }
 });
 test('foreground loss during admitted native import retains its confirmed pin and admits no later import/body', async () => {
@@ -743,7 +806,7 @@ for (const change of ['text roundtrip', 'selection roundtrip']) {
       }
       assert.deepEqual(plain(h.draft.current), original); assert.equal(h.page.editorInputEpoch, 2);
       gate.resolve(); await pending; assert.equal(h.events.filter(item => item.kind === 'native-import').length, 0);
-      assert.equal(h.draft.current.description.text, 'before after'); assert.match(h.page.message, /变化/);
+      assert.equal(h.draft.current.description.text, 'before after'); assert.match(h.page.editorPasteNotice, /变化/);
       assert.equal((await h.files.files.recover()).length, 0);
     } finally { gate.resolve(); h.close(); }
   });

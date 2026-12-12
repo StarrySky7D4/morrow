@@ -151,7 +151,7 @@ function harness() {
       const bytes = node(descriptor(sourceFd).path).bytes;
       const destination = node(descriptor(destinationFd).path);
       destination.bytes = Buffer.from(bytes.subarray(0, maxBytes));
-      if (bytes.length > maxBytes) { return JSON.stringify({ ok: false, error: 'limit', byte_length: '', sha256: '' }); }
+      if (bytes.length > maxBytes) { return JSON.stringify({ ok: false, error: 'ImportByteLimit', byte_length: '', sha256: '' }); }
       return reply(bytes);
     },
   };
@@ -243,8 +243,24 @@ test('provider open denial closes caller files and removes unadmitted private di
   const h = harness(); h.faults.set('open:' + URI, error(13900012));
   await assert.rejects(h.create().pick()); noNative(h); assert.equal(h.fds.size, 0); noFilesUnder(h, ROOT + '/import-');
 });
-test('native over-budget partial prepare is removed', async () => {
-  const h = harness(); await assert.rejects(h.create().pick(3)); assert.equal(h.fds.size, 0); noFilesUnder(h, ROOT + '/import-');
+test('native over-budget partial prepare reports the remaining quota and removes the partial write', async () => {
+  const h = harness();
+  await assert.rejects(h.create().pick(3), error => {
+    assert.equal(error.constructor.name, 'AttachmentPreparationError');
+    assert.match(error.message, /暂存区剩余额度/);
+    return true;
+  });
+  assert.equal(h.fds.size, 0); noFilesUnder(h, ROOT + '/import-');
+});
+test('a provider diagnostic is not an import quota error and does not expose the selected URI', async () => {
+  const h = harness();
+  h.setPrepare(async () => JSON.stringify({ ok: false, error: 'ImportByteLimit ' + URI }));
+  await assert.rejects(h.create().pick(), error => {
+    assert.equal(error.constructor.name, 'Error');
+    assert.equal(error.message, '文件未能完成读取或验证。');
+    return true;
+  });
+  assert.equal(h.fds.size, 0); noFilesUnder(h, ROOT + '/import-');
 });
 test('unknown import retains exact original JSON and recovery supports only the same proposal', async () => {
   const h = harness(); const files = h.create(); const value = await files.pick();

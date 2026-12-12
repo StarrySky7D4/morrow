@@ -29,6 +29,7 @@ import { uiText } from '../model/UiStrings';
 import { CardView } from '../model/Workbench';
 
 interface SendReview { connection: CodexConnection; origin: string; chat: CodexChat; turn: CodexTurn; }
+interface CodexReferenceChip { id: string; title: string; available: boolean; key: string; }
 
 class CodexReferenceSource implements IDataSource {
   private choices: CodexReferenceChoice[] = [];
@@ -59,6 +60,7 @@ export struct CodexAssistant {
   @Prop openKeyboardOnFocus: boolean = true;
   @Prop @Watch('activityChanged') active: boolean = false;
   @Prop @Watch('initialChanged') initial: CodexLinkRequest | null = null;
+  @Prop cardListRevision: number = 0;
   @Prop ink: string = '#302D43';
   @Prop muted: string = '#6C667A';
   @Prop accent: string = '#7662BA';
@@ -68,6 +70,7 @@ export struct CodexAssistant {
   @Prop inputTheme: InputAppearance = defaultInputAppearance;
   workspace?: CodexWorkspace;
   findCards: (query: string) => CodexReferenceChoice[] = (): CodexReferenceChoice[] => [];
+  currentCardTitle: (id: string) => string | undefined = (): string | undefined => undefined;
   readCard: (id: string) => Promise<CardView | undefined> = async (): Promise<CardView | undefined> => undefined;
   readAttachment?: ReadCodexAttachment;
   onOpenCard: (id: string) => void = (): void => {};
@@ -903,6 +906,18 @@ export struct CodexAssistant {
     }.width('100%')
   }
 
+  private referenceChips(): CodexReferenceChip[] {
+    // Only project the current chat's links. Consent still reads and compares the original snapshots.
+    const prefix = this.locale + ':' + this.cardListRevision + ':';
+    const links = this.chat()?.links ?? [];
+    return links.map((link: CodexLink): CodexReferenceChip => {
+      const current = this.currentCardTitle(link.id);
+      const title = current ?? link.title;
+      // Separate chats can retain different labels for the same deleted card.
+      return { id: link.id, title, available: current !== undefined, key: prefix + JSON.stringify([link.id, title]) };
+    });
+  }
+
   @Builder
   private References() {
     Scroll() {
@@ -916,20 +931,23 @@ export struct CodexAssistant {
         if (!this.openKeyboardOnFocus && !this.chat()?.links.length && !this.choosing) {
           Text(uiText('拖入卡片作为引用', this.locale)).fontFamily(this.family).fontSize(12).fontColor(this.muted)
         }
-        ForEach(this.chat()?.links ?? [], (link: CodexLink) => {
+        ForEach(this.referenceChips(), (link: CodexReferenceChip) => {
           Row() {
             Button({ type: ButtonType.Normal }) {
-              Text(link.title).fontFamily(this.family).fontSize(11).fontColor(this.accent).maxLines(1)
+              Text(link.title).fontFamily(this.family).fontSize(11).fontColor(link.available ? this.accent : this.muted).maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: 145 })
             }.id('codex-open-reference:' + link.id).height(34).padding({ left: 9, right: 1 })
-              .backgroundColor(Color.Transparent).enabled(this.canEditSessions()).onClick(() => this.onOpenCard(link.id))
+              .backgroundColor(Color.Transparent).enabled(link.available && this.canEditSessions())
+              .onClick(() => {
+                if (this.canEditSessions() && this.currentCardTitle(link.id) !== undefined) { this.onOpenCard(link.id); }
+              })
             Button({ type: ButtonType.Normal }) { this.ComposerIcon(0xe16a, 13, this.muted) }
               .id('codex-unlink:' + link.id).width(30).height(34).padding(0).backgroundColor(Color.Transparent)
               .accessibilityText(uiText('移除引用卡片', this.locale) + ' ' + link.title)
               .enabled(this.canEditSessions()).onClick(() => this.removeLink(link.id))
           }.id('codex-reference-chip:' + link.id).borderRadius(17).backgroundColor(alpha(this.accent, 0.1))
             .margin({ right: 4, bottom: 2 })
-        }, (link: CodexLink): string => link.id + link.source)
+        }, (link: CodexReferenceChip): string => link.key)
       }.width('100%')
     }.id('codex-references').width('100%').constraintSize({ maxHeight: 88 }).align(Alignment.TopStart).scrollBar(BarState.Off)
   }

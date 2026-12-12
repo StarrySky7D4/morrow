@@ -43,7 +43,7 @@ import { WorkspaceSideFaces } from './WorkspaceSideFaces';
 import { EditorTodosStatus } from '../model/EditorTodos';
 import { ClipboardFormat, ClipboardInput, ClipboardSnapshot, ClipboardSource } from '../model/ClipboardInput';
 import { ClipboardPaste, ClipboardPasteAttachment, ClipboardPastePlan, ClipboardPasteBoundary,
-  ClipboardPasteIdentity, ClipboardPasteReceipt } from '../model/ClipboardPaste';
+  ClipboardPasteIdentity, ClipboardPasteReceipt, ClipboardPasteResult } from '../model/ClipboardPaste';
 import { writeLocalPlainText } from '../model/PlainClipboard';
 import { DraftReviewRetirement } from '../model/DraftReviewRetirement';
 import { pasteboard } from '@kit.BasicServicesKit';
@@ -114,7 +114,7 @@ import { cardAttachmentLabel, cardCoverKey, cardCoverTargets, firstCardImage } f
 import { CardDragBounds, CardDragPoint, CardOrderPreferences, DragInsertion, cardDragScrollDelta, cardDropSide,
   cardOrderPage, dragPayloadMatches, moveRelative } from '../model/CardOrder';
 import { ATTACHMENT_EXPORT_LIMIT, AttachmentFiles, PreparedAttachment, VerifiedPreview, AttachmentRecoveryDiagnostic, ExportDestinationError,
-  ClipboardConversion, FileStreamReply } from '../model/AttachmentFiles';
+  AttachmentPreparationError, ClipboardConversion, FileStreamReply } from '../model/AttachmentFiles';
 import { AssetView, ImportRecord, ImportCommand, attachmentKind, attachmentSize, attachmentIcon, attachmentDetails,
   attachmentPreviewKind, attachmentPreviewable, selectedImport, sameImport, storedAssetView, ImportDecision, ImportDecisionCommand,
   ImportDecisionIntent, sameImportDecision, validImportDecision } from '../model/Attachments';
@@ -688,6 +688,8 @@ struct Index {
     }, async (token: string): Promise<void> => { await this.releaseImageToken(token); },
     (): void => { this.markdownImages = this.inlineImages.views(); });
   @State pasteWorking: boolean = false;
+  @State private editorPasteNotice: string = '';
+  @State private inlinePasteVisible: boolean = false;
   @State focusedPasteField: string = '';
   private bodyPasteCaretEcho: BodyPasteCaretEcho | undefined = undefined;
   private todoPasteFocus: TodoPasteFocus | undefined = undefined;
@@ -777,7 +779,7 @@ struct Index {
     else { this.cardOrder.setView('', [], [], ''); }
     if (this.section === '收藏') { this.refreshWorkspaceCovers(); }
   }
-  private contentGeneration: number = 0;
+  @State private contentGeneration: number = 0;
   private queryNeedsRestore: boolean = false;
   private queries: QueryCoordinator = new QueryCoordinator(
     async (conditions: QueryConditions, operation: string): Promise<string[]> => {
@@ -2291,8 +2293,47 @@ struct Index {
     if (asset) { this.previewAttachment(asset, card); }
   }
   private pasteTargetName(): string {
-    return this.lastDraftField === 'title' ? '标题' : this.lastDraftField === 'hypothesis' ? '假设' :
-      this.lastDraftField === 'conclusion' ? '结论' : this.lastDraftField === 'todos' ? '待办输入' : '正文';
+    return this.pasteFieldName(this.lastDraftField);
+  }
+  private pasteVisibilityChanged(owner: string, visible: boolean): void {
+    if (this.ownsEditorView(owner)) { this.inlinePasteVisible = visible; }
+  }
+  private pasteFooterVisible(): boolean {
+    // ArkUI can scroll the entire clipboard toolbar away to reveal a focused
+    // field. Keep the result accessible without moving the editing caret.
+    return !!this.editorPasteNotice && !this.pasteWorking && !this.inlinePasteVisible;
+  }
+  private pasteFieldName(field: string): string {
+    return field === 'title' ? '标题' : field === 'hypothesis' ? '假设' :
+      field === 'conclusion' ? '结论' : field === 'todos' ? '待办输入' : '正文';
+  }
+  private pasteReason(message: string): string {
+    const line = message.replace(/^(Error:\s*)+/, '');
+    const format = /^剪贴板格式 (.+?) 未读取：(.+)$/.exec(line);
+    if (format) {
+      return this.t('剪贴板格式 {type} 未读取：{reason}').replace('{type}', (): string => format[1])
+        .replace('{reason}', (): string => this.t(format[2]));
+    }
+    for (const prefix of ['系统剪贴板文件无法打开或读取：', '剪贴板文件引用无法读取：', '文字规则未确认，图片已保留为附件：']) {
+      if (line.startsWith(prefix)) {
+        return this.t(prefix + '{reason}').replace('{reason}', (): string => this.t(line.slice(prefix.length)));
+      }
+    }
+    return this.t(line);
+  }
+  private pasteFeedback(result: ClipboardPasteResult, field: string): string {
+    const count = result.selected.toString() + '/' + result.total.toString();
+    const complete = result.phase === 'complete';
+    const key = !complete ? '粘贴已停止 · 已确认附件 {count}' : result.total === 0 ? '内容已保留 · {target}' :
+      result.text_inserted ? '内容已保留 · {target} · 附件 {count}' : '内容已保留 · 附件 {count}';
+    const lines = [this.t(key).replace('{target}', (): string => this.t(this.pasteFieldName(field))).replace('{count}', count)];
+    for (const message of (complete ? result.warnings : [result.error])) {
+      for (const line of message.split('\n')) {
+        const reason = this.pasteReason(line);
+        if (reason && !lines.includes(reason)) { lines.push(reason); }
+      }
+    }
+    return lines.join('\n');
   }
   private canPaste(): boolean {
     if (this.businessWorking || this.businessPending()) { return false; }
@@ -2319,18 +2360,18 @@ struct Index {
     if (!text.includes('\t') || !text.includes('\n') || !this.ownsEditorView(editorOwner)) { return false; }
     if (!this.foreground || !this.bodyInputVisible() || !this.draftFocusedFields.has('description') ||
       this.lastDraftField !== 'description' || !this.canPaste() || !this.attachmentFiles) {
-      this.message = '请完成当前编辑，再粘贴表格。'; return true;
+      this.editorPasteNotice = this.t('请完成当前编辑，再粘贴表格。'); return true;
     }
     const range = this.descriptionController.getSelection(), value = this.draftField('description');
     // An untouched field has no recorded range. Its normal paste position is the end of its text.
     const unset = value.selection_base === -1 && value.selection_extent === -1;
     const start = unset ? value.text.length : Math.min(value.selection_base, value.selection_extent);
     const end = unset ? start : Math.max(value.selection_base, value.selection_extent);
-    if (!range) { this.message = '文字选区无法确认，请重新选择插入位置。'; return true; }
+    if (!range) { this.editorPasteNotice = this.t('文字选区无法确认，请重新选择插入位置。'); return true; }
     const nativeStart = range.start !== undefined && range.start >= 0 ? range.start : this.descriptionController.getCaretOffset();
     const nativeEnd = range.end !== undefined && range.end >= 0 ? range.end : this.descriptionController.getCaretOffset();
     if (nativeStart !== start || nativeEnd !== end) {
-      this.message = '文字选区无法确认，请重新选择插入位置。'; return true;
+      this.editorPasteNotice = this.t('文字选区无法确认，请重新选择插入位置。'); return true;
     }
     this.pasteContent(text);
     return true;
@@ -2347,7 +2388,7 @@ struct Index {
     const focusIntent = this.editorFocusIntent, fromNative = nativeTable !== undefined;
     const fromKeyboard = keyboardFocus !== undefined;
     if (snapshot.composing_start !== -1 || snapshot.composing_end !== -1) {
-      this.message = '请先完成输入法候选，再粘贴内容。'; return;
+      this.editorPasteNotice = this.t('请先完成输入法候选，再粘贴内容。'); return;
     }
     const spools: Map<string, PreparedAttachment> = new Map<string, PreparedAttachment>();
     let input: ClipboardSnapshot | undefined = undefined;
@@ -2365,6 +2406,7 @@ struct Index {
     };
     this.bodyPasteCaretEcho = fromNative && snapshot.selection_base !== snapshot.selection_extent ?
       { owner: editor, target: snapshot, caret: Math.max(snapshot.selection_base, snapshot.selection_extent) } : undefined;
+    this.editorPasteNotice = ''; this.inlinePasteVisible = false;
     this.focusedPasteField = fromNative || fromKeyboard ? name : ''; this.pasteWorking = true;
     try {
       input = nativeTable === undefined ? await this.clipboardInput.readAuthorized(owner) : this.clipboardInput.captureNativeText(nativeTable, owner);
@@ -2429,7 +2471,7 @@ struct Index {
       });
       this.clipboardPaste = coordinator;
       const result = await coordinator.run(plan);
-      if (this.pageAlive && this.editorDraft === draft) {
+      if (this.pageAlive && this.editorOpen && this.editorDraft === draft && this.attachmentEditorIdentity === editor) {
         if (result.phase === 'complete' && !draft.current.title.text.trim() && plan.attachments.length > 0) {
           const title = attachmentImportTitle(draft.current.title.text, plan.attachments[0].name);
           if (title !== undefined && !draft.dirty && !draft.unknown && draft.confirmed) {
@@ -2437,19 +2479,18 @@ struct Index {
             this.adoptExternalInput('title', values.title); await draft.flush();
           }
         }
+        if (!this.pageAlive || !this.editorOpen || this.editorDraft !== draft || this.attachmentEditorIdentity !== editor) { return; }
         if (name === 'description' && result.text_inserted) {
           if (!fromNative && !fromKeyboard) { this.setBodyPreview(true); }
           this.updateMarkdown();
         }
         if (result.text_inserted && (name !== 'description' || this.bodyInputVisible())) { this.restoreSelection(name); }
-        const count = result.selected.toString() + '/' + result.total.toString();
-        this.message = result.phase === 'complete' ?
-          (result.warnings.length > 0 ? '内容已保留 · 附件 ' + count + '\n' + result.warnings.join('\n') :
-            '内容已保留 · ' + this.pasteTargetName() + (result.total > 0 ? ' · 附件 ' + count : '')) :
-          '粘贴已停止 · 已确认附件 ' + count + '\n' + result.error;
+        this.editorPasteNotice = this.pasteFeedback(result, name);
       }
     } catch (error) {
-      if (this.pageAlive && this.editorDraft === draft) { this.message = String(error); }
+      if (this.pageAlive && this.editorOpen && this.editorDraft === draft && this.attachmentEditorIdentity === editor) {
+        this.editorPasteNotice = String(error).split('\n').map((line: string): string => this.pasteReason(line)).join('\n');
+      }
     } finally {
       if (input) { try { await this.clipboardInput.dispose(input); } catch (_) {} }
       for (const spool of spools.values()) {
@@ -2556,7 +2597,8 @@ struct Index {
           }
           if (conversion.paste_text.trim().length > 0) { converted.set(source.format, conversion.paste_text); }
         } catch (error) {
-          check(); plan.warnings.push('已保留 ' + spool.name + ' 原件，转换未完成：' + String(error));
+          check(); plan.warnings.push(this.t('已保留 {name} 原件，转换未完成：{reason}')
+            .replace('{reason}', (): string => this.pasteReason(String(error))).replace('{name}', (): string => spool.name));
         }
       }
       const rich = converted.get('xml') ?? converted.get('html');
@@ -2769,6 +2811,7 @@ struct Index {
     this.title = this.editorValues.title.text; this.description = this.editorValues.description.text;
     this.hypothesis = this.editorValues.hypothesis.text; this.conclusion = this.editorValues.conclusion.text;
     this.taskText = this.editorValues.todos.text;
+    this.editorPasteNotice = ''; this.inlinePasteVisible = false;
     this.attachmentEditorIdentity = util.generateRandomUUID(true); this.editorViewOwner = this.attachmentEditorIdentity;
     const owner = this.editorViewOwner;
     const mounted = new Promise<boolean>((resolve: (mounted: boolean) => void): void => { this.editorMountResolve = resolve; });
@@ -2915,6 +2958,7 @@ struct Index {
     this.fieldCountLabels = ['', '', '', '', '', ''];
     this.taskRenameValue = new DraftTextValue();
     this.attachmentSelection?.stop(); this.attachmentSelection = undefined;
+    this.editorPasteNotice = ''; this.inlinePasteVisible = false;
     this.attachmentEditorIdentity = util.generateRandomUUID(true); this.attachmentEditingValues = '';
     this.editorViewOwner = this.attachmentEditorIdentity; this.editorViewRevoked = true; this.editorViewVisible = true; this.editorBoundary = '';
     this.editorTitleFocusOwner = '';
@@ -3057,7 +3101,7 @@ struct Index {
   private async importAttachment(): Promise<void> {
     if (!this.canImportAttachment() || !this.attachmentFiles || !this.editorDraft) { return; }
     const draft = this.editorDraft, files = this.attachmentFiles, editor = this.attachmentEditorIdentity;
-    const current = draft.current; this.attachmentWorking = true;
+    const current = draft.current; this.editorPasteNotice = ''; this.attachmentWorking = true;
     try {
       // Settle already scheduled input before a slow picker. A cancelled
       // unchanged source editor still never creates a new raw journal.
@@ -3077,10 +3121,12 @@ struct Index {
         }
       });
       this.attachmentSelection = selection;
-      const result = await selection.run();
-      if (this.pageAlive && this.editorDraft === draft && result.error) { this.message = result.error; }
+      // The selection publishes progress and its final result to the same editor.
+      await selection.run();
     } catch (error) {
-      if (this.pageAlive && this.editorDraft === draft) { this.message = '附件导入尚未确认：' + String(error); }
+      if (this.pageAlive && this.editorOpen && this.editorDraft === draft && this.attachmentEditorIdentity === editor) {
+        this.message = this.t('附件导入尚未确认：{reason}').replace('{reason}', (): string => this.pasteReason(String(error)));
+      }
     } finally { files.discardSelection(); this.attachmentWorking = false; this.draftChanged(); await this.loadImports(); }
   }
   private async importSelectedUri(draft: EditorDraftCoordinator, files: AttachmentFiles, editor: string, uri: string,
@@ -3100,9 +3146,10 @@ struct Index {
       const outcome = await this.acceptPreparedImport(draft, spool, JSON.stringify(cmd), true);
       return { outcome, identity, name: spool.name, next: outcome === 'selected' ? this.importBoundary(draft, editor) : undefined,
         error: outcome === 'selected' ? '' : '附件已保留，后续附件未开始导入。' };
-    } catch (_) {
+    } catch (error) {
+      const reason = error instanceof AttachmentPreparationError ? error.message : '附件准备失败，后续附件未开始导入。';
       return { outcome: spool?.original_request ? 'unknown' : 'failed', identity, name: spool?.name ?? '', next: undefined,
-        error: spool?.original_request ? '附件导入尚未确认，原请求已保留；后续附件未开始导入。' : '附件准备失败，后续附件未开始导入。' };
+        error: spool?.original_request ? '附件导入尚未确认，原请求已保留；后续附件未开始导入。' : reason };
     } finally {
       if (spool && !spool.original_request) { try { await files.release(spool); } catch (_) {} }
     }
@@ -3964,6 +4011,10 @@ struct Index {
   }
   private codexLink(c: CardView): CodexLink {
     return { id: c.id, title: c.title || this.t('还没起名字的想法'), source: c.source };
+  }
+  private codexCardTitle(id: string): string | undefined {
+    const card = this.cards.find((item: CardView): boolean => item.id === id && !item.deleted && !!item.source);
+    return card ? card.title || this.t('还没起名字的想法') : undefined;
   }
   private codexCards(query: string): CodexReferenceChoice[] {
     const keyword = query.trim().toLowerCase();
@@ -10379,7 +10430,7 @@ struct Index {
   @Builder
   private EditorBodyInput(owner: string) {
     EditorTextField({ value: this.description, placeholder: this.t('写下思路，或粘贴一段内容…\n\n支持 # 标题、列表、表格和代码块'),
-      controller: this.descriptionController, fieldId: 'draft-description', singleLine: false,
+      controller: this.descriptionController, fieldId: 'draft-description', label: this.t('正文 · Markdown'), singleLine: false,
       minLines: 4, maxLines: 8, horizontalInset: this.bodyInputInset, verticalInset: 15,
       fontFamily: this.fontFamily || 'HarmonyOS Sans', ink: this.ink(), muted: this.muted(), accent: this.accent(),
       editingEnabled: this.editorTextEnabled('description'), hardwareKeyboard: this.workspaceUsesHardwareKeyboard(),
@@ -11077,7 +11128,9 @@ struct Index {
         Row({ space: 8 }) {
           Text(this.t(this.attachmentSelectionState.busy ? '正在导入附件…' : this.attachmentSelectionState.error || '附件已保留在草稿中。'))
             .fontSize(11).fontColor(this.muted()).layoutWeight(1)
-          Text(`${this.attachmentSelectionState.selected}/${this.attachmentSelectionState.total}`).fontSize(11).fontColor(this.accent())
+          if (this.attachmentSelectionState.total > 0) {
+            Text(`${this.attachmentSelectionState.selected}/${this.attachmentSelectionState.total}`).fontSize(11).fontColor(this.accent())
+          }
           if (this.attachmentSelectionState.busy) {
             Button(this.t('停止后续导入'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
               .onClick(() => this.attachmentSelection?.stop()).id('attachment-import-stop')
@@ -11158,7 +11211,7 @@ struct Index {
   }
   @Builder
   private EditorTitleInput(owner: string) {
-    EditorTextField({ value: this.title, placeholder: this.t('给它起个名字'), controller: this.titleController,
+    EditorTextField({ value: this.title, label: this.t('标题'), placeholder: this.t('给它起个名字'), controller: this.titleController,
       fontFamily: this.fontFamily || 'HarmonyOS Sans', ink: this.ink(), muted: this.muted(), accent: this.accent(),
       editingEnabled: this.editorTextEnabled('title'), hardwareKeyboard: this.workspaceUsesHardwareKeyboard(),
       onKeyDown: (event: KeyEvent): boolean => this.pasteFromKeyboard(owner, 'title', event),
@@ -11185,31 +11238,49 @@ struct Index {
     }.width('100%')
   }
   @Builder
-  private EditorClipboardTools() {
+  private EditorClipboardTools(owner: string) {
     Column({ space: 6 }) {
       Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
         space: { main: LengthMetrics.vp(12), cross: LengthMetrics.vp(12) } }) {
         PasteButton({ icon: PasteIconStyle.LINES, text: PasteDescription.PASTE, buttonType: ButtonType.Normal })
-          .height(40).fontSize(13).fontColor('#302D43').iconColor('#302D43').backgroundColor('#E9E4F8')
-          .padding({ left: 16, right: 16 }).borderRadius(12).enabled(this.canPaste()).id('editor-paste')
+          .height(40).fontSize(13).fontColor(this.ink()).iconColor(this.ink())
+          .backgroundColor(mix(this.surface(), this.accent(), this.dark ? .24 : .15))
+          .padding({ left: 16, right: 16 }).borderRadius(this.round(12)).enabled(this.canPaste()).id('editor-paste')
           .onClick((_: ClickEvent, result: PasteButtonOnClickResult) => {
             if (result === PasteButtonOnClickResult.SUCCESS) { this.pasteContent(); }
-            else { this.message = '剪贴板读取未获授权，请再次点击粘贴按钮。'; }
+            else { this.editorPasteNotice = this.t('剪贴板读取未获授权，请再次点击粘贴按钮。'); }
           })
         Button({ type: ButtonType.Normal }) {
           Row({ space: 6 }) {
-            this.Glyph(() => 0xe0b1, 16, () => this.muted())
-            Text(this.t('导入文件')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.muted())
+            this.Glyph(() => 0xe0b1, 16, () => this.accent())
+            Text(this.t('导入文件')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.accent())
           }
         }.height(40).padding({ left: 16, right: 16 }).backgroundColor(Color.Transparent)
           .border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(12) })
           .enabled(this.canImportAttachment()).id('editor-import').onClick(() => this.importAttachment())
-      }.width(LayoutPolicy.wrapContent).id('editor-clipboard-actions')
-      Text(this.attachmentWorking ? this.t('正在处理附件…') : this.pasteWorking ? this.t('正在读取粘贴内容…') :
-        this.t('粘贴至{target}').replace('{target}', (): string => this.t(this.pasteTargetName())))
+        Text(this.attachmentWorking ? this.t('正在处理附件…') : this.pasteWorking ? this.t('正在读取粘贴内容…') :
+          this.t('粘贴至{target}').replace('{target}', (): string => this.t(this.pasteTargetName())))
+          .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).lineHeight(18).fontColor(this.muted())
+          .id('editor-clipboard-status')
+      }.width('100%').id('editor-clipboard-actions')
+      Text(this.t('支持 Markdown、Office 富文本与表格、截图和文件。最多 20 个附件，导入暂存区共用 64 MiB，含恢复记录。'))
         .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).lineHeight(18).fontColor(this.muted())
-        .width('100%').textAlign(TextAlign.Center).id('editor-clipboard-status')
-    }.width('100%').alignItems(HorizontalAlign.Center)
+        .width('100%').id('editor-clipboard-support')
+      if (this.editorPasteNotice && !this.pasteWorking) {
+        Text(this.editorPasteNotice).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).lineHeight(19)
+          .fontColor(this.accent()).width('100%').padding({ top: 4, bottom: 10 }).id('editor-paste-notice')
+          .onVisibleAreaChange([0], (visible: boolean): void => this.pasteVisibilityChanged(owner, visible))
+      }
+      if (this.pasteWorking || this.attachmentWorking) {
+        if (this.attachmentSelectionState.busy && this.attachmentSelectionState.total > 1) {
+          Progress({ value: this.attachmentSelectionState.selected, total: this.attachmentSelectionState.total, type: ProgressType.Linear })
+            .width('100%').height(4).color(this.accent()).backgroundColor(alpha(this.accent(), .18)).id('editor-import-bar')
+        } else {
+          WorkspaceQueryProgress({ accent: this.accent(), animate: this.foreground && !this.textureMotionReduced })
+            .id('editor-clipboard-busy')
+        }
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
   @Builder
   EditorContents(owner: string) {
@@ -11223,14 +11294,14 @@ struct Index {
       Scroll(this.editorScroller) {
         Column({ space: 16 }) {
           this.EditorTitleField(owner)
-          this.EditorClipboardTools()
+          this.EditorClipboardTools(owner)
           this.EditorAttachmentNotices()
           Column({ space: 10 }) {
             Row({ space: 8 }) {
-              this.Glyph(() => 0xf0023,  18, () => this.accent()); Text(this.t('正文 · Markdown')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.ink()); Blank()
+              this.Glyph(() => 0xf0023,  18, () => this.accent()); Text(this.t('正文 · Markdown')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).fontWeight(600).fontColor(this.ink()); Blank()
               Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf4a1,  19, () => this.previewBody ? this.accent() : this.muted()) }
                 .width(32).height(32).backgroundColor(Color.Transparent).focusOnTouch(false).id('draft-preview-toggle')
-                .accessibilityText(this.t(this.previewBody ? '隐藏预览' : '实时预览'))
+                .accessibilityText(this.t(this.previewBody ? '隐藏预览' : '实时预览')).accessibilitySelected(this.previewBody)
                 .enabled(!this.pasteWorking && !this.attachmentWorking)
                 .onTouchIntercept((event: TouchEvent): HitTestMode => {
                   if (event.type === TouchType.Down) { this.rememberBodyPreviewPress(owner, event.source); }
@@ -11381,6 +11452,10 @@ struct Index {
   @Builder
   private EditorNotices() {
     Column() {
+      if (this.pasteFooterVisible()) {
+        Text(this.editorPasteNotice).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.accent())
+          .padding({ left: 24, right: 24, bottom: 8 }).width('100%').id('editor-paste-footer')
+      }
       if (this.inputRulesMessage.length > 0) {
         Row() {
           Text(this.inputRulesMessage).fontSize(11).fontColor(this.muted()).layoutWeight(1).id('editor-input-rule-status')
@@ -11420,7 +11495,7 @@ struct Index {
   @Builder
   private EditorFooter() {
     Column() {
-      if (this.inputRulesMessage || this.message || this.draftStatus || this.draftRetirementUnknown ||
+      if (this.pasteFooterVisible() || this.inputRulesMessage || this.message || this.draftStatus || this.draftRetirementUnknown ||
         this.rawForkStatus || this.businessStatus) {
         Scroll() {
           this.EditorNotices()
@@ -11536,13 +11611,14 @@ struct Index {
       surface: this.surface(), line: this.line(), family: this.fontFamily || 'HarmonyOS Sans', inputTheme: this.inputAppearance(),
       active: this.pageAlive && this.foreground && this.ready && this.codexVisible() && !this.detailId &&
         !this.draftsOpen && !this.editorOpen && !this.attachmentPreviewOpen,
+      cardListRevision: this.contentGeneration, currentCardTitle: (id: string): string | undefined => this.codexCardTitle(id),
       findCards: (query: string): CodexReferenceChoice[] => this.codexCards(query),
       readCard: (id: string): Promise<CardView | undefined> => this.readCodexCard(id, owner),
       readAttachment: (card: CardView, asset: AssetView, offset: number, imageBudget: number): Promise<CodexAttachmentPage> =>
         this.readCodexAsset(card, asset, offset, imageBudget, owner),
       onOpenLink: (href: string): void => { this.openMarkdownLink(href, true); },
       onOpenCard: (id: string): void => {
-        const card = this.cards.find((item: CardView): boolean => item.id === id && !item.deleted);
+        const card = this.cards.find((item: CardView): boolean => item.id === id && !item.deleted && !!item.source);
         if (card) { this.openDetail(card); }
       },
       onReviewDraft: (turn: CodexTurn, proposal: CodexProposal, create: boolean): Promise<void> => this.reviewCodexDraft(turn, proposal, create),

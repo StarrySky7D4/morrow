@@ -79,7 +79,7 @@ interface CodexRequestBody {
   tools?: ToolDefinition[];
 }
 interface TaskText { text: string; completed: boolean | null; }
-interface CardText { title: string; body: string; category: string; stage: string; tasks: TaskText[]; attachments?: AttachmentReference[]; }
+interface CardText { title: string; attachments?: AttachmentReference[]; body: string; category: string; stage: string; tasks: TaskText[]; }
 interface ProposalInput { action: string; text?: string; text_ref?: string; }
 interface ProposalReply extends CodexProposal { body_ref?: string; }
 export type ReadCard = (id: string) => Promise<CardView | undefined>;
@@ -233,11 +233,13 @@ export class CodexTurnReader {
       if (!card || card.id !== reference.id || card.deleted || card.source !== reference.source) { return readError('Card changed or unavailable'); }
       const assets = card.assets ?? [];
       if (target[2]) { return this.readAsset(card, assets[Number(target[2]) - 1], args, imageBudget); }
-      const value: CardText = { title: card.title, body: card.description, category: card.category, stage: card.stage,
-        tasks: card.tasks.map((task: TaskView): TaskText => ({ text: task.text, completed: task.completion === 2 ? null : task.completion === 1 })),
+      // Match Flutter's paged JSON order so long bodies do not hide attachment handles.
+      const value: CardText = { title: card.title,
         attachments: assets.length ? assets.map((asset: AssetView, index: number): AttachmentReference => ({
           ref: args.ref + '/attachment:' + (index + 1), name: asset.name, bytes: asset.byte_length
-        })) : undefined };
+        })) : undefined,
+        body: card.description, category: card.category, stage: card.stage,
+        tasks: card.tasks.map((task: TaskView): TaskText => ({ text: task.text, completed: task.completion === 2 ? null : task.completion === 1 })) };
       text = JSON.stringify(value);
     }
     const start = scalarPrefix(text, args.offset);
