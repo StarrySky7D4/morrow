@@ -463,8 +463,66 @@ pub(super) fn verify_schema(connection: &Connection) -> Result<()> {
     }
     Ok(())
 }
+const CHECK_ALL_LINKS: &str = "SELECT count(*) FROM task_evidence_chunks c
+     LEFT JOIN task_evidence e ON c.evidence_digest=e.digest
+     LEFT JOIN evidence_chunks p ON c.digest=p.digest
+     WHERE e.digest IS NULL OR p.digest IS NULL";
+
+// A missing parent makes every occurrence of that BLOB key invalid. Check
+// both sets of distinct keys through their covering indexes. Only zero versus
+// nonzero is significant. This never replaces the per-position checks in
+// assemble, the orphan check below, or the database-wide foreign key check.
+#[cfg(not(target_arch = "wasm32"))]
+const CHECK_DISTINCT_LINKS: &str = "SELECT
+    (SELECT count(*) FROM (SELECT DISTINCT evidence_digest FROM task_evidence_chunks) c
+      LEFT JOIN task_evidence e ON c.evidence_digest=e.digest WHERE e.digest IS NULL)
+  + (SELECT count(*) FROM (SELECT DISTINCT digest FROM task_evidence_chunks) c
+      LEFT JOIN evidence_chunks p ON c.digest=p.digest WHERE p.digest IS NULL)";
+
+#[cfg(not(target_arch = "wasm32"))]
+fn indexed_links(connection: &Connection) -> Result<bool> {
+    // Preserve the original query for legacy layouts, non-BLOB comparison
+    // rules, views, missing indexes and temp shadows. A schema spelling
+    // difference only disables the optimization.
+    if connection.is_autocommit() {
+        return Ok(false);
+    }
+    if !pipeline::stable_tables(connection) {
+        // A failed metadata query may have ended our transaction. Never
+        // start the fallback scan on another snapshot in that case.
+        transaction(connection)?;
+        return Ok(false);
+    }
+    let ddl = |prefix: &str| {
+        SCHEMA
+            .split(';')
+            .map(str::trim)
+            .find(|s| s.starts_with(prefix))
+    };
+    let (Some(table), Some(index)) = (
+        ddl("CREATE TABLE task_evidence_chunks "),
+        ddl("CREATE INDEX task_evidence_chunks_digest "),
+    ) else {
+        return Ok(false);
+    };
+    sql(connection.query_row(
+        "SELECT count(*)=2 FROM main.sqlite_schema WHERE
+         (type='table' AND name='task_evidence_chunks' AND sql=?1) OR
+         (type='index' AND name='task_evidence_chunks_digest' AND sql=?2)",
+        [table, index],
+        |row| row.get(0),
+    ))
+}
+
 pub(super) fn verify(connection: &Connection, visit: impl FnMut([u8; 32], usize)) -> Result<()> {
-    let invalid:i64=sql(connection.query_row("SELECT count(*) FROM task_evidence_chunks c LEFT JOIN task_evidence e ON c.evidence_digest=e.digest LEFT JOIN evidence_chunks p ON c.digest=p.digest WHERE e.digest IS NULL OR p.digest IS NULL",[],|r|r.get(0)))?;
+    let check = CHECK_ALL_LINKS;
+    #[cfg(not(target_arch = "wasm32"))]
+    let check = if indexed_links(connection)? {
+        CHECK_DISTINCT_LINKS
+    } else {
+        check
+    };
+    let invalid: i64 = sql(connection.query_row(check, [], |r| r.get(0)))?;
     if invalid != 0 {
         return Err(Error::Integrity);
     }
@@ -757,6 +815,75 @@ pub(super) mod parallel_tests {
         plugin_package::{Package, proto::TransformHandler},
         task::{Invocation, Transform},
     };
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn distinct_parents_use_covering_indexes_and_preserve_link_failures() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.pragma_update(None, "foreign_keys", false).unwrap();
+        db.execute_batch(super::super::evidence::SCHEMA).unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        assert!(!indexed_links(&db).unwrap());
+        let tx = db.transaction().unwrap();
+        assert!(indexed_links(&tx).unwrap());
+        let plan = tx
+            .prepare(&format!("EXPLAIN QUERY PLAN {CHECK_DISTINCT_LINKS}"))
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+            .join("\n");
+        assert!(
+            plan.contains("COVERING INDEX sqlite_autoindex_task_evidence_chunks_1"),
+            "{plan}"
+        );
+        assert!(
+            plan.contains("COVERING INDEX task_evidence_chunks_digest"),
+            "{plan}"
+        );
+        assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+
+        let check = |missing| {
+            for query in [CHECK_ALL_LINKS, CHECK_DISTINCT_LINKS] {
+                let n: i64 = tx.query_row(query, [], |r| r.get(0)).unwrap();
+                assert_eq!(n != 0, missing);
+            }
+        };
+        check(false);
+        tx.execute_batch(
+            "INSERT INTO task_evidence_chunks VALUES
+            (zeroblob(32),0,zeroblob(32)),(zeroblob(32),1,zeroblob(32)),
+            (zeroblob(32),2,zeroblob(32));",
+        )
+        .unwrap();
+        check(true);
+        tx.execute("INSERT INTO task_evidence VALUES (zeroblob(32),x'00')", [])
+            .unwrap();
+        check(true);
+        tx.execute(
+            "INSERT INTO evidence_chunks VALUES (zeroblob(32),x'00')",
+            [],
+        )
+        .unwrap();
+        check(false);
+        tx.execute(
+            "INSERT INTO task_evidence_chunks VALUES (?1,0,zeroblob(32))",
+            [[1u8; 32]],
+        )
+        .unwrap();
+        check(true);
+        assert_eq!(
+            verify(&tx, |_, _| panic!("dangling reference")),
+            Err(Error::Integrity)
+        );
+        tx.execute_batch("CREATE TEMP VIEW task_evidence AS SELECT * FROM main.task_evidence")
+            .unwrap();
+        assert!(!indexed_links(&tx).unwrap());
+        tx.execute_batch("DROP VIEW temp.task_evidence; DROP INDEX task_evidence_chunks_digest")
+            .unwrap();
+        assert!(!indexed_links(&tx).unwrap());
+    }
 
     // Synthetic observations qualify the verifier, not execution of a plugin.
     pub(in crate::store) fn fixture() -> ([u8; 32], Vec<u8>) {
