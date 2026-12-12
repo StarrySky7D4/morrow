@@ -44,15 +44,27 @@ Future<EditorDraftOwner> _createEditorDraftOwner(
       if (!attachment.source.local) {
         throw UnsupportedError('Draft file preview adapter is unavailable');
       }
-      final file = File(attachment.source.location);
-      if (BigInt.from(await file.length()) != attachment.byteLength) {
-        throw const FormatException('Source attachment preview changed');
+      final device = host.channel;
+      final List<int> digest;
+      if (device is WorkbenchDraftDeviceFiles) {
+        final bytes = await (device as WorkbenchDraftDeviceFiles)
+            .readDraftPreview(attachment.source);
+        if (BigInt.from(bytes.length) != attachment.byteLength) {
+          throw const FormatException('Source attachment preview changed');
+        }
+        digest = sha256.convert(bytes).bytes;
+      } else {
+        final file = File(attachment.source.location);
+        if (BigInt.from(await file.length()) != attachment.byteLength) {
+          throw const FormatException('Source attachment preview changed');
+        }
+        digest = (await sha256.bind(file.openRead()).first).bytes;
       }
       views.add(
         EditorDraftAssetView(
           attachment: attachment,
           aliases: [attachment.source.location, attachment.source.name],
-          sha256: (await sha256.bind(file.openRead()).first).bytes,
+          sha256: digest,
         ),
       );
     }
@@ -164,6 +176,16 @@ Future<IdeaAttachment> _importEditorDraftSource(
   XFile source,
   String kind,
 ) {
+  final device = host.channel;
+  if (device is WorkbenchDraftDeviceFiles) {
+    return _importEditorDraftDeviceFile(
+      host,
+      owner,
+      device as WorkbenchDraftDeviceFiles,
+      source,
+      kind,
+    );
+  }
   // XFile may own in-memory clipboard bytes. Its path can be only a display
   // name, so never treat that property as an actual selected filesystem path.
   final path =
@@ -212,4 +234,91 @@ Future<IdeaAttachment> _importEditorDraftSource(
       if (failure != null) Error.throwWithStackTrace(failure, failureStack!);
     },
   );
+}
+
+Future<IdeaAttachment> _importEditorDraftDeviceFile(
+  RustWorkbench host,
+  EditorDraftOwner owner,
+  WorkbenchDraftDeviceFiles device,
+  XFile source,
+  String kind,
+) async {
+  if (!host._draftOwners.contains(owner)) {
+    throw StateError('Draft belongs to another workbench');
+  }
+  final selected = device.draftFileToken();
+  final name = source.name;
+  try {
+    final view = await owner.importAsset(
+      control: host.editorDraftImports,
+      selectedPath: selected,
+      prepare: (record) async {
+        final expected = await source.length();
+        if (expected < 0 || expected > IdeaAttachment.maxSize) {
+          throw const FormatException('Draft attachment byte limit');
+        }
+        final bytes = await source.readAsBytes();
+        if (bytes.length != expected) {
+          throw const FormatException('Draft attachment source changed');
+        }
+        device.stageDraftInput(selected, bytes);
+        return EditorDraftImportRequest(
+          cardId: owner.session.cardId,
+          draftId: owner.session.draftId,
+          operation:
+              'draft-import-${DateTime.now().microsecondsSinceEpoch}-${host._sequence++}',
+          expectedGeneration: record.generation,
+          name: name,
+          kind: kind,
+          bytes: BigInt.from(expected),
+          sha256: sha256.convert(bytes).bytes,
+        );
+      },
+      export: (record) async {
+        final request = record.request;
+        final output = device.draftFileToken();
+        try {
+          final exported = await host.editorDraftImports.export(
+            request.cardId,
+            request.draftId,
+            record.currentGeneration,
+            request.operation,
+            output,
+          );
+          final preview = device.takeDraftOutput(
+            output,
+            name,
+            TextureKind.values.byName(kind),
+          );
+          try {
+            final bytes = await device.readDraftPreview(preview);
+            final measured = sha256.convert(bytes).bytes;
+            if (BigInt.from(bytes.length) != request.bytes ||
+                exported.exportBytes != request.bytes ||
+                !RustWorkbench._same(exported.exportSha256, request.sha256) ||
+                !RustWorkbench._same(measured, request.sha256)) {
+              throw const FormatException('Exported draft attachment changed');
+            }
+            return EditorDraftAssetView(
+              attachment: IdeaAttachment.versioned(
+                source: preview,
+                byteLength: request.bytes,
+                pluginId: record.assetId,
+              ),
+              aliases: [preview.location, name, record.assetId],
+              sha256: measured,
+            );
+          } catch (_) {
+            host._deviceFiles?.releaseDevicePreview(preview);
+            rethrow;
+          }
+        } finally {
+          device.releaseDraftFile(output);
+        }
+      },
+    );
+    return view.attachment;
+  } finally {
+    device.releaseDraftFile(selected);
+  }
 }

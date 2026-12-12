@@ -10,10 +10,9 @@ use capnp::{
 };
 use editor_draft_staging::{DraftImportPhase, DraftImportRecord, proto};
 use sha2::{Digest, Sha256};
-use std::{
-    io::{Cursor, Read, Write},
-    path::Path,
-};
+use std::io::Cursor;
+#[cfg(not(target_arch = "wasm32"))]
+use std::{io::{Read, Write}, path::Path};
 
 const MAX_REQUEST: usize = 64 * 1024;
 const MAX_ENVELOPE: usize = crate::transfer::MAX_DRAFT_BYTES;
@@ -228,6 +227,7 @@ fn send(
     editor_draft_api::bind_reply(host, correlation, download);
     Ok(())
 }
+#[cfg(not(target_arch = "wasm32"))]
 fn selected_path(value: host_capnp::request::Reader<'_>) -> Result<String> {
     let selected = text(value.get_selected_path())?;
     let path = Path::new(&selected);
@@ -260,6 +260,7 @@ fn empty_payload(r: host_capnp::request::Reader<'_>) -> Result<()> {
     }
     Ok(())
 }
+#[cfg(not(target_arch = "wasm32"))]
 fn confirm_export(path: &Path, bytes: &[u8], sha: &[u8]) -> Result<()> {
     if !path.is_absolute() || !path.parent().is_some_and(Path::is_dir) {
         return Err("draft import export directory unavailable".into());
@@ -301,6 +302,19 @@ pub(crate) fn handle(
     host: &mut WorkbenchState,
     r: host_capnp::request::Reader<'_>,
     out: host_capnp::response::Builder<'_>,
+) -> Result<()> {
+    handle_selected(
+        host, r, out,
+        #[cfg(target_arch = "wasm32")]
+        None,
+    )
+}
+
+pub(crate) fn handle_selected(
+    host: &mut WorkbenchState,
+    r: host_capnp::request::Reader<'_>,
+    out: host_capnp::response::Builder<'_>,
+    #[cfg(target_arch = "wasm32")] device: Option<crate::protocol::DraftDevice<'_>>,
 ) -> Result<()> {
     use host_capnp::Action;
     let action = r.get_action()?;
@@ -357,12 +371,22 @@ pub(crate) fn handle(
                     if !active || generation != request.expected_generation {
                         return Err("draft import source generation changed".into());
                     }
-                    let selected = selected_path(r)?;
-                    let mut file = std::fs::File::open(&selected)?;
-                    let metadata = file.metadata()?;
-                    if !metadata.is_file() || metadata.len() != request.byte_length {
-                        return Err("draft import selected file length changed".into());
-                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let mut file = {
+                        let selected = selected_path(r)?;
+                        let file = std::fs::File::open(&selected)?;
+                        let metadata = file.metadata()?;
+                        if !metadata.is_file() || metadata.len() != request.byte_length {
+                            return Err("draft import selected file length changed".into());
+                        }
+                        file
+                    };
+                    #[cfg(target_arch = "wasm32")]
+                    let mut file = match device {
+                        Some(crate::protocol::DraftDevice::Input(size, reader))
+                            if size == request.byte_length => reader,
+                        _ => return Err("draft import requires the selected device file".into()),
+                    };
                     host.import_editor_draft_asset_durable(&request, &mut file)?
                 }
             };
@@ -464,8 +488,16 @@ pub(crate) fn handle(
             {
                 return Err("draft import export identity changed".into());
             }
-            let selected = selected_path(r)?;
-            confirm_export(Path::new(&selected), &bytes, &record.request.sha256)?;
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let selected = selected_path(r)?;
+                confirm_export(Path::new(&selected), &bytes, &record.request.sha256)?;
+            }
+            #[cfg(target_arch = "wasm32")]
+            match device {
+                Some(crate::protocol::DraftDevice::Output(writer)) => writer.write_all(&bytes)?,
+                _ => return Err("draft export requires a device destination".into()),
+            }
             send(
                 host,
                 out,

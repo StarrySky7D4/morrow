@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:js_interop';
 import 'dart:typed_data';
+
 import 'package:web/web.dart' as web;
+
 import 'workbench_channel.dart';
 import 'workbench_device_files.dart';
 import 'theme_package_import.dart';
@@ -22,6 +24,7 @@ extension type _Message._(JSObject _) implements JSObject {
     web.Blob? blob,
   });
 }
+
 extension type _Reply(JSObject _) implements JSObject {
   external String get kind;
   external int? get code;
@@ -34,7 +37,11 @@ extension type _Reply(JSObject _) implements JSObject {
 }
 
 final class BrowserWorkbenchChannel
-    implements WorkbenchChannel, WorkbenchDeviceFiles, WorkbenchDeviceThemes {
+    implements
+        WorkbenchChannel,
+        WorkbenchDeviceFiles,
+        WorkbenchDeviceThemes,
+        WorkbenchDraftDeviceFiles {
   BrowserWorkbenchChannel._(this._worker) {
     _worker.onmessage = ((web.MessageEvent event) {
       try {
@@ -60,6 +67,8 @@ final class BrowserWorkbenchChannel
   Completer<_Reply>? _fileReply;
   final _previews = <TextureSource>[];
   final _themeBlobs = Expando<web.Blob>();
+  final _draftFiles = <String, web.Blob>{};
+  String? _draftOutput;
 
   /// The Worker loads the selected device identity. Private seed bytes never
   /// cross into this UI channel; create must be an explicit library intent.
@@ -108,6 +117,15 @@ final class BrowserWorkbenchChannel
         _ready.complete();
       case 'reply':
         if (!_pending) throw const FormatException('Unordered host response');
+        final output = _draftOutput;
+        _draftOutput = null;
+        if (output != null) {
+          final blob = reply.blob;
+          if (blob == null || blob.size > IdeaAttachment.maxSize) {
+            throw const FormatException('Invalid draft export');
+          }
+          _draftFiles[output] = blob;
+        }
         final frame = reply.frame?.toDart;
         if (frame == null || frame.isEmpty || frame.length > 256 * 1024) {
           throw const FormatException('Invalid response size');
@@ -157,6 +175,8 @@ final class BrowserWorkbenchChannel
       );
     }
     _exit.complete(code);
+    _draftFiles.clear();
+    _draftOutput = null;
     _fileReply?.completeError(
       startupError ?? StateError('Device file owner closed'),
     );
@@ -186,7 +206,58 @@ final class BrowserWorkbenchChannel
     _send(frame, blob: blob);
   }
 
-  void _send(Uint8List frame, {web.Blob? blob}) {
+  @override
+  String draftFileToken() => 'draft-blob-${web.window.crypto.randomUUID()}';
+
+  @override
+  void stageDraftInput(String token, Uint8List bytes) {
+    if (_exit.isCompleted ||
+        _closing ||
+        bytes.length > IdeaAttachment.maxSize ||
+        _draftFiles.containsKey(token)) {
+      throw StateError('Draft file selection is unavailable');
+    }
+    _draftFiles[token] = web.Blob([bytes.toJS].toJS);
+  }
+
+  @override
+  Future<void> sendDraftFile(
+    Uint8List frame,
+    String token, {
+    required bool exporting,
+  }) async {
+    final blob = _draftFiles[token];
+    if (exporting != (blob == null)) {
+      throw StateError('Draft file selection changed');
+    }
+    _send(frame, blob: blob, draftToken: token);
+  }
+
+  @override
+  Future<Uint8List> readDraftPreview(TextureSource source) async {
+    if (!hasDevicePreview(source)) {
+      throw StateError('Draft preview is unavailable');
+    }
+    final blob = await textures.resolveBlob(source);
+    if (blob.size > IdeaAttachment.maxSize) {
+      throw const FormatException('Draft attachment byte limit');
+    }
+    return Uint8List.view((await blob.arrayBuffer().toDart).toDart);
+  }
+
+  @override
+  TextureSource takeDraftOutput(String token, String name, TextureKind kind) {
+    final blob = _draftFiles.remove(token);
+    if (blob == null) throw StateError('Missing draft export');
+    final source = textures.retainPreview(blob, name, kind);
+    _previews.add(source);
+    return source;
+  }
+
+  @override
+  void releaseDraftFile(String token) => _draftFiles.remove(token);
+
+  void _send(Uint8List frame, {web.Blob? blob, String? draftToken}) {
     if (_exit.isCompleted ||
         _closing ||
         _pending ||
@@ -198,10 +269,16 @@ final class BrowserWorkbenchChannel
       throw const FormatException('Host request size');
     }
     _pending = true;
+    _draftOutput = blob == null ? draftToken : null;
     try {
       _worker.postMessage(
         _Message(
-          kind: blob == null ? 'request' : 'theme-package',
+          kind: draftToken != null
+              ? 'draft-file'
+              : blob == null
+              ? 'request'
+              : 'theme-package',
+          name: draftToken,
           frame: frame.toJS,
           blob: blob,
         ),

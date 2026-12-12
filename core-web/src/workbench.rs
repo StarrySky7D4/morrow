@@ -9,6 +9,12 @@ use zeroize::Zeroizing;
 #[wasm_bindgen]
 pub struct BrowserWorkbench { host: Option<Workbench> }
 
+#[wasm_bindgen(getter_with_clone)]
+pub struct BrowserDraftExport {
+    pub frame: Vec<u8>,
+    pub blob: JsValue,
+}
+
 #[cfg(feature = "workbench-qualification")]
 #[path = "../../workbench_host/examples/support/browser_workbench_probe.rs"]
 mod probe;
@@ -42,6 +48,25 @@ impl BrowserWorkbench {
     }
     pub fn request(&mut self, bytes: &[u8]) -> Result<Vec<u8>, JsValue> {
         protocol::respond(self.host.as_mut().ok_or_else(|| error("workbench closed"))?, bytes).map_err(error)
+    }
+    pub fn request_draft_import(&mut self, frame: &[u8], token: &str, blob: JsValue) -> Result<Vec<u8>, JsValue> {
+        let mut reader = crate::device_files::BlobReader::new(blob)?;
+        protocol::respond_draft_device(
+            self.host.as_mut().ok_or_else(|| error("workbench closed"))?,
+            frame,
+            token,
+            protocol::DraftDevice::Input(reader.size, &mut reader),
+        ).map_err(error)
+    }
+    pub fn request_draft_export(&mut self, frame: &[u8], token: &str) -> Result<BrowserDraftExport, JsValue> {
+        let mut writer = crate::device_files::BlobWriter::new();
+        let frame = protocol::respond_draft_device(
+            self.host.as_mut().ok_or_else(|| error("workbench closed"))?,
+            frame,
+            token,
+            protocol::DraftDevice::Output(&mut writer),
+        ).map_err(error)?;
+        Ok(BrowserDraftExport { frame, blob: writer.finish()?.blob })
     }
     pub fn request_theme_package(&mut self, frame: &[u8], blob: JsValue) -> Result<Vec<u8>, JsValue> {
         use std::io::Read;

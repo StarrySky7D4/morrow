@@ -48,19 +48,30 @@ async function handle(data) {
       await markDeviceIdentityReady(identity);
       opening = false;
       self.postMessage({kind: 'ready'});
-    } else if (data?.kind === 'request' || data?.kind === 'theme-package') {
+    } else if (data?.kind === 'request' || data?.kind === 'theme-package' || data?.kind === 'draft-file') {
       if (!host || opening || !(data.frame instanceof Uint8Array) || !data.frame.length || data.frame.length > 128 * 1024) {
         throw Error('Invalid host request');
       }
-      let reply;
+      let reply, blob;
       try {
-        reply = data.kind === 'theme-package'
-          ? host.request_theme_package(data.frame, data.blob)
-          : host.request(data.frame);
+        if (data.kind === 'draft-file') {
+          if (typeof data.name !== 'string') throw Error('Missing draft file selection');
+          if (data.blob != null) {
+            reply = host.request_draft_import(data.frame, data.name, data.blob);
+          } else {
+            const result = host.request_draft_export(data.frame, data.name);
+            try { reply = result.frame; blob = result.blob; }
+            finally { result.free(); }
+          }
+        } else {
+          reply = data.kind === 'theme-package'
+            ? host.request_theme_package(data.frame, data.blob)
+            : host.request(data.frame);
+        }
       }
       finally { data.frame.fill(0); }
       if (!reply.length || reply.length > 256 * 1024) throw Error('Invalid host response');
-      self.postMessage({kind: 'reply', frame: reply}, [reply.buffer]);
+      self.postMessage({kind: 'reply', frame: reply, blob}, [reply.buffer]);
     } else if (data?.kind === 'file-import' || data?.kind === 'file-export') {
       if (!host || opening) throw Error('Host is not ready for device files');
       // Expected file/permission failures reject this request, keeping the

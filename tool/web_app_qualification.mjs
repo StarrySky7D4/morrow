@@ -36,11 +36,12 @@ function context(call,sessionId) {
 }
 export async function prepareWebApp(call,sessionId,site,variant) {
   const {evaluate,until}=context(call,sessionId);
-  if(['media','theme'].includes(variant))await call('Page.addScriptToEvaluateOnNewDocument',{source:`
+  if(['fresh','media','theme'].includes(variant))await call('Page.addScriptToEvaluateOnNewDocument',{source:`
     // Observe transport receipts in the isolated test page, without changing
     // the application or acknowledging/retrying any transaction ourselves.
     const NativeWorker=globalThis.Worker;
     globalThis.__mediaWorkerActivity={pending:0,sent:0,last:performance.now()};
+    globalThis.__draftFileActivity={imports:[],exports:0,previews:[]};
     globalThis.Worker=class extends NativeWorker {
       constructor(url,options) {
         super(url,options);
@@ -50,12 +51,17 @@ export async function prepareWebApp(call,sessionId,site,variant) {
           const send=this.postMessage.bind(this);
           let holdTheme=false;
           this.postMessage=(message,...args)=>{
-            if(message?.kind==='request'||message?.kind==='theme-package'){activity.pending++;activity.sent++;activity.last=performance.now();}
+            if(['request','theme-package','draft-file'].includes(message?.kind)){activity.pending++;activity.sent++;activity.last=performance.now();}
+            if(message?.kind==='draft-file') {
+              if(message.blob instanceof Blob)globalThis.__draftFileActivity.imports.push(message.blob.size);
+              else globalThis.__draftFileActivity.exports++;
+            }
             if(message?.kind==='theme-package'&&globalThis.__holdThemeReceipt)holdTheme=true;
             return send(message,...args);
           };
           this.addEventListener('message',(event)=>{
             const {data}=event;
+            if(data?.kind==='reply'&&data.blob instanceof Blob)globalThis.__draftFileActivity.previews.push(data.blob.size);
             if(data?.kind==='exit'&&data.code)console.warn('Device worker failed:',data.message);
             if(data?.kind==='reply'&&holdTheme){event.stopImmediatePropagation();globalThis.__themeReceiptHeld=true;return;}
             if(data?.kind==='reply'){activity.pending--;activity.last=performance.now();}
@@ -193,6 +199,14 @@ export async function qualifyWebApp(call,sessionId,base,root,variant) {
       await call('DOM.setFileInputFiles',{files:[attachmentPath],objectId:input.result.objectId},sessionId);
       await call('Page.setInterceptFileChooserDialog',{enabled:false},sessionId);
       await waitLabel('browser-local-attachment.txt');
+      // A local preview alone cannot prove that the draft journal retained
+      // the selected bytes. Require the confirmed export before card save.
+      const draft=await evaluate('globalThis.__draftFileActivity');
+      const selectedSize=(await readFile(attachmentPath)).length;
+      if(draft?.imports?.length!==1||draft.imports[0]!==selectedSize||draft.exports!==1||
+         draft.previews?.length!==1||draft.previews[0]!==selectedSize) {
+        throw Error('Expected one draft import and one host preview of the original attachment');
+      }
       // Commit the text field's focus/selection update before submitting. The
       // editor intentionally keeps a successor draft if selection changes
       // while a save is in flight, so typing and submitting in one frame is

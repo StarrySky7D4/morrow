@@ -2706,10 +2706,17 @@ class RustWorkbench
           return;
         }
         late Completer<Uint8List> response;
+        String? draftToken;
         await sendHostRequest(
           action,
           configure: (r) {
             configure?.call(r);
+            if (channel is WorkbenchDraftDeviceFiles &&
+                (action == host.Action.completeEditorDraftImport ||
+                    action == host.Action.exportEditorDraftImport)) {
+              final selected = r.asReader().selectedPath;
+              if (selected != null && selected.isNotEmpty) draftToken = selected;
+            }
             if (_isScheduler(action)) {
               final key = r.asReader().ioKey;
               schedulerKey = key == null ? null : Uint8List.fromList(key);
@@ -2726,7 +2733,13 @@ class RustWorkbench
             // Observe it immediately to avoid an unhandled asynchronous error;
             // awaiting the same future below still delivers the original error.
             response.future.ignore();
-            await (themeSelection == null
+            await (draftToken != null
+                    ? (channel as WorkbenchDraftDeviceFiles).sendDraftFile(
+                        payload,
+                        draftToken!,
+                        exporting: action == host.Action.exportEditorDraftImport,
+                      )
+                    : themeSelection == null
                     ? channel.send(payload)
                     : (channel as WorkbenchDeviceThemes).sendThemePackage(
                         payload,

@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import '../attachments/attachment.dart';
 import '../media/texture_source.dart';
 
@@ -18,6 +20,21 @@ abstract interface class WorkbenchDeviceFiles {
 
 abstract interface class WorkbenchDraftDocuments {
   Future<bool> saveDraftDocument(String path, {required bool bundle});
+}
+
+/// A device without native paths can provide bytes alongside a single, bound
+/// draft request. The host still owns admission, retention and receipts.
+abstract interface class WorkbenchDraftDeviceFiles {
+  String draftFileToken();
+  void stageDraftInput(String token, Uint8List bytes);
+  Future<void> sendDraftFile(
+    Uint8List frame,
+    String token, {
+    required bool exporting,
+  });
+  Future<Uint8List> readDraftPreview(TextureSource source);
+  TextureSource takeDraftOutput(String token, String name, TextureKind kind);
+  void releaseDraftFile(String token);
 }
 
 class DeviceFilePreview {
