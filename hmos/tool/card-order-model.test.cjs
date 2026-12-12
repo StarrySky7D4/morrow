@@ -42,6 +42,23 @@ test('stable page identities include the five Flutter pages and exclude trash', 
   assert.equal(h.api.cardOrderPage('bad'), ''); h.coordinator.dispose();
 });
 
+test('a read-only plugin permits personal sorting but blocks card changes and reordering', () => {
+  const { api, coordinator } = harness();
+  const methods = ['canChangeCard', 'canOrderCards', 'canSelectSort', 'canNudge'];
+  const code = ts.transpileModule('class ReadOnly {\n' + methods.map(name => member(name)).join('\n') + '\n}', {
+    compilerOptions: { target: ts.ScriptTarget.ES2020 }
+  }).outputText;
+  const page = vm.runInNewContext(code + '\nnew ReadOnly()', { cardOrderPage: api.cardOrderPage });
+  const card = { id: 'shown', source: 'v1' };
+  Object.assign(page, { pageAlive: true, foreground: true, ready: true, section: '概览', cards: [card],
+    builtinWritable: false, pending: '', cardOrder: {}, queryPhase: 'ready', settingsSurfaceVisible: () => false,
+    workspaceCards: { indexOf: () => 1 } });
+  assert.equal(page.canSelectSort(), true);
+  assert.equal(page.canChangeCard(card), false);
+  assert.equal(page.canNudge(card, -1), false);
+  coordinator.dispose();
+});
+
 test('Codex rail accepts only the current local card drag inside the expanded wide rail', () => {
   const { api } = harness();
   const methods = ['canChangeCard', 'ownsCardDrag', 'matchingCardDrag', 'codexDropCard',
@@ -56,7 +73,7 @@ test('Codex rail accepts only the current local card drag inside the expanded wi
   });
   const card = { id: 'local', title: 'Example', source: 'v1', deleted: false };
   const opened = [];
-  Object.assign(page, { viewportWidth: 1107, showAppearance: true, pageAlive: true, ready: true, pending: '',
+  Object.assign(page, { viewportWidth: 1107, showAppearance: true, pageAlive: true, ready: true, builtinWritable: true, pending: '',
     cards: [card], heldCard: { card, token: 'current-view', nonce: 'local-drag', revision: 7 },
     cardOrder: { revision: 7 }, canOrderCards: () => true, workbenchShortcutAvailable: () => true,
     cardViewToken: () => 'current-view', dragBounds: () => ({ left: 800, top: 100, right: 1050, bottom: 600 }),

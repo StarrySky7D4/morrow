@@ -22,12 +22,14 @@ const compiled = ts.transpileModule('export class ActualIndexMusic {\n' + method
 assert.deepEqual((compiled.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error), []);
 function page(f) {
   const events = [], exports = {};
-  vm.runInNewContext(compiled.outputText, { exports, Error, Command: class { action = ''; }, workbench: {
+  vm.runInNewContext(compiled.outputText, { exports, Error, readBuiltinState: async () => ({ writable: true }),
+    Command: class { action = ''; }, workbench: {
     async send(wire) { events.push(['store', JSON.parse(wire).action]); return { ok: true, cards: [{ id: 'ordinary-card' }] }; }
   } }, { filename });
   const p = new exports.ActualIndexMusic();
   Object.assign(p, { pageAlive: true, foreground: true, music: f.controller, musicView: f.controller.view(), musicEpoch: 0,
     workspaceOffsets: new Map(), workspaceRestoreEpoch: 0, libraryScope: '',
+    codexWorkspace: { stop() {} }, changesWatch: { setForeground() {} },
     finishGlassPaint() {},
     appearanceView: { state: 'ready', busy: false },
     async prepareLibraryAppearance() { events.push(['prepare-appearance']); },

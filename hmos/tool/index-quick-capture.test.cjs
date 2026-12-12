@@ -34,6 +34,23 @@ async function mountedCapture(h, input) {
   return { running };
 }
 
+test('read-only workbench preserves quick input and cannot allocate a new card or commit a draft', async t => {
+  const h = workbench(t, '概览');
+  h.page.captureChanged('未保存的念头');
+  h.page.builtinWritable = false;
+  assert.equal(h.page.canCaptureIdea(), false);
+  await h.page.captureIdea();
+  assert.equal(h.page.newCard(), false);
+  assert.equal(h.page.editorOpen, false);
+  await h.page.save();
+  assert.match(h.page.message, /工作台插件/);
+  assert.equal(h.page.capture, '未保存的念头');
+  assert.equal(requests(h, 'draft_save').length, 0);
+  assert.equal(requests(h, 'editor_intent_prepare').length, 0);
+  h.page.builtinWritable = true;
+  assert.equal(h.page.canCaptureIdea(), true);
+});
+
 test('quick capture validates committed input before allocating a draft', async t => {
   const h = workbench(t, '概览');
   h.page.captureChanged('   ');

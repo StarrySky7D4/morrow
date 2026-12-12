@@ -33,11 +33,11 @@ const PERMISSIONS: [(GrantKind, &str); 7] = [
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Request {
-    revision: String,
-    id: String,
-    digest: String,
+    pub(crate) revision: String,
+    pub(crate) id: String,
+    pub(crate) digest: String,
     after: String,
-    enabled: bool,
+    pub(crate) enabled: Option<bool>,
     approved: Option<Vec<String>>,
     #[serde(rename = "approvedIo")]
     approved_io: Option<Vec<String>>,
@@ -68,7 +68,7 @@ pub(crate) struct Request {
     changes_submission: String,
     handler: String,
     input: String,
-    form: plugin_form::Request,
+    pub(crate) form: plugin_form::Request,
     #[serde(rename = "cardTask")]
     card_task: Option<plugin_card_task::Request>,
     #[serde(rename = "editProof")]
@@ -458,7 +458,7 @@ impl Workspace {
 
     fn configure(&mut self, request: &Request, digest: [u8; 32], revision: u64) -> Result<Option<&'static str>> {
         let approved = request.approved.as_deref().map(parse_permissions).transpose()?;
-        if request.enabled {
+        if request.enabled.unwrap_or(false) {
             let package = self.catalog.load(digest).map_err(err)?;
             let declared = package.capabilities().clone();
             if package.is_changes_metadata() {
@@ -489,7 +489,7 @@ impl Workspace {
             if approved != current.approved { return Err("PluginApprovalInvalid".into()); }
         }
         let approval_revision = self.registry.revision();
-        match self.registry.set_enabled(&request.id, digest, request.enabled, approval_revision) {
+        match self.registry.set_enabled(&request.id, digest, request.enabled.unwrap_or(false), approval_revision) {
             Ok(()) => Ok(None),
             Err(_) if approval_revision != revision => Ok(Some("PluginApprovalSavedEnableFailed")),
             Err(error) => Err(err(error)),
@@ -745,10 +745,10 @@ impl Workspace {
         let close_form = self.form_uses(&request.id);
         let configuration_failure = match action {
             "plugin_enable" => {
-                if !request.enabled { self.http.revoke(&request.id); self.oauth.revoke(&request.id); }
-                if !request.enabled || request.approved.is_some() { self.service.stop_for(&request.id); }
+                if !request.enabled.unwrap_or(false) { self.http.revoke(&request.id); self.oauth.revoke(&request.id); }
+                if !request.enabled.unwrap_or(false) || request.approved.is_some() { self.service.stop_for(&request.id); }
                 let failure = self.configure(&request, digest, revision)?;
-                if !request.enabled { self.revoke_selected_sources(&request.id); }
+                if !request.enabled.unwrap_or(false) { self.revoke_selected_sources(&request.id); }
                 failure
             }
             "plugin_remove" => {
@@ -971,7 +971,7 @@ mod tests {
 
     fn install_enabled(workspace: &mut Fixture, package: &Package) {
         workspace.import("plugin_import", selected(workspace, package), &mut package.archive()).unwrap();
-        workspace.execute("plugin_enable", Request { enabled: true, ..selected(workspace, package) }).unwrap();
+        workspace.execute("plugin_enable", Request { enabled: Some(true), ..selected(workspace, package) }).unwrap();
     }
 
     fn binding(workspace: &Fixture, caller: &Package, provider: &Package) -> Request {
@@ -999,7 +999,7 @@ mod tests {
         };
         assert!(fixture.execute(checkpoint, request(&fixture, &["reviewed"], None)).is_err());
 
-        fixture.execute("plugin_enable", Request { enabled: true, ..selected(&fixture, &package) }).unwrap();
+        fixture.execute("plugin_enable", Request { enabled: Some(true), ..selected(&fixture, &package) }).unwrap();
         let list = fixture.execute("plugin_list", Request::default()).unwrap();
         assert_eq!(list["entries"][0]["supportsChangesWatch"], true);
         assert_eq!(list["entries"][0]["runnable"], false);
@@ -1027,7 +1027,7 @@ mod tests {
         unrelated.digest = "00".repeat(32);
         assert_eq!(fixture.execute(checkpoint, unrelated).unwrap_err(), "PluginSelectionChanged");
         let stale = request(&fixture, &["reviewed"], None);
-        fixture.execute("plugin_enable", Request { enabled: false, ..selected(&fixture, &package) }).unwrap();
+        fixture.execute("plugin_enable", Request { enabled: Some(false), ..selected(&fixture, &package) }).unwrap();
         assert_eq!(fixture.execute(checkpoint, stale).unwrap_err(), "PluginLibraryRevisionChanged");
         assert!(fixture.execute(checkpoint, request(&fixture, &["reviewed"], None)).is_err());
     }
@@ -1218,7 +1218,7 @@ mod tests {
                 "expired" => { std::thread::sleep(std::time::Duration::from_millis(1_020)); WAIT_STATUS }
                 _ => {
                     for enabled in [false, true] {
-                        fixture.execute("plugin_enable", Request { enabled, ..selected(&fixture, &package) }).unwrap();
+                        fixture.execute("plugin_enable", Request { enabled: Some(enabled), ..selected(&fixture, &package) }).unwrap();
                     }
                     WAIT_STATUS
                 }
@@ -1287,7 +1287,7 @@ mod tests {
             let committed_card = |workspace: &Fixture| workspace.host.store_local().card("card-a").unwrap().unwrap();
             assert_eq!(workspace.card_task("plugin_card_edit_preview", task(&workspace, "denied", "")).unwrap_err(),
                 "PluginCardPermissionRequired");
-            workspace.execute("plugin_enable", Request { enabled: true,
+            workspace.execute("plugin_enable", Request { enabled: Some(true),
                 approved: Some(vec!["read-content".into(), "edit-content".into()]), ..selected(&workspace, &caller)
             }).unwrap();
             let catalog = workspace.card_task("plugin_card_catalog", Request::default()).unwrap();
@@ -1364,13 +1364,13 @@ mod tests {
         workspace.import("plugin_import", selected(&workspace, &package), &mut package.archive()).unwrap();
         let revision = workspace.workspace.registry.revision();
         for names in [vec!["rename"], vec!["read-content", "read-content"], vec!["local-files"]] {
-            assert_eq!(workspace.execute("plugin_enable", Request { enabled: true,
+            assert_eq!(workspace.execute("plugin_enable", Request { enabled: Some(true),
                 approved: Some(names.into_iter().map(str::to_owned).collect()), ..selected(&workspace, &package)
             }).unwrap_err(), "PluginApprovalInvalid");
             assert_eq!(workspace.workspace.registry.revision(), revision);
         }
         let stale = selected(&workspace, &package);
-        workspace.execute("plugin_enable", Request { enabled: true,
+        workspace.execute("plugin_enable", Request { enabled: Some(true),
             approved: Some(vec!["read-content".into()]), ..selected(&workspace, &package)
         }).unwrap();
         assert_eq!(workspace.execute("plugin_enable", stale).unwrap_err(), "PluginLibraryRevisionChanged");
@@ -1436,7 +1436,7 @@ mod tests {
             assert_eq!(outcome["output"], STANDARD.encode(b"A[B:CBA]"));
             workspace.execute("plugin_enable", selected(&workspace, &provider)).unwrap();
             assert!(workspace.execute("plugin_transform", input(&workspace, &caller, WRAP, b"abc")).is_err());
-            workspace.execute("plugin_enable", Request { enabled: true, ..selected(&workspace, &provider) }).unwrap();
+            workspace.execute("plugin_enable", Request { enabled: Some(true), ..selected(&workspace, &provider) }).unwrap();
             workspace.execute("plugin_dependency_unbind", binding(&workspace, &caller, &provider)).unwrap();
             assert!(workspace.execute("plugin_transform", input(&workspace, &caller, WRAP, b"abc")).is_err());
         }
@@ -1495,7 +1495,7 @@ mod tests {
             assert!(workspace.import("plugin_import", changed, &mut &archive[..]).is_err());
             workspace.import("plugin_import", selected(&workspace, &package), &mut &archive[..]).unwrap();
             assert!(workspace.execute("plugin_transform", input(&workspace, &package, "bytes.reverse", b"abc")).is_err());
-            workspace.execute("plugin_enable", Request { enabled: true, ..selected(&workspace, &package) }).unwrap();
+            workspace.execute("plugin_enable", Request { enabled: Some(true), ..selected(&workspace, &package) }).unwrap();
             let out = workspace.execute("plugin_transform", input(&workspace, &package, "bytes.reverse", b"abc")).unwrap();
             assert_eq!(out["output"], STANDARD.encode(b"cba"));
             let out = workspace.execute("plugin_transform", input(&workspace, &package, "bytes.reverse", &[0, 0xff, 0x42])).unwrap();
@@ -1568,7 +1568,7 @@ mod tests {
         assert_eq!(open["form"]["revision"], "1");
         workspace.execute("plugin_enable", selected(&workspace, &unrelated)).unwrap();
         assert!(workspace.workspace.form.is_some());
-        workspace.execute("plugin_enable", Request { enabled: true,
+        workspace.execute("plugin_enable", Request { enabled: Some(true),
             approved: Some(vec!["read-content".into()]), ..selected(&workspace, &form)
         }).unwrap();
         assert!(workspace.workspace.form.is_none());
@@ -1593,7 +1593,7 @@ mod tests {
             assert_eq!(preview["preview"]["supportsForm"], true);
             workspace.import("plugin_import", selected(&workspace, &package), &mut &archive[..]).unwrap();
             assert!(workspace.execute("plugin_ui_open", selected(&workspace, &package)).is_err());
-            workspace.execute("plugin_enable", Request { enabled: true, ..selected(&workspace, &package) }).unwrap();
+            workspace.execute("plugin_enable", Request { enabled: Some(true), ..selected(&workspace, &package) }).unwrap();
             assert!(workspace.execute("plugin_transform", input(&workspace, &package, "ui.form", b"seed")).is_err());
             let open = workspace.execute("plugin_ui_open", Request {
                 input: "seed".into(), ..selected(&workspace, &package)

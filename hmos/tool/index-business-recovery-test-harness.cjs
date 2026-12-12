@@ -76,7 +76,7 @@ function harness(options = {}) {
   vm.runInContext(pageCode, context, { filename: sourcePath }); page = new context.exports.ActualIndexRecovery();
   Object.assign(page, { cards: [], selected: '', detailId: '', title: '', description: '', hypothesis: '', conclusion: '', category: '灵感',
     taskText: '', taskEditId: '', taskRenameText: '', taskRenameOwner: '', taskRenameValue: new m.TextValue(),
-    pageAlive: true, foreground: true, ready: true, editorOpen: false, dirty: false, busy: false, pending: '', musicView: { lyricsOpen: false },
+    pageAlive: true, foreground: true, ready: true, builtinWritable: true, editorOpen: false, dirty: false, busy: false, pending: '', musicView: { lyricsOpen: false },
     editorValues: new m.Values(), editorInputEpoch: 0, editorOpenIdentity: '', editorBusinessMode: 'edit',
     businessWorking: false, businessStatus: '', businessIntents: [], businessNext: '', businessListError: '', businessRecoveryIdentity: '',
     businessHandoffCloseOperation: '', businessCloseExact: false, attachmentEditorIdentity: '', attachmentEditingValues: '', attachmentEditEpoch: 0,

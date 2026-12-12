@@ -108,6 +108,31 @@ fn usage(engine: &Engine) -> (u64, u64) {
 }
 
 #[test]
+fn builtin_disabled_keeps_drafts_and_inspection_but_rejects_first_editor_commit() {
+    let (_directory, _path, mut engine) = fixture();
+    crate::tests::configure_builtin(&mut engine, false);
+    let b = business(ROOT_OP, "", "one");
+    let p = publish(&mut engine, &b, "disabled-draft", "disabled-save");
+    let wire = submission("create", b, p, Value::Null);
+    let before = usage(&engine);
+    assert_eq!(save(&mut engine, &wire).unwrap_err(), "BuiltinPluginDisabled");
+    assert_eq!(engine.effect, "not_committed");
+    assert_eq!(inspect(&mut engine, &wire, "1").unwrap().editor_commit.unwrap().commit_status, "absent");
+    assert!(engine.host.store_local().card(CARD).unwrap().is_none());
+    assert_eq!(usage(&engine), before);
+    crate::tests::configure_builtin(&mut engine, true);
+    let saved = save(&mut engine, &wire).unwrap();
+    let view = serde_json::to_value(saved.editor_commit.unwrap()).unwrap();
+    crate::tests::configure_builtin(&mut engine, false);
+    let next = continued(&mut engine, &wire, &view, "continue-disabled", "continued-draft", "one\ntwo");
+    let before = usage(&engine);
+    assert_eq!(save(&mut engine, &next).unwrap_err(), "BuiltinPluginDisabled");
+    assert_eq!(save(&mut engine, &wire).unwrap().receipt_revision, "1");
+    assert_eq!(serde_json::to_value(inspect(&mut engine, &wire, "1").unwrap().editor_commit.unwrap()).unwrap(), view);
+    assert_eq!(usage(&engine), before);
+}
+
+#[test]
 fn strict_create_marker_and_full_historical_receipt_are_one_actual_store_commit() {
     let (_directory, path, mut engine) = fixture();
     let before = usage(&engine);
@@ -559,6 +584,7 @@ fn event_capacity_unknown_reopens_and_retries_same_complete_original_wire() {
         recovered_workspace_queries: false,
         catalog: None,
         themes: None,
+        builtin: crate::builtin_workbench::Session::new(path.with_file_name("hmos-builtin-workbench")),
         plugins: None,
         private_directory: path.parent().unwrap().to_owned(),
         audit: None,

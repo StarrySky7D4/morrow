@@ -1,5 +1,6 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import { PluginFormNode, PluginFormView, PluginFormWorkbench, validPluginFormText } from '../model/PluginFormWorkbench';
+import { HardwareKeyboard } from './HardwareKeyboard';
 
 export class PluginFormPalette {
   ink: string = '#302D43';
@@ -13,9 +14,12 @@ export class PluginFormPalette {
 type FormIntent = (id: string, action: string, kind: string, text: string, checked: boolean) => void;
 
 @Component
-struct PluginFormInput {
+export struct PluginFormInput {
   @ObjectLink @Watch('synchronize') node: PluginFormNode;
   @Prop canEdit: boolean = false;
+  @Prop fieldId: string = '';
+  @Prop displayLabel: string = '';
+  @Prop hardwareKeyboard: boolean = false;
   @Prop palette: PluginFormPalette = new PluginFormPalette();
   onIntent: FormIntent = (): void => {};
   onLimit: () => void = (): void => {};
@@ -60,12 +64,13 @@ struct PluginFormInput {
 
   build() {
     Column({ space: 5 }) {
-      Text(this.node.label).fontFamily(this.palette.fontFamily).fontSize(11).fontColor(this.palette.muted).width('100%')
-      TextArea({ text: this.value }).id('plugin-form-node:' + this.node.id).accessibilityText(this.node.label)
+      Text(this.displayLabel || this.node.label).fontFamily(this.palette.fontFamily).fontSize(11).fontColor(this.palette.muted).width('100%')
+      TextArea({ text: this.value }).id(this.fieldId || 'plugin-form-node:' + this.node.id).accessibilityText(this.displayLabel || this.node.label)
         .width('100%').constraintSize({ minHeight: 44, maxHeight: 112 }).maxLines(4)
         .fontFamily(this.palette.fontFamily).fontSize(13).fontColor(this.palette.ink)
         .backgroundColor(Color.Transparent).border({ width: 1, radius: this.palette.radius, color: this.palette.line })
         .enabled(this.canEdit && this.node.enabled).enablePreviewText(true)
+        .enableKeyboardOnFocus(!this.hardwareKeyboard).customKeyboard(this.hardwareKeyboard ? HardwareKeyboard : undefined)
         .onTextSelectionChange((start: number, end: number): void => { this.start = Math.min(start, end); this.end = Math.max(start, end); })
         .onWillInsert((input: InsertValue): boolean => this.insert(input))
         .onChange((value: string, preview?: PreviewText): void => this.changed(value, preview))
@@ -74,7 +79,7 @@ struct PluginFormInput {
 }
 
 @Component
-struct PluginFormControl {
+export struct PluginFormControl {
   @ObjectLink node: PluginFormNode;
   @Prop canEdit: boolean = false;
   @Prop actionsEnabled: boolean = false;

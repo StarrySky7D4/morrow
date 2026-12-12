@@ -379,6 +379,7 @@ fn current_v2_event_capacity_unknown_keeps_original_wire_and_exact_retry_after_r
         recovered_workspace_queries: false,
         catalog: None,
         themes: None,
+        builtin: crate::builtin_workbench::Session::new(path.with_file_name("hmos-builtin-workbench")),
         plugins: None,
         private_directory: path.parent().unwrap().to_owned(),
         audit: None,

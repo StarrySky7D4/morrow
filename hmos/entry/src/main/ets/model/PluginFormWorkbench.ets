@@ -98,6 +98,9 @@ export class PluginFormWorkbench {
   private readonly digest: string;
   private readonly catalogRevision: string;
   private readonly changed: (view: PluginFormView) => void;
+  private readonly builtinScope?: string;
+  private opening?: Promise<void>;
+  private closing?: Promise<void>;
   private document: FormNode[] = [];
   private rendered: Map<string, PluginFormNode> = new Map();
   private drafts: Map<string, Intent> = new Map();
@@ -111,23 +114,32 @@ export class PluginFormWorkbench {
   private message: string = '';
   private disposed: boolean = false;
 
-  constructor(id: string, digest: string, revision: string, changed: (view: PluginFormView) => void) {
+  constructor(id: string, digest: string, revision: string, changed: (view: PluginFormView) => void,
+    builtinScope?: string) {
     this.id = id;
     this.digest = digest;
     this.catalogRevision = revision;
     this.changed = changed;
+    this.builtinScope = builtinScope;
   }
 
-  private async call(action: string, form?: FormHandle | FormEvent): Promise<FormReply | undefined> {
+  private async call(operation: string, form?: FormHandle | FormEvent): Promise<FormReply | undefined> {
+    const action = (this.builtinScope === undefined ? 'plugin_ui_' : 'builtin_ui_') + operation;
     const command: Command = { action, plugin: { id: this.id, digest: this.digest, revision: this.catalogRevision, form } };
-    const reply = JSON.parse(await workbench.sendRaw(JSON.stringify(command))) as Reply;
+    const reply = JSON.parse(await workbench.sendRaw(JSON.stringify(command), this.builtinScope,
+      (): boolean => operation === 'close' || !this.disposed)) as Reply;
     if (!reply.ok || !reply.plugin) { throw new Error('PluginFormUnavailable'); }
     return reply.plugin.form;
   }
 
-  async open(): Promise<void> {
+  open(): Promise<void> {
+    if (!this.opening && !this.disposed) { this.opening = this.openSession(); }
+    return this.opening ?? Promise.resolve();
+  }
+
+  private async openSession(): Promise<void> {
     try {
-      const reply = await this.call('plugin_ui_open');
+      const reply = await this.call('open');
       if (!reply) { throw new Error('PluginFormUnavailable'); }
       if (this.disposed) {
         await this.release(reply.view, reply.generation);
@@ -193,7 +205,7 @@ export class PluginFormWorkbench {
     const event: FormEvent = { view: this.view, generation: this.generation, revision: this.revision, serial,
       node: intent.id, action: intent.action, kind: intent.kind, text: intent.text, checked: intent.checked };
     try {
-      const reply = await this.call('plugin_ui_event', event);
+      const reply = await this.call('event', event);
       if (this.disposed) { return; }
       if (!reply) { throw new Error('PluginFormUnavailable'); }
       this.apply(reply, intent, serial);
@@ -285,12 +297,17 @@ export class PluginFormWorkbench {
 
   private async release(view: string, generation: string): Promise<void> {
     if (!view || generation === '0') { return; }
-    try { await this.call('plugin_ui_close', { view, generation }); } catch (_) {}
+    try { await this.call('close', { view, generation }); } catch (_) {}
   }
 
-  dispose(): void {
+  close(): Promise<void> {
+    if (this.closing) { return this.closing; }
     this.disposed = true;
     this.pending.clear();
-    this.release(this.view, this.generation);
+    // A pending open releases its handle itself, even after the pane disappears.
+    this.closing = this.view ? this.release(this.view, this.generation) : this.opening ?? Promise.resolve();
+    return this.closing;
   }
+
+  dispose(): void { this.close(); }
 }

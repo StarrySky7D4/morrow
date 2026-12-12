@@ -262,7 +262,7 @@ function harness(options = {}) {
   Object.assign(page, { savedTaskDragTimer: -1, visibleSavedTaskRows: new Set(), deleteNoticeTimer: -1, deleteNotice: null });
   const fieldPolicy = new m.EditorFieldPolicy(async wire => { const request = JSON.parse(wire); events.push({ kind: 'field', request });
     if (options.fieldIntercept) await options.fieldIntercept(request, page, draft); return JSON.stringify(fieldReply(request.field, request.text)); });
-  Object.assign(page, { ready: true, pageAlive: true, foreground: true, textureMotionReduced: true, editorOpen: true, editorDraft: draft, editorValues: m.copyValues(values), fieldPolicy,
+  Object.assign(page, { ready: true, builtinWritable: true, pageAlive: true, foreground: true, textureMotionReduced: true, editorOpen: true, editorDraft: draft, editorValues: m.copyValues(values), fieldPolicy,
     musicView: {}, studioClosing: '',
     finishGlassPaint() {},
     editorInputEpoch: 0, attachmentEditorIdentity: 'index-editor-owner', editorViewOwner: 'index-editor-owner', editorViewVisible: true, editorViewRevoked: false,

@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+**v252 / dev241** 「插件与服务」新增内置工作台插件，支持刷新、启停和文字工具。停用后仍能查看卡片、保存独立草稿和选择排序。Rust 库测试 312 项通过、23 项忽略，界面及业务回归 573 项通过。三折叠模拟器已验证文字转换、停用后冷启动和恢复编辑。ARM64 真机与签名发布未验证。[v252 验证](../reports/ui-source/v252/validation.md)
+
 **v251 / dev240** 按 Flutter 恢复「插件与服务」独立卡片、网络入口、内容保护分组和 Codex 对话页头。网络与文件访问页的九组卡片可分别设置材质。模拟器已验证权限卡片保存、冷启动读回和重置，481 项回归通过。Windows 内置工作台插件管理仍有差距。[v251 验证](../reports/ui-source/v251/validation.md)
 
 **v250 / dev239** 按 Flutter 源码将 Codex 入口移至「空间外观」。折叠屏搜索框从 148 px 加宽至 292 px。修复退出设置时快速记录框抢焦点、误唤起输入法的问题。已验证对话与原卡片之间的往返。Windows test.58 能读回四张测试卡片，尚不能直接恢复鸿蒙整库备份。[v250 验证](../reports/ui-source/v250/validation.md) · [Windows 读回](../reports/ui-source/v250/windows-readback.md)

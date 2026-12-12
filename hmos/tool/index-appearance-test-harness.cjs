@@ -117,6 +117,7 @@ function harness(options={}) {
       appearance_snapshot:options.appearanceSnapshot};
   }};
   const globals={exports:{},...actual,preferences,accessibility,util:{generateRandomUUID(){return'appearance-page-'+(++uuid);}},MusicWorkbench,ThemeWorkbench,AttachmentFiles,AttachmentOpen,TextureFiles,
+    readBuiltinState: options.readBuiltinState ?? (async () => ({writable:true})),
     Command,workbench,CodexHistory,CodexWorkspace,CardChangesWatch,NavPathStack:TestNavPathStack,libraryProtectionNotice:error=>error,
     applicationFontFiles:()=>({settings:{subscribe:()=>()=>{}}}),
     $rawfile:value=>value,clearTimeout(){},

@@ -56,6 +56,7 @@ mod music_container;
 mod music_metadata;
 mod theme_runtime;
 mod theme_workspace;
+mod builtin_workbench;
 mod plugin_card_task;
 mod plugin_changes_page;
 mod plugin_content_task;
@@ -315,6 +316,7 @@ pub struct Engine {
     recovered_workspace_queries: bool,
     catalog: Option<workspace::Catalog>,
     themes: Option<theme_workspace::Session>,
+    builtin: builtin_workbench::Session,
     plugins: Option<plugin_workspace::Session>,
     private_directory: std::path::PathBuf,
     audit: Option<library_protection::LibraryAudit>,
@@ -492,6 +494,7 @@ impl Engine {
             recovered_workspace_queries: false,
             catalog: None,
             themes: Some(theme_workspace::Session::new(root_path.with_file_name("hmos-themes"))),
+            builtin: builtin_workbench::Session::new(data_path.with_file_name("hmos-builtin-workbench")),
             plugins: Some(plugin_workspace::Session::new(data_path.with_file_name("hmos-plugins"))),
             private_directory: data_path.parent().filter(|parent| !parent.as_os_str().is_empty())
                 .unwrap_or_else(|| Path::new(".")).to_owned(),
@@ -518,6 +521,16 @@ impl Engine {
     }
     fn maintain_after_command(&mut self) {
         if self.effect != "not_committed" { self.maintain_audit(1); }
+    }
+    // Call only after determining that the operation is new. Existing receipts
+    // and independent host data (drafts, preferences) remain accessible.
+    fn ensure_workbench_writable(&mut self) -> Result<()> {
+        self.builtin.ensure_writable()?;
+        if self.audit_attention {
+            self.maintain_audit(4);
+            if self.audit_attention { return Err("LibraryAuditAttention".into()); }
+        }
+        Ok(())
     }
     fn protection_view(&self) -> Result<Reply> {
         let (pending, _) = self.host.store_local().pending_usage().map_err(err)?;
@@ -634,6 +647,17 @@ impl Engine {
                 self.effect = "committed";
             } else { self.maintain_audit(4); }
             return self.protection_view();
+        }
+        if builtin_workbench::is_action(&r.action) {
+            if r.theme.is_some() || r.workspace.is_some() || !editor_business::route_is_empty(&r) {
+                return Err("BuiltinPluginOuterFields".into());
+            }
+            let request = r.plugin.ok_or("PluginRequestRequired")?;
+            if self.audit_attention { self.maintain_audit(4); }
+            let value = self.builtin.execute(
+                &mut self.host, &r.action, request, &mut self.effect, self.audit_attention,
+            )?;
+            return Ok(Reply { plugin: Some(value), ..Reply::empty(self.effect) });
         }
         if plugin_workspace::is_package_action(&r.action) || plugin_workspace::is_selected_source_start(&r.action)
             || plugin_service_run::is_tls_file(&r.action)
@@ -864,6 +888,7 @@ impl Engine {
                     false
                 }
             };
+            if !historical { self.ensure_workbench_writable()?; }
             let start = self.start;
             let clock = || {
                 u64::try_from(start.elapsed().as_millis())
@@ -1605,12 +1630,86 @@ pub unsafe extern "C" fn morrow_hmos_clipboard_image(input: *const c_char, sourc
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{Value, json};
+
     fn req(value: serde_json::Value) -> Request {
         serde_json::from_value(value).unwrap()
     }
     fn create(e: &mut Engine) -> Reply {
         e.execute(req(serde_json::json!({"action":"create","operation":"create-1","id":"c1","title":"卡片","category":"灵感","stage":"待整理"}))).unwrap()
     }
+    fn builtin_state(engine: &mut Engine) -> Value {
+        engine.execute(req(json!({"action":"builtin_state","plugin":{}}))).unwrap().plugin.unwrap()
+    }
+    pub(super) fn configure_builtin(engine: &mut Engine, enabled: bool) -> Value {
+        let state = builtin_state(engine);
+        let result = engine.execute(req(json!({"action":"builtin_configure","plugin":{
+            "id":state["id"],"revision":state["revision"],"digest":state["digest"],"enabled":enabled
+        }}))).unwrap();
+        assert_eq!(result.effect, "committed");
+        let updated = result.plugin.unwrap();
+        assert_eq!(updated["enabled"], enabled);
+        assert_eq!(updated["writable"], enabled);
+        updated
+    }
+
+    #[test]
+    fn builtin_disabled_blocks_new_card_commands_but_retains_reads_receipts_and_preferences() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hmos-development.sqlite");
+        let mut e = Engine::open(&path).unwrap();
+        let initial = create(&mut e);
+        let add = json!({"action":"task_add","operation":"add-task","id":"c1",
+            "source":initial.cards[0].source,"task_id":"task-1","text":"保留待办"});
+        let card = e.execute(req(add.clone())).unwrap().cards.remove(0);
+        let disabled = configure_builtin(&mut e, false);
+        drop(e);
+        let mut e = Engine::open(&path).unwrap();
+        assert_eq!(builtin_state(&mut e)["revision"], disabled["revision"]);
+        let before = e.host.store_local().pending_usage().unwrap();
+        for action in ["create", "edit", "favorite", "category", "delete", "restore", "stage",
+            "task_add", "task_toggle", "task_remove", "task_rename", "task_reorder", "task_complete_all"]
+        {
+            let command = req(json!({"action":action,"operation":format!("blocked-{action}"),
+                "id":if action == "create" { "c2" } else { "c1" },"source":card.source}));
+            assert_eq!(e.execute(command).unwrap_err(), "BuiltinPluginDisabled", "{action}");
+            assert_eq!(e.effect, "not_committed");
+        }
+        assert_eq!(e.execute(req(json!({"action":"list"}))).unwrap().cards[0].source, card.source);
+        assert_eq!(e.execute(req(json!({"action":"query","section":"概览","filter":"全部","sort":"最近添加"}))).unwrap().ids, ["c1"]);
+        assert_eq!(create(&mut e).receipt_revision, "1");
+        assert_eq!(e.execute(req(add.clone())).unwrap().receipt_revision, "2");
+        let mut changed = add;
+        changed["text"] = json!("修改过的重试");
+        assert!(e.execute(req(changed)).is_err());
+        assert_eq!(e.effect, "committed");
+        assert_eq!(e.host.store_local().pending_usage().unwrap(), before);
+        e.workspace_mode = true;
+        assert_eq!(e.execute(req(json!({"action":"workspace_card","id":"c1"}))).unwrap().cards[0].source, card.source);
+        let preference = json!({"action":"font_save","font":{"operation":"font-choice","expected_revision":"0",
+            "choice":{"family":"Avenir","asset":"","name":""}}});
+        assert_eq!(e.execute(req(preference)).unwrap().receipt_revision, "1");
+        configure_builtin(&mut e, true);
+        let favorite = json!({"action":"favorite","id":"c1","source":card.source,"flag":true,"operation":"blocked-favorite"});
+        assert!(e.execute(req(favorite)).unwrap().cards[0].favorite);
+        e.host.store_local().integrity_check().unwrap();
+    }
+
+    #[test]
+    fn builtin_state_and_new_writes_agree_during_audit_attention() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut e = Engine::open(&dir.path().join("hmos-development.sqlite")).unwrap();
+        let initial = create(&mut e);
+        e.audit_attention = true;
+        assert_eq!(builtin_state(&mut e)["writable"], false);
+        let command = json!({"action":"favorite","id":"c1","source":initial.cards[0].source,
+            "flag":true,"operation":"favorite-audit"});
+        assert_eq!(e.execute(req(command)).unwrap_err(), "LibraryAuditAttention");
+        assert_eq!(e.effect, "not_committed");
+        assert_eq!(create(&mut e).receipt_revision, "1");
+        assert!(!e.read_card("c1").unwrap().favorite);
+    }
+
     #[test]
     fn persistence_cas_exact_retry_and_duplicate_task_names() {
         let dir = tempfile::tempdir().unwrap();

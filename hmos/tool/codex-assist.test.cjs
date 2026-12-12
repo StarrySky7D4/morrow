@@ -742,7 +742,7 @@ function detailCodexForTest(viewportWidth = 440, textureMotionReduced = false) {
   const routes = [];
   const view = Object.assign(new exported.Detail(), {
     detailId: card.id, selected: card.id, detailPluginCard: '', cards: [other, card], codexInitial: null, studioClosing: '',
-    editorInputEpoch: 1, pageAlive: true, foreground: true, ready: true, busy: false, pending: '',
+    editorInputEpoch: 1, pageAlive: true, foreground: true, ready: true, builtinWritable: true, busy: false, pending: '',
     musicView: { lyricsOpen: false, lyricsSearch: false }, viewportWidth, textureMotionReduced,
     settingsOpen: false, settingsPaneVisible: false, showAppearance: false, codexFace: false,
     section: '概览', libraryScope: 'detail-library', rememberWorkspace() {},
@@ -755,6 +755,15 @@ function detailCodexForTest(viewportWidth = 440, textureMotionReduced = false) {
   });
   return { card, other, view, requests };
 }
+
+test('read-only detail keeps the card open without queuing a Codex link', () => {
+  const { card, view, requests } = detailCodexForTest();
+  view.builtinWritable = false;
+  assert.equal(view.canAskCodexFromDetail(card), false);
+  view.askCodexFromDetail(card);
+  assert.equal(view.detailId, card.id);
+  assert.deepEqual(requests, []);
+});
 
 test('Ask Codex opens after the detail exits and links the displayed card instead of a same-title card', () => {
   for (const [width, reduced] of [[440, false], [1049, true], [1050, false], [1107, true]]) {

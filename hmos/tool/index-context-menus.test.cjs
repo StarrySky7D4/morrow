@@ -29,7 +29,7 @@ vm.runInNewContext(code.outputText, context);
 function page(patch = {}) {
   const actions = [];
   const view = Object.assign(new context.exports.ActualContextMenus(), {
-    pageAlive: true, ready: true, foreground: true, busy: false, pending: '', settingsOpen: false, settingsPage: '设置',
+    pageAlive: true, ready: true, builtinWritable: true, foreground: true, busy: false, pending: '', settingsOpen: false, settingsPage: '设置',
     editorOpen: false, detailId: '', draftsOpen: false, attachmentPreviewOpen: false, textureLinkOpen: false,
     keyboardMenuAnchor: '', businessWorking: false, section: '概览', search: '', capture: '', daily: [],
     settingsRoutes: new TestNavPathStack(), settingsOpeners: [],

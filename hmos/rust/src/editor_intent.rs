@@ -759,6 +759,7 @@ fn prepare(engine: &mut Engine, r: Prepare) -> Result<Reply> {
     {
         return Err("EditorIntentIdentityAlreadyUsed".into());
     }
+    engine.ensure_workbench_writable()?;
     let candidate = editor_business::prepare_intent(engine, &r.request_json)?;
     let record = editor_draft::read(&engine.host, &card, &p.draft_id)?
         .ok_or("EditorIntentPublicationMissing")?;
@@ -837,6 +838,7 @@ pub(crate) fn issue(engine: &mut Engine, r: Issue) -> Result<Reply> {
     if live.phase != 0 || live.generation != 1 || !live.active {
         return Err("EditorIntentIssueConflict".into());
     }
+    engine.ensure_workbench_writable()?;
     verify_pins(&engine.host, &live)?;
     preflight(engine, &first, &issued)?;
     check_capacity(

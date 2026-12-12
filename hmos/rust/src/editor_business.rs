@@ -1290,6 +1290,7 @@ pub fn execute(engine: &mut Engine, r: Request) -> Result<Reply> {
             "not_committed",
         );
     }
+    engine.ensure_workbench_writable()?;
     let prepared = prepare_using(engine, &value, &wire, false, true, authorized)?;
     if let Some(proof) = intent.as_ref() {
         crate::editor_intent::verify_projection(

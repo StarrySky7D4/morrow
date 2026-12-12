@@ -64,6 +64,8 @@ import { FontFiles, applicationFontFiles, readSystemFontFamilies } from '../mode
 import { ThemeEntry, ThemePresentation, ThemeTokens, ThemeView, ThemeWorkbench } from '../model/ThemeWorkbench';
 import { ThemeArtwork } from './ThemeArtwork';
 import { PluginLibrary } from './PluginLibrary';
+import { BuiltinPluginTools } from './BuiltinPluginTools';
+import { readBuiltinState } from '../model/BuiltinPluginWorkbench';
 import { IoPanelStyle } from './IoSettingsGroup';
 import { LibraryProtection, libraryProtectionNotice } from './LibraryProtection';
 import { PluginCardTasks } from './PluginCardTasks';
@@ -386,6 +388,8 @@ struct Index {
   @State selectFieldMenu: string = '';
   @State @Watch('fontSettingsOpenChanged') settingsOpen: boolean = false;
   @State settingsTransitionBusy: boolean = false;
+  @State private builtinWritable: boolean = false;
+  @State private builtinConfiguring: boolean = false;
   @State private settingsPaneVisible: boolean = false;
   @State dark: boolean = false;
   @State glassOpacity: number = 76;
@@ -1013,6 +1017,7 @@ struct Index {
     return '';
   }
   onBackPress(): boolean {
+    if (this.builtinConfiguring) { return true; }
     if (this.selectFieldMenu) { this.selectFieldMenu = ''; return true; }
     if (this.workbenchMenuOpen()) { this.keyboardMenuDismissed(this.keyboardMenuAnchor); return true; }
     if (this.studioClosing || this.attachmentPreviewClosing) { return true; }
@@ -1376,6 +1381,7 @@ struct Index {
   }
   private async start(): Promise<void> {
     this.busy = true;
+    this.builtinWritable = false;
     const cmd = new Command(); cmd.action = 'open';
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     cmd.path = context.filesDir + '/hmos-development.sqlite';
@@ -1399,6 +1405,15 @@ struct Index {
         this.libraryScope = scope;
         this.workspaceCards.replace(this.section, []);
         this.queries.invalidate();
+      }
+      try {
+        const state = await readBuiltinState(scope, (): boolean => this.pageAlive && this.libraryScope === scope);
+        if (!this.pageAlive || this.libraryScope !== scope) { return; }
+        this.builtinWritable = state.writable;
+      } catch (_) {
+        // A failed plugin read must leave the catalog, existing drafts and settings accessible.
+        if (!this.pageAlive || this.libraryScope !== scope) { return; }
+        this.builtinWritable = false;
       }
       await this.prepareLibraryAppearance();
       if (!this.pageAlive) { return; }
@@ -3747,6 +3762,7 @@ struct Index {
     return this.pageAlive && this.foreground && this.editorOpenIdentity === identity && this.editorIdleForRead() && !this.businessPending();
   }
   private async openCardEditor(c: CardView, proposal?: CodexProposal): Promise<void> {
+    if (!this.builtinWritable) { return; }
     if (this.businessWorking || this.businessPending()) { this.message = '请先核对原保存请求，当前编辑器仍保留。'; return; }
     if (!this.editorIdleForRead()) { this.message = '当前输入或文件步骤尚未完成，请先保留并核对。'; return; }
     if (this.editorOpen || this.busy || this.draftWorking || this.draftRetiring || this.draftRetirementUnknown || this.pending.length > 0) { return; }
@@ -3828,6 +3844,7 @@ struct Index {
     this.editorDraft?.update(copyValues(this.editorValues));
   }
   private newCard(quick?: QuickCaptureRequest, proposal?: CodexProposal, proposedTitle: string = ''): boolean {
+    if (!this.builtinWritable) { return false; }
     if (this.businessWorking || this.businessPending()) { this.message = '请先核对原保存请求，当前编辑器仍保留。'; return false; }
     if (this.editorOpen || this.busy || this.draftWorking || this.draftRetiring || this.draftRetirementUnknown || this.pending.length > 0) { return false; }
     if (this.dirty) { this.message = '请先保存当前编辑，输入已保留。'; return false; }
@@ -3885,7 +3902,7 @@ struct Index {
     this.persistAppearance();
   }
   private pluginPageActive(): boolean {
-    return this.settingsOpen && this.appearancePaneActive(true, '插件管理') && !this.settingsTransitionBusy &&
+    return !this.builtinConfiguring && this.settingsOpen && this.appearancePaneActive(true, '插件管理') && !this.settingsTransitionBusy &&
       !this.selectFieldMenu && !this.themeView?.preview && this.foregroundSurfaceAvailable();
   }
   private openPluginIo(): boolean {
@@ -3973,6 +3990,7 @@ struct Index {
   }
   private async submit(cmd: Command, raw?: DraftValues, taskCard?: CardView, taskOwner: string = '', taskEpoch: number = -1,
     detailInput?: DetailTaskInput): Promise<void> {
+    if (!this.builtinWritable) { this.message = '改动尚未保存。请在“插件与服务”中启用工作台插件，然后重试。'; return; }
     if (this.businessWorking || this.businessPending()) { this.message = '请先核对或完成原保存请求，当前输入仍保留。'; return; }
     if (cmd.action === 'create' || cmd.action === 'edit') { throw new Error('编辑器保存必须使用完整原请求日志'); }
     if (this.attachmentWorking || this.pasteWorking) { this.message = '文件或粘贴操作尚未完成，请稍候。'; return; }
@@ -4141,6 +4159,7 @@ struct Index {
     }
   }
   private async save(): Promise<void> {
+    if (!this.builtinWritable) { this.message = '改动尚未保存。请在“插件与服务”中启用工作台插件，然后重试。'; return; }
     if (this.attachmentWorking || this.pasteWorking || !this.businessImportsReady()) { this.message = '请先确认文件或粘贴操作，完整输入仍保留。'; return; }
     if (!this.ready || this.busy || this.businessWorking || this.businessPending() || this.pending || this.rawFork ||
       this.rawForkWorking || this.editorBoundary || this.draftWorking || this.fieldValidationWorking || this.draftConflict ||
@@ -4649,7 +4668,7 @@ struct Index {
     } else { this.submit(cmd); }
   }
   private canEditTasks(renameId: string = ''): boolean {
-    if (this.businessWorking || this.businessPending()) { return false; }
+    if (!this.builtinWritable || this.businessWorking || this.businessPending()) { return false; }
     return this.ready && !this.rawFork && !this.rawForkWorking && !this.editorBoundary && !this.editorViewRevoked && !this.attachmentWorking && !this.pasteWorking && !this.fieldValidationWorking && !this.busy && !this.draftWorking && !this.draftConflict && !this.draftCaptureIncomplete && !this.editorDraft?.unknown && this.pending.length === 0 &&
       !!this.current() && !this.current()?.deleted && !this.dirty && this.taskEditId === renameId;
   }
@@ -4863,7 +4882,7 @@ struct Index {
     this.persistAppearance();
   }
   private backSettings(): void {
-    if (!this.materialSaving) { this.popSettings(); }
+    if (!this.materialSaving && !this.builtinConfiguring) { this.popSettings(); }
   }
   private popSettings(): void {
     const pages = this.settingsRoutes.getAllPathName();
@@ -5422,7 +5441,7 @@ struct Index {
       'plugin-settings': '插件与服务', 'io:permissions': '网络与文件权限', 'io:ServiceManager': 'API 服务',
       'io:ServiceRunManager': '服务运行', 'io:HttpTaskManager': 'HTTP 任务', 'io:CredentialManager': '凭据',
       'io:EndpointManager': '出站端点', 'io:FileTaskManager': '文件读取与校验', 'io:DirectoryTaskManager': '目录读取',
-      'io:FsWatchManager': '目录变化观察', 'plugin-library': '扩展插件', 'protection-backup': '内容保护'
+      'io:FsWatchManager': '目录变化观察', 'plugin-tools': '工作台插件', 'plugin-library': '扩展插件', 'protection-backup': '内容保护'
     };
   }
   private materialTitle(id: string): string {
@@ -5584,7 +5603,7 @@ struct Index {
     this.submit(cmd);
   }
   private canChangeCard(c: CardView): boolean {
-    return this.pageAlive && this.ready && !this.editorOpen && !this.busy && !this.draftWorking && !this.draftRetiring &&
+    return this.builtinWritable && this.pageAlive && this.ready && !this.editorOpen && !this.busy && !this.draftWorking && !this.draftRetiring &&
       !this.draftRetirementUnknown && !this.attachmentWorking && !this.pasteWorking && !this.dirty && !c.deleted && this.pending.length === 0 &&
       this.cards.find((v: CardView): boolean => v.id === c.id)?.source === c.source;
   }
@@ -6741,6 +6760,7 @@ struct Index {
     this.submitRestore(c.id, c.source, c.deleted_at);
   }
   private submitRestore(id: string, source: string, deletedAt: string): void {
+    if (!this.builtinWritable) { return; }
     const now = Date.now();
     if (deletionUndoRemaining(deletedAt, now) === 0) {
       this.clearDeleteNotice();
@@ -6754,7 +6774,7 @@ struct Index {
     if (deletionUndoRemaining(deletion.deletedAt, Date.now()) > 0) {
       Button(this.t('撤销'), { type: ButtonType.Normal }).id('workspace-undo-delete')
         .fontSize(11).backgroundColor(Color.Transparent).fontColor(this.accent())
-        .enabled(!this.busy && this.workbenchShortcutAvailable()).onClick(() => this.undoDeletion(deletion))
+        .enabled(this.builtinWritable && !this.busy && this.workbenchShortcutAvailable()).onClick(() => this.undoDeletion(deletion))
     }
   }
   // The layer belongs above the blurred fill so the blur never samples the rim itself.
@@ -6933,7 +6953,7 @@ struct Index {
     this.capture = text; this.captureComposing = composing;
   }
   private canCaptureIdea(): boolean {
-    return !this.quickCapturePhase && !this.captureComposing && this.capture.trim().length > 0 &&
+    return this.builtinWritable && !this.quickCapturePhase && !this.captureComposing && this.capture.trim().length > 0 &&
       this.canUseSurfaceAction(false) && !this.dirty && !this.draftWorking && !this.draftRetiring && !this.draftRetirementUnknown;
   }
   private captureInputMatches(request: QuickCaptureRequest): boolean {
@@ -7087,7 +7107,7 @@ struct Index {
       }
     }
     if (id === 'hero' || id === 'empty' || summary) {
-      items.push(this.menuItem('新建灵感', writable, () => { this.newCard(); }));
+      items.push(this.menuItem('新建灵感', () => this.builtinWritable && writable(), () => { this.newCard(); }));
     }
     if (id === 'search' || summary) {
       items.push(this.menuItem('清空搜索', () => current() && (this.search.length > 0 || this.searchComposing),
@@ -7293,7 +7313,7 @@ struct Index {
           Text(this.t('新建灵感')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(onAccent(this.accent()))
         }
       }.id('workspace-new-card').height(46).padding({ left: 15, right: 15 }).borderRadius(this.round(12)).backgroundColor(this.accent())
-        .fontColor(onAccent(this.accent())).enabled(this.ready && !this.busy).onClick(() => this.newCard())
+        .fontColor(onAccent(this.accent())).enabled(this.builtinWritable && this.ready && !this.busy).onClick(() => this.newCard())
     }.width('100%')
   }
   @Builder
@@ -7325,7 +7345,8 @@ struct Index {
         Text(this.t('还没成形，也没关系。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(21).fontWeight(FontWeight.Medium).fontColor(this.ink()).margin({ top: 20 })
         Text(this.t('一个念头、一件小事、一个「万一呢」。\n这里是它们开始的地方。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).lineHeight(20.35).fontColor(this.muted()).margin({ top: 10 })
         Row({ space: 10 }) { Text(this.t('记录此刻的想法')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontWeight(FontWeight.Medium).fontColor(this.accent()); this.Glyph(() => 0xf57a, 15, () => this.accent()) }
-          .padding({ top: 5, bottom: 5 }).margin({ top: 20 }).onClick(() => this.newCard())
+          .padding({ top: 5, bottom: 5 }).margin({ top: 20 }).opacity(this.builtinWritable ? 1 : 0.45)
+          .enabled(this.builtinWritable).onClick(() => this.newCard())
       }.alignItems(HorizontalAlign.Start).padding(25).width('100%').height(LayoutPolicy.wrapContent)
         .onAreaChange((_, area: Area): void => {
           const height = Number(area.height);
@@ -7485,7 +7506,7 @@ struct Index {
           () => this.beginMaterial(materialId, 'card-menu:' + c.id)));
       }
     } else {
-      items.push(this.menuItem('撤销删除（8秒内）', () => current() && !this.busy && !this.pending, () => this.restoreDeleted(c)));
+      items.push(this.menuItem('撤销删除（8秒内）', () => this.builtinWritable && current() && !this.busy && !this.pending, () => this.restoreDeleted(c)));
     }
     return items;
   }
@@ -7505,7 +7526,7 @@ struct Index {
         Button({ type: ButtonType.Normal }) { this.Glyph(() => c.favorite ? 0xf5d1 : 0xf5cf, 17, () => c.favorite ? this.accent() : alpha(this.muted(), .5)) }
           .width(32).height(32).backgroundColor(Color.Transparent).id('card-favorite:' + c.id)
           .accessibilityText(this.cardFavoriteLabel(c)).accessibilitySelected(c.favorite)
-          .enabled(!this.busy && this.pending.length === 0 && !c.deleted).onClick(() => this.favoriteCard(c))
+          .enabled(this.canChangeCard(c)).onClick(() => this.favoriteCard(c))
       }.width('100%')
       this.CardTitle(c, 14, 1, 14)
       Text(c.description).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).lineHeight(19.8).fontColor(this.muted())
@@ -7659,7 +7680,7 @@ struct Index {
                 this.ReorderGuide('card-insert:', this.cardInsertion!)
               }
             }.width('100%').opacity(this.dragSource === item.card.id ? .55 : 1).id('workspace-card:' + item.card.id)
-              .draggable(!item.card.deleted && this.canOrderCards())
+              .draggable(this.canChangeCard(item.card) && this.canOrderCards())
               .onDragStart((): DragItemInfo => this.beginCardDrag(item.card))
               .onDragEnd((): void => this.endCardDrag())
               .onVisibleAreaChange([0], (visible: boolean): void => this.rememberCardNode(item, visible))
@@ -7753,7 +7774,7 @@ struct Index {
     Button({ type: ButtonType.Normal }) { this.Glyph(() => c.favorite ? 0xf5d1 : 0xf5cf,  18, () => this.accent()) }
       .width(34).height(34).backgroundColor(Color.Transparent).id('card-favorite:' + c.id)
       .accessibilityText(this.cardFavoriteLabel(c)).accessibilitySelected(c.favorite)
-      .enabled(!this.busy && this.pending.length === 0).onClick(() => this.favoriteCard(c))
+      .enabled(this.canChangeCard(c)).onClick(() => this.favoriteCard(c))
   }
   @Builder
   CardTitle(c: CardView, size: number = 15, lines: number = 2, top: number = 0) {
@@ -9231,6 +9252,18 @@ struct Index {
     return styles;
   }
   @Builder
+  private BuiltinPluginPanel(page: string) {
+    Column() {
+      BuiltinPluginTools({ foreground: this.foreground && this.appearancePaneActive(true, page),
+        libraryScope: this.libraryScope, ink: this.ink(), muted: this.muted(), accent: this.accent(), line: this.line(),
+        radius: this.round(11), fontFamily: this.fontFamily || 'HarmonyOS Sans', locale: this.locale,
+        useSystemKeyboard: this.viewportWidth < 1050,
+        onWritable: (value: boolean): void => { this.builtinWritable = value; },
+        onConfiguring: (busy: boolean): void => { this.builtinConfiguring = busy; } })
+    }.width('100%').padding(19)
+  }
+
+  @Builder
   private PluginLibraryPanel(page: string) {
     Column({ space: 12 }) {
       PluginLibrary({ libraryScope: this.libraryScope, changesWatch: this.changesWatch,
@@ -9273,6 +9306,11 @@ struct Index {
         .focusBox(this.appearanceFocusBox()).accessibilityText(this.t('Codex 交互卡片'))
         .id('plugin-codex-open').enabled(this.canOpenPluginCodex()).onClick(() => this.openPluginCodex())
     }
+    SettingsGlassPanel({ paint: this.glassPaint('panel:plugin-tools'),
+      blurRadius: this.backdropRadius(this.glassPaint('panel:plugin-tools').blur),
+      corner: this.glassCorner(20, 'panel:plugin-tools'), dark: this.dark,
+      motion: this.appearancePaneActive(true, page) && this.liquidMotionEnabled(),
+      panelId: 'plugin-tools-surface', content: (): void => { this.BuiltinPluginPanel(page) } })
     SettingsGlassPanel({ paint: this.glassPaint('panel:plugin-library'),
       blurRadius: this.backdropRadius(this.glassPaint('panel:plugin-library').blur),
       corner: this.glassCorner(20, 'panel:plugin-library'), dark: this.dark,
@@ -9292,7 +9330,7 @@ struct Index {
           Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xe092, 24, () => this.ink()) }
             .width(48).height(48).padding(0).backgroundColor(Color.Transparent)
             .accessibilityText(this.t(page === '设置' ? '返回工作台' : '返回'))
-            .id(this.appearanceControlId('settings-back', true, page)).onClick(() => this.backSettings())
+            .id(this.appearanceControlId('settings-back', true, page)).enabled(!this.builtinConfiguring).onClick(() => this.backSettings())
           Text(this.settingsTitle(page)).id(this.appearanceControlId('settings-title', true, page))
             .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(18).fontColor(this.ink()).fontWeight(600)
             .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
@@ -9846,7 +9884,7 @@ struct Index {
           this.DetailCopy(c)
           Button(this.t('撤销删除（8秒内）'), { type: ButtonType.Normal })
             .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).studioAction().borderRadius(this.round(10))
-            .enabled(!this.busy && !this.pending).onClick(() => this.restoreDeleted(c))
+            .enabled(this.builtinWritable && !this.busy && !this.pending).onClick(() => this.restoreDeleted(c))
         } else {
           Button(this.locale.startsWith('zh') ? '问 Codex' : 'Ask Codex', { type: ButtonType.Normal }).id('detail-codex')
             .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).studioAction().borderRadius(this.round(10))
@@ -10843,11 +10881,11 @@ struct Index {
             }
             Row({ space: 12 }) {
               Button(this.t(this.current()?.favorite ? '取消收藏' : '收藏'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
-                .onClick(() => this.mutate('favorite')).enabled(!this.pasteWorking && !this.attachmentWorking && !this.busy && this.pending.length === 0 && !this.current()?.deleted)
+                .onClick(() => this.mutate('favorite')).enabled(this.builtinWritable && !this.pasteWorking && !this.attachmentWorking && !this.busy && this.pending.length === 0 && !this.current()?.deleted)
               Blank()
               Button(this.t(this.current()?.deleted ? '撤销删除（8秒内）' : '移入回收站'), { type: ButtonType.Normal }).fontSize(11)
                 .fontColor(this.current()?.deleted ? this.accent() : (this.dark ? '#FFB4AB' : '#BA1A1A')).backgroundColor(Color.Transparent)
-                .onClick(() => this.mutate(this.current()?.deleted ? 'restore' : 'delete')).enabled(!this.pasteWorking && !this.attachmentWorking && !this.busy && this.pending.length === 0)
+                .onClick(() => this.mutate(this.current()?.deleted ? 'restore' : 'delete')).enabled(this.builtinWritable && !this.pasteWorking && !this.attachmentWorking && !this.busy && this.pending.length === 0)
             }.width('100%')
           }
         }.padding({ left: 24, right: 24, bottom: 16 }).width('100%')
@@ -10919,7 +10957,7 @@ struct Index {
         Button(this.t(this.busy ? '正在保存…' : '保存灵感'), { type: ButtonType.Normal }).fontSize(12).height(40)
           .constraintSize({ minWidth: 48 }).padding(this.studioActionPadding(22))
           .fontColor(onAccent(this.accent())).backgroundColor(this.accent()).borderRadius(this.round(10))
-          .enabled(this.ready && !this.businessWorking && !this.businessPending() && !this.pasteWorking && !this.attachmentWorking && !this.fieldValidationWorking && !this.busy && !this.draftWorking && !this.draftConflict && !this.draftCaptureIncomplete && !this.draftRetirementUnknown && !this.editorDraft?.unknown && this.pending.length === 0 && !this.current()?.deleted && this.inputReadyFor(this.selected ? 'edit' : 'create')).onClick(() => this.save())
+          .enabled(this.builtinWritable && this.ready && !this.businessWorking && !this.businessPending() && !this.pasteWorking && !this.attachmentWorking && !this.fieldValidationWorking && !this.busy && !this.draftWorking && !this.draftConflict && !this.draftCaptureIncomplete && !this.draftRetirementUnknown && !this.editorDraft?.unknown && this.pending.length === 0 && !this.current()?.deleted && this.inputReadyFor(this.selected ? 'edit' : 'create')).onClick(() => this.save())
       }.padding({ left: 24, right: 24, top: 14, bottom: 14 }).width('100%').id('editor-actions')
       if (this.pending.length > 0 && !this.busy) {
         Button(this.t('使用原操作重试 / 核对')).fontSize(12).backgroundColor(this.accent()).margin({ bottom: 12 })
@@ -10927,6 +10965,21 @@ struct Index {
       }
     }.width('100%').flexShrink(0)
   }
+  @Builder
+  private ReadOnlyNotice() {
+    Row({ space: 10 }) {
+      Text(this.t('内容库当前只读，请检查工作台插件以恢复编辑。')).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+        .fontSize(13).lineHeight(20).lineBreakStrategy(LineBreakStrategy.BALANCED)
+        .fontColor(this.ink()).layoutWeight(1).id('readonly-plugin-notice')
+      Button(this.t('插件与服务'), { type: ButtonType.Normal }).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+        .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).borderRadius(this.round(11))
+        .height(LayoutPolicy.wrapContent).constraintSize({ minHeight: 40, maxWidth: '43%' })
+        .padding({ left: 10, right: 10, top: 6, bottom: 6 }).id('readonly-plugin-settings')
+        .enabled(!this.settingsOpen && !this.settingsTransitionBusy && !this.builtinConfiguring)
+        .onClick((): void => this.openSettings('插件管理', 'readonly-plugin-settings'))
+    }.padding({ left: 14, right: 6, top: 6, bottom: 6 }).width('100%').backgroundColor(this.surface()).borderRadius(this.round(14))
+  }
+
   @Builder
   WorkspacePane() {
     Row() {
@@ -10936,6 +10989,7 @@ struct Index {
       }
       Column({ space: 22 }) {
         this.Header()
+        if (!this.builtinWritable && this.ready && !this.builtinConfiguring) { this.ReadOnlyNotice() }
         if (!this.editorOpen && !this.detailId) { this.FileOpenNotice() }
         Row() {
           this.Workspace()

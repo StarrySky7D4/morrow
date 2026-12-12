@@ -78,6 +78,37 @@ fn recovery_detail(e: &mut Engine, p: &Value, step: &str, observed: &str) -> Val
 }
 
 #[test]
+fn builtin_disabled_retains_intent_history_and_recovery_without_advancing_pending_saves() {
+    let (_dir, _path, mut e) = fixture();
+    crate::tests::configure_builtin(&mut e, false);
+    let (wire, _) = publish(&mut e, json!([]));
+    let prepare = prepare_json(&wire, "intent-prepare-op");
+    let before = usage(&e);
+    assert_eq!(e.execute(request(prepare.clone())).unwrap_err(), "BuiltinPluginDisabled");
+    assert_eq!(usage(&e), before);
+    crate::tests::configure_builtin(&mut e, true);
+    let p = prepared(&mut e, &wire)["proof"].clone();
+    crate::tests::configure_builtin(&mut e, false);
+    let before = usage(&e);
+    assert_eq!(e.execute(request(prepare)).unwrap().effect, "committed");
+    assert_eq!(e.execute(request(issue_json(&p))).unwrap_err(), "BuiltinPluginDisabled");
+    let pending = recovery_detail(&mut e, &p, "read", "");
+    let resume = recovery_wire(Some(&p), "resume", pending["observed"].as_str().unwrap());
+    assert_eq!(e.execute(request(resume)).unwrap_err(), "BuiltinPluginDisabled");
+    assert_eq!(usage(&e), before);
+    crate::tests::configure_builtin(&mut e, true);
+    run(&mut e, issue_json(&p));
+    crate::tests::configure_builtin(&mut e, false);
+    let before = usage(&e);
+    assert_eq!(e.execute(request(issue_json(&p))).unwrap().effect, "committed");
+    let pending = recovery_detail(&mut e, &p, "read", "");
+    let resume = recovery_wire(Some(&p), "resume", pending["observed"].as_str().unwrap());
+    assert_eq!(e.execute(request(resume)).unwrap_err(), "BuiltinPluginDisabled");
+    assert!(e.host.store_local().card(CARD).unwrap().is_none());
+    assert_eq!(usage(&e), before);
+}
+
+#[test]
 fn save_recovery_resumes_exactly_once_and_acknowledges_the_presented_card() {
     let (_dir, path, mut e) = fixture();
     let (wire, parent) = publish(&mut e, json!([]));

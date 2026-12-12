@@ -5,6 +5,21 @@ function raw(patch={}) {const h=harness();return JSON.stringify(Object.assign(ne
 function preview(h,patch){Object.assign(h.page,patch);h.page.persistAppearance();}
 const buttons=h=>h.render().filter(n=>n.type==='Button').map(n=>n.attributes.id?.[0]);
 
+test('startup reads the active library plugin before enabling writes, preserving access on failure', async () => {
+  for (const outcome of [true, false, 'unavailable']) {
+    const calls = [];
+    const h = harness({ libraryScope: 'library-a1b2c3', async readBuiltinState(scope, admit) {
+      calls.push([scope, admit()]);
+      if (outcome === 'unavailable') throw new Error('PluginLibraryDirectoryType');
+      return { writable: outcome };
+    } });
+    await h.boot();
+    assert.deepEqual(calls, [['library-a1b2c3', true]]);
+    assert.equal(h.page.ready, true);
+    assert.equal(h.page.builtinWritable, outcome === true);
+  }
+});
+
 test('actual daily tips save waits for readback and preserves renamed or reordered completion keys', async () => {
   const gate = deferred();
   const key = '给自己倒一杯水';
