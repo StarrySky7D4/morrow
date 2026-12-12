@@ -103,6 +103,11 @@ import 'ui/timer_widget_card.dart';
 import 'ui/countdown_widget_card.dart';
 import 'ui/automation_widget_card.dart';
 import 'ui/floating_widget_overlay.dart';
+import 'ui/ui_plugin_studio_section.dart';
+import 'ui_plugins/effect_plugin_controller.dart';
+import 'ui_plugins/layout_plugin_controller.dart';
+import 'ui_plugins/ui_effect_spec.dart';
+import 'ui_plugins/ui_layout_spec.dart';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -156,6 +161,8 @@ class MorrowApp extends StatefulWidget {
     this.automationPreferences,
     this.footerReminders,
     this.detachedWindowBridge,
+    this.layoutPlugins,
+    this.effectPlugins,
   });
   final FooterReminderController? footerReminders;
   final DetachedWindowBridge? detachedWindowBridge;
@@ -166,6 +173,8 @@ class MorrowApp extends StatefulWidget {
   final CardOrderPreferences? cardOrderPreferences;
   final TipPreferences? tipPreferences;
   final ThemePluginController? themePlugins;
+  final LayoutPluginController? layoutPlugins;
+  final EffectPluginController? effectPlugins;
   final Locale? initialLocale;
   final String? libraryDirectory;
 
@@ -181,6 +190,8 @@ class MorrowApp extends StatefulWidget {
 
 class _MorrowAppState extends State<MorrowApp> {
   late final ThemePluginController themePlugins;
+  late final LayoutPluginController layoutPlugins;
+  late final EffectPluginController effectPlugins;
   late final TipPreferences tipPreferences;
   late final CardOrderPreferences cardOrderPreferences;
   late final SchedulePreferences schedulePreferences;
@@ -188,14 +199,26 @@ class _MorrowAppState extends State<MorrowApp> {
   late final CountdownPreferences countdownPreferences;
   late final AutomationPreferences automationPreferences;
 
-  void _themePluginChanged() {
+  void _uiPluginChanged() {
+    _applyImageCacheBudget();
     if (mounted) setState(() {});
+  }
+
+  void _applyImageCacheBudget() {
+    final eco = effectPlugins.ecoEffective;
+    final cache = PaintingBinding.instance.imageCache;
+    cache.maximumSizeBytes = eco ? (16 << 20) : (32 << 20);
+    cache.maximumSize = eco ? 24 : 48;
   }
 
   @override
   void dispose() {
-    themePlugins.removeListener(_themePluginChanged);
+    themePlugins.removeListener(_uiPluginChanged);
+    layoutPlugins.removeListener(_uiPluginChanged);
+    effectPlugins.removeListener(_uiPluginChanged);
     if (widget.themePlugins == null) themePlugins.dispose();
+    if (widget.layoutPlugins == null) layoutPlugins.dispose();
+    if (widget.effectPlugins == null) effectPlugins.dispose();
     if (widget.tipPreferences == null) tipPreferences.dispose();
     if (widget.cardOrderPreferences == null) cardOrderPreferences.dispose();
     if (widget.schedulePreferences == null) schedulePreferences.dispose();
@@ -352,18 +375,43 @@ class _MorrowAppState extends State<MorrowApp> {
     if (widget.automationPreferences == null) {
       unawaited(automationPreferences.restore());
     }
+    final ExternalPluginControl? externalControl =
+        widget.workbench is ExternalPluginControl
+        ? widget.workbench as ExternalPluginControl
+        : null;
     themePlugins =
         widget.themePlugins ??
         ThemePluginController(
-          backend: widget.workbench is ExternalPluginControl
-              ? widget.workbench as ExternalPluginControl
-              : null,
+          backend: externalControl,
           store: storage is MemoryStorage
               ? MemoryThemePluginStore()
               : LocalThemePluginStore(),
         );
-    themePlugins.addListener(_themePluginChanged);
+    layoutPlugins =
+        widget.layoutPlugins ??
+        LayoutPluginController(
+          backend: externalControl,
+          store: storage is MemoryStorage
+              ? MemoryLayoutPluginStore()
+              : LocalLayoutPluginStore(),
+        );
+    effectPlugins =
+        widget.effectPlugins ??
+        EffectPluginController(
+          backend: externalControl,
+          store: storage is MemoryStorage
+              ? MemoryEffectPluginStore()
+              : LocalEffectPluginStore(),
+        );
+
+    themePlugins.addListener(_uiPluginChanged);
+    layoutPlugins.addListener(_uiPluginChanged);
+    effectPlugins.addListener(_uiPluginChanged);
+    _applyImageCacheBudget();
+
     if (widget.themePlugins == null) unawaited(themePlugins.restore());
+    if (widget.layoutPlugins == null) unawaited(layoutPlugins.restore());
+    if (widget.effectPlugins == null) unawaited(effectPlugins.restore());
     warning = widget.initialWarning;
     try {
       restored = storage.read();
@@ -717,6 +765,7 @@ class _MorrowAppState extends State<MorrowApp> {
             (theme == StudioTheme.custom && (themeLightness ?? .885) < .46),
       ),
       themePlugins.fullOverride,
+      effectPlugins.effectiveEffect,
     );
     final labelOverrides = WorkbenchLabelsScope.maybeOf(context);
     final app = MaterialApp(
@@ -847,7 +896,16 @@ class _MorrowAppState extends State<MorrowApp> {
               controller: cardOrderPreferences,
               child: TipPreferencesScope(
                 controller: tipPreferences,
-                child: ThemePluginScope(controller: themePlugins, child: app),
+                child: LayoutPluginScope(
+                  controller: layoutPlugins,
+                  child: EffectPluginScope(
+                    controller: effectPlugins,
+                    child: ThemePluginScope(
+                      controller: themePlugins,
+                      child: app,
+                    ),
+                  ),
+                ),
               ),
             ),
           ),
@@ -1426,8 +1484,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   @override
   void didHaveMemoryPressure() {
     _localViews.clear();
+    _frameCounts = null;
     _queries.releaseCompletedViews();
     clearPluginCatalogSnapshots();
+    AmbientPainter.clearCache();
+    LiquidGlassSurface.clearCaches();
     PaintingBinding.instance.imageCache.clear();
   }
 
@@ -2047,18 +2108,88 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     return result;
   }
 
-  int get _inboxCount => ideas.where((e) => e.category == '灵感').length;
-  int get _activeProjectsCount =>
-      ideas.where((i) => i.category == '进行中' && projectStage(i) != '已完成').length;
-  int get _experimentsCount => ideas.where((e) => e.category == '实验').length;
-  int get _favoritesCount => ideas.where((e) => e.favorite).length;
-  Map<WorkbenchPage, int> get _pageCounts => {
-    WorkbenchPage.overview: ideas.length,
-    WorkbenchPage.inbox: _inboxCount,
-    WorkbenchPage.projects: ideas.where((e) => e.category == '进行中').length,
-    WorkbenchPage.laboratory: _experimentsCount,
-    WorkbenchPage.favorites: _favoritesCount,
-  };
+  ({
+    int inbox,
+    int activeProjects,
+    int totalProjects,
+    int experiments,
+    int favorites,
+  })?
+  _frameCounts;
+
+  ({
+    int inbox,
+    int activeProjects,
+    int totalProjects,
+    int experiments,
+    int favorites,
+  })
+  _computeFrameCounts() {
+    final cached = _frameCounts;
+    if (cached != null) return cached;
+    var inbox = 0;
+    var activeProjects = 0;
+    var totalProjects = 0;
+    var experiments = 0;
+    var favorites = 0;
+    for (final idea in ideas) {
+      switch (idea.category) {
+        case '灵感':
+          inbox++;
+        case '进行中':
+          totalProjects++;
+          if (projectStage(idea) != '已完成') activeProjects++;
+        case '实验':
+          experiments++;
+      }
+      if (idea.favorite) favorites++;
+    }
+    return _frameCounts = (
+      inbox: inbox,
+      activeProjects: activeProjects,
+      totalProjects: totalProjects,
+      experiments: experiments,
+      favorites: favorites,
+    );
+  }
+
+  int get _inboxCount => _computeFrameCounts().inbox;
+  int get _activeProjectsCount => _computeFrameCounts().activeProjects;
+  int get _experimentsCount => _computeFrameCounts().experiments;
+  int get _favoritesCount => _computeFrameCounts().favorites;
+  Map<WorkbenchPage, int> get _pageCounts {
+    final counts = _computeFrameCounts();
+    return {
+      WorkbenchPage.overview: ideas.length,
+      WorkbenchPage.inbox: counts.inbox,
+      WorkbenchPage.projects: counts.totalProjects,
+      WorkbenchPage.laboratory: counts.experiments,
+      WorkbenchPage.favorites: counts.favorites,
+    };
+  }
+
+  void _toggleEcoMode() {
+    final effects = EffectPluginScope.of(context);
+    if (effects != null) unawaited(effects.setEcoMode(!effects.ecoEffective));
+  }
+
+  Future<void> _cycleLayoutPreset() async {
+    final layouts = LayoutPluginScope.of(context);
+    if (layouts == null || layouts.busy) return;
+    if (layouts.externalActive) await layouts.deactivate();
+    final presets = UiLayoutSpec.builtinPresets;
+    final idx = presets.indexWhere((e) => e.id == layouts.preset.id);
+    await layouts.selectPreset(presets[(idx + 1) % presets.length].id);
+  }
+
+  Future<void> _cycleEffectPreset() async {
+    final effects = EffectPluginScope.of(context);
+    if (effects == null || effects.busy) return;
+    if (effects.externalActive) await effects.deactivate();
+    final presets = UiEffectSpec.builtinPresets;
+    final idx = presets.indexWhere((e) => e.id == effects.preset.id);
+    await effects.selectPreset(presets[(idx + 1) % presets.length].id);
+  }
   int get _remainingDailyCount =>
       dailyTipItems.where((item) => !completed.contains(item.id)).length;
   bool get _hasPluginSettings =>
@@ -2216,6 +2347,25 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
               ),
             ),
           ),
+        CommandPaletteActionItem(
+          id: 'toggle-eco',
+          label: s.actionToggleEco,
+          shortcut: 'Ctrl+Shift+E',
+          icon: Icons.eco_outlined,
+          onRun: _toggleEcoMode,
+        ),
+        CommandPaletteActionItem(
+          id: 'cycle-layout',
+          label: s.actionCycleLayout,
+          icon: Icons.view_quilt_outlined,
+          onRun: () => unawaited(_cycleLayoutPreset()),
+        ),
+        CommandPaletteActionItem(
+          id: 'cycle-effect',
+          label: s.actionCycleEffect,
+          icon: Icons.auto_awesome_outlined,
+          onRun: () => unawaited(_cycleEffectPreset()),
+        ),
         if (_hasPluginSettings)
           CommandPaletteActionItem(
             id: 'plugin-settings',
@@ -2227,40 +2377,51 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildInspector({required bool compact}) => WorkbenchInspector(
-    palette: p,
-    tab: inspectorTab,
-    onTabChanged: (tab) {
-      setState(() => inspectorTab = tab);
-      persist();
-    },
-    music: music,
-    backgroundAudible: backgroundAudible,
-    remainingDailyTasks: _remainingDailyCount,
-    inboxCount: _inboxCount,
-    activeProjectsCount: _activeProjectsCount,
-    experimentsCount: _experimentsCount,
-    favoritesCount: _favoritesCount,
-    quickCaptureBuilder: (_) => quickCapture(),
-    timerBuilder: (_) => timerWidget(),
-    scheduleBuilder: (_) => scheduleWidget(),
-    countdownBuilder: (_) => countdownWidget(),
-    automationBuilder: (_) => automationWidget(),
-    scratchpadBuilder: (_) => scratchpad(),
-    musicPanelBuilder: (_) => musicPanel(),
-    appearanceBuilder: (_) => appearance(showExpand: !compact),
-    onSelectPage: (page) {
-      if (compact) closeCompactSettings();
-      selectSection(page);
-    },
-    currentPage: section,
-    compact: compact,
-  );
+  Widget _buildInspector({required bool compact}) {
+    final layout =
+        LayoutPluginScope.of(context)?.effectiveLayout ??
+        UiLayoutSpec.defaultPreset;
+    return WorkbenchInspector(
+      palette: p,
+      tab: inspectorTab,
+      onTabChanged: (tab) {
+        setState(() => inspectorTab = tab);
+        persist();
+      },
+      music: music,
+      backgroundAudible: backgroundAudible,
+      remainingDailyTasks: _remainingDailyCount,
+      inboxCount: _inboxCount,
+      activeProjectsCount: _activeProjectsCount,
+      experimentsCount: _experimentsCount,
+      favoritesCount: _favoritesCount,
+      quickCaptureBuilder: (_) => quickCapture(),
+      timerBuilder: (_) => timerWidget(),
+      scheduleBuilder: (_) => scheduleWidget(),
+      countdownBuilder: (_) => countdownWidget(),
+      automationBuilder: (_) => automationWidget(),
+      scratchpadBuilder: (_) => scratchpad(),
+      musicPanelBuilder: (_) => musicPanel(),
+      appearanceBuilder: (_) => appearance(showExpand: !compact),
+      onSelectPage: (page) {
+        if (compact) closeCompactSettings();
+        selectSection(page);
+      },
+      currentPage: section,
+      compact: compact,
+      moduleOrder: layout.inspectorModules,
+      showWorkspacePulse: layout.showWorkspacePulse,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     _frameIdeas = null;
+    _frameCounts = null;
     final s = WorkbenchStrings.of(context);
+    final layout =
+        LayoutPluginScope.of(context)?.effectiveLayout ??
+        UiLayoutSpec.defaultPreset;
     return CallbackShortcuts(
       bindings: {
         if (compactSettingsOpen)
@@ -2278,6 +2439,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             control: true,
             shift: true,
           ): _toggleFocusMode,
+          const SingleActivator(
+            LogicalKeyboardKey.keyE,
+            control: true,
+            shift: true,
+          ): _toggleEcoMode,
         },
       },
       child: Scaffold(
@@ -2336,7 +2502,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                   ),
                 ),
               ),
-            if (p.liquidCanvas && !p.overridesMaterials)
+            if (p.liquidCanvas && !p.overridesMaterials && p.liquidRefractionEnabled)
               Positioned.fill(
                 child: IgnorePointer(
                   child: LiquidGlassSurface(
@@ -2369,6 +2535,80 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                       final sidebar = constraints.maxWidth >= 760;
                       final showInspector =
                           desktop && showAppearance && !focusMode;
+                      final railPanel = sidebar
+                          ? CollapsiblePanel(
+                              key: const ValueKey('sidebar-panel'),
+                              expanded: !focusMode,
+                              axis: Axis.horizontal,
+                              child: Padding(
+                                padding: EdgeInsets.only(
+                                  left:
+                                      layout.railPosition ==
+                                          WorkbenchRailPosition.right
+                                      ? (desktop ? 20 : 14)
+                                      : 0,
+                                  right:
+                                      layout.railPosition ==
+                                          WorkbenchRailPosition.left
+                                      ? (desktop ? 20 : 14)
+                                      : 0,
+                                ),
+                                child: WorkbenchRail(
+                                  palette: p,
+                                  section: section,
+                                  expanded: sidebarExpanded,
+                                  desktop: desktop,
+                                  counts: _pageCounts,
+                                  hasPluginSettings: _hasPluginSettings,
+                                  focusMode: focusMode,
+                                  expandedWidth: desktop
+                                      ? layout.railExpandedWidth
+                                      : null,
+                                  compactWidth: layout.railCompactWidth,
+                                  showCornerTips: layout.showCornerTips,
+                                  alignRight:
+                                      layout.railPosition ==
+                                      WorkbenchRailPosition.right,
+                                  onSelectPage: selectSection,
+                                  onToggleExpanded: () {
+                                    setState(
+                                      () => sidebarExpanded = !sidebarExpanded,
+                                    );
+                                    persist();
+                                  },
+                                  onCreateIdea: createIdea,
+                                  onOpenCommandPalette: _openCommandPalette,
+                                  onToggleFocusMode: _toggleFocusMode,
+                                  onOpenPluginSettings: openPluginSettings,
+                                  componentInteractions: componentInteractions,
+                                  cornerTipSurface: cornerTipSurface,
+                                ),
+                              ),
+                            )
+                          : null;
+                      final inspectorPanel = desktop
+                          ? CollapsiblePanel(
+                              key: const ValueKey('settings-side-panel'),
+                              expanded: showInspector,
+                              axis: Axis.horizontal,
+                              extent: layout.inspectorWidth,
+                              child: Padding(
+                                padding: EdgeInsets.only(
+                                  left:
+                                      layout.inspectorSide ==
+                                          WorkbenchInspectorSide.right
+                                      ? 20
+                                      : 0,
+                                  right:
+                                      layout.inspectorSide ==
+                                          WorkbenchInspectorSide.left
+                                      ? 20
+                                      : 0,
+                                ),
+                                child: _buildInspector(compact: false),
+                              ),
+                            )
+                          : null;
                       return PopScope(
                         canPop: !compactSettingsOpen,
                         onPopInvokedWithResult: (didPop, result) {
@@ -2381,45 +2621,20 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                           duration: motionDuration(context, 320),
                           settingsBuilder: (_) => compactSettings(),
                           content: Padding(
-                          padding: EdgeInsets.all(desktop ? 20 : 12),
+                          padding: EdgeInsets.all(
+                            desktop ? layout.pagePadding : 12,
+                          ),
                           child: Row(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              if (sidebar)
-                                CollapsiblePanel(
-                                  key: const ValueKey('sidebar-panel'),
-                                  expanded: !focusMode,
-                                  axis: Axis.horizontal,
-                                  child: Padding(
-                                    padding: EdgeInsets.only(
-                                      right: desktop ? 20 : 14,
-                                    ),
-                                    child: WorkbenchRail(
-                                      palette: p,
-                                      section: section,
-                                      expanded: sidebarExpanded,
-                                      desktop: desktop,
-                                      counts: _pageCounts,
-                                      hasPluginSettings: _hasPluginSettings,
-                                      focusMode: focusMode,
-                                      onSelectPage: selectSection,
-                                      onToggleExpanded: () {
-                                        setState(
-                                          () => sidebarExpanded =
-                                              !sidebarExpanded,
-                                        );
-                                        persist();
-                                      },
-                                      onCreateIdea: createIdea,
-                                      onOpenCommandPalette: _openCommandPalette,
-                                      onToggleFocusMode: _toggleFocusMode,
-                                      onOpenPluginSettings: openPluginSettings,
-                                      componentInteractions:
-                                          componentInteractions,
-                                      cornerTipSurface: cornerTipSurface,
-                                    ),
-                                  ),
-                                ),
+                              if (railPanel != null &&
+                                  layout.railPosition ==
+                                      WorkbenchRailPosition.left)
+                                railPanel,
+                              if (inspectorPanel != null &&
+                                  layout.inspectorSide ==
+                                      WorkbenchInspectorSide.left)
+                                inspectorPanel,
                               Expanded(
                                 child: Stack(
                                   fit: StackFit.expand,
@@ -2494,51 +2709,51 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                                                   sidebar: sidebar,
                                                 ),
                                               ),
-                                              if (desktop)
-                                                CollapsiblePanel(
-                                                  key: const ValueKey(
-                                                    'settings-side-panel',
-                                                  ),
-                                                  expanded: showInspector,
-                                                  axis: Axis.horizontal,
-                                                  extent: 320,
-                                                  child: Padding(
-                                                    padding:
-                                                        const EdgeInsets.only(
-                                                          left: 20,
-                                                        ),
-                                                    child: _buildInspector(
-                                                      compact: false,
-                                                    ),
-                                                  ),
-                                                ),
+                                              if (inspectorPanel != null &&
+                                                  layout.inspectorSide ==
+                                                      WorkbenchInspectorSide
+                                                          .right)
+                                                inspectorPanel,
                                             ],
                                           ),
                                         ),
                                       ],
                                     ),
-                                    AnimatedPositioned(
-                                      duration: workbenchDuration(context, 280),
-                                      curve: WorkbenchCurves.emphasized,
-                                      left: 0,
-                                      right: showInspector ? 320 : 0,
-                                      bottom: sidebar || focusMode ? 0 : 72,
-                                      child: componentInteractions(
-                                        'footer',
-                                        FooterOverlay(
-                                          music: music,
-                                          timer: TimerScope.of(context),
-                                          schedule:
-                                              SchedulePreferencesScope.of(context),
-                                          countdown: CountdownScope.of(context),
-                                          reminders: _footerReminders,
-                                          onTapTimer: () =>
-                                              _openFloatingWidget('timer'),
-                                          onTapSchedule: _focusScheduleDate,
-                                          onTapCard: _openCardById,
+                                    if (layout.showFooterOverlay)
+                                      AnimatedPositioned(
+                                        duration: desktop
+                                            ? workbenchDuration(context, 280)
+                                            : Duration.zero,
+                                        curve: WorkbenchCurves.emphasized,
+                                        left: 0,
+                                        right:
+                                            (showInspector &&
+                                                layout.inspectorSide ==
+                                                    WorkbenchInspectorSide
+                                                        .right)
+                                            ? layout.inspectorWidth
+                                            : 0,
+                                        bottom: sidebar || focusMode ? 0 : 72,
+                                        child: componentInteractions(
+                                          'footer',
+                                          FooterOverlay(
+                                            music: music,
+                                            timer: TimerScope.of(context),
+                                            schedule:
+                                                SchedulePreferencesScope.of(
+                                                  context,
+                                                ),
+                                            countdown: CountdownScope.of(
+                                              context,
+                                            ),
+                                            reminders: _footerReminders,
+                                            onTapTimer: () =>
+                                                _openFloatingWidget('timer'),
+                                            onTapSchedule: _focusScheduleDate,
+                                            onTapCard: _openCardById,
+                                          ),
                                         ),
                                       ),
-                                    ),
                                     if (_floatingWindows.isNotEmpty)
                                       Positioned.fill(
                                         child: FloatingWidgetLayer(
@@ -2716,10 +2931,16 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     if (p.uiTheme != null && plugin != null) {
       return ThemeArtwork(plugin: plugin);
     }
+    if (p.uiEffect?.enableHeroOrb == false) {
+      return const SizedBox.shrink();
+    }
     return RepaintBoundary(child: CustomPaint(painter: OrbPainter(p)));
   }
 
   Widget workspaceViewport({required bool desktop, required bool sidebar}) {
+    final layout =
+        LayoutPluginScope.of(context)?.effectiveLayout ??
+        UiLayoutSpec.defaultPreset;
     final items = visibleIdeas;
     final queryPending =
         (widget.workbench?.writable ?? false) &&
@@ -2732,6 +2953,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       session: widget.workbench ?? this,
       queryPending: queryPending,
       compactList: compactCards,
+      maxColumns: layout.maxGridColumns,
+      cardGap: layout.cardGap,
+      contentMaxWidth: layout.contentMaxWidth,
+      ecoMode: p.ecoMode,
       cardRegionKey: ValueKey(switch (section) {
         WorkbenchPage.inbox => 'inbox-list',
         WorkbenchPage.projects => 'project-board',
@@ -2752,21 +2977,24 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       header: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (section == WorkbenchPage.overview)
-            WorkbenchBentoHero(
-              palette: p,
-              backdropArtwork: _heroBackdropArtwork(),
-              inboxCount: _inboxCount,
-              activeProjectsCount: _activeProjectsCount,
-              experimentsCount: _experimentsCount,
-              favoritesCount: _favoritesCount,
-              onSelectPage: selectSection,
-              onCreateIdea: createIdea,
-              wrapInteractions: componentInteractions,
-            )
-          else
+          if (section == WorkbenchPage.overview) ...[
+            if (layout.showHero)
+              WorkbenchBentoHero(
+                palette: p,
+                backdropArtwork: _heroBackdropArtwork(),
+                inboxCount: _inboxCount,
+                activeProjectsCount: _activeProjectsCount,
+                experimentsCount: _experimentsCount,
+                favoritesCount: _favoritesCount,
+                headerStyle: layout.headerStyle,
+                onSelectPage: selectSection,
+                onCreateIdea: createIdea,
+                wrapInteractions: componentInteractions,
+              ),
+          ] else
             pageIntro(),
-          const SizedBox(height: 18),
+          if (section != WorkbenchPage.overview || layout.showHero)
+            const SizedBox(height: 18),
           WorkspaceFilterBar(
             palette: p,
             section: section,
@@ -2794,7 +3022,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       footer: Padding(
         padding: EdgeInsets.only(
           top: showInlineCapture ? 20 : 0,
-          bottom: sidebar ? 76 : 136,
+          bottom: sidebar
+              ? (layout.showFooterOverlay ? 76 : 24)
+              : (layout.showFooterOverlay ? 136 : 96),
         ),
         child: showInlineCapture ? quickCapture() : const SizedBox.shrink(),
       ),
@@ -2978,6 +3208,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
               totalSteps: totalSteps,
               ambiguousSteps: ambiguousSteps,
               canEdit: canChangeCard(idea),
+              density:
+                  (LayoutPluginScope.of(context)?.effectiveLayout ??
+                          UiLayoutSpec.defaultPreset)
+                      .cardDensity,
               onTap: () => openIdea(idea),
               onToggleFavorite: toggleFavorite,
               onEdit: () => openIdea(idea, initialAction: 'edit'),
@@ -4264,6 +4498,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
 
   Future<void> openPluginSettings() async {
     final themes = ThemePluginScope.of(context);
+    final layouts = LayoutPluginScope.of(context);
+    final effects = EffectPluginScope.of(context);
     final backend = widget.workbench;
     if (backend == null) return;
     await settingsNavigator.currentState!.push<void>(
@@ -4272,12 +4508,16 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           backend: backend,
           onChanged: () {
             if (themes != null) unawaited(themes.refresh());
+            if (layouts != null) unawaited(layouts.refresh());
+            if (effects != null) unawaited(effects.refresh());
             if (mounted) setState(() => _queries.invalidate());
           },
         ),
       ),
     );
     if (themes != null) await themes.refresh();
+    if (layouts != null) await layouts.refresh();
+    if (effects != null) await effects.refresh();
     // Successful plugin mutations invalidate through onChanged above. Merely
     // opening and closing settings must not clear the current query.
   }
@@ -4460,6 +4700,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
               },
             ),
           ],
+          UiPluginStudioSection(palette: p),
           const SizedBox(height: 16),
           languagePicker(),
           const SizedBox(height: 12),
@@ -7881,18 +8122,21 @@ class AmbientPainter extends CustomPainter {
   final Palette p;
   static (int, int, Float32List)? _grainCache;
 
+  static void clearCache() => _grainCache = null;
+
   static Float32List _grainPoints(int w, int h) {
     final cached = _grainCache;
     if (cached != null && cached.$1 == w && cached.$2 == h) {
       return cached.$3;
     }
-    final cols = ((w - 2) / 7).ceil().clamp(0, 10000);
-    final rows = ((h - 2) / 7).ceil().clamp(0, 10000);
+    const step = 9.0;
+    final cols = ((w - 2) / step).ceil().clamp(0, 10000);
+    final rows = ((h - 2) / step).ceil().clamp(0, 10000);
     final pts = Float32List(cols * rows * 2);
     final random = math.Random(19);
     var offset = 0;
-    for (var y = 2.0; y < h; y += 7) {
-      for (var x = 2.0; x < w; x += 7) {
+    for (var y = 2.0; y < h; y += step) {
+      for (var x = 2.0; x < w; x += step) {
         if (offset + 1 < pts.length) {
           pts[offset++] = x + random.nextDouble() * 2;
           pts[offset++] = y + random.nextDouble() * 2;
@@ -7913,6 +8157,7 @@ class AmbientPainter extends CustomPainter {
     }
     canvas.drawRect(Offset.zero & size, Paint()..color = p.background);
     if (p.backdrop == BackgroundMode.texture) {
+      if (p.uiEffect?.enableAmbientGrain == false) return;
       final grain = Paint()
         ..color = p.ink.withValues(alpha: p.dark ? .075 : .085)
         ..strokeWidth = 1.2
@@ -7924,6 +8169,7 @@ class AmbientPainter extends CustomPainter {
       );
       return;
     }
+    if (p.uiEffect?.enableAmbientGlow == false) return;
     void glow(Offset center, double radius, Color color) {
       canvas.drawCircle(
         center,
@@ -7981,7 +8227,11 @@ class AmbientPainter extends CustomPainter {
       oldDelegate.p.grayscale != p.grayscale ||
       oldDelegate.p.lightness != p.lightness ||
       oldDelegate.p.customColor != p.customColor ||
-      oldDelegate.p.themeColor != p.themeColor;
+      oldDelegate.p.themeColor != p.themeColor ||
+      oldDelegate.p.uiEffect?.enableAmbientGrain !=
+          p.uiEffect?.enableAmbientGrain ||
+      oldDelegate.p.uiEffect?.enableAmbientGlow !=
+          p.uiEffect?.enableAmbientGlow;
 }
 
 class OrbPainter extends CustomPainter {

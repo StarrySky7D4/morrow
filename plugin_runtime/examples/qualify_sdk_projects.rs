@@ -14,7 +14,7 @@ fn project_package(language: &str, kind: &str) -> Package {
     let packages: Vec<_> = fs::read_dir(&dist)
         .unwrap_or_else(|error| panic!("{}: {error}", dist.display()))
         .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|value| value == "mplugin"))
+        .filter(|path| path.extension().is_some_and(|value| value == "morrowplugin"))
         .collect();
     assert_eq!(
         packages.len(),

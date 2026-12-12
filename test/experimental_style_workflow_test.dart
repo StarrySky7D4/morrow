@@ -8,6 +8,8 @@ import 'package:morrow_studio/main.dart';
 import 'package:morrow_studio/liquid_glass.dart';
 import 'package:morrow_studio/storage.dart';
 
+import 'workbench_test_helpers.dart';
+
 void main() {
   testWidgets(
     'five experimental styles save, reopen and leave the picker collapsed',
@@ -21,6 +23,7 @@ void main() {
           MorrowApp(initialLocale: const Locale('zh'), storage: storage),
         );
         await t.pumpAndSettle();
+        await openAppearanceTab(t);
         final toggle = find.byKey(const ValueKey('visual-style-toggle'));
         await t.ensureVisible(toggle);
         await t.tap(toggle);

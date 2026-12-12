@@ -7,6 +7,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_acrylic/flutter_acrylic.dart' as acrylic;
 import 'package:flutter_test/flutter_test.dart';
 
+import 'workbench_test_helpers.dart';
+
 void main() {
   testWidgets(
     'Opaque background crossfades never expose the desktop',
@@ -20,6 +22,7 @@ void main() {
         RepaintBoundary(key: canvas, child: const MorrowApp()),
       );
       await tester.pumpAndSettle();
+      await openAppearanceTab(tester);
       Future<int> alpha() async {
         final boundary =
             canvas.currentContext!.findRenderObject()! as RenderRepaintBoundary;

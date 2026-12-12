@@ -6,6 +6,7 @@ import '../neumorphic_controls.dart';
 import '../plugins/workbench_ids.dart';
 import '../plugins/workbench_labels.dart';
 import '../theme_plugins/theme_plugin_controller.dart';
+import '../ui_plugins/ui_layout_spec.dart';
 import 'workbench_motion.dart';
 import 'workbench_strings.dart';
 
@@ -22,6 +23,7 @@ class WorkbenchBentoHero extends StatelessWidget {
     required this.onSelectPage,
     required this.onCreateIdea,
     required this.wrapInteractions,
+    this.headerStyle = WorkbenchHeaderStyle.full,
   });
 
   final Palette palette;
@@ -33,6 +35,7 @@ class WorkbenchBentoHero extends StatelessWidget {
   final ValueChanged<WorkbenchPage> onSelectPage;
   final VoidCallback onCreateIdea;
   final Widget Function(String id, Widget child) wrapInteractions;
+  final WorkbenchHeaderStyle headerStyle;
 
   @override
   Widget build(BuildContext context) {
@@ -67,6 +70,191 @@ class WorkbenchBentoHero extends StatelessWidget {
       ),
     ];
 
+    final statsAndCapture = Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        for (final stat in stats)
+          InkWell(
+            borderRadius: p.borderRadius(10),
+            onTap: () => onSelectPage(stat.$1),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: p.surface.withValues(alpha: p.dark ? 0.34 : 0.56),
+                borderRadius: p.borderRadius(10),
+                border: Border.all(color: p.line),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(stat.$4, size: 13, color: p.accent),
+                  const SizedBox(width: 5),
+                  Text(
+                    stat.$2,
+                    style: TextStyle(fontSize: 11, color: p.muted),
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    '${stat.$3}',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: p.ink,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        InkWell(
+          borderRadius: p.borderRadius(10),
+          onTap: onCreateIdea,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+            decoration: BoxDecoration(
+              color: p.accent.withValues(alpha: 0.14),
+              borderRadius: p.borderRadius(10),
+              border: Border.all(color: p.accent.withValues(alpha: 0.32)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  l.mainCaptureNow,
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: p.accent,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(width: 5),
+                Icon(Icons.arrow_forward_rounded, color: p.accent, size: 14),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+
+    if (headerStyle == WorkbenchHeaderStyle.minimal) {
+      return wrapInteractions(
+        'hero',
+        Container(
+          padding: const EdgeInsets.fromLTRB(4, 4, 4, 14),
+          decoration: BoxDecoration(
+            border: Border(
+              bottom: BorderSide(color: p.line.withValues(alpha: 0.72)),
+            ),
+          ),
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 16,
+            runSpacing: 10,
+            children: [
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    l.mainGreeting,
+                    style: TextStyle(
+                      fontSize: 21,
+                      height: 1.25,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: -0.35,
+                      color: p.ink,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    caption,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 11.5, color: p.muted),
+                  ),
+                ],
+              ),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  for (final stat in stats)
+                    InkWell(
+                      borderRadius: p.borderRadius(8),
+                      onTap: () => onSelectPage(stat.$1),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 5,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(stat.$4, size: 13, color: p.accent),
+                            const SizedBox(width: 4),
+                            Text(
+                              stat.$2,
+                              style: TextStyle(fontSize: 11, color: p.muted),
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              '${stat.$3}',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                color: p.ink,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  InkWell(
+                    borderRadius: p.borderRadius(9),
+                    onTap: onCreateIdea,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: p.accent.withValues(alpha: 0.12),
+                        borderRadius: p.borderRadius(9),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            l.mainCaptureNow,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: p.accent,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Icon(
+                            Icons.arrow_forward_rounded,
+                            color: p.accent,
+                            size: 13,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final compact = headerStyle == WorkbenchHeaderStyle.compact;
     return wrapInteractions(
       'hero',
       LayoutBuilder(
@@ -76,7 +264,9 @@ class WorkbenchBentoHero extends StatelessWidget {
           radius: 22,
           child: ConstrainedBox(
             constraints: BoxConstraints(
-              minHeight: p.uiTheme == null ? 152 : 196,
+              minHeight: compact
+                  ? (p.uiTheme == null ? 116 : 138)
+                  : (p.uiTheme == null ? 152 : 196),
             ),
             child: Stack(
               children: [
@@ -117,7 +307,12 @@ class WorkbenchBentoHero extends StatelessWidget {
                     ),
                   ),
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(22, 18, 22, 18),
+                  padding: EdgeInsets.fromLTRB(
+                    22,
+                    compact ? 14 : 18,
+                    22,
+                    compact ? 14 : 18,
+                  ),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -148,113 +343,32 @@ class WorkbenchBentoHero extends StatelessWidget {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 10),
+                      SizedBox(height: compact ? 6 : 10),
                       Text(
                         l.mainGreeting,
                         style: TextStyle(
-                          fontSize: 22,
+                          fontSize: compact ? 19 : 22,
                           height: 1.25,
                           fontWeight: FontWeight.w600,
                           letterSpacing: -0.5,
                           color: p.ink,
                         ),
                       ),
-                      const SizedBox(height: 5),
-                      Text(
-                        l.mainHeroBody,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          height: 1.65,
-                          color: p.muted,
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          for (final stat in stats)
-                            InkWell(
-                              borderRadius: p.borderRadius(10),
-                              onTap: () => onSelectPage(stat.$1),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                  vertical: 6,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: p.surface.withValues(
-                                    alpha: p.dark ? 0.34 : 0.56,
-                                  ),
-                                  borderRadius: p.borderRadius(10),
-                                  border: Border.all(color: p.line),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(stat.$4, size: 13, color: p.accent),
-                                    const SizedBox(width: 5),
-                                    Text(
-                                      stat.$2,
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        color: p.muted,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 5),
-                                    Text(
-                                      '${stat.$3}',
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w700,
-                                        color: p.ink,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          InkWell(
-                            borderRadius: p.borderRadius(10),
-                            onTap: onCreateIdea,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 11,
-                                vertical: 6,
-                              ),
-                              decoration: BoxDecoration(
-                                color: p.accent.withValues(alpha: 0.14),
-                                borderRadius: p.borderRadius(10),
-                                border: Border.all(
-                                  color: p.accent.withValues(alpha: 0.32),
-                                ),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    l.mainCaptureNow,
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      color: p.accent,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 5),
-                                  Icon(
-                                    Icons.arrow_forward_rounded,
-                                    color: p.accent,
-                                    size: 14,
-                                  ),
-                                ],
-                              ),
-                            ),
+                      if (!compact) ...[
+                        const SizedBox(height: 5),
+                        Text(
+                          l.mainHeroBody,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            height: 1.65,
+                            color: p.muted,
                           ),
-                        ],
-                      ),
+                        ),
+                      ],
+                      SizedBox(height: compact ? 10 : 14),
+                      statsAndCapture,
                     ],
                   ),
                 ),

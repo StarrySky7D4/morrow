@@ -5,6 +5,7 @@ import 'package:morrow_plugin_ui/online.dart';
 import 'package:morrow_studio/main.dart';
 import 'package:morrow_studio/theme_plugins/theme_plugin_controller.dart';
 import 'plugin_library_test.dart' as fixture;
+import 'workbench_test_helpers.dart';
 
 void main() {
   testWidgets(
@@ -28,6 +29,7 @@ void main() {
         ),
       );
       await t.pumpAndSettle();
+      await openAppearanceTab(t);
       await fixture.click(t, 'plugin-settings-open');
       await fixture.click(t, 'plugin-entry-$themeId');
       expect(
@@ -76,6 +78,7 @@ void main() {
         ),
       );
       await t.pumpAndSettle();
+      await openAppearanceTab(t);
       await fixture.click(t, 'plugin-settings-open');
       await fixture.click(t, 'plugin-entry-a');
       await fixture.click(t, 'plugin-ui-a');

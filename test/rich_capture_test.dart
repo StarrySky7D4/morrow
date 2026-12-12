@@ -8,6 +8,8 @@ import 'package:morrow_studio/content/idea_markdown.dart';
 import 'package:morrow_studio/main.dart';
 import 'package:morrow_studio/storage.dart';
 
+import 'workbench_test_helpers.dart';
+
 class FixtureItem extends ClipboardDataReader {
   FixtureItem(this.values, {this.broken = false});
   final Map<DataFormat, Object> values;
@@ -273,6 +275,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('sidebar-toggle')));
       await tester.pumpAndSettle();
+      await openAppearanceTab(tester);
       final transparent = find.byKey(const ValueKey('background-transparent'));
       await tester.ensureVisible(transparent);
       await tester.tap(transparent);
@@ -291,7 +294,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         tester.getSize(find.byKey(const ValueKey('sidebar-panel'))).width,
-        0,
+        88,
       );
       expect(
         tester.getSize(find.byKey(const ValueKey('settings-side-panel'))).width,

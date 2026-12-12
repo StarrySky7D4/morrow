@@ -666,7 +666,7 @@ impl Registry {
         next.get_mut(id).expect("existing selection").approved_fs_watch = approved;
         self.commit(next, self.dependencies.clone())
     }
-    /// Preflight the active presentation slot without changing any selection.
+    /// Preflight the active presentation slots (theme, layout, effect) without changing any selection.
     pub fn exclusive_peers(
         &self,
         id: &str,
@@ -678,7 +678,10 @@ impl Registry {
         if selected.digest != digest {
             return Err(Error::RevisionConflict);
         }
-        if !self.load(selected)?.is_ui_theme() {
+        let pkg = self.load(selected)?;
+        let (is_theme, is_layout, is_effect) =
+            (pkg.is_ui_theme(), pkg.is_ui_layout(), pkg.is_ui_effect());
+        if !(is_theme || is_layout || is_effect) {
             return Ok(vec![]);
         }
         let mut peers = vec![];
@@ -687,7 +690,11 @@ impl Registry {
             .values()
             .filter(|s| s.enabled && s.package_id != id)
         {
-            if self.load(other)?.is_ui_theme() {
+            let other_pkg = self.load(other)?;
+            if (is_theme && other_pkg.is_ui_theme())
+                || (is_layout && other_pkg.is_ui_layout())
+                || (is_effect && other_pkg.is_ui_effect())
+            {
                 peers.push(other.package_id.clone());
             }
         }
@@ -800,5 +807,156 @@ mod tests {
             selections: vec![unknown],
         };
         assert_eq!(reject(&state.encode_to_vec()), Error::UnsupportedVersion);
+    }
+    #[test]
+    fn ui_presentation_slots_are_independently_exclusive() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(&dir.path().join("packages")).unwrap();
+        let mut registry = Registry::open(&dir.path().join("registry"), catalog).unwrap();
+
+        let make_wasm = |tag: u8| -> Vec<u8> {
+            // Minimal valid Wasm module with a custom name section byte to vary digest.
+            vec![
+                0x00, 0x61, 0x73, 0x6d, // \0asm
+                0x01, 0x00, 0x00, 0x00, // version 1
+                0x00, 0x03, 0x01, b't', tag, // custom section
+            ]
+        };
+        let install_ui = |reg: &mut Registry,
+                          id: &str,
+                          handler: &str,
+                          req: &str,
+                          out: &str,
+                          tag: u8|
+         -> [u8; 32] {
+            let module = make_wasm(tag);
+            let manifest = Package::manifest_for_transform(
+                id,
+                "1.0.0",
+                &module,
+                vec![crate::plugin_package::proto::TransformHandler {
+                    handler: handler.into(),
+                    input_type: req.into(),
+                    output_type: out.into(),
+                    max_input_bytes: 16,
+                    max_output_bytes: 16384,
+                }],
+            );
+            let pkg = Package::build(manifest, &module).unwrap();
+            let digest = reg.install_package(pkg.archive()).unwrap();
+            let rev = reg.revision();
+            reg.select(digest, rev).unwrap();
+            digest
+        };
+
+        let t1 = install_ui(
+            &mut registry,
+            "org.example.theme1",
+            "theme.describe",
+            "morrow.ui.theme.request.v1",
+            "morrow.ui.theme.v1",
+            1,
+        );
+        let t2 = install_ui(
+            &mut registry,
+            "org.example.theme2",
+            "theme.describe",
+            "morrow.ui.theme.request.v1",
+            "morrow.ui.theme.v1",
+            2,
+        );
+        let l1 = install_ui(
+            &mut registry,
+            "org.example.layout1",
+            "layout.describe",
+            "morrow.ui.layout.request.v1",
+            "morrow.ui.layout.v1",
+            3,
+        );
+        let l2 = install_ui(
+            &mut registry,
+            "org.example.layout2",
+            "layout.describe",
+            "morrow.ui.layout.request.v1",
+            "morrow.ui.layout.v1",
+            4,
+        );
+        let e1 = install_ui(
+            &mut registry,
+            "org.example.effect1",
+            "effect.describe",
+            "morrow.ui.effect.request.v1",
+            "morrow.ui.effect.v1",
+            5,
+        );
+        let e2 = install_ui(
+            &mut registry,
+            "org.example.effect2",
+            "effect.describe",
+            "morrow.ui.effect.request.v1",
+            "morrow.ui.effect.v1",
+            6,
+        );
+
+        let r = registry.revision();
+        registry.set_enabled("org.example.theme1", t1, true, r).unwrap();
+        let r = registry.revision();
+        registry.set_enabled("org.example.layout1", l1, true, r).unwrap();
+        let r = registry.revision();
+        registry.set_enabled("org.example.effect1", e1, true, r).unwrap();
+
+        assert!(registry.selection("org.example.theme1").unwrap().enabled);
+        assert!(registry.selection("org.example.layout1").unwrap().enabled);
+        assert!(registry.selection("org.example.effect1").unwrap().enabled);
+
+        // Enabling a second layout disables only layout1, leaving theme1 and effect1 enabled.
+        let r = registry.revision();
+        registry.set_enabled("org.example.layout2", l2, true, r).unwrap();
+        assert!(registry.selection("org.example.theme1").unwrap().enabled);
+        assert!(!registry.selection("org.example.layout1").unwrap().enabled);
+        assert!(registry.selection("org.example.layout2").unwrap().enabled);
+        assert!(registry.selection("org.example.effect1").unwrap().enabled);
+
+        // Enabling a second theme disables only theme1.
+        let r = registry.revision();
+        registry.set_enabled("org.example.theme2", t2, true, r).unwrap();
+        assert!(!registry.selection("org.example.theme1").unwrap().enabled);
+        assert!(registry.selection("org.example.theme2").unwrap().enabled);
+        assert!(registry.selection("org.example.layout2").unwrap().enabled);
+        assert!(registry.selection("org.example.effect1").unwrap().enabled);
+
+        // Enabling a second effect disables only effect1.
+        let r = registry.revision();
+        registry.set_enabled("org.example.effect2", e2, true, r).unwrap();
+        assert!(registry.selection("org.example.theme2").unwrap().enabled);
+        assert!(registry.selection("org.example.layout2").unwrap().enabled);
+        assert!(!registry.selection("org.example.effect1").unwrap().enabled);
+        assert!(registry.selection("org.example.effect2").unwrap().enabled);
+    }
+
+    #[test]
+    fn catalog_uses_morrowplugin_extension_with_legacy_mplugin_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg_dir = dir.path().join("packages");
+        let catalog = Catalog::open(&pkg_dir).unwrap();
+        let module = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+        let manifest = Package::manifest_for("org.example.format", "1.0.0", &module, vec![]);
+        let pkg = Package::build(manifest, &module).unwrap();
+        let digest = pkg.digest();
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+
+        let installed = catalog.install(&pkg).unwrap();
+        assert_eq!(installed.extension().and_then(|e| e.to_str()), Some("morrowplugin"));
+        assert!(pkg_dir.join(format!("{hex}.morrowplugin")).is_file());
+        assert!(!pkg_dir.join(format!("{hex}.mplugin")).exists());
+        assert_eq!(catalog.load(digest).unwrap().digest(), digest);
+
+        // Existing pre-unification `.mplugin` entries in the catalog continue loading.
+        std::fs::rename(
+            pkg_dir.join(format!("{hex}.morrowplugin")),
+            pkg_dir.join(format!("{hex}.mplugin")),
+        )
+        .unwrap();
+        assert_eq!(catalog.load(digest).unwrap().digest(), digest);
     }
 }

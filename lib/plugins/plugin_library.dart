@@ -234,6 +234,26 @@ class PluginLibraryEntry {
             h.inputType == 'morrow.ui.theme.request.v1' &&
             h.outputType == 'morrow.ui.theme.v1',
       );
+
+  bool get isLayout =>
+      !channelSupported &&
+      handlers.any(
+        (h) =>
+            h.name == 'layout.describe' &&
+            h.inputType == 'morrow.ui.layout.request.v1' &&
+            h.outputType == 'morrow.ui.layout.v1',
+      );
+
+  bool get isEffect =>
+      !channelSupported &&
+      handlers.any(
+        (h) =>
+            h.name == 'effect.describe' &&
+            h.inputType == 'morrow.ui.effect.request.v1' &&
+            h.outputType == 'morrow.ui.effect.v1',
+      );
+
+  bool get isUiPresentationPlugin => isTheme || isLayout || isEffect;
 }
 
 class PluginTransformHandler {
@@ -656,7 +676,7 @@ class _PluginLibraryState extends State<PluginLibrary> {
       acceptedTypeGroups: [
         XTypeGroup(
           label: L10n.of(context).pluginsPackageFile,
-          extensions: ['mplugin', 'morrowplugin'],
+          extensions: ['morrowplugin'],
         ),
       ],
     );
@@ -671,7 +691,7 @@ class _PluginLibraryState extends State<PluginLibrary> {
                 acceptedTypeGroups: [
                   XTypeGroup(
                     label: 'Theme plugin',
-                    extensions: ['morrowplugin', 'mplugin'],
+                    extensions: ['morrowplugin'],
                   ),
                 ],
               ));
@@ -1186,6 +1206,18 @@ class _PluginLibraryState extends State<PluginLibrary> {
               ? '主题插件 · 可叠加界面风格；启用时会停用其他主题。'
               : 'Theme plugin · combines with styles; enabling disables other themes.',
         ),
+      if (entry.isLayout)
+        _note(
+          Localizations.localeOf(context).languageCode == 'zh'
+              ? '布局插件 · 声明式工作台布局；启用时会停用其他布局插件，窄屏保留宿主响应布局。'
+              : 'Layout plugin · declarative workbench layout; enabling disables other layout plugins.',
+        ),
+      if (entry.isEffect)
+        _note(
+          Localizations.localeOf(context).languageCode == 'zh'
+              ? '效果与材质插件 · 控制模糊、光效与性能档位；启用时会停用其他效果插件。'
+              : 'Effect plugin · controls blur, optics and performance tier; enabling disables other effect plugins.',
+        ),
       _note(
         entry.declared.isEmpty
             ? L10n.of(context).pluginsNoPermissions
@@ -1308,7 +1340,7 @@ class _PluginLibraryState extends State<PluginLibrary> {
               spacing: 8,
               runSpacing: 8,
               children: [
-                if (!entry.isTheme ||
+                if (!entry.isUiPresentationPlugin ||
                     !entry.enabled ||
                     entry.declared.isNotEmpty)
                   _button(
@@ -1363,7 +1395,8 @@ class _PluginLibraryState extends State<PluginLibrary> {
                         : () => _openBlob(entry),
                     icon: Icons.save_outlined,
                   ),
-                if (!entry.isTheme && _transforms(entry).isNotEmpty)
+                if (!entry.isUiPresentationPlugin &&
+                    _transforms(entry).isNotEmpty)
                   _button(
                     L10n.of(context).pluginsUseTransform,
                     'plugin-transform-${entry.id}',
