@@ -22,8 +22,8 @@ function fixture() {
   let elapsed = 0;
   let timerId = 0;
   const workbench = {
-    sendRaw: (wire, scope, admit) => new Promise(resolve => {
-      calls.push({ command: JSON.parse(wire), scope, admit, resolve });
+    sendRaw: (wire, scope, admit) => new Promise((resolve, reject) => {
+      calls.push({ command: JSON.parse(wire), scope, admit, resolve, reject });
     }),
   };
   vm.runInNewContext(script, {
@@ -177,4 +177,108 @@ test('an ambiguous run requires an explicit read of the original scope before an
   await check;
   assert.equal(view.phase, 'verified');
   assert.equal(view.checkpoint.latest, bookmark);
+});
+
+async function waitReply(call, phase) {
+  const { changesPage, changesSubmission } = call.command.plugin;
+  call.resolve(JSON.stringify({ ok: true, plugin: { submission: changesSubmission ?? changesPage.submission, phase } }));
+  await new Promise(resolve => setImmediate(resolve));
+}
+
+test('one approved wait can claim a page after the plugin panel closes', async () => {
+  const f = fixture();
+  let view;
+  const close = f.watch.pages.subscribe(value => { view = value; });
+  const original = selection(['original']);
+  const start = f.watch.pages.startWait(original, 1, 30000, () => true);
+  const initial = f.calls[0];
+  assert.equal(initial.command.action, 'plugin_changes_wait_start');
+  assert.equal(initial.command.plugin.changesWaitMs, 30000);
+  assert.equal(initial.admit(), true);
+  original.reviewedChanges.cards[0] = 'replacement';
+  await waitReply(initial, 'waiting');
+  await start;
+  assert.deepEqual(initial.command.plugin.reviewedChanges.cards, ['original']);
+  assert.equal(view.phase, 'waiting');
+  close();
+  f.advance(350);
+  assert.equal(f.calls[1].command.action, 'plugin_changes_wait_status');
+  assert.equal(f.calls[1].admit(), true);
+  await waitReply(f.calls[1], 'available');
+  const claim = f.calls[2];
+  assert.equal(claim.command.action, 'plugin_changes_wait_claim');
+  const { id, digest, revision, changesPage } = initial.command.plugin;
+  assert.deepEqual(claim.command.plugin, { changesSubmission: changesPage.submission });
+  assert.equal(claim.admit(), true);
+  claim.resolve(JSON.stringify({ ok: true, effect: 'committed', plugin: {
+    id, digest, revision, submission: changesPage.submission, offered: 1, acknowledged: 1, latest: bookmark,
+    pending: false, complete: true, guest: { type: 'morrow.changes.metadata.count.v1', output: 'AQAAAAAAAAA=' },
+  } }));
+  await new Promise(resolve => setImmediate(resolve));
+  f.watch.pages.subscribe(value => { view = value; });
+  assert.equal(view.phase, 'received');
+  assert.equal(view.receipt.latest, bookmark);
+  f.advance(30000);
+  assert.equal(f.calls.length, 3);
+});
+
+test('cancel rejects a queued claim before native admission even when the page is available', async () => {
+  const f = fixture();
+  let view;
+  f.watch.pages.subscribe(value => { view = value; });
+  const start = f.watch.pages.startWait(selection(), 1, 30000, () => true);
+  assert.equal(f.calls[0].admit(), true);
+  await waitReply(f.calls[0], 'available');
+  await start;
+  const claim = f.calls[1];
+  assert.equal(claim.command.action, 'plugin_changes_wait_claim');
+  f.watch.pages.checkWait(true);
+  const cancel = f.calls[2];
+  assert.equal(cancel.command.action, 'plugin_changes_wait_cancel');
+  assert.equal(claim.admit(), false);
+  claim.reject(new Error('WorkbenchRequestCancelled'));
+  assert.equal(cancel.admit(), true);
+  await waitReply(cancel, 'cancelled');
+  assert.equal(view.phase, 'cancelled');
+  f.advance(30000);
+  assert.equal(f.calls.length, 3);
+});
+
+test('a lost wait reply needs an explicit status check and never resubmits the approval', async () => {
+  const f = fixture();
+  let view;
+  f.watch.pages.subscribe(value => { view = value; });
+  const start = f.watch.pages.startWait(selection(), 1, 30000, () => true);
+  assert.equal(f.calls[0].admit(), true);
+  f.calls[0].reject(new Error('lost start reply'));
+  await start;
+  assert.equal(view.phase, 'waitUnknown');
+  f.advance(350);
+  assert.equal(f.calls.length, 1);
+  f.watch.pages.checkWait();
+  assert.equal(f.calls[1].command.action, 'plugin_changes_wait_status');
+  assert.equal(f.calls[1].admit(), true);
+  await waitReply(f.calls[1], 'unconfirmed');
+  assert.equal(view.phase, 'unconfirmed');
+  f.advance(350);
+  assert.equal(f.calls.length, 2);
+});
+
+test('a foreground resume checks the same wait and reports the original deadline expiry', async () => {
+  const f = fixture();
+  let view;
+  f.watch.pages.subscribe(value => { view = value; });
+  const start = f.watch.pages.startWait(selection(), 1, 30000, () => true);
+  assert.equal(f.calls[0].admit(), true);
+  await waitReply(f.calls[0], 'waiting');
+  await start;
+  f.watch.setForeground(false);
+  f.advance(31000);
+  assert.equal(f.calls.length, 1);
+  f.watch.setForeground(true);
+  assert.equal(f.calls[1].command.action, 'plugin_changes_wait_status');
+  assert.equal(f.calls[1].admit(), true);
+  await waitReply(f.calls[1], 'expired');
+  assert.equal(view.phase, 'expired');
+  assert.equal(f.calls.length, 2);
 });

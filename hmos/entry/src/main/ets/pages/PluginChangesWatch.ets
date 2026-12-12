@@ -8,6 +8,7 @@ struct WatchReview {
   controller?: CustomDialogController;
   selection?: ChangesWatchSelection;
   pageSize: number = 0;
+  waitMs: number = 0;
   pluginLabel: string = '';
   locale: string = 'zh';
   surface: string = '#FFFFFF';
@@ -18,13 +19,14 @@ struct WatchReview {
 
   build() {
     Column({ space: 14 }) {
-      Text(this.pageSize ? this.text('允许插件读取一页变更？', 'Allow the plugin to read one page?') :
+      Text(this.waitMs ? this.text('等待下一页变更并读取一次？', 'Wait for changes and read one page?') :
+        this.pageSize ? this.text('允许插件读取一页变更？', 'Allow the plugin to read one page?') :
         this.text('持续观察这些卡片？', 'Watch these cards?')).fontFamily(this.palette.fontFamily)
         .fontSize(20).fontWeight(FontWeight.Medium).fontColor(this.palette.ink).width('100%')
       if (this.selection) {
         Scroll() {
           Column({ space: 10 }) {
-            Text(this.pluginLabel + '\n' + this.selection.id + '\n' + this.selection.digest)
+            Text(this.pluginLabel + '\n' + this.selection.digest)
               .fontSize(12).fontColor(this.palette.muted).width('100%').wordBreak(WordBreak.BREAK_ALL)
             Text(this.selection.reviewedChanges.cards.join('\n')).id('changes-reviewed-cards')
               .fontSize(14).fontColor(this.palette.ink).width('100%').wordBreak(WordBreak.BREAK_ALL)
@@ -33,9 +35,14 @@ struct WatchReview {
                 .fontSize(12).fontColor(this.palette.muted).width('100%').wordBreak(WordBreak.BREAK_ALL)
             }
             if (this.pageSize) {
-              Text(this.text('本次最多读取 ' + this.pageSize + ' 条。每条包含卡片 ID、操作 ID、修订号和内容摘要。',
-                'This run reads up to ' + this.pageSize + ' records. Each includes the card ID, operation ID, revision, and content digest.'))
+              Text(this.text('本次最多读取 ' + this.pageSize + ' 条。每条包含卡片 ID、操作 ID、修订号和卡片内容的 SHA-256。',
+                'This run reads up to ' + this.pageSize + ' records. Each includes the card ID, operation ID, revision, and SHA-256 of the card content.'))
                 .fontSize(13).fontColor(this.palette.ink).width('100%')
+              if (this.waitMs) {
+                Text(this.text('等待和读取合计最多 ' + this.waitMs / 1000 + ' 秒。等待期间可以返回同一资料库编辑卡片。',
+                  'Waiting and reading share a ' + this.waitMs / 1000 + '-second limit. You can return to the same library to edit cards.'))
+                  .fontSize(13).fontColor(this.palette.ink).width('100%')
+              }
               if (!this.selection.reviewedChanges.bookmark) {
                 Text(this.text('从最近确认的位置继续。首次读取从所选卡片的历史开头开始。',
                   'Resume after the latest confirmed record. A new selection starts at the beginning of its history.'))
@@ -54,7 +61,8 @@ struct WatchReview {
         Button(this.text('取消', 'Cancel'), { type: ButtonType.Normal }).id('changes-review-cancel')
           .height(40).fontSize(13).fontColor(this.palette.muted).backgroundColor(Color.Transparent)
           .onClick((): void => this.controller?.close())
-        Button(this.pageSize ? this.text('批准并读取一页', 'Approve one page') : this.text('开始观察', 'Start watching'),
+        Button(this.waitMs ? this.text('批准并等待', 'Approve and wait') :
+          this.pageSize ? this.text('批准并读取一页', 'Approve one page') : this.text('开始观察', 'Start watching'),
           { type: ButtonType.Normal }).id('changes-review-confirm')
           .height(40).fontSize(13).fontColor(Color.White).backgroundColor(this.palette.accent)
           .borderRadius(this.palette.radius).onClick((): void => { this.controller?.close(); this.onConfirm(); })
@@ -82,6 +90,7 @@ export struct PluginChangesWatch {
   @State private bookmark: string = '';
   @State private pageSize: string = '16';
   @State private softKeyboard: boolean = false;
+  @State private waitForChanges: boolean = false;
   @State private problem: string = '';
   private unsubscribe?: () => void;
   private unsubscribePage?: () => void;
@@ -108,7 +117,10 @@ export struct PluginChangesWatch {
   private text(zh: string, en: string): string { return this.locale === 'zh' ? zh : en; }
   private here(): boolean { return this.view.id === this.entry?.id && this.view.digest === this.entry?.digest; }
   private pageHere(): boolean { return this.page.selection?.id === this.entry?.id && this.page.selection?.digest === this.entry?.digest; }
-  private busy(): boolean { return this.page.phase === 'running' || this.page.phase === 'checking'; }
+  private waiting(): boolean {
+    return this.page.phase === 'waitStarting' || this.page.phase === 'waiting' || this.page.phase === 'waitUnknown';
+  }
+  private busy(): boolean { return this.waiting() || this.page.phase === 'running' || this.page.phase === 'checking'; }
   private requiresCheck(): boolean { return this.pageHere() && this.page.phase === 'unknown'; }
   private hardwareKeyboard(): boolean { return !this.useSystemKeyboard && !this.softKeyboard; }
 
@@ -140,12 +152,16 @@ export struct PluginChangesWatch {
       return;
     }
     const stillReviewed = (): boolean => this.alive && this.watch === watch && this.canReview(selection);
+    const waitMs = readPage && this.waitForChanges ? entry.maxChangesWaitMs ?? 0 : 0;
+    const pluginLabel = entry.name === entry.id ? entry.id + ' ' + entry.version : entry.name + ' ' + entry.version + '\n' + entry.id;
     const dialog = new CustomDialogController({
       builder: WatchReview({
-        selection, pageSize, pluginLabel: entry.name + ' ' + entry.version, locale: this.locale, surface: this.surface,
+        selection, pageSize, waitMs, pluginLabel, locale: this.locale, surface: this.surface,
         palette: this.palette, onConfirm: (): void => {
           if (!stillReviewed()) { return; }
-          if (readPage) {
+          if (waitMs) {
+            watch.pages.startWait(selection, pageSize, waitMs, stillReviewed);
+          } else if (readPage) {
             watch.pages.run(selection, pageSize, stillReviewed);
           } else if (watch.start(selection)) {
             this.expanded = false;
@@ -156,6 +172,19 @@ export struct PluginChangesWatch {
     });
     this.dialog = dialog;
     dialog.open();
+  }
+
+  private waitLabel(): string {
+    switch (this.page.phase) {
+      case 'waitStarting': return this.text('正在建立等待…', 'Preparing the wait…');
+      case 'waiting': return this.text('正在等待下一页变更。', 'Waiting for the next changes.');
+      case 'waitUnknown': return this.text('等待状态待核对。', 'Check the status of this wait.');
+      case 'cancelled': return this.text('已取消等待。', 'The wait was cancelled.');
+      case 'expired': return this.text('等待已到期。', 'The wait expired.');
+      case 'changed': return this.text('插件选择或已确认游标发生变化，等待已结束。', 'The plugin selection or confirmed cursor changed, ending the wait.');
+      case 'unconfirmed': return this.text('原资料库无法核实这次等待。', 'The original library could not confirm this wait.');
+      default: return '';
+    }
   }
 
   private check(): void {
@@ -200,7 +229,20 @@ export struct PluginChangesWatch {
 
   @Builder
   PageStatus() {
-    if (this.page.phase === 'running') {
+    if (this.waitLabel()) {
+      Text(this.waitLabel()).id('changes-wait-status').fontFamily(this.palette.fontFamily).fontSize(12)
+        .fontColor(this.palette.muted).width('100%')
+      if (this.waiting()) {
+        if (this.page.phase === 'waitUnknown') {
+          Button(this.text('核对等待', 'Check wait status'), { type: ButtonType.Normal })
+            .id('changes-wait-check').height(38).fontSize(12).fontColor(this.palette.accent)
+            .backgroundColor(Color.Transparent).onClick(() => this.watch?.pages.checkWait())
+        }
+        Button(this.text('取消等待', 'Cancel wait'), { type: ButtonType.Normal })
+          .id('changes-wait-cancel').height(38).fontSize(12).fontColor(this.palette.accent)
+          .backgroundColor(Color.Transparent).onClick(() => this.watch?.pages.checkWait(true))
+      }
+    } else if (this.page.phase === 'running') {
       this.Note(this.text('正在读取已批准的一页…', 'Reading the approved page…'))
     } else if (this.page.phase === 'checking') {
       this.Note(this.text('正在核对原资料库的游标…', 'Checking the cursor in the original library…'))
@@ -314,7 +356,7 @@ export struct PluginChangesWatch {
             } else {
               TextArea({ text: this.cards }).id('changes-card-ids').width('100%').height(96).maxLength(9000)
                 .fontSize(13).fontColor(this.palette.ink).fontFamily(this.palette.fontFamily)
-                .borderRadius(this.palette.radius).backgroundColor(this.palette.line).enabled(this.available)
+                .borderRadius(this.palette.radius).backgroundColor(this.palette.line).enabled(this.available && !this.busy())
                 .onChange((value: string): void => { this.cards = value; this.problem = ''; })
             }
             this.Note(this.text('续读书签（可选）', 'Bookmark (optional)'))
@@ -323,7 +365,7 @@ export struct PluginChangesWatch {
             } else {
               TextInput({ text: this.bookmark }).id('changes-bookmark').width('100%').height(40).maxLength(384)
                 .fontSize(13).fontColor(this.palette.ink).fontFamily(this.palette.fontFamily)
-                .borderRadius(this.palette.radius).backgroundColor(this.palette.line).enabled(this.available)
+                .borderRadius(this.palette.radius).backgroundColor(this.palette.line).enabled(this.available && !this.busy())
                 .onChange((value: string): void => { this.bookmark = value; this.problem = ''; })
             }
             if ((this.entry.maxChangesPageSize ?? 0) > 0) {
@@ -341,7 +383,17 @@ export struct PluginChangesWatch {
                 .id('changes-checkpoint').height(38).fontSize(12).fontColor(this.palette.accent)
                 .backgroundColor(Color.Transparent).enabled(this.available && !this.busy() && !this.requiresCheck())
                 .onClick(() => this.check())
-              Button(this.text('复核并读取一页', 'Review and read one page'), { type: ButtonType.Normal })
+              if ((this.entry.maxChangesWaitMs ?? 0) > 0) {
+                Row({ space: 8 }) {
+                  Checkbox({ name: 'once', group: 'changes-wait:' + this.entry.id }).id('changes-wait-once')
+                    .width(22).height(22).select(this.waitForChanges).selectedColor(this.palette.accent)
+                    .enabled(this.available && !this.busy()).onChange((checked: boolean): void => { this.waitForChanges = checked; })
+                  Text(this.text('等待下一页变更并运行一次', 'Wait for changes and run one page'))
+                    .fontFamily(this.palette.fontFamily).fontSize(12).fontColor(this.palette.ink).layoutWeight(1)
+                }.width('100%').height(38)
+              }
+              Button(this.waitForChanges ? this.text('复核并等待下一页', 'Review and wait') :
+                this.text('复核并读取一页', 'Review and read one page'), { type: ButtonType.Normal })
                 .id('changes-review-page').height(38).fontSize(12).borderRadius(this.palette.radius)
                 .fontColor(Color.White).backgroundColor(this.palette.accent)
                 .enabled(this.available && !this.busy() && !this.requiresCheck())

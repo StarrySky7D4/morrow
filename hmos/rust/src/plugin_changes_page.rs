@@ -21,6 +21,9 @@ use serde::Deserialize;
 
 use crate::{Result, err, pure_transform::Runtime};
 
+mod waiting;
+pub(crate) use waiting::{WAIT_CANCEL, WAIT_CLAIM, WAIT_START, WAIT_STATUS, wait_limit_ms};
+
 pub(crate) const RUN: &str = "plugin_changes_run_page";
 pub(crate) const HANDLER: &str = "changes.metadata";
 const DIRECTORY_INPUT: &str = "morrow.channel.directory.v1";
@@ -105,6 +108,7 @@ fn token() -> Result<[u8; 32]> {
 #[derive(Default)]
 pub(crate) struct Session {
     seen: BTreeSet<String>,
+    wait: Option<waiting::Wait>,
 }
 
 pub(crate) struct Outcome {
@@ -116,6 +120,27 @@ pub(crate) struct Outcome {
 }
 
 impl Session {
+    fn validate_submission(&self, submission: &str) -> Result<()> {
+        if submission.len() != 32
+            || submission
+                .bytes()
+                .any(|byte| !byte.is_ascii_hexdigit() || byte.is_ascii_uppercase())
+            || submission == "00000000000000000000000000000000"
+        {
+            return Err("PluginChangesSubmissionInvalid".into());
+        }
+        if self.seen.contains(submission) {
+            return Err("PluginChangesSubmissionUsed".into());
+        }
+        if self.seen.len() >= MAX_SUBMISSIONS {
+            return Err("PluginChangesSessionLimit".into());
+        }
+        if self.wait.as_ref().is_some_and(waiting::Wait::active) {
+            return Err("PluginChangesWaitBusy".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn run(
         &mut self,
         host: &mut HostRuntime,
@@ -125,50 +150,71 @@ impl Session {
         bookmark: Option<ChangesCursor>,
         effect: &mut &'static str,
     ) -> Result<Outcome> {
-        let handler = handler(&package)
-            .ok_or("PluginChangesChannelRequired")?
-            .clone();
-        let budget = budget(&package)?;
-        if request.page_size == 0 || u64::from(request.page_size) > budget.max_messages {
-            return Err("PluginChangesPageLimit".into());
-        }
-        if request.submission.len() != 32
-            || request
-                .submission
-                .bytes()
-                .any(|byte| !byte.is_ascii_hexdigit() || byte.is_ascii_uppercase())
-            || request.submission == "00000000000000000000000000000000"
-        {
-            return Err("PluginChangesSubmissionInvalid".into());
-        }
-        if self.seen.contains(&request.submission) {
-            return Err("PluginChangesSubmissionUsed".into());
-        }
-        if self.seen.len() >= MAX_SUBMISSIONS {
-            return Err("PluginChangesSessionLimit".into());
-        }
-
-        let runtime = Runtime::new_changes(package)?;
-        let connection = host
-            .connect_package_approved(runtime.package(), &BTreeSet::new())
-            .map_err(err)?;
-        self.seen.insert(request.submission.clone());
-        let result = run_bound(
+        page_budget(&package, request.page_size)?;
+        self.validate_submission(&request.submission)?;
+        run_reviewed(
             host,
-            &connection,
-            &runtime,
-            &handler,
+            package,
             request,
-            budget,
             cards,
             bookmark,
+            None,
             effect,
-        );
-        let disconnected = host.disconnect(&connection).map_err(err);
-        let result = result?;
-        disconnected?;
-        Ok(result)
+            |key| {
+                self.seen.insert(key.to_owned());
+            },
+        )
     }
+}
+
+fn page_budget(package: &Package, page_size: u16) -> Result<Budget> {
+    handler(package).ok_or("PluginChangesChannelRequired")?;
+    let budget = budget(package)?;
+    if page_size == 0 || u64::from(page_size) > budget.max_messages {
+        return Err("PluginChangesPageLimit".into());
+    }
+    Ok(budget)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_reviewed(
+    host: &mut HostRuntime,
+    package: Package,
+    request: Request,
+    cards: &[String],
+    bookmark: Option<ChangesCursor>,
+    wait_deadline: Option<Instant>,
+    effect: &mut &'static str,
+    on_admitted: impl FnOnce(&str),
+) -> Result<Outcome> {
+    let handler = handler(&package)
+        .ok_or("PluginChangesChannelRequired")?
+        .clone();
+    let budget = page_budget(&package, request.page_size)?;
+    if wait_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        return Err("PluginChangesWaitExpired".into());
+    }
+    let runtime = Runtime::new_changes(package)?;
+    let connection = host
+        .connect_package_approved(runtime.package(), &BTreeSet::new())
+        .map_err(err)?;
+    on_admitted(&request.submission);
+    let result = run_bound(
+        host,
+        &connection,
+        &runtime,
+        &handler,
+        request,
+        budget,
+        cards,
+        bookmark,
+        wait_deadline,
+        effect,
+    );
+    let disconnected = host.disconnect(&connection).map_err(err);
+    let result = result?;
+    disconnected?;
+    Ok(result)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -178,12 +224,22 @@ fn run_bound(
     runtime: &Runtime,
     handler: &TransformHandler,
     request: Request,
-    budget: Budget,
+    mut budget: Budget,
     cards: &[String],
     bookmark: Option<ChangesCursor>,
+    wait_deadline: Option<Instant>,
     effect: &mut &'static str,
 ) -> Result<Outcome> {
     let package = runtime.package().digest();
+    if let Some(deadline) = wait_deadline {
+        let remaining = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u64;
+        budget.max_duration_ms = budget.max_duration_ms.min(remaining);
+        if budget.max_duration_ms == 0 {
+            return Err("PluginChangesWaitExpired".into());
+        }
+    }
     let endpoint = Endpoint {
         reference: token()?,
         source_epoch: token()?,
@@ -198,6 +254,16 @@ fn run_bound(
             Error::Invalid("changes bookmark changed") => "PluginChangesBookmarkChanged".into(),
             other => err(other),
         })?;
+    // Waiting pins an empty head as well as a confirmed ACK.
+    if wait_deadline.is_some() && parent != bookmark {
+        return Err("PluginChangesBookmarkChanged".into());
+    }
+    let authorize = || {
+        if let Some(deadline) = wait_deadline {
+            check_time(deadline)?;
+        }
+        binding.check_live()
+    };
     let read_budget = ChangesBudget {
         max_duration_ms: budget.max_duration_ms,
         ..ChangesBudget::default()
@@ -209,17 +275,18 @@ fn run_bound(
             start,
             read_budget,
             Some(request.page_size),
-            || binding.check_live(),
+            authorize,
         )
         .map_err(err)?;
     let batch = store
-        .materialize_changes_window(window, || binding.check_live())
+        .materialize_changes_window(window, authorize)
         .map_err(err)?;
     store
         .validate_changes_batch(&batch, package, cards)
         .map_err(err)?;
     let scope = batch.scope_digest();
-    let deadline = batch.deadline();
+    let deadline =
+        wait_deadline.map_or(batch.deadline(), |deadline| deadline.min(batch.deadline()));
     let mut frames = Vec::with_capacity(batch.changes().len());
     let mut bytes = 0u64;
     for metadata in batch.into_metadata(endpoint.source_epoch).map_err(err)? {

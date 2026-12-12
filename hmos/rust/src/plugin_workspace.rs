@@ -62,6 +62,10 @@ pub(crate) struct Request {
     reviewed_changes: Option<ReviewedChanges>,
     #[serde(rename = "changesPage")]
     changes_page: Option<plugin_changes_page::Request>,
+    #[serde(rename = "changesWaitMs")]
+    changes_wait_ms: Option<u64>,
+    #[serde(rename = "changesSubmission")]
+    changes_submission: String,
     handler: String,
     input: String,
     form: plugin_form::Request,
@@ -209,6 +213,7 @@ fn entry(package: &Package, selection: Option<&Selection>, runnable: bool, depen
         "ioOnly": io_only,
         "supportsChangesWatch": supports_changes_watch(package),
         "maxChangesPageSize": plugin_changes_page::limit(package),
+        "maxChangesWaitMs": plugin_changes_page::wait_limit_ms(package),
         "supportsHttp": plugin_http_task::supports(package),
         "serviceHandlers": plugin_service::handlers(package),
         "supportsServiceRun": plugin_service_run::supports(package),
@@ -542,24 +547,55 @@ impl Workspace {
             "latest": progress.latest.map(|cursor| hex(&cursor.encode()))}))
     }
 
-    pub(crate) fn run_changes_page(
-        &mut self, host: &mut HostRuntime, request: Request, effect: &mut &'static str,
-    ) -> Result<Value> {
-        self.revision(&request)?;
-        let digest = self.selected(&request)?;
+    fn selected_changes_package(&self, request: &Request) -> Result<(u64, Package)> {
+        let revision = self.revision(request)?;
+        let digest = self.selected(request)?;
         let (package, selection) = self.registry.resolve_enabled(&request.id).map_err(err)?;
         if selection.digest != digest || !supports_changes_watch(&package) {
             return Err("PluginChangesSelectionChanged".into());
         }
+        Ok((revision, package))
+    }
+
+    pub(crate) fn run_changes_page(
+        &mut self, host: &mut HostRuntime, request: Request, effect: &mut &'static str,
+    ) -> Result<Value> {
+        let (revision, package) = self.selected_changes_package(&request)?;
+        let digest = package.digest();
         let scope = request.reviewed_changes.ok_or("PluginChangesSelectionRequired")?;
         let page = request.changes_page.ok_or("PluginChangesPageRequired")?;
         let submission = page.submission.clone();
         let bookmark = scope.bookmark.as_deref().map(decode_changes_bookmark).transpose()?;
         let run = self.changes.run(host, package, page, &scope.cards, bookmark, effect)?;
-        let progress = host.store_local().inspect_reviewed_changes(digest, &scope.cards, None).map_err(err)?;
+        Self::changes_page_reply(host, &request.id, digest, revision, &submission, &scope.cards, run)
+    }
+
+    fn start_changes_wait(&mut self, host: &HostRuntime, request: Request) -> Result<Value> {
+        let (revision, package) = self.selected_changes_package(&request)?;
+        let scope = request.reviewed_changes.ok_or("PluginChangesSelectionRequired")?;
+        let page = request.changes_page.ok_or("PluginChangesPageRequired")?;
+        let wait_ms = request.changes_wait_ms.ok_or("PluginChangesWaitLimit")?;
+        let bookmark = scope.bookmark.as_deref().map(decode_changes_bookmark).transpose()?;
+        serde_json::to_value(self.changes.start_wait(host, &package, revision, page, scope.cards, bookmark, wait_ms)?)
+            .map_err(err)
+    }
+
+    pub(crate) fn claim_changes_wait(
+        &mut self, host: &mut HostRuntime, request: Request, effect: &mut &'static str,
+    ) -> Result<Value> {
+        let key = request.changes_submission;
+        let page = self.changes.claim_wait(host, &self.registry, &key, effect)?;
+        Self::changes_page_reply(host, &page.id, page.digest, page.revision, &key, &page.cards, page.outcome)
+    }
+
+    fn changes_page_reply(
+        host: &HostRuntime, id: &str, digest: [u8; 32], revision: u64, submission: &str,
+        cards: &[String], run: plugin_changes_page::Outcome,
+    ) -> Result<Value> {
+        let progress = host.store_local().inspect_reviewed_changes(digest, cards, None).map_err(err)?;
         if run.latest != progress.latest { return Err("PluginChangesReceiptUnknown".into()); }
         Ok(json!({
-            "revision": request.revision, "id": request.id, "digest": request.digest, "submission": submission,
+            "revision": revision.to_string(), "id": id, "digest": hex(&digest), "submission": submission,
             "offered": run.offered, "acknowledged": run.acknowledged, "complete": run.complete, "pending": progress.pending,
             "latest": run.latest.map(|cursor| hex(&cursor.encode())),
             "guest": run.guest.map(|output| json!({"type": output.type_id, "output": STANDARD.encode(output.bytes)})),
@@ -637,6 +673,15 @@ impl Workspace {
     pub(crate) fn execute(&mut self, host: &mut HostRuntime, action: &str, request: Request) -> Result<Value> {
         match action {
             "plugin_list" => return self.list(&request),
+            plugin_changes_page::WAIT_START => return self.start_changes_wait(host, request),
+            plugin_changes_page::WAIT_STATUS | plugin_changes_page::WAIT_CANCEL => {
+                let key = request.changes_submission;
+                if key.len() != 32 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                    return Err("PluginChangesSubmissionInvalid".into());
+                }
+                let status = self.changes.wait_status(host, &self.registry, &key, action == plugin_changes_page::WAIT_CANCEL);
+                return serde_json::to_value(status).map_err(err);
+            }
             "plugin_ui_event" => return self.submit_form(host, request),
             "plugin_ui_close" => return self.close_form(request),
             _ => {}
@@ -1036,6 +1081,110 @@ mod tests {
         assert_eq!(reply["offered"], 0);
         assert_eq!(reply["latest"], last.unwrap());
         assert_eq!(effect, "not_committed");
+    }
+
+    fn wait_request(fixture: &Fixture, package: &Package, key: &str, cards: &[&str], wait_ms: u64) -> Request {
+        Request {
+            reviewed_changes: Some(ReviewedChanges { cards: cards.iter().map(|card| (*card).into()).collect(), bookmark: None }),
+            changes_page: Some(plugin_changes_page::Request { submission: key.into(), page_size: 1 }),
+            changes_wait_ms: Some(wait_ms),
+            ..selected(fixture, package)
+        }
+    }
+
+    fn wait_key(key: &str) -> Request {
+        Request { changes_submission: key.into(), ..Request::default() }
+    }
+
+    #[test]
+    fn a_reviewed_wait_reads_only_the_original_next_page_on_one_claim() {
+        use morrow_core::content::CardRecord;
+        use plugin_changes_page::{WAIT_START, WAIT_STATUS};
+        let archive = include_bytes!("../tests/fixtures/changes-metadata/rust-changes.mplugin");
+        let package = Package::decode(archive).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let mut fixture = Fixture::open(root.path()).unwrap();
+        install_enabled(&mut fixture, &package);
+        let key = "11111111111111111111111111111111";
+        assert_eq!(fixture.execute(WAIT_START, wait_request(&fixture, &package, key, &["chosen"], 30_000))
+            .unwrap()["phase"], "waiting");
+        let mut effect = "not_committed";
+        let add = |fixture: &mut Fixture, id: &str| {
+            let card = CardRecord::new(id, "text", 1, "title", b"body".to_vec()).unwrap();
+            fixture.host.store_local_mut().create_local(&format!("create-{id}"), &card).unwrap();
+        };
+        add(&mut fixture, "unselected");
+        assert_eq!(fixture.execute(WAIT_STATUS, wait_key(key)).unwrap()["phase"], "waiting");
+        add(&mut fixture, "chosen");
+        for _ in 0..2 {
+            assert_eq!(fixture.execute(WAIT_STATUS, wait_key(key)).unwrap()["phase"], "available");
+        }
+        let cards = vec!["chosen".into()];
+        assert!(fixture.host.store_local().inspect_reviewed_changes(package.digest(), &cards, None).unwrap().latest.is_none());
+        let direct = wait_request(&fixture, &package, "22222222222222222222222222222222", &["chosen"], 30_000);
+        assert_eq!(fixture.workspace.run_changes_page(&mut fixture.host, direct, &mut effect).unwrap_err(), "PluginChangesWaitBusy");
+        let reply = fixture.workspace.claim_changes_wait(&mut fixture.host, wait_key(key), &mut effect).unwrap();
+        assert_eq!(reply["submission"], key);
+        assert_eq!(reply["acknowledged"], 1);
+        assert_eq!(reply["complete"], true);
+        assert_eq!(reply["pending"], false);
+        assert_eq!(effect, "committed");
+        effect = "not_committed";
+        assert_eq!(fixture.workspace.claim_changes_wait(&mut fixture.host, wait_key(key), &mut effect).unwrap_err(),
+            "PluginChangesWaitUnavailable");
+        assert_eq!(effect, "not_committed");
+        assert_eq!(fixture.execute(WAIT_STATUS, wait_key(key)).unwrap()["phase"], "claimed");
+        assert_eq!(fixture.execute(WAIT_START, wait_request(&fixture, &package, key, &["chosen"], 30_000)).unwrap_err(),
+            "PluginChangesSubmissionUsed");
+        let next = "33333333333333333333333333333333";
+        assert_eq!(fixture.execute(WAIT_START, wait_request(&fixture, &package, next, &["later"], 30_000))
+            .unwrap()["phase"], "waiting");
+        add(&mut fixture, "later");
+        // Another authorized reader advances the same original subscription before claim.
+        let mut other_reader = plugin_changes_page::Session::default();
+        let outcome = other_reader.run(&mut fixture.host, Package::decode(archive).unwrap(),
+            plugin_changes_page::Request { submission: "44444444444444444444444444444444".into(), page_size: 1 },
+            &["later".into()], None, &mut effect).unwrap();
+        assert_eq!(outcome.acknowledged, 1);
+        assert_eq!(fixture.execute(WAIT_STATUS, wait_key(next)).unwrap()["phase"], "changed");
+        assert!(fixture.workspace.claim_changes_wait(&mut fixture.host, wait_key(next), &mut effect).is_err());
+    }
+
+    #[test]
+    fn cancelled_expired_or_changed_waits_cannot_be_revived() {
+        use morrow_core::content::CardRecord;
+        use plugin_changes_page::{WAIT_CANCEL, WAIT_START, WAIT_STATUS};
+        let archive = include_bytes!("../tests/fixtures/changes-metadata/rust-changes.mplugin");
+        let package = Package::decode(archive).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let mut fixture = Fixture::open(root.path()).unwrap();
+        install_enabled(&mut fixture, &package);
+        let cancel = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let expired = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let changed = "cccccccccccccccccccccccccccccccc";
+        let card = CardRecord::new("chosen", "text", 1, "title", b"body".to_vec()).unwrap();
+        fixture.host.store_local_mut().create_local("create-chosen", &card).unwrap();
+        for (key, ms, phase) in [(cancel, 30_000, "cancelled"), (expired, 1_000, "expired"), (changed, 30_000, "changed")] {
+            assert_eq!(fixture.execute(WAIT_START, wait_request(&fixture, &package, key, &["chosen"], ms))
+                .unwrap()["phase"], "available");
+            let action = match phase {
+                "cancelled" => WAIT_CANCEL,
+                "expired" => { std::thread::sleep(std::time::Duration::from_millis(1_020)); WAIT_STATUS }
+                _ => {
+                    for enabled in [false, true] {
+                        fixture.execute("plugin_enable", Request { enabled, ..selected(&fixture, &package) }).unwrap();
+                    }
+                    WAIT_STATUS
+                }
+            };
+            assert_eq!(fixture.execute(action, wait_key(key)).unwrap()["phase"], phase);
+            let mut effect = "not_committed";
+            assert!(fixture.workspace.claim_changes_wait(&mut fixture.host, wait_key(key), &mut effect).is_err());
+            assert_eq!(effect, "not_committed");
+        }
+        let progress = fixture.host.store_local().inspect_reviewed_changes(package.digest(), &["chosen".into()], None).unwrap();
+        assert!(progress.latest.is_none());
+        assert!(progress.pending);
     }
 
     #[test]

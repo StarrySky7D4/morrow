@@ -654,6 +654,8 @@ impl Engine {
                 workspace.directory_control(&r.action, request)?
             } else if r.action == plugin_changes_page::RUN {
                 workspace.run_changes_page(&mut self.host, request, &mut self.effect)?
+            } else if r.action == plugin_changes_page::WAIT_CLAIM {
+                workspace.claim_changes_wait(&mut self.host, request, &mut self.effect)?
             } else if r.action.starts_with("plugin_watch_") && r.action != "plugin_watch_approve" {
                 workspace.watch_control(&r.action, request)?
             } else {
