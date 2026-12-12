@@ -127,11 +127,12 @@ test('narrow and large-text attachment layouts keep space for names and separate
 test('captions distinguish preview, external opening, export and missing metadata without translating user filenames', () => {
   const { page, asset } = fixture();
   assert.equal(page.attachmentCaption(asset), 'BIN · 1 KB · [使用默认应用打开]');
-  for (const [name, secondary] of [['a.xlsx', true], ['a.docx', true], ['a.pdf', false]]) {
-    assert.equal(page.attachmentSystemPreview({ ...asset, name }), secondary);
+  for (const name of ['a.xlsx', 'a.docx', 'a.pdf', 'scan.PDF']) {
+    assert.equal(page.attachmentSystemPreview({ ...asset, name }), true);
     assert.match(page.attachmentCaption({ ...asset, name }), /\[点击预览\]$/);
   }
   const blocked = { ...asset, name: 'old.cmd' };
+  assert.equal(page.attachmentSystemPreview({ ...asset, kind: 'image', name: 'a.jpg' }), false);
   assert.equal(page.attachmentSystemPreview(blocked), false);
   assert.equal(page.attachmentCaption(blocked), 'CMD · 1 KB · [另存附件]');
   const literal = { ...asset, name: '附件信息待核对' };

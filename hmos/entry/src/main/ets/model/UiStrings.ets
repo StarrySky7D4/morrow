@@ -1,6 +1,9 @@
 // Generated from the active Flutter ARB catalogs; protocol values remain Chinese.
 const messages: Record<string, Record<string, string>> = {
   "en": {
+    "已核对，原记录尚未归档。": "Checked. The original record hasn’t been archived yet.",
+    "原记录已由其他操作归档。": "Another operation archived the original record.",
+    "核对归档结果": "Check archive status",
     "把此刻想做的小事留在这里。修改或排序不会打乱已完成状态。": "Make room for little things. Editing and reordering preserve completion.",
     "一句一张卡片，按顺序轮换。写下你想看见的话。": "One thought per card, shown in order. Make these words your own.",
     "还没有文案。添加一条，或直接保存以恢复默认。": "Add a tip, or save an empty list to restore defaults.",
@@ -1454,6 +1457,9 @@ const messages: Record<string, Record<string, string>> = {
     "拖入卡片作为引用": "Drop a card to reference it"
   },
   "ja": {
+    "已核对，原记录尚未归档。": "確認しました。元の記録はまだアーカイブされていません。",
+    "原记录已由其他操作归档。": "元の記録は別の操作でアーカイブされました。",
+    "核对归档结果": "アーカイブ結果を確認",
     "把此刻想做的小事留在这里。修改或排序不会打乱已完成状态。": "今やりたい小さなことを書き留めましょう。編集や並べ替えをしても完了状態は変わりません。",
     "一句一张卡片，按顺序轮换。写下你想看见的话。": "一枚にひとこと。順番に表示します。目にしたい言葉を書いてみましょう。",
     "还没有文案。添加一条，或直接保存以恢复默认。": "項目を追加するか、空のリストを保存して既定に戻せます。",
@@ -2905,6 +2911,9 @@ const messages: Record<string, Record<string, string>> = {
     "拖入卡片作为引用": "カードをドロップして参照に追加"
   },
   "ko": {
+    "已核对，原记录尚未归档。": "확인했습니다. 원래 기록은 아직 보관되지 않았습니다.",
+    "原记录已由其他操作归档。": "다른 작업으로 원래 기록이 보관되었습니다.",
+    "核对归档结果": "보관 결과 확인",
     "把此刻想做的小事留在这里。修改或排序不会打乱已完成状态。": "지금 하고 싶은 작은 일을 적어 두세요. 수정하거나 순서를 바꿔도 완료 상태는 유지됩니다.",
     "一句一张卡片，按顺序轮换。写下你想看见的话。": "카드마다 한 줄씩 순서대로 표시됩니다. 보고 싶은 말을 적어 보세요.",
     "还没有文案。添加一条，或直接保存以恢复默认。": "항목을 추가하거나 빈 목록을 저장해 기본값으로 복원하세요.",
@@ -4356,6 +4365,9 @@ const messages: Record<string, Record<string, string>> = {
     "拖入卡片作为引用": "카드를 여기에 놓아 참조 추가"
   },
   "de": {
+    "已核对，原记录尚未归档。": "Prüfung abgeschlossen. Der Originaleintrag wurde noch nicht archiviert.",
+    "原记录已由其他操作归档。": "Der Originaleintrag wurde durch einen anderen Vorgang archiviert.",
+    "核对归档结果": "Archivstatus prüfen",
     "把此刻想做的小事留在这里。修改或排序不会打乱已完成状态。": "Halte hier fest, welche kleinen Dinge du gerade tun möchtest. Beim Bearbeiten und Sortieren bleiben die Häkchen erhalten.",
     "一句一张卡片，按顺序轮换。写下你想看见的话。": "Ein Gedanke pro Karte. Die Karten erscheinen der Reihe nach. Schreib auf, was du gerne lesen möchtest.",
     "还没有文案。添加一条，或直接保存以恢复默认。": "Füge einen Eintrag hinzu oder speichere die leere Liste, um die Vorgaben wiederherzustellen.",
@@ -5807,6 +5819,9 @@ const messages: Record<string, Record<string, string>> = {
     "拖入卡片作为引用": "Karte hier ablegen, um sie zu verknüpfen"
   },
   "fr": {
+    "已核对，原记录尚未归档。": "Vérification terminée. L’enregistrement original n’a pas encore été archivé.",
+    "原记录已由其他操作归档。": "Une autre opération a archivé l’enregistrement original.",
+    "核对归档结果": "Vérifier l’archivage",
     "把此刻想做的小事留在这里。修改或排序不会打乱已完成状态。": "Notez ici les petites choses que vous avez envie de faire. Les cases cochées le restent même après modification ou réorganisation.",
     "一句一张卡片，按顺序轮换。写下你想看见的话。": "Une idée par carte, affichée dans l’ordre. Écrivez les mots que vous aimeriez lire.",
     "还没有文案。添加一条，或直接保存以恢复默认。": "Ajoutez une entrée ou enregistrez la liste vide pour restaurer les valeurs par défaut.",
@@ -7258,6 +7273,9 @@ const messages: Record<string, Record<string, string>> = {
     "拖入卡片作为引用": "Déposez une carte ici pour y faire référence"
   },
   "es": {
+    "已核对，原记录尚未归档。": "Comprobación completada. El registro original aún no se ha archivado.",
+    "原记录已由其他操作归档。": "El registro original se archivó en otra operación.",
+    "核对归档结果": "Comprobar archivado",
     "把此刻想做的小事留在这里。修改或排序不会打乱已完成状态。": "Anota aquí las pequeñas cosas que te apetece hacer. Al editar o reordenar la lista, se conservan las marcas de las tareas completadas.",
     "一句一张卡片，按顺序轮换。写下你想看见的话。": "Una idea por tarjeta, mostrada en orden. Escribe lo que te gustaría leer.",
     "还没有文案。添加一条，或直接保存以恢复默认。": "Añade una entrada o guarda la lista vacía para restaurar los valores predeterminados.",
@@ -8709,6 +8727,9 @@ const messages: Record<string, Record<string, string>> = {
     "拖入卡片作为引用": "Suelta una tarjeta para hacer referencia a ella"
   },
   "pt": {
+    "已核对，原记录尚未归档。": "Verificação concluída. O registo original ainda não foi arquivado.",
+    "原记录已由其他操作归档。": "O registo original foi arquivado noutra operação.",
+    "核对归档结果": "Verificar arquivamento",
     "把此刻想做的小事留在这里。修改或排序不会打乱已完成状态。": "Anote aqui as pequenas coisas que você quer fazer agora. Editar e reordenar a lista mantém as tarefas concluídas marcadas.",
     "一句一张卡片，按顺序轮换。写下你想看见的话。": "Uma ideia por cartão, exibida na ordem. Escreva o que gostaria de ler.",
     "还没有文案。添加一条，或直接保存以恢复默认。": "Adicione um item ou salve a lista vazia para restaurar os padrões.",
@@ -10160,6 +10181,9 @@ const messages: Record<string, Record<string, string>> = {
     "拖入卡片作为引用": "Solte um cartão aqui para referenciá-lo"
   },
   "ru": {
+    "已核对，原记录尚未归档。": "Проверка завершена. Исходная запись ещё не архивирована.",
+    "原记录已由其他操作归档。": "Исходная запись архивирована в ходе другой операции.",
+    "核对归档结果": "Проверить архивацию",
     "把此刻想做的小事留在这里。修改或排序不会打乱已完成状态。": "Запишите здесь небольшие дела, которыми хочется заняться сейчас. При редактировании и сортировке отметки о выполнении сохраняются.",
     "一句一张卡片，按顺序轮换。写下你想看见的话。": "По одной мысли на карточку. Карточки показываются по очереди. Напишите то, что хочется видеть.",
     "还没有文案。添加一条，或直接保存以恢复默认。": "Добавьте запись или сохраните пустой список, чтобы вернуть значения по умолчанию.",

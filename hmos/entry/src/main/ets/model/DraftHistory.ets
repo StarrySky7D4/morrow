@@ -23,6 +23,11 @@ export interface DraftHistoryReply {
   archive_operation: string;
   blocked: boolean;
 }
+export interface DraftArchiveAttempt {
+  library: string;
+  row: DraftHistoryRow;
+  operation: string;
+}
 export class DraftHistoryRequest {
   cursor: string = '';
   proof?: DraftHistoryProof;
@@ -47,9 +52,16 @@ export function validDraftHistoryPage(page: DraftHistoryPage): boolean {
       (row.generation === '1') === (row.windows_history === true) && /^[0-9a-f]{64}$/.test(row.request_sha256) &&
       typeof row.archive_operation === 'string' && typeof row.title === 'string' && typeof row.preview === 'string');
 }
-export function sameDraftHistoryProof(a: DraftHistoryProof, b: DraftHistoryProof): boolean {
+export function sameRetirement(a: DraftHistoryProof, b: DraftHistoryProof): boolean {
   return a.card_id === b.card_id && a.draft_id === b.draft_id && a.generation === b.generation &&
-    a.request_sha256 === b.request_sha256 && a.archive_operation === b.archive_operation;
+    a.request_sha256 === b.request_sha256;
+}
+export function sameDraftHistoryProof(a: DraftHistoryProof, b: DraftHistoryProof): boolean {
+  return sameRetirement(a, b) && a.archive_operation === b.archive_operation;
+}
+export function historyWithArchive(row: DraftHistoryRow, operation: string): DraftHistoryRow {
+  return { card_id: row.card_id, draft_id: row.draft_id, generation: row.generation, request_sha256: row.request_sha256,
+    title: row.title, preview: row.preview, windows_history: row.windows_history, archive_operation: operation };
 }
 export function matchesRetiredDraft(proof: DraftHistoryProof, record: DraftRecord): boolean {
   return !!record?.scope && record.scope.card_id === proof.card_id && record.scope.draft_id === proof.draft_id &&

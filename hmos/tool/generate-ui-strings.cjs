@@ -2518,6 +2518,36 @@ const tipEditor = {
 };
 // Workspace actions and draft recovery prompts with no Flutter ARB keys.
 const workbenchInput = {
+  '已核对，原记录尚未归档。': {
+    en: 'Checked. The original record hasn’t been archived yet.',
+    ja: '確認しました。元の記録はまだアーカイブされていません。',
+    ko: '확인했습니다. 원래 기록은 아직 보관되지 않았습니다.',
+    de: 'Prüfung abgeschlossen. Der Originaleintrag wurde noch nicht archiviert.',
+    fr: 'Vérification terminée. L’enregistrement original n’a pas encore été archivé.',
+    es: 'Comprobación completada. El registro original aún no se ha archivado.',
+    pt: 'Verificação concluída. O registo original ainda não foi arquivado.',
+    ru: 'Проверка завершена. Исходная запись ещё не архивирована.',
+  },
+  '原记录已由其他操作归档。': {
+    en: 'Another operation archived the original record.',
+    ja: '元の記録は別の操作でアーカイブされました。',
+    ko: '다른 작업으로 원래 기록이 보관되었습니다.',
+    de: 'Der Originaleintrag wurde durch einen anderen Vorgang archiviert.',
+    fr: 'Une autre opération a archivé l’enregistrement original.',
+    es: 'El registro original se archivó en otra operación.',
+    pt: 'O registo original foi arquivado noutra operação.',
+    ru: 'Исходная запись архивирована в ходе другой операции.',
+  },
+  '核对归档结果': {
+    en: 'Check archive status',
+    ja: 'アーカイブ結果を確認',
+    ko: '보관 결과 확인',
+    de: 'Archivstatus prüfen',
+    fr: 'Vérifier l’archivage',
+    es: 'Comprobar archivado',
+    pt: 'Verificar arquivamento',
+    ru: 'Проверить архивацию',
+  },
   ...tipEditor,
   ...attachmentActions,
   ...editorClipboard,

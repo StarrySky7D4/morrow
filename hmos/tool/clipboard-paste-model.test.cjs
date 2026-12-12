@@ -30,6 +30,29 @@ test('exact pins are confirmed sequentially before portable text and caret persi
  assert.equal(f.read().target.text,'before Start\n\n![图片](attachment:'+imageId+')');assert.equal(f.read().target.selection_base,f.read().target.text.length);
  assert.equal(f.read().target.text.includes(reference),false);
 });
+test('only complete clipboard image URLs are rebound in both preflight and saved text',async()=>{
+ const f=fixture(),p=plan(),pixel='clipboard-image-'+'c'.repeat(64),encoded='图 片#1.png';
+ p.attachments[1].references.push(pixel,encoded);
+ const untouched=['-backup','.tmp','?v=1','#part','/more','%20more','中文'].map(suffix=>
+  '![keep](attachment:'+reference+suffix+')').concat('attachment:'+pixel+'-backup').join('\n');
+ const body=(html,bitmap,other)=>untouched+'\n![a](attachment:'+html+')![b](attachment:'+bitmap+')\n'+
+  '<attachment:'+other+'> attachment:'+html+'\tattachment:'+bitmap+'\nattachment:'+other;
+ p.text=body(reference,pixel,encodeURIComponent(encoded));
+ const result=await f.coordinator.run(p);assert.equal(result.phase,'complete');
+ const placeholder='asset-draft-import-'+'0'.repeat(64);
+ assert.equal(f.checks[0].text,'before '+body(placeholder,placeholder,placeholder));
+ const expected='before '+body(imageId,imageId,imageId);
+ assert.equal(f.checks[1].text,expected);assert.equal(f.read().target.text,expected);
+ assert.equal(f.read().target.selection_base,expected.length);
+});
+test('references sharing a prefix resolve independently and a replacement is never rebound',async()=>{
+ const f=fixture(),p=plan(),otherId='asset-draft-import-'+'d'.repeat(64),longer=reference+'-copy';
+ p.attachments[0].image=true;p.attachments[0].references=[reference];
+ p.attachments[1].references=[longer,otherId];
+ p.text='![1](attachment:'+reference+') ![2](attachment:'+longer+') ![3](attachment:'+otherId+')';
+ const result=await f.coordinator.run(p);assert.equal(result.phase,'complete');
+ assert.equal(f.read().target.text,'before ![1](attachment:'+otherId+') ![2](attachment:'+imageId+') ![3](attachment:'+imageId+')');
+});
 test('full expanded plan and final insertion budget are checked before any import',async()=>{
  for(const setup of [f=>f.change({selected_count:19}),f=>f.change({import_count:19}),f=>{const value=f.read().target;value.composing_start=0;f.change({target:value});}]){
   const f=fixture();setup(f);const result=await f.coordinator.run(plan());assert.equal(result.phase,'stopped');assert.equal(f.calls.length,0);

@@ -26,8 +26,9 @@ function load(name, required = {}) {
 
 const draft = load('EditorDraft');
 const history = load('DraftHistory', { './EditorDraft': draft });
-const methods = ['draftActionsAvailable', 'clearDraftHistorySelection', 'readDraftHistoryPage',
-  'selectDraftHistory', 'archiveDraftHistory', 'exportDraftHistory'];
+const methods = ['draftActionsAvailable', 'clearDraftHistorySelection', 'draftHistoryCurrent', 'pendingDraftArchive',
+  'finishDraftArchive', 'sendDraftHistory', 'readDraftHistoryPage', 'showDraftHistory', 'inspectDraftHistory',
+  'refreshDraftHistory', 'selectDraftHistory', 'archiveDraftHistory', 'exportDraftHistory'];
 const source = compile('export class HistoryPage {\n' + methods.map(name => member(name)).join('\n') + '\n}', 'DraftHistoryPage.ts');
 const row = { card_id: 'card-history', draft_id: 'draft-history', generation: '2',
   request_sha256: 'd'.repeat(64), archive_operation: '', title: 'Archived input', preview: 'Raw prose' };
@@ -41,7 +42,13 @@ function record() {
   value.values.description.text = 'Raw original\n\n## Markdown';
   return value;
 }
-const reply = (value, operation) => ({ ok: true, drafts: [value], draft_history: { page: null, archive_operation: operation, blocked: false } });
+const reply = (value, operation, effect = 'not_committed') => ({
+  ok: true, effect, drafts: [value], draft_history: { page: null, archive_operation: operation, blocked: false }
+});
+const pageReply = (rows = [row]) => ({ ok: true, effect: 'not_committed', drafts: [],
+  draft_history: { page: { rows, next_cursor: '', daily_count: 1, archived_count: 0 } } });
+const unknown = { ok: false, effect: 'unknown', error: 'lost receipt' };
+const mismatch = { ok: false, effect: 'not_committed', error: 'DraftHistorySnapshotChanged' };
 
 function harness(respond) {
   const commands = [];
@@ -49,11 +56,17 @@ function harness(respond) {
   const context = {
     exports: {}, ...history, validateRecord: draft.validateRecord,
     util: { generateRandomUUID: () => 'archive-operation-' + (++uuid) },
-    workbench: { async send(raw) { const command = JSON.parse(raw); commands.push(command); return respond(command); } },
+    workbench: { async sendRaw(raw, scope, admit) {
+      assert.equal(scope, view.libraryScope);
+      assert.equal(admit(), true);
+      const command = JSON.parse(raw);
+      commands.push(command);
+      return JSON.stringify(await respond(command));
+    } },
   };
   vm.runInNewContext(source, context);
   const view = Object.assign(new context.exports.HistoryPage(), { pageAlive: true, foreground: true,
-    draftsOpen: true, draftHistoryOpen: true, draftHistoryCursor: '' });
+    libraryScope: 'local-library', draftsOpen: true, draftHistoryOpen: true, draftHistoryCursor: '', draftHistoryPending: [] });
   return { view, commands };
 }
 
@@ -82,8 +95,8 @@ test('Windows history can be read and archived using its local generation one pr
   assert.equal(history.validDraftHistoryPage(page), true);
   assert.equal(history.validDraftHistoryPage({ ...page, rows: [{ ...imported, windows_history: false }] }), false);
   const { view, commands } = harness(command => command.action === 'draft_history_list'
-    ? { ok: true, draft_history: { page } }
-    : reply(current, command.draft_history.operation));
+    ? pageReply([{ ...imported, archive_operation: 'archive-operation-1' }])
+    : reply(current, command.draft_history.operation, command.action === 'draft_history_archive' ? 'committed' : 'not_committed'));
   await view.selectDraftHistory(imported);
   assert.equal(view.draftHistoryRecord.windows_history.draft_generation, '7');
   assert.equal(commands[0].draft_history.proof.windows_history, undefined);
@@ -96,23 +109,179 @@ test('Windows history can be read and archived using its local generation one pr
   assert.equal(view.draftHistorySelected, undefined);
 });
 
-test('an unconfirmed archive keeps its exact operation and a confirmed receipt survives a failed refresh', async () => {
-  let attempt = 0;
+test('first page, refresh and pagination keep the validated retirement even when it is off the new page', async () => {
+  const cursor = 'morrow-host-editor-draft-' + 'a'.repeat(64);
+  const { view, commands } = harness(command => command.action === 'draft_history_list'
+    ? pageReply(command.draft_history.cursor ? [] : [row]) : reply(record(), ''));
+  await view.selectDraftHistory(row);
+  for (const next of ['', cursor, '']) {
+    await view.refreshDraftHistory(next);
+    assert.equal(view.draftHistoryCursor, next);
+    assert.equal(view.draftHistoryPage.rows.length, next ? 0 : 1);
+    assert.equal(view.draftHistorySelected.draft_id, row.draft_id);
+    assert.equal(view.draftHistoryRecord.values.description.text, record().values.description.text);
+    assert.equal(view.draftHistoryStale, false);
+    assert.equal(view.draftActionBusy, false);
+  }
+  assert.deepEqual(commands.map(c => c.action), ['draft_history_read',
+    'draft_history_list', 'draft_history_read', 'draft_history_list', 'draft_history_read', 'draft_history_list', 'draft_history_read']);
+  for (const cmd of commands.filter(c => c.action === 'draft_history_read')) {
+    assert.deepEqual(cmd.draft_history.proof, commands[0].draft_history.proof);
+    assert.equal(cmd.draft_history.cursor, '');
+  }
+});
+
+test('unconfirmed archive is checked by exact operation off-page, without replay or export', async () => {
   const { view, commands } = harness(command => {
-    if (command.action === 'draft_history_list') return { ok: false, error: 'fixture refresh failure' };
-    assert.equal(command.action, 'draft_history_archive');
-    if (++attempt === 1) return { ok: false, error: 'fixture unknown reply', effect: 'unknown' };
-    return reply(record(), command.draft_history.operation);
+    if (command.action === 'draft_history_archive') return unknown;
+    if (command.action === 'draft_history_list') return pageReply([]);
+    return reply(record(), command.draft_history.proof.archive_operation);
   });
   view.draftHistorySelected = row;
   await view.archiveDraftHistory();
   assert.equal(view.draftHistoryNotice, '归档结果尚未确认，请刷新核对原记录。');
-  assert.equal(commands.length, 1);
   await view.archiveDraftHistory();
-  assert.deepEqual(commands.map(command => command.action), ['draft_history_archive','draft_history_archive','draft_history_list']);
-  assert.deepEqual(commands[0], commands[1]);
+  let exports = 0;
+  view.attachmentFiles = { exportToPicker: async () => ++exports };
+  await view.exportDraftHistory();
+  assert.equal(exports, 0);
+  assert.equal(commands.length, 1);
+  view.clearDraftHistorySelection();
+  assert.equal(view.pendingDraftArchive().operation, 'archive-operation-1');
+  await view.refreshDraftHistory('', view.pendingDraftArchive().row);
+  assert.deepEqual(commands.map(c => c.action), ['draft_history_archive', 'draft_history_list', 'draft_history_read']);
+  assert.deepEqual(commands[2].draft_history.proof, { ...commands[0].draft_history.proof,
+    archive_operation: commands[0].draft_history.operation });
+  assert.equal(commands[2].draft_history.operation, '');
   assert.equal(view.draftHistorySelected.archive_operation, 'archive-operation-1');
-  assert.equal(view.draftHistoryNotice, '操作已确认，但列表尚未刷新。请刷新查看最新状态。');
+  assert.equal(view.draftHistoryNotice, '草稿已归档。');
+  assert.equal(view.pendingDraftArchive(), undefined);
+  assert.equal(row.archive_operation, '');
+});
+
+test('selecting a pending row from the old list reloads counters and the new marker before clearing the attempt', async () => {
+  const archived = { ...row, archive_operation: 'archive-operation-1' };
+  const page = pageReply([archived]);
+  page.draft_history.page.archived_count = 1;
+  const { view, commands } = harness(command => command.action === 'draft_history_archive' ? unknown :
+    command.action === 'draft_history_list' ? page : reply(record(), archived.archive_operation));
+  view.draftHistoryPage = pageReply().draft_history.page;
+  view.draftHistorySelected = row;
+  await view.archiveDraftHistory();
+  view.clearDraftHistorySelection();
+  await view.selectDraftHistory(view.draftHistoryPage.rows[0]);
+  assert.equal(view.pendingDraftArchive(), undefined);
+  assert.equal(view.draftHistoryPage.archived_count, 1);
+  assert.equal(view.draftHistoryPage.rows[0].archive_operation, archived.archive_operation);
+  await view.selectDraftHistory(view.draftHistoryPage.rows[0]);
+  assert.equal(view.draftHistorySelected.archive_operation, archived.archive_operation);
+  assert.deepEqual(commands.map(c => c.action), ['draft_history_archive', 'draft_history_list',
+    'draft_history_read', 'draft_history_read']);
+});
+
+test('only a marker mismatch and a verified original allow a new explicit archive', async () => {
+  const { view, commands } = harness(command => {
+    if (command.action === 'draft_history_archive') return unknown;
+    if (command.action === 'draft_history_list') return pageReply();
+    return command.draft_history.proof.archive_operation ? mismatch : reply(record(), '');
+  });
+  view.draftHistorySelected = row;
+  await view.archiveDraftHistory();
+  await view.refreshDraftHistory('');
+  assert.deepEqual(commands.map(c => c.action), ['draft_history_archive', 'draft_history_list',
+    'draft_history_read', 'draft_history_read']);
+  assert.equal(commands[2].draft_history.proof.archive_operation, 'archive-operation-1');
+  assert.deepEqual(commands[3].draft_history.proof, commands[0].draft_history.proof);
+  assert.equal(view.draftHistoryNotice, '已核对，原记录尚未归档。');
+  assert.equal(view.pendingDraftArchive(), undefined);
+  await view.archiveDraftHistory();
+  assert.equal(commands[4].draft_history.operation, 'archive-operation-2');
+});
+
+test('another confirmed archive is visible but cannot be credited to our pending write', async () => {
+  const other = { ...row, archive_operation: 'another-operation' };
+  const { view, commands } = harness(command => command.action === 'draft_history_archive' ? unknown :
+    command.action === 'draft_history_list' ? pageReply([other]) : reply(record(), other.archive_operation));
+  view.draftHistorySelected = row;
+  await view.archiveDraftHistory();
+  await view.refreshDraftHistory('');
+  assert.equal(view.draftHistoryNotice, '原记录已由其他操作归档。');
+  assert.equal(view.draftHistorySelected.archive_operation, other.archive_operation);
+  assert.equal(view.pendingDraftArchive(), undefined);
+  await view.archiveDraftHistory();
+  assert.equal(commands.length, 3);
+});
+
+test('page, selection or read failures retain the old snapshot and suppress stale actions until rechecked', async () => {
+  for (const failure of [unknown, pageReply([{ ...row, generation: '3' }]),
+    pageReply([{ ...row, request_sha256: 'c'.repeat(64) }]), pageReply([{ ...row, archive_operation: 'unexpected' }])]) {
+    let fail = true;
+    const { view, commands } = harness(command => command.action === 'draft_history_list'
+      ? fail ? failure : pageReply() : reply(record(), ''));
+    await view.selectDraftHistory(row);
+    const before = view.draftHistoryRecord;
+    await view.refreshDraftHistory('next');
+    assert.equal(view.draftHistoryRecord, before);
+    assert.equal(view.draftHistoryCursor, '');
+    assert.equal(view.draftHistoryStale, true);
+    const count = commands.length;
+    await view.archiveDraftHistory();
+    assert.equal(commands.length, count);
+    fail = false;
+    await view.refreshDraftHistory('');
+    assert.equal(view.draftHistoryStale, false);
+    assert.equal(view.draftHistoryNotice, '');
+  }
+});
+
+test('bad receipts and incomplete rechecks never release a pending operation', async () => {
+  for (const invalid of [unknown, { ...unknown, effect: 'committed' }, reply(record(), 'wrong', 'committed'),
+    reply(record(), 'archive-operation-1', 'unknown'), reply(record(), 'archive-operation-1', 'not_committed'),
+    reply({ ...record(), current_active: true }, 'archive-operation-1', 'committed')]) {
+    const { view, commands } = harness(command => command.action === 'draft_history_archive' ? invalid :
+      command.action === 'draft_history_list' ? pageReply() : unknown);
+    view.draftHistorySelected = row;
+    await view.archiveDraftHistory();
+    assert.equal(view.pendingDraftArchive().operation, 'archive-operation-1');
+    await view.refreshDraftHistory('');
+    await view.archiveDraftHistory();
+    assert.equal(view.pendingDraftArchive().operation, 'archive-operation-1');
+    assert.equal(view.draftHistoryStale, true);
+    assert.equal(commands.length, 3);
+  }
+});
+
+test('an exact receipt survives a failed list refresh and definitive capacity refusal does not become unknown', async () => {
+  for (const full of [false, true]) {
+    const { view, commands } = harness(command => {
+      if (command.action === 'draft_history_list') return unknown;
+      if (full) return { ok: false, effect: 'not_committed', error: 'DraftHistoryArchiveCapacity' };
+      return reply(record(), command.draft_history.operation, 'committed');
+    });
+    view.draftHistoryPage = pageReply().draft_history.page;
+    view.draftHistorySelected = row;
+    await view.archiveDraftHistory();
+    assert.equal(view.pendingDraftArchive(), undefined);
+    assert.equal(!!view.draftHistoryPage, full);
+    assert.equal(view.draftHistorySelected.archive_operation, full ? '' : 'archive-operation-1');
+    assert.equal(view.draftHistoryNotice, full ? '草稿归档额度已满。' : '操作已确认，但列表尚未刷新。请刷新查看最新状态。');
+    assert.equal(commands.length, full ? 1 : 2);
+  }
+});
+
+test('changing libraries while awaiting an archive isolates the pending write and ignores the old response', async () => {
+  const { view } = harness(command => {
+    view.libraryScope = 'another-library';
+    return reply(record(), command.draft_history.operation, 'committed');
+  });
+  view.draftHistorySelected = row;
+  await view.archiveDraftHistory();
+  assert.equal(view.pendingDraftArchive(), undefined);
+  assert.equal(view.draftHistorySelected.archive_operation, '');
+  view.libraryScope = 'local-library';
+  assert.equal(view.pendingDraftArchive(row).operation, 'archive-operation-1');
+  assert.equal(view.pendingDraftArchive({ ...row, generation: '4' }), undefined);
+  assert.equal(view.pendingDraftArchive({ ...row, request_sha256: 'e'.repeat(64) }), undefined);
 });
 
 test('a retired draft with unfinished linked records cannot enter archive from the surface', async () => {

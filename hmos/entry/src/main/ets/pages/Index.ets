@@ -126,7 +126,7 @@ import { Values as DraftValues, TextValue as DraftTextValue, DraftScope, DraftRe
   validateRecord, validGeneration, sameForkLink, copyRecord } from '../model/EditorDraft';
 import { EditorDraftForkCoordinator } from '../model/EditorDraftFork';
 import { DraftHistoryCommand, DraftHistoryPage, DraftHistoryRow, copyHistoryProof, validDraftHistoryPage,
-  sameDraftHistoryProof, matchesRetiredDraft } from '../model/DraftHistory';
+  DraftArchiveAttempt, sameRetirement, historyWithArchive, sameDraftHistoryProof, matchesRetiredDraft } from '../model/DraftHistory';
 import { HandoffDetail, HandoffOperationRejected, HandoffPage, HandoffRecoveryCommand, HandoffRow, HandoffStep, handoffActionLabel,
   handoffActionPrompt, handoffResult, handoffStatusLabel, handoffSteps, validateHandoffDetail,
   validateHandoffPage } from '../model/DraftHandoffRecovery';
@@ -451,7 +451,8 @@ struct Index {
   @State draftHistoryBlocked: boolean = false;
   @State draftHistoryCursor: string = '';
   @State draftHistoryNotice: string = '';
-  private draftHistoryArchiveCommand: DraftHistoryCommand | undefined = undefined;
+  @State private draftHistoryPending: DraftArchiveAttempt[] = [];
+  @State private draftHistoryStale: boolean = false;
   @State handoffRecoveryOpen: boolean = false;
   @State handoffRecoveryPage: HandoffPage | undefined = undefined;
   @State handoffRecoveryDetail: HandoffDetail | undefined = undefined;
@@ -1680,7 +1681,7 @@ struct Index {
   private draftHistorySplit(): boolean { return this.studioDialogWidth(760) >= 620; }
   private clearDraftHistorySelection(): void {
     this.draftHistorySelected = undefined; this.draftHistoryRecord = undefined; this.draftHistoryBlocked = false;
-    this.draftHistoryNotice = '';
+    this.draftHistoryNotice = ''; this.draftHistoryStale = false;
   }
   private openDraftHistory(): void {
     if (!this.draftActionsAvailable()) { return; }
@@ -1688,77 +1689,135 @@ struct Index {
     this.draftHistoryOpen = true;
     this.refreshDraftHistory('');
   }
-  private async readDraftHistoryPage(cursor: string): Promise<void> {
-    const command = new DraftHistoryCommand(); command.action = 'draft_history_list'; command.draft_history.cursor = cursor;
-    const reply = await workbench.send(JSON.stringify(command));
-    const page = reply.draft_history?.page;
-    if (!reply.ok || !page || !validDraftHistoryPage(page) || (cursor && page.next_cursor === cursor)) {
-      throw new Error(reply.error || 'DraftHistoryPageChanged');
-    }
-    if (this.pageAlive && this.draftHistoryOpen) { this.draftHistoryPage = page; this.draftHistoryCursor = cursor; }
+  private draftHistoryCurrent(library: string): boolean {
+    return this.pageAlive && this.foreground && this.draftsOpen && this.draftHistoryOpen && this.libraryScope === library;
   }
-  private async refreshDraftHistory(cursor: string): Promise<void> {
+  private pendingDraftArchive(row?: DraftHistoryRow): DraftArchiveAttempt | undefined {
+    return this.draftHistoryPending.find((attempt: DraftArchiveAttempt): boolean =>
+      attempt.library === this.libraryScope && (!row || sameRetirement(row, attempt.row)));
+  }
+  private finishDraftArchive(attempt: DraftArchiveAttempt): void {
+    this.draftHistoryPending = this.draftHistoryPending.filter((entry: DraftArchiveAttempt): boolean =>
+      entry.library !== attempt.library || entry.operation !== attempt.operation);
+  }
+  private async sendDraftHistory(command: DraftHistoryCommand, library: string): Promise<Reply> {
+    const wire = await workbench.sendRaw(JSON.stringify(command), library, (): boolean => this.draftHistoryCurrent(library));
+    if (!this.draftHistoryCurrent(library)) { throw new Error('DraftHistoryClosed'); }
+    return JSON.parse(wire) as Reply;
+  }
+  private async readDraftHistoryPage(cursor: string, library: string): Promise<DraftHistoryPage> {
+    const command = new DraftHistoryCommand(); command.action = 'draft_history_list'; command.draft_history.cursor = cursor;
+    const reply = await this.sendDraftHistory(command, library);
+    const page = reply.draft_history?.page;
+    if (!reply.ok || reply.effect !== 'not_committed' || !page || !validDraftHistoryPage(page) ||
+      (cursor && page.next_cursor === cursor)) { throw new Error('DraftHistoryPageChanged'); }
+    return page;
+  }
+  private showDraftHistory(row: DraftHistoryRow, reply: Reply, library: string): void {
+    const metadata = reply.draft_history, record = reply.drafts[0];
+    if (!this.draftHistoryCurrent(library) || !reply.ok || !metadata || metadata.page !== null ||
+      reply.drafts.length !== 1 || !matchesRetiredDraft(row, record) || typeof metadata.blocked !== 'boolean' ||
+      metadata.archive_operation !== row.archive_operation) { throw new Error('DraftHistorySnapshotChanged'); }
+    validateRecord(record, true);
+    this.draftHistorySelected = row; this.draftHistoryRecord = record; this.draftHistoryBlocked = metadata.blocked;
+    this.draftHistoryStale = false;
+    const attempt = this.pendingDraftArchive(row);
+    if (attempt) {
+      this.finishDraftArchive(attempt);
+      this.draftHistoryNotice = row.archive_operation === attempt.operation ? '草稿已归档。' :
+        row.archive_operation ? '原记录已由其他操作归档。' : '已核对，原记录尚未归档。';
+    }
+  }
+  private async inspectDraftHistory(row: DraftHistoryRow, library: string): Promise<void> {
+    const attempt = this.pendingDraftArchive(row);
+    // Rust checks the archive marker independently of pagination. Only an explicit
+    // mismatch permits a second read against the original unarchived proof.
+    let target = attempt && !row.archive_operation ? historyWithArchive(row, attempt.operation) : row;
+    const command = new DraftHistoryCommand(); command.action = 'draft_history_read';
+    command.draft_history.proof = copyHistoryProof(target);
+    let reply = await this.sendDraftHistory(command, library);
+    if (attempt && !row.archive_operation && !reply.ok && reply.effect === 'not_committed' &&
+      reply.error === 'DraftHistorySnapshotChanged') {
+      target = row; command.draft_history.proof = copyHistoryProof(target);
+      reply = await this.sendDraftHistory(command, library);
+    }
+    if (reply.effect !== 'not_committed') { throw new Error('DraftHistoryUnexpectedEffect'); }
+    this.showDraftHistory(target, reply, library);
+  }
+  private async refreshDraftHistory(cursor: string, check?: DraftHistoryRow): Promise<void> {
     if (!this.draftHistoryOpen || !this.draftActionsAvailable()) { return; }
-    this.draftActionBusy = true; this.clearDraftHistorySelection();
-    try { await this.readDraftHistoryPage(cursor); }
-    catch (_) { if (this.pageAlive) { this.draftHistoryNotice = '草稿历史读取失败，请刷新。'; } }
-    finally { this.draftActionBusy = false; }
+    const library = this.libraryScope, selected = check ?? this.draftHistorySelected;
+    this.draftActionBusy = true; this.draftHistoryNotice = '';
+    try {
+      const page = await this.readDraftHistoryPage(cursor, library);
+      if (!this.draftHistoryCurrent(library)) { return; }
+      if (selected) {
+        const listed = page.rows.find((item: DraftHistoryRow): boolean =>
+          item.card_id === selected.card_id && item.draft_id === selected.draft_id);
+        if (listed && (!sameRetirement(selected, listed) ||
+          (selected.archive_operation && !sameDraftHistoryProof(selected, listed)))) {
+          throw new Error('DraftHistorySelectionChanged');
+        }
+        await this.inspectDraftHistory(listed ?? selected, library);
+      }
+      if (this.draftHistoryCurrent(library)) { this.draftHistoryPage = page; this.draftHistoryCursor = cursor; }
+    } catch (_) {
+      if (this.draftHistoryCurrent(library)) {
+        this.draftHistoryStale = !!this.draftHistorySelected; this.draftHistoryNotice = '草稿历史读取失败，请刷新。';
+      }
+    } finally { this.draftActionBusy = false; }
   }
   private async selectDraftHistory(row: DraftHistoryRow): Promise<void> {
     if (!this.draftHistoryOpen || !this.draftActionsAvailable()) { return; }
-    const command = new DraftHistoryCommand(); command.action = 'draft_history_read'; command.draft_history.proof = copyHistoryProof(row);
+    if (this.pendingDraftArchive(row)) {
+      await this.refreshDraftHistory(this.draftHistoryCursor, row);
+      return;
+    }
+    const library = this.libraryScope;
     this.draftActionBusy = true; this.draftHistoryNotice = '';
-    try {
-      const reply = await workbench.send(JSON.stringify(command));
-      if (!this.pageAlive || !this.foreground || !this.draftHistoryOpen) { return; }
-      const metadata = reply.draft_history, record = reply.drafts[0];
-      if (!reply.ok || !metadata || reply.drafts.length !== 1 || !matchesRetiredDraft(row, record) ||
-        typeof metadata.blocked !== 'boolean' || metadata.archive_operation !== row.archive_operation) {
-        throw new Error(reply.error || 'DraftHistorySnapshotChanged');
+    try { await this.inspectDraftHistory(row, library); }
+    catch (_) {
+      if (this.draftHistoryCurrent(library)) {
+        this.clearDraftHistorySelection(); this.draftHistoryNotice = '草稿历史读取失败，请刷新。';
       }
-      validateRecord(record, true);
-      this.draftHistorySelected = row; this.draftHistoryRecord = record; this.draftHistoryBlocked = metadata.blocked;
-    } catch (_) { if (this.pageAlive) { this.clearDraftHistorySelection(); this.draftHistoryNotice = '草稿历史读取失败，请刷新。'; } }
-    finally { this.draftActionBusy = false; }
+    } finally { this.draftActionBusy = false; }
   }
   private async archiveDraftHistory(): Promise<void> {
     const row = this.draftHistorySelected;
-    if (!row || row.archive_operation || this.draftHistoryBlocked || !this.draftHistoryOpen || !this.draftActionsAvailable()) { return; }
-    let command = this.draftHistoryArchiveCommand;
-    if (!command?.draft_history.proof || !sameDraftHistoryProof(row, command.draft_history.proof)) {
-      command = new DraftHistoryCommand(); command.action = 'draft_history_archive';
-      command.draft_history.proof = copyHistoryProof(row); command.draft_history.operation = util.generateRandomUUID(true);
-      this.draftHistoryArchiveCommand = command;
-    }
+    if (!row || row.archive_operation || this.draftHistoryBlocked || this.draftHistoryStale || this.pendingDraftArchive(row) ||
+      !this.draftHistoryOpen || !this.draftActionsAvailable()) { return; }
+    const library = this.libraryScope;
+    const attempt: DraftArchiveAttempt = { library: library, row: row, operation: util.generateRandomUUID(true) };
+    const command = new DraftHistoryCommand(); command.action = 'draft_history_archive';
+    command.draft_history.proof = copyHistoryProof(row); command.draft_history.operation = attempt.operation;
+    this.draftHistoryPending = this.draftHistoryPending.concat([attempt]);
     this.draftActionBusy = true; this.draftHistoryNotice = '';
     try {
-      const reply = await workbench.send(JSON.stringify(command));
-      if (!this.pageAlive || !this.draftHistoryOpen) { return; }
-      const archive = reply.draft_history, record = reply.drafts[0];
-      if (!reply.ok || reply.drafts.length !== 1 || !matchesRetiredDraft(row, record) ||
-        !archive || archive.archive_operation !== command.draft_history.operation) {
-        throw new Error(reply.error || 'DraftHistoryArchiveReceiptChanged');
+      const reply = await this.sendDraftHistory(command, library);
+      if (!this.draftHistoryCurrent(library)) { return; }
+      if (!reply.ok && reply.effect === 'not_committed' && reply.error === 'DraftHistoryArchiveCapacity') {
+        this.finishDraftArchive(attempt); this.draftHistoryNotice = '草稿归档额度已满。'; return;
       }
-      validateRecord(record, true);
-      const updated: DraftHistoryRow = {
-        card_id: row.card_id, draft_id: row.draft_id, generation: row.generation, request_sha256: row.request_sha256,
-        title: row.title, preview: row.preview, archive_operation: archive.archive_operation, windows_history: row.windows_history
-      };
-      this.draftHistorySelected = updated; this.draftHistoryRecord = record; this.draftHistoryBlocked = false;
-      this.draftHistoryArchiveCommand = undefined;
-      this.draftHistoryNotice = '草稿已归档。';
-      try { await this.readDraftHistoryPage(this.draftHistoryCursor); }
-      catch (_) { this.draftHistoryNotice = '操作已确认，但列表尚未刷新。请刷新查看最新状态。'; }
-    } catch (error) {
-      if (this.pageAlive) {
-        this.draftHistoryNotice = (error as Error).message === 'DraftHistoryArchiveCapacity' ?
-          '草稿归档额度已满。' : '归档结果尚未确认，请刷新核对原记录。';
+      if (!reply.ok || reply.effect !== 'committed') { throw new Error('DraftHistoryArchiveReceiptChanged'); }
+      this.showDraftHistory(historyWithArchive(row, attempt.operation), reply, library);
+      try {
+        const page = await this.readDraftHistoryPage(this.draftHistoryCursor, library);
+        if (this.draftHistoryCurrent(library)) { this.draftHistoryPage = page; }
+      } catch (_) {
+        if (this.draftHistoryCurrent(library)) {
+          // Do not offer the obsolete unarchived marker for a second selection.
+          this.draftHistoryPage = undefined;
+          this.draftHistoryNotice = '操作已确认，但列表尚未刷新。请刷新查看最新状态。';
+        }
       }
+    } catch (_) {
+      if (this.draftHistoryCurrent(library)) { this.draftHistoryNotice = '归档结果尚未确认，请刷新核对原记录。'; }
     } finally { this.draftActionBusy = false; }
   }
   private async exportDraftHistory(): Promise<void> {
     const row = this.draftHistorySelected, files = this.attachmentFiles;
-    if (!row || !files || !this.draftHistoryOpen || !this.draftActionsAvailable()) { return; }
+    if (!row || !files || !this.draftHistoryOpen || !this.draftActionsAvailable() ||
+      this.draftHistoryStale || this.pendingDraftArchive(row)) { return; }
     const command = new DraftHistoryCommand(); command.action = 'draft_history_export'; command.draft_history.proof = copyHistoryProof(row);
     this.draftActionBusy = true; this.draftHistoryNotice = '';
     try {
@@ -10056,7 +10115,7 @@ struct Index {
     return attachmentDetails(asset) + ' · ' + this.t(label);
   }
   private attachmentSystemPreview(asset: AssetView): boolean {
-    return (!attachmentPreviewable(asset) || ['docx', 'xlsx'].includes(attachmentPreviewKind(asset))) &&
+    return (!attachmentPreviewable(asset) || ['pdf', 'docx', 'xlsx'].includes(attachmentPreviewKind(asset))) &&
       !attachmentOpenBlocked(asset.name);
   }
   private stackAttachmentActions(asset: AssetView, card?: CardView, review?: DraftRecord): boolean {
@@ -10097,6 +10156,7 @@ struct Index {
       Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf4a1, 18, () => this.accent()) }
         .backgroundColor(Color.Transparent).padding(0).width(44).height(44).borderRadius(this.round(10))
         .id('attachment-system-preview:' + asset.id).accessibilityText(this.t('系统预览') + ' · ' + this.attachmentName(asset))
+        .bindTips(this.t('系统预览'))
         .enabled(this.canUseAttachmentActions(asset, card, review, 'system', owner))
         .onClick(() => { this.activateAttachment(asset, card, review, 'system', owner); })
     }
@@ -10104,12 +10164,14 @@ struct Index {
       .backgroundColor(Color.Transparent).padding(0).width(44).height(44).borderRadius(this.round(10))
       .id((review ? 'draft-review-asset-export:' : card ? 'attachment-export:' : 'draft-asset-export:') + asset.id)
       .accessibilityText(this.t('另存附件') + ' · ' + this.attachmentName(asset))
+      .bindTips(this.t('另存附件'))
       .enabled(this.canUseAttachmentActions(asset, card, review, 'save', owner))
       .onClick(() => { this.activateAttachment(asset, card, review, 'save', owner); })
     if (!card && !review) {
       Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xe16a, 18, () => this.muted()) }
         .backgroundColor(Color.Transparent).padding(0).width(44).height(44).borderRadius(this.round(10))
         .id('draft-asset-remove:' + asset.id).accessibilityText(this.t('移除附件') + ' · ' + this.attachmentName(asset))
+        .bindTips(this.t('移除附件'))
         .enabled(this.canUseAttachmentActions(asset, card, review, 'remove', owner))
         .onClick(() => { this.activateAttachment(asset, card, review, 'remove', owner); })
     }
@@ -10600,7 +10662,8 @@ struct Index {
             .backgroundColor(alpha(this.accent(), this.draftHistorySelected && sameDraftHistoryProof(this.draftHistorySelected, row) ? .16 : .05))
             .borderRadius(this.round(12)).enabled(this.draftActionsAvailable()).onClick(() => this.selectDraftHistory(row))
             .id('draft-history-row:' + row.draft_id)
-        }, (row: DraftHistoryRow): string => row.card_id + ':' + row.draft_id + ':' + row.generation + ':' + row.archive_operation)
+        }, (row: DraftHistoryRow): string => row.card_id + ':' + row.draft_id + ':' + row.generation + ':' +
+          row.request_sha256 + ':' + row.archive_operation)
       }.width('100%').alignItems(HorizontalAlign.Start)
     }.layoutWeight(1).width('100%').align(Alignment.TopStart).scrollBar(BarState.Off).id('draft-history-scroll')
   }
@@ -10648,6 +10711,13 @@ struct Index {
       if (this.draftHistoryNotice) {
         Text(this.t(this.draftHistoryNotice)).fontSize(12).fontColor(this.accent()).width('100%').id('draft-history-notice')
       }
+      if (this.pendingDraftArchive() && !this.draftActionBusy) {
+        Button(this.t('核对归档结果') + ' · ' + (this.pendingDraftArchive()?.row.title || this.t('还没起名字的想法')),
+          { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(alpha(this.accent(), .08))
+          .borderRadius(this.round(12)).constraintSize({ maxWidth: '100%' }).enabled(this.draftActionsAvailable())
+          .onClick(() => this.refreshDraftHistory(this.draftHistoryCursor, this.pendingDraftArchive()?.row))
+          .id('draft-history-check')
+      }
       Row({ space: 20 }) {
         if (this.draftHistorySplit() || !this.draftHistoryRecord) {
           Column() { this.DraftHistoryRows() }.layoutWeight(1).height('100%')
@@ -10663,28 +10733,30 @@ struct Index {
         }
       }.layoutWeight(1).width('100%').alignItems(VerticalAlign.Top)
       if (this.draftHistorySplit() || !this.draftHistoryRecord) {
-        Row({ space: 4 }) {
+        Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(4) } }) {
           Button(this.t('第一页'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
             .enabled(!!this.draftHistoryCursor && this.draftActionsAvailable()).onClick(() => this.refreshDraftHistory(''))
             .id('draft-history-first')
           Button(this.t('下一页'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
             .enabled(!!this.draftHistoryPage?.next_cursor && this.draftActionsAvailable())
             .onClick(() => this.refreshDraftHistory(this.draftHistoryPage?.next_cursor ?? '')).id('draft-history-next')
-          Blank()
-          Button(this.t('刷新列表'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
-            .enabled(this.draftActionsAvailable()).onClick(() => this.refreshDraftHistory(this.draftHistoryCursor)).id('draft-history-refresh')
         }.width('100%')
       }
-      if (this.draftHistorySelected) {
-        Row({ space: 8 }) {
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End, space: { main: LengthMetrics.vp(8) } }) {
+        if (this.draftHistorySelected) {
           Button(this.t('导出历史记录'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
-            .enabled(!!this.attachmentFiles && this.draftActionsAvailable()).onClick(() => this.exportDraftHistory()).id('draft-history-export')
+            .enabled(!!this.attachmentFiles && !this.draftHistoryStale && !this.pendingDraftArchive(this.draftHistorySelected) &&
+              this.draftActionsAvailable()).onClick(() => this.exportDraftHistory()).id('draft-history-export')
           Button(this.t('归档此记录'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent())
             .backgroundColor(alpha(this.accent(), .14)).borderRadius(this.round(12))
-            .enabled(!this.draftHistorySelected.archive_operation && !this.draftHistoryBlocked && this.draftActionsAvailable())
+            .enabled(!this.draftHistorySelected.archive_operation && !this.draftHistoryBlocked && !this.draftHistoryStale &&
+              !this.pendingDraftArchive(this.draftHistorySelected) && this.draftActionsAvailable())
             .onClick(() => this.archiveDraftHistory()).id('draft-history-archive')
-        }.width('100%').justifyContent(FlexAlign.End)
-      }
+        }
+        Button(this.t(this.draftHistorySplit() ? '刷新列表' : '刷新'), { type: ButtonType.Normal })
+          .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
+          .enabled(this.draftActionsAvailable()).onClick(() => this.refreshDraftHistory(this.draftHistoryCursor)).id('draft-history-refresh')
+      }.width('100%').id('draft-history-actions')
     }.padding(24).width(this.studioDialogWidth(760)).height(Math.min(620, this.studioDialogHeight()))
       .studioSurface().overlay(this.Rim('', 28, 'draft-history-panel'))
       .onAreaChange((_, area: Area) => this.rememberSurface('draft-history-panel', 28, area))
@@ -11252,6 +11324,7 @@ struct Index {
               Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf4a1,  19, () => this.previewBody ? this.accent() : this.muted()) }
                 .width(32).height(32).backgroundColor(Color.Transparent).focusOnTouch(false).id('draft-preview-toggle')
                 .accessibilityText(this.t(this.previewBody ? '隐藏预览' : '实时预览')).accessibilitySelected(this.previewBody)
+                .bindTips(this.t(this.previewBody ? '隐藏预览' : '实时预览'))
                 .enabled(!this.pasteWorking && !this.attachmentWorking)
                 .onTouchIntercept((event: TouchEvent): HitTestMode => {
                   if (event.type === TouchType.Down) { this.rememberBodyPreviewPress(owner, event.source); }

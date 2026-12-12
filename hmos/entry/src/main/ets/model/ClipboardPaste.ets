@@ -85,7 +85,7 @@ function sameIdentity(a: ClipboardPasteIdentity, b: ClipboardPasteIdentity): boo
 }
 
 function referenceText(plan: ClipboardPastePlan, ids: Map<string, string>): string {
-  let text: string = plan.text;
+  const replacements = new Map<string, string>();
   for (const item of plan.attachments) {
     if (item.references.length === 0) { continue; }
     const id: string | undefined = ids.get(item.key);
@@ -93,10 +93,13 @@ function referenceText(plan: ClipboardPastePlan, ids: Map<string, string>): stri
       throw new Error('图片附件尚未得到准确保存回执，正文未插入。');
     }
     for (const reference of item.references) {
-      text = text.split('attachment:' + encodeURIComponent(reference)).join('attachment:' + id);
+      replacements.set('attachment:' + encodeURIComponent(reference), 'attachment:' + id);
     }
   }
-  return text;
+  if (replacements.size === 0) { return plan.text; }
+  // Clipboard image names contain no Markdown delimiters. Match through the
+  // same URL boundary as Flutter and never rescan a newly inserted pin ID.
+  return plan.text.replace(/attachment:[^\s)>]+/g, (url: string): string => replacements.get(url) ?? url);
 }
 
 // Owns a single prepared plan. Native import journals and confirmed draft pins
