@@ -232,6 +232,17 @@ interface CardCreationQuery {
   draftId: string;
 }
 
+interface ProjectMove {
+  operation: string;
+  library: string;
+  queryEpoch: number;
+  editorEpoch: number;
+  id: string;
+  revision: string;
+  title: string;
+  expires: number;
+}
+
 interface QuickCaptureRequest extends CardCreationQuery {
   input: string;
   title: string;
@@ -386,6 +397,9 @@ struct Index {
   @State message: string = '';
   @State private deleteNotice: CardDeletion | null = null;
   private deleteNoticeTimer: number = -1;
+  private submittedProjectMove?: ProjectMove;
+  @State private projectNotice: ProjectMove | null = null;
+  private projectNoticeTimer: number = -1;
   @State private undoTimes: string[] = [];
   private undoExpiryTimer: number = -1;
   @State @Watch('revokeTextureRoute') private codexFace: boolean = false;
@@ -446,6 +460,7 @@ struct Index {
   // blocks submission, and a frozen request also exposes the recovery buttons.
   @State private pendingDraftWrite: string | undefined = undefined;
   @State draftRecords: DraftRecord[] = [];
+  private draftListEpoch: number = 0;
   @State draftsOpen: boolean = false;
   @State draftsReturnToWorkbench: boolean = false;
   @State draftWorking: boolean = false;
@@ -837,6 +852,7 @@ struct Index {
     this.contentGeneration++; this.updateWorkspaceCards(); this.workspaceConditionsChanged(); this.updateMarkdown();
   }
   private workspaceSelectionChanged(): void {
+    if (this.projectNotice || this.submittedProjectMove) { this.clearProjectMove(); }
     this.workspaceSelectionEpoch++;
     this.workspaceConditionsChanged();
   }
@@ -858,7 +874,10 @@ struct Index {
   private workspaceSearchChanged(value: string, preview?: PreviewText): void {
     const composing = !!preview?.value.length;
     const changed = composing !== this.searchComposing;
-    if (changed || (!composing && value !== this.search)) { this.workspaceSelectionEpoch++; }
+    if (changed || (!composing && value !== this.search)) {
+      if (this.projectNotice || this.submittedProjectMove) { this.clearProjectMove(); }
+      this.workspaceSelectionEpoch++;
+    }
     this.searchComposing = composing;
     if (!composing && value !== this.search) {
       // The search watcher reads the committed text and the new composition state together.
@@ -1173,6 +1192,7 @@ struct Index {
     } catch (_) { /* The page can detach before the focus request is queued. */ }
   }
   private settingsPaneChanged(settingsVisible: boolean): void {
+    if (settingsVisible && (this.projectNotice || this.submittedProjectMove)) { this.clearProjectMove(); }
     this.settingsPaneVisible = settingsVisible;
     this.keyboardMenuAnchor = '';
     this.selectFieldMenu = '';
@@ -1234,6 +1254,7 @@ struct Index {
     if (this.settingsOpen) { this.onBackPress(); }
   }
   aboutToDisappear(): void {
+    if (this.projectNotice || this.submittedProjectMove) { this.clearProjectMove(); }
     this.clearDeleteNotice();
     if (this.undoExpiryTimer >= 0) { clearTimeout(this.undoExpiryTimer); this.undoExpiryTimer = -1; }
     this.finishGlassPaint();
@@ -1289,6 +1310,7 @@ struct Index {
     if (this.settingsScrollTimer !== -1) { clearTimeout(this.settingsScrollTimer); }
   }
   private foregroundChanged(): void {
+    if (!this.foreground && (this.projectNotice || this.submittedProjectMove)) { this.clearProjectMove(); }
     if (this.foreground && this.undoExpiryTimer >= 0) { this.refreshUndoWindows(); }
     this.changesWatch?.setForeground(this.foreground);
     this.appearanceEpoch++;
@@ -1485,10 +1507,23 @@ struct Index {
     }
   }
   private async loadDrafts(): Promise<void> {
+    const epoch = ++this.draftListEpoch;
+    const library = this.libraryScope;
+    const records = this.draftRecords;
+    const owner = this.editorViewOwner;
+    // A closing editor can finish this read after a new visit, another list
+    // request, or a newer publication. Never replace a newer inventory.
+    const current = (): boolean => this.pageAlive && this.libraryScope === library &&
+      this.draftListEpoch === epoch && this.draftRecords === records && this.editorViewOwner === owner;
     const cmd = new Command(); cmd.action = 'draft_list';
-    const result = await workbench.send(JSON.stringify(cmd));
-    if (!result.ok) { throw new Error(result.error); }
-    this.draftRecords = result.drafts;
+    try {
+      const result = await workbench.send(JSON.stringify(cmd));
+      if (!current()) { return; }
+      if (!result.ok || !Array.isArray(result.drafts)) { throw new Error(result.error || 'Draft list unavailable'); }
+      this.draftRecords = result.drafts;
+    } catch (error) {
+      if (current()) { throw new Error(String(error)); }
+    }
   }
   private closeDrafts(): void {
     if (!this.draftsOpen || this.draftActionBusy || this.attachmentWorking || this.studioClosing) { return; }
@@ -3784,7 +3819,7 @@ struct Index {
       }.width('100%')
     }
   }
-  private async keepDraftAndClose(): Promise<void> {
+  private async keepDraftAndClose(announce: boolean = false): Promise<void> {
     if (this.businessWorking || this.businessPending()) { return; }
     const draft = this.editorDraft;
     if (!draft || this.rawFork || this.editorBoundary || !this.ownsEditorView(this.editorViewOwner)) { return; }
@@ -3795,11 +3830,20 @@ struct Index {
       if (!(await this.revokeEditorView(draft))) { return; }
       draft.resumeWrites();
       if (this.draftCaptureIncomplete || !(await this.flushDraft())) { this.editorBoundary = ''; this.remountEditorView(draft); return; }
-      this.dirty = false; this.editorOpen = false; this.message = draft.confirmed ? '已确认的完整输入已保留，可从草稿入口继续。' : '';
+      // Windows also journals an empty new card. Closing the dialog is quiet,
+      // while the explicit Keep action can acknowledge a confirmed journal.
+      const notice = announce && draft.confirmed ? '草稿已保留' : '';
+      const owner = this.editorViewOwner;
+      const library = this.libraryScope;
+      this.dirty = false; this.editorOpen = false; this.message = notice;
       draft.dispose(); this.editorDraft = undefined; this.editorBoundary = '';
       this.taskEditId = ''; this.taskRenameText = ''; this.taskText = '';
-      try { await this.loadDrafts(); } catch (_) { this.message = '已确认的完整输入已保留，草稿列表刷新失败，请重新打开核对。'; }
-    } finally { this.draftWorking = false; }
+      try { await this.loadDrafts(); }
+      catch (_) {
+        if (this.pageAlive && this.libraryScope === library && !this.editorOpen && !this.draftsOpen &&
+          this.editorViewOwner === owner && this.message === notice) { this.message = '草稿列表未能刷新。'; }
+      }
+    } finally { if (!this.editorDraft || this.editorDraft === draft) { this.draftWorking = false; } }
   }
   private async closeSavedEditor(expected: DraftValues, epoch: number): Promise<boolean> {
     const draft = this.editorDraft;
@@ -4308,6 +4352,14 @@ struct Index {
     if (cmd.action === 'restore' && this.deleteNotice?.id === cmd.id && this.deleteNotice?.source === cmd.source) {
       this.clearDeleteNotice();
     }
+    if (this.projectNotice || this.submittedProjectMove) { this.clearProjectMove(); }
+    if (cmd.action === 'category' && cmd.category === '进行中' && this.section === '灵感' && !this.detailId && !this.searchComposing) {
+      const c = this.cards.find((v: CardView): boolean => v.id === cmd.id && v.category === '灵感' && v.source === cmd.source);
+      if (c) {
+        this.submittedProjectMove = { operation: cmd.operation, library: this.libraryScope, queryEpoch: this.workspaceSelectionEpoch,
+          editorEpoch: this.editorInputEpoch, id: c.id, revision: c.revision, title: c.title, expires: 0 };
+      }
+    }
     this.pending = JSON.stringify(cmd); await this.retry();
   }
   private async retry(): Promise<void> {
@@ -4336,6 +4388,7 @@ struct Index {
       if (!acceptsTaskReply()) { return; }
       if (!result.ok) {
         if (result.effect === 'not_committed' && (!boundTask || this.taskNoCommit(result))) {
+          this.submittedProjectMove = undefined;
           this.pending = ''; this.submittedRaw = undefined; this.submittedRename = undefined; this.submittedTaskCard = undefined;
           this.submittedDetailTaskInput = undefined; this.message = `未提交：${result.error}。请修正后再保存，输入已保留。`;
         } else { this.message = `保存未确认：${result.error}。原请求与当前输入均已保留。`; }
@@ -4405,6 +4458,7 @@ struct Index {
         this.showDeleteNotice(deletion);
         closeDeletedDetail = detail === deletion.id && this.detailId === detail;
       }
+      if (this.submittedProjectMove) { this.confirmProjectMove(cmd, result); }
     } catch (_) {
       if (acceptsTaskReply()) {
         this.message = '回复未确认。请用原请求核对，不会创建新的操作。';
@@ -7135,6 +7189,43 @@ struct Index {
       current.deleted !== c.deleted || (c.deleted && (!this.undoOpen(c) || current.deleted_at !== c.deleted_at))) { return; }
     this.mutate(c.deleted ? 'restore' : 'delete');
   }
+  private clearProjectMove(): void {
+    if (this.projectNoticeTimer >= 0) { clearTimeout(this.projectNoticeTimer); this.projectNoticeTimer = -1; }
+    this.projectNotice = null;
+    this.submittedProjectMove = undefined;
+  }
+  private confirmProjectMove(cmd: Command, reply: Reply): void {
+    const move = this.submittedProjectMove;
+    this.submittedProjectMove = undefined;
+    if (!move || cmd.operation !== move.operation || cmd.action !== 'category' || cmd.category !== '进行中' ||
+      cmd.id !== move.id || !reply.ok || reply.error !== '' || reply.effect !== 'committed' ||
+      !validGeneration(reply.receipt_revision) || !this.taskRevisionLess(move.revision, reply.receipt_revision) ||
+      this.message || this.deleteNotice || !this.projectMoveCurrent(move)) { return; }
+    const card = reply.cards.find((c: CardView): boolean => c.id === move.id);
+    if (!card || card.deleted || card.category !== '进行中' || card.revision !== reply.receipt_revision) { return; }
+    move.revision = card.revision;
+    move.expires = Date.now() + 4000;
+    this.projectNotice = move;
+    this.projectNoticeTimer = setTimeout((): void => {
+      if (this.projectNotice?.operation === move.operation) { this.clearProjectMove(); }
+    }, 4000);
+  }
+  private projectMoveCurrent(move: ProjectMove): boolean {
+    return this.libraryScope === move.library && this.workspaceSelectionEpoch === move.queryEpoch &&
+      this.editorInputEpoch === move.editorEpoch && this.section === '灵感' && !this.searchComposing &&
+      !this.settingsTransitionBusy && this.workbenchShortcutAvailable();
+  }
+  private projectMoveVisible(move: ProjectMove): boolean {
+    return this.projectNotice?.operation === move.operation && this.projectMoveCurrent(move) &&
+      !this.busy && !this.pending && !this.deleteNotice && !this.message && Date.now() < move.expires &&
+      this.cards.some((card: CardView): boolean => card.id === move.id && !card.deleted &&
+        card.revision === move.revision && card.category === '进行中');
+  }
+  private viewMovedProject(move: ProjectMove): void {
+    if (!this.projectMoveVisible(move) || this.workbenchMenuOpen() || this.keyboardMenuAnchor) { return; }
+    this.clearProjectMove();
+    this.navigate('进行中');
+  }
   private clearDeleteNotice(): void {
     if (this.deleteNoticeTimer >= 0) { clearTimeout(this.deleteNoticeTimer); this.deleteNoticeTimer = -1; }
     this.deleteNotice = null;
@@ -7337,13 +7428,13 @@ struct Index {
     this.showAppearance = !this.showAppearance;
     this.persistAppearance();
   }
-  private closeEditor(): void {
+  private closeEditor(announce: boolean = false): void {
     if (this.quickCapturePhase === 'saving') { return; }
     if (this.businessWorking || this.businessPending()) { this.message = '请先核对原保存请求，完整编辑器仍保留。'; return; }
     if (this.attachmentWorking || this.pasteWorking) { this.message = '文件或粘贴操作尚未完成，请稍候。'; return; }
     if (this.busy || this.pending.length > 0 || this.draftWorking || this.draftRetirementUnknown || this.rawFork || this.rawForkWorking || this.editorBoundary) { this.message = '操作尚未确认，当前输入已保留。'; return; }
     if (this.taskEditId.length > 0) { this.message = '请先保存或取消待办重命名'; return; }
-    this.keepDraftAndClose();
+    this.keepDraftAndClose(announce);
   }
   private favoriteCard(c: CardView): void {
     if (!this.canChangeCard(c)) { return; }
@@ -8567,18 +8658,56 @@ struct Index {
       motion: this.appearancePaneActive(full) && this.liquidMotionEnabled(),
       panelId: this.appearanceControlId('plugin-settings-surface', full), content: (): void => { this.PluginSettingsButton(full) } })
   }
+  @State private railModeWidth: number = 0;
+  @State private settingsModeWidth: number = 0;
+  private glassModeWidth(index: number, full: boolean): Length {
+    const width = full ? this.settingsModeWidth : this.railModeWidth;
+    if (width <= 0) { return 'calc((100% - 17vp) / 3)'; }
+    // Reserve two 8 vp gaps and one vp for device-pixel rounding.
+    const available = Math.floor(width) - 17;
+    const context = this.getUIContext();
+    const measure = context.getMeasureUtils();
+    const needed = (text: string): number => {
+      const pixels = measure.measureText({
+        textContent: text, fontFamily: this.fontFamily || 'HarmonyOS Sans', fontSize: 11
+      });
+      // Horizontal padding and border cost 8 vp. Leave a small glyph margin.
+      return Math.max(48, Math.ceil(context.px2vp(pixels)) + 9);
+    };
+    const titles = [this.t('磨砂'), this.t('超透'), this.t('液体玻璃')];
+    const widths = titles.map(needed);
+    if (widths[0] + widths[1] + widths[2] > available) {
+      // Allow breaks between words before resorting to full-width options.
+      titles.forEach((title: string, i: number) => {
+        if (title.includes(' ')) {
+          widths[i] = title.split(' ').reduce((max: number, word: string) => Math.max(max, needed(word)), 0);
+        }
+      });
+    }
+    const total = widths[0] + widths[1] + widths[2];
+    if (total > available) { return '100%'; }
+    // Keep the Flutter thirds whenever they fit. A wider title can borrow
+    // unused space while every other button keeps its own minimum.
+    const largest = Math.max(widths[0], widths[1], widths[2]);
+    const smallest = Math.min(widths[0], widths[1], widths[2]);
+    const share = Math.min(available / 3, (available - largest) / 2, smallest + available - total);
+    return Math.max(widths[index], share);
+  }
   @Builder
   ModeButtons(full: boolean) {
-    Row({ space: 8 }) {
+    Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center,
+      space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
       ForEach(['磨砂', '超透', '液体玻璃'], (mode: string, index: number) => {
         Button({ type: ButtonType.Normal }) {
           Column({ space: 5 }) {
             this.Glyph(() => mode === '磨砂' ? 0xf5c9 : mode === '超透' ? 0xf0695 : 0xe374, 15,
               () => this.mode === mode ? this.accent() : this.muted())
             Text(this.t(mode)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).textAlign(TextAlign.Center)
+              .id((full ? 'appearance-mode-label-' : 'rail-mode-label-') + index.toString())
               .fontColor(this.mode === mode ? this.accent() : this.muted())
-          }.width('100%')
-        }.layoutWeight(1).height(LayoutPolicy.wrapContent).constraintSize({ minHeight: 56 }).borderRadius(this.round(10))
+          }.width('100%').hitTestBehavior(HitTestMode.None)
+        }.width(this.glassModeWidth(index, full)).height(LayoutPolicy.wrapContent)
+          .constraintSize({ minHeight: 56 }).borderRadius(this.round(10))
           .padding({ left: 3, right: 3, top: 8, bottom: 8 })
           .id((full ? 'appearance-mode-' : 'rail-mode-') + index.toString())
           .accessibilityText(this.t(mode)).accessibilitySelected(this.mode === mode).focusBox(this.appearanceFocusBox())
@@ -8589,7 +8718,10 @@ struct Index {
           .onAreaChange((_, area: Area) => this.rememberSurface((full ? 'control:mode-' : 'control:rail-mode-') + index.toString(), 0, area))
           .onClick(() => this.animateGlass((): void => { this.mode = mode; this.persistAppearance(); }))
       })
-    }.width('100%')
+    }.width('100%').onSizeChange((_previous: SizeOptions, size: SizeOptions): void => {
+      if (full) { this.settingsModeWidth = Number(size.width); }
+      else { this.railModeWidth = Number(size.width); }
+    })
   }
   private visualStyleTitle(): string {
     const index = visualStyles.indexOf(this.visualStyle);
@@ -11870,7 +12002,7 @@ struct Index {
         Button(this.t('放弃草稿'), { type: ButtonType.Normal }).fontSize(10).studioAction().fontColor(this.muted()).backgroundColor(Color.Transparent)
           .enabled(this.pendingDraftWrite === undefined && !this.businessWorking && !this.businessPending() && !this.pasteWorking && !this.attachmentWorking && !this.busy && !this.draftWorking && !this.draftRetirementUnknown && this.pending.length === 0).onClick(() => this.discardDraft())
         Button(this.t('保留草稿'), { type: ButtonType.Normal }).fontSize(12).studioAction().fontColor(this.accent()).backgroundColor(Color.Transparent)
-          .enabled(!this.pasteWorking && !this.attachmentWorking).onClick(() => this.closeEditor())
+          .id('editor-keep-draft').enabled(!this.pasteWorking && !this.attachmentWorking).onClick(() => this.closeEditor(true))
         Button(this.t(this.busy ? '正在保存…' : '保存灵感'), { type: ButtonType.Normal }).fontSize(12).height(40)
           .constraintSize({ minWidth: 48 }).padding(this.studioActionPadding(22))
           .fontColor(onAccent(this.accent())).backgroundColor(this.accent()).borderRadius(this.round(10))
@@ -12148,6 +12280,18 @@ struct Index {
   }
 
   @Builder
+  private ProjectMoveFeedback(move: ProjectMove) {
+    Text(this.t('「{title}」已放入小项目').replace('{title}', (): string => move.title || this.t('还没起名字的想法')))
+      .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.ink()).layoutWeight(1)
+      .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).id('workspace-project-moved')
+    Button(this.t('查看'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent())
+      .backgroundColor(Color.Transparent).studioAction().id('workspace-project-view')
+      .onClick((): void => this.viewMovedProject(move))
+    Button('×', { type: ButtonType.Normal }).fontSize(18).fontColor(this.muted()).backgroundColor(Color.Transparent)
+      .padding(0).width(40).height(40).accessibilityText(this.t('关闭')).id('workspace-status-dismiss')
+      .onClick((): void => { if (this.projectMoveVisible(move)) { this.clearProjectMove(); } })
+  }
+  @Builder
   private WorkspaceNoticeContent(assistant: boolean) {
     Scroll() {
       Text(this.workspaceNoticeText()).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11)
@@ -12232,9 +12376,14 @@ struct Index {
           onDismiss: (): void => { this.closeDetail(); },
           onExitComplete: (): void => { this.finishStudioExit('detail'); } })
       } else if (this.ready && !(this.settingsPaneVisible && this.codexFace) &&
-        (this.message.length > 0 || this.deleteNotice || (this.pending && !this.busy))) {
+        (this.message.length > 0 || this.deleteNotice || (this.pending && !this.busy) ||
+          (this.projectNotice && this.projectMoveVisible(this.projectNotice)))) {
         Row({ space: 8 }) {
-          this.WorkspaceNoticeContent(false)
+          if (this.projectNotice && this.projectMoveVisible(this.projectNotice)) {
+            this.ProjectMoveFeedback(this.projectNotice)
+          } else {
+            this.WorkspaceNoticeContent(false)
+          }
         }.padding(14).width('90%').backgroundColor(this.dark ? '#F5292634' : '#F5FFFFFF').borderRadius(this.round(12))
           .focusable(this.topStudioDialog() === '')
           .border({ width: this.styleEdgeWidth(), color: this.line() }).position({ x: '5%', y: Math.max(0, this.viewportHeight - 124) })

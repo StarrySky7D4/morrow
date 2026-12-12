@@ -36,7 +36,7 @@ function actualMethod(name, required = true) {
 const names = ['save', 'prepareDraftImages', 'businessPending', 'businessImportsReady', 'businessCurrent', 'businessParentMatches',
   'businessExact', 'businessHooks', 'businessChanged', 'loadBusinessIntents', 'restoreBusinessIntent',
   'reconcileBusiness', 'resumeBusinessEditor', 'submit', 'retry', 'command', 'discardDraft',
-  'discardDraftConfirmed', 'closeEditor', 'keepDraftAndClose', 'beginRawFork', 'retryRawFork',
+  'discardDraftConfirmed', 'closeEditor', 'keepDraftAndClose', 'loadDrafts', 'beginRawFork', 'retryRawFork',
   'canPaste', 'canImportAttachment', 'importBoundary', 'newCardTodos', 'current', 'ownsEditorView',
   'draftField', 'directOwner', 'directValue', 'captureDirectInput', 'adoptExternalInput',
   'retirementCapture', 'draftSelectionChanged', 'draftChanged', 'flushDraft', 'canRecoverDraftWrite', 'recoverDraftWrite', 'continueTaskDraft'];
