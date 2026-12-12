@@ -127,9 +127,10 @@ final class _Fixture {
           ? (mark) => markFailed = mark
           : null,
     );
-    channel.output.listen((_) {}, onError: (Object _) {});
+    channel.output.listen((_) {}, onError: outputErrors.add);
     channel.diagnostics.listen((_) {}, onError: (Object _) {});
   }
+  final outputErrors = <Object>[];
   final _MemoryProcess process;
   late final SupervisedWorkbenchChannel channel;
   late final void Function() markFailed;
@@ -219,6 +220,77 @@ Future<void> _actualExitAndEofs(_Fixture f, {int code = 2}) async {
 }
 
 void main() {
+  for (final qualification in [false, true]) {
+    test(
+      'a lost reply pipe retains supervision uncertainty (qualification: $qualification)',
+      () async {
+        final f = _Fixture(qualification: qualification);
+        const error = SocketException('Pipe closed during admission');
+        f.process.out.addError(error);
+        await _tick();
+        await f.finish();
+        expect(
+          f.outputErrors.single,
+          qualification
+              ? same(error)
+              : isA<WorkbenchSupervisionUnconfirmed>().having(
+                  (e) => e.cause,
+                  'cause',
+                  same(error),
+                ),
+        );
+        expect(f.channel.supportsPrivateControl, isFalse);
+        expect(f.commands, isEmpty);
+      },
+    );
+
+    test(
+      'broken admission write cannot be mistaken for release (qualification: $qualification)',
+      () async {
+        final control = _FlushControl();
+        final f = _Fixture(
+          qualification: qualification,
+          transport: _MemoryProcess(flushControl: control),
+        );
+        const error = SocketException('Pipe closed while writing');
+        try {
+          final sending = f.channel.send(Uint8List.fromList([1]));
+          await control.entered.future.timeout(const Duration(seconds: 5));
+          control.gate.completeError(error);
+          await expectLater(
+            sending,
+            throwsA(
+              qualification
+                  ? same(error)
+                  : isA<WorkbenchSupervisionUnconfirmed>().having(
+                      (e) => e.cause,
+                      'cause',
+                      same(error),
+                    ),
+            ),
+          );
+          if (!qualification) {
+            await expectLater(
+              f.channel.send(Uint8List.fromList([2])),
+              throwsA(isA<WorkbenchSupervisionUnconfirmed>()),
+            );
+            expect(
+              f.commands.where((command) => command.kind == 1),
+              hasLength(1),
+            );
+          }
+        } finally {
+          control.succeed();
+          await f.finish();
+        }
+        await expectLater(
+          f.channel.exitCode,
+          throwsA(isA<WorkbenchSupervisionUnconfirmed>()),
+        );
+      },
+    );
+  }
+
   test('only marked validated abnormal status sends one empty kind4', () async {
     final f = _Fixture();
     f.emit(_state());

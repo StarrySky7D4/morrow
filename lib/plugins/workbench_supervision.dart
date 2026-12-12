@@ -221,8 +221,9 @@ Map<String, Object?> validateWorkbenchQuarantinePrepared(
 }
 
 final class WorkbenchSupervisionUnconfirmed implements Exception {
-  const WorkbenchSupervisionUnconfirmed(this.detail);
+  const WorkbenchSupervisionUnconfirmed(this.detail, {this.cause});
   final String detail;
+  final Object? cause;
   @override
   String toString() =>
       'Content service outcome is Unknown; original owner retained. $detail';

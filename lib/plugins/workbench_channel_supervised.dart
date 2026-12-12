@@ -109,7 +109,9 @@ final class SupervisedWorkbenchChannel implements WorkbenchChannel {
         state.record['abnormal_resource_closure_protocol'] is! int ||
         state.record['abnormal_resource_closure_protocol'] != 1 ||
         initial.record['abnormal_resource_closure_protocol'] is! int ||
-        initial.record['abnormal_resource_closure_protocol'] != 1) return;
+        initial.record['abnormal_resource_closure_protocol'] != 1) {
+      return;
+    }
     validateWorkbenchQuarantineIdentity(state.record, initial.record);
     if (state.record['gate_closed'] != true ||
         state.ownerPhase != 'Retained' || state.record['normal_shutdown'] == true) {
@@ -198,10 +200,20 @@ final class SupervisedWorkbenchChannel implements WorkbenchChannel {
         );
       }
       final header = ByteData(4)..setUint32(0, bytes.length + 1, Endian.little);
-      process.stdin.add(header.buffer.asUint8List());
-      process.stdin.add([kind]);
-      process.stdin.add(bytes);
-      await process.stdin.flush();
+      try {
+        process.stdin.add(header.buffer.asUint8List());
+        process.stdin.add([kind]);
+        process.stdin.add(bytes);
+        await process.stdin.flush();
+      } on SocketException catch (error, stack) {
+        // A rejected owner can close stdin before the first business reply.
+        // Revoke admission before the next queued write can reach this pipe.
+        // Heartbeat and quarantine writes have separate completion rules.
+        if (kind != 1 || _qualificationStartupObservationEnabled) rethrow;
+        final failure = _transportFailure(error);
+        _fail(failure, stack);
+        Error.throwWithStackTrace(failure, stack);
+      }
     });
     _writes = next.then<void>((_) {}, onError: (Object _, StackTrace _) {});
     return next;
@@ -344,13 +356,25 @@ final class SupervisedWorkbenchChannel implements WorkbenchChannel {
     _fail(error, stack);
   }
 
+  Object _transportFailure(Object error) {
+    // A broken pipe can race the process exit and both stream EOFs. Preserve
+    // the OS cause without treating a transport error as proof of release.
+    if (_qualificationStartupObservationEnabled || error is! SocketException) {
+      return error;
+    }
+    return WorkbenchSupervisionUnconfirmed(
+      'Supervisor transport closed before release could be verified.',
+      cause: error,
+    );
+  }
+
   void _fail(Object error, [StackTrace? stack]) {
     // A queued heartbeat flush may fail after verified process/EOF completion.
     // Its already-closed transport cannot admit work or change the saved verdict.
     if (_failed || _exit.isCompleted) return;
     _failed = true;
     _heartbeat?.cancel();
-    _output.addError(error, stack);
+    _output.addError(_transportFailure(error), stack);
     _buffer.fillRange(0, _buffer.length, 0);
     _buffer.clear();
     // Connection loss requests fail-closed cleanup; never kill or replay here.
