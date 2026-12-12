@@ -148,21 +148,26 @@ fn prepared_blob(
     id: &str,
     limit: usize,
 ) -> Result<Option<Vec<u8>>> {
-    let value = sql(statement
+    with_prepared_blob(statement, id, limit, |bytes| Ok(bytes.to_vec()))
+}
+fn with_prepared_blob<T>(
+    statement: &mut rusqlite::Statement<'_>,
+    id: &str,
+    limit: usize,
+    decode: impl FnOnce(&[u8]) -> Result<T>,
+) -> Result<Option<T>> {
+    // Borrow only for the current row. Keep decoder errors separate from SQL errors.
+    sql(statement
         .query_row([id], |row| {
             let bytes = row.get_ref(0)?.as_blob()?;
             Ok(if bytes.len() > limit {
-                None
+                Err(Error::Limit)
             } else {
-                Some(bytes.to_vec())
+                decode(bytes)
             })
         })
-        .optional())?;
-    match value {
-        Some(None) => Err(Error::Limit),
-        Some(Some(v)) => Ok(Some(v)),
-        None => Ok(None),
-    }
+        .optional())?
+    .transpose()
 }
 /// Single shared logical capacity entry for every outbox writer. Pre-dispatch
 /// IO intent reservations and stored/protected IO material reduce the room
@@ -1447,8 +1452,8 @@ impl Store {
             let raw = sql(row.get_ref(1))?
                 .as_blob()
                 .map_err(|_| Error::Integrity)?;
-            let card = envelope::decode(raw)?;
-            blobs::verify_card(snapshot, &card)?;
+            let card = transaction::StoredCard::decode(raw)?;
+            let (card_id, revision) = blobs::verify_card(snapshot, card.record())?;
             // Prepare at the first lookup so empty stores and earlier card
             // failures keep their original behavior. Rebind for each card.
             let statement = match latest_event {
@@ -1457,20 +1462,20 @@ impl Store {
                     "SELECT o.payload FROM operations o JOIN operation_events e ON o.id=e.id WHERE o.card_id=?1 AND o.object_kind=0 ORDER BY e.sequence DESC LIMIT 1",
                 ))?),
             };
-            let event = prepared_blob(
+            let receipt = with_prepared_blob(
                 statement,
                 &id,
                 transaction::MAX_EVENT_BYTES + transaction::MAX_EVENT_BYTES / 255 + 128,
+                |bytes| card.latest_receipt(bytes),
             )?
             .ok_or(Error::Integrity)?;
-            let (_, receipt) = transaction::decode_commit(&event)?;
-            let summary = card.summary();
-            if summary.id != id
+            if card_id != id
                 || receipt.card_id != id
-                || receipt.revision != summary.revision
+                || receipt.revision != revision
                 // Freshly decoded, never edited. Hash the exact stored wire
                 // bytes, including unknown fields, without cloning them.
-                || receipt.content_sha256 != <[u8; 32]>::from(Sha256::digest(card.original_bytes()))
+                || receipt.content_sha256
+                    != <[u8; 32]>::from(Sha256::digest(card.record().original_bytes()))
             {
                 return Err(Error::Integrity);
             }
@@ -1506,6 +1511,49 @@ mod disk_tests {
         assert_eq!(prepared_blob(&mut statement, "b", 1), Err(Error::Limit));
         assert_eq!(prepared_blob(&mut statement, "missing", 0), Ok(None));
         assert_eq!(prepared_blob(&mut statement, "b", 2), Ok(Some(vec![2, 3])));
+        let fail = |_: &[u8]| -> Result<()> { Err(Error::UnsupportedVersion) };
+        assert_eq!(
+            with_prepared_blob(&mut statement, "b", 1, fail),
+            Err(Error::Limit)
+        );
+        assert_eq!(
+            with_prepared_blob(&mut statement, "a", 1, fail),
+            Err(Error::UnsupportedVersion)
+        );
+        let mut invalid = db.prepare("SELECT ?1").unwrap();
+        assert_eq!(
+            with_prepared_blob(&mut invalid, "text", 10, fail),
+            Err(Error::Storage)
+        );
+    }
+    #[test]
+    fn latest_create_checks_the_full_card_including_unknown_fields_on_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cards.db");
+        let mut store = Store::open(&path, Default::default()).unwrap();
+        let original = CardRecord::new("a", "text", 1, "original", vec![7]).unwrap();
+        let mut wire = original.encode();
+        wire.extend_from_slice(&[0x08, 1, 0xa2, 0x06, 1, 0xff]);
+        let card = CardRecord::decode(&wire).unwrap();
+        assert_eq!(original.summary(), card.summary());
+        store.create_local("create-a", &card).unwrap();
+        drop(store);
+        let store = Store::open_existing(&path, Default::default()).unwrap();
+        assert_eq!(store.card("a").unwrap().unwrap().original_bytes(), wire);
+        // A validly packed replacement with identical visible fields still
+        // differs from the committed card and must fail the final hash check.
+        store
+            .connection
+            .execute(
+                "UPDATE cards SET payload=?1 WHERE id='a'",
+                [envelope::encode(&original).unwrap()],
+            )
+            .unwrap();
+        drop(store);
+        assert!(matches!(
+            Store::open_existing(&path, Default::default()),
+            Err(Error::Integrity)
+        ));
     }
     #[test]
     fn latest_card_events_survive_v27_migration_and_reject_stale_payloads() {

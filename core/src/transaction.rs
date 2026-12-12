@@ -7,6 +7,7 @@ use crate::{
 };
 use prost::Message;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 pub mod proto {
     include!(concat!(env!("OUT_DIR"), "/morrow.transaction.v1.rs"));
 }
@@ -278,12 +279,32 @@ fn preflight_versioned_action(mut raw: &[u8]) -> Result<()> {
     Ok(())
 }
 pub fn decode_command(raw: &[u8]) -> Result<proto::Command> {
-    decode_command_with_card(raw).map(|(command, _)| command)
+    decode_command_with_card(raw, None).map(|(command, _)| command)
 }
 
-// Keep the card parsed during CreateCard validation only for this command.
-// Commit verification still hashes the exact wire bytes, including unknown fields.
-fn decode_command_with_card(raw: &[u8]) -> Result<(proto::Command, Option<CardRecord>)> {
+// An edited CardRecord still retains its original bytes. Only allow a freshly
+// decoded, immutable envelope to supply an already validated CreateCard value.
+pub(crate) struct StoredCard(CardRecord);
+
+#[cfg(any(test, not(target_arch = "wasm32"), feature = "web-storage"))]
+impl StoredCard {
+    pub(crate) fn decode(container: &[u8]) -> Result<Self> {
+        envelope::decode(container).map(Self)
+    }
+
+    pub(crate) fn record(&self) -> &CardRecord {
+        &self.0
+    }
+
+    pub(crate) fn latest_receipt(&self, bytes: &[u8]) -> Result<Receipt> {
+        decode_commit_inner(bytes, Some(self)).map(|(_, receipt)| receipt)
+    }
+}
+
+fn decode_command_with_card<'a>(
+    raw: &[u8],
+    stored: Option<&'a StoredCard>,
+) -> Result<(proto::Command, Option<Cow<'a, CardRecord>>)> {
     if raw.len() > MAX_EVENT_BYTES {
         return Err(Error::Limit);
     }
@@ -336,7 +357,10 @@ fn decode_command_with_card(raw: &[u8]) -> Result<(proto::Command, Option<CardRe
             versioned_content_value(&value.operation_id, change)?.validate()?;
         }
         Some(proto::command::Action::CreateCard(bytes)) => {
-            created = Some(CardRecord::decode(bytes)?);
+            created = Some(match stored {
+                Some(card) if card.0.original_bytes() == bytes.as_slice() => Cow::Borrowed(&card.0),
+                _ => Cow::Owned(CardRecord::decode(bytes)?),
+            });
         }
         Some(proto::command::Action::Rename(rename)) => {
             RenameRequest {
@@ -420,6 +444,12 @@ pub fn encode_commit_with_evidence(
     Ok(bytes)
 }
 pub fn decode_commit(bytes: &[u8]) -> Result<(proto::Commit, Receipt)> {
+    decode_commit_inner(bytes, None)
+}
+fn decode_commit_inner(
+    bytes: &[u8],
+    stored: Option<&StoredCard>,
+) -> Result<(proto::Commit, Receipt)> {
     let raw = envelope::unpack(MAGIC, bytes, MAX_EVENT_BYTES)?;
     preflight("morrow.transaction.v1.Commit", &raw)?;
     let commit =
@@ -433,7 +463,7 @@ pub fn decode_commit(bytes: &[u8]) -> Result<(proto::Commit, Receipt)> {
     {
         return Err(Error::Integrity);
     }
-    let (command, created) = decode_command_with_card(&commit.command)?;
+    let (command, created) = decode_command_with_card(&commit.command, stored)?;
     if commit.command_sha256 != Sha256::digest(&commit.command).as_slice()
         || command.operation_id != commit.operation_id
         || commit.event_id != commit.operation_id
@@ -447,12 +477,15 @@ pub fn decode_commit(bytes: &[u8]) -> Result<(proto::Commit, Receipt)> {
     {
         return Err(Error::Integrity);
     }
+    let matches_card = |card: &CardRecord| {
+        let summary = card.summary();
+        summary.id == commit.card_id && summary.revision == commit.revision
+    };
     match command.action.unwrap() {
         proto::command::Action::SetVersionedContent(change) => {
             let edit = versioned_content_value(&commit.operation_id, &change)?;
             let result = edit.propose(&edit.source()?)?;
-            if result.summary().id != commit.card_id
-                || result.summary().revision != commit.revision
+            if !matches_card(&result)
                 || Sha256::digest(result.encode()).as_slice() != commit.content_sha256
                 || result
                     .attachments()
@@ -468,8 +501,7 @@ pub fn decode_commit(bytes: &[u8]) -> Result<(proto::Commit, Receipt)> {
             let migration = migration_value(&commit.operation_id, &change);
             let source = migration.source()?;
             let result = migration.propose(&source)?;
-            if result.summary().id != commit.card_id
-                || result.summary().revision != commit.revision
+            if !matches_card(&result)
                 || Sha256::digest(result.encode()).as_slice() != commit.content_sha256
                 || result
                     .attachments()
@@ -496,8 +528,7 @@ pub fn decode_commit(bytes: &[u8]) -> Result<(proto::Commit, Receipt)> {
                 .map(|v| v.sha256.to_vec())
                 .collect::<Vec<_>>()
                 != commit.attachment_sha256
-                || card.summary().id != commit.card_id
-                || card.summary().revision != commit.revision
+                || !matches_card(&card)
                 || commit.content_sha256 != Sha256::digest(&raw).as_slice()
             {
                 return Err(Error::Integrity);
@@ -555,6 +586,38 @@ mod tests {
         encode_commit(create_command("op", &card).unwrap(), &card).unwrap()
     }
     #[test]
+    fn stored_create_borrows_only_exact_bytes_and_keeps_commit_checks() {
+        let plain = CardRecord::new("card", "unknown", 1, "old", vec![255]).unwrap();
+        let mut wire = plain.encode();
+        wire.extend_from_slice(&[0xa2, 0x06, 1, 0xff]);
+        let card = CardRecord::decode(&wire).unwrap();
+        let stored = StoredCard::decode(&envelope::encode(&card).unwrap()).unwrap();
+        let command = create_command("op", &card).unwrap();
+        let (_, created) = decode_command_with_card(&command, Some(&stored)).unwrap();
+        assert!(matches!(created, Some(Cow::Borrowed(c)) if std::ptr::eq(c, stored.record())));
+
+        // Same identity, revision and visible fields, different unknown fields.
+        let different = StoredCard::decode(&envelope::encode(&plain).unwrap()).unwrap();
+        let (_, created) = decode_command_with_card(&command, Some(&different)).unwrap();
+        assert!(matches!(created, Some(Cow::Owned(c)) if c.original_bytes() == wire));
+
+        let bytes = encode_commit_with_evidence(command, &card, &[[42; 32]]).unwrap();
+        let (commit, receipt) = decode_commit(&bytes).unwrap();
+        assert_eq!(stored.latest_receipt(&bytes).unwrap(), receipt);
+        for change in 0..5 {
+            let mut bad = commit.clone();
+            match change {
+                0 => bad.command_sha256[0] ^= 1,
+                1 => bad.content_sha256[0] ^= 1,
+                2 => bad.revision += 1,
+                3 => bad.attachment_sha256.push(vec![0; 32]),
+                _ => bad.task_evidence_sha256.clear(),
+            }
+            let bytes = envelope::pack(MAGIC, &bad.encode_to_vec(), MAX_EVENT_BYTES).unwrap();
+            assert_eq!(stored.latest_receipt(&bytes), Err(Error::Integrity));
+        }
+    }
+    #[test]
     fn checked_create_retains_exact_card_bytes_and_verifies_their_hash() {
         let card = CardRecord::new("card", "unknown", 1, "old", vec![255]).unwrap();
         let mut raw = card.encode();
@@ -562,7 +625,7 @@ mod tests {
         raw.extend_from_slice(&[0x08, 1, 0xa2, 0x06, 1, 0xff]);
         let historical = CardRecord::decode(&raw).unwrap();
         let command = create_command("op", &historical).unwrap();
-        let (decoded, checked) = decode_command_with_card(&command).unwrap();
+        let (decoded, checked) = decode_command_with_card(&command, None).unwrap();
         assert_eq!(decoded, decode_command(&command).unwrap());
         assert_eq!(checked.unwrap().original_bytes(), raw);
         let bytes = encode_commit_with_evidence(command, &historical, &[[42; 32]]).unwrap();
@@ -579,6 +642,8 @@ mod tests {
     fn invalid_create_is_rejected_before_commit_hash_mismatch() {
         let (mut commit, _) = decode_commit(&sample()).unwrap();
         let mut command = decode_command(&commit.command).unwrap();
+        let card = CardRecord::new("card", "unknown", 1, "old", vec![255]).unwrap();
+        let stored = StoredCard::decode(&envelope::encode(&card).unwrap()).unwrap();
         command.action = Some(proto::command::Action::CreateCard(vec![0x08, 2]));
         commit.command = command.encode_to_vec();
         // Intentionally retain the old command hash to exercise error precedence.
@@ -590,6 +655,10 @@ mod tests {
         assert_eq!(
             decode_commit(&changed).unwrap_err(),
             Error::UnsupportedVersion
+        );
+        assert_eq!(
+            stored.latest_receipt(&changed),
+            Err(Error::UnsupportedVersion)
         );
     }
     #[test]

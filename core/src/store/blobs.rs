@@ -707,8 +707,8 @@ pub(super) fn verify(connection: &Connection) -> Result<()> {
     }
     Ok(())
 }
-pub(super) fn verify_card(connection: &Connection, card: &CardRecord) -> Result<()> {
-    let id = card.summary().id;
+pub(super) fn verify_card(connection: &Connection, card: &CardRecord) -> Result<(String, u64)> {
+    let crate::content::CardSummary { id, revision, .. } = card.summary();
     let attachments = card.attachments();
     let count: i64 = sql(connection
         .prepare_cached("SELECT count(*) FROM card_blobs WHERE card_id=?1")
@@ -725,7 +725,7 @@ pub(super) fn verify_card(connection: &Connection, card: &CardRecord) -> Result<
             return Err(Error::Integrity);
         }
     }
-    Ok(())
+    Ok((id, revision))
 }
 pub(super) fn verify_event(connection: &Connection, id: &str, digests: &[Vec<u8>]) -> Result<()> {
     let expected: std::collections::BTreeSet<_> = digests.iter().cloned().collect();
