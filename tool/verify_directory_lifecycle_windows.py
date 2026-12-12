@@ -6,7 +6,6 @@ historical owner, or system policy is touched. All output stays on D build cache
 from __future__ import annotations
 
 import argparse
-import hashlib
 import importlib.util
 import json
 import os
@@ -16,16 +15,27 @@ import shutil
 import subprocess
 import sys
 import time
+from typing import NamedTuple
 
 from verify_editor_windows import ROOT, pin, source_snapshot
 from verify_structural_repairs import source_digest
 
+
+class Method(NamedTuple):
+    name: str
+    language: str
+    scope: str
+    case: str | None = None
+
+
+# Preserve the original nine method ordinals. Selected paths are supplied by
+# the native test itself, never by the system picker.
 METHODS = [
-    (language.lower() + '_directory_guest_preserves_protected_owner_through_reclaim_and_reopen',
-     'PROTECTED_DIRECTORY_PASS language=' + language + ' ', 'actual-language-guest')
+    Method(language.lower() + '_directory_guest_preserves_protected_owner_through_reclaim_and_reopen',
+           language, 'actual-language-guest')
     for language in ('RUST', 'C', 'CPP')
 ] + [
-    (name, 'PROTECTED_DIRECTORY_LIFECYCLE_PASS case=' + label + ' ', 'protected-lifecycle')
+    Method(name, 'RUST', 'protected-lifecycle', label)
     for name, label in [
         ('missing_directory_refusal_reclaims_original_owner_and_reopens', 'missing-directory'),
         ('capture_limit_refusal_reclaims_original_owner_and_reopens', 'capture-limit'),
@@ -34,7 +44,86 @@ METHODS = [
         ('cancel_unread_capture_reclaims_original_native_handles_and_owner', 'cancel-unread-capture'),
         ('invalid_guest_deadline_refuses_before_admission_without_losing_selection', 'invalid-guest-deadline'),
     ]
+] + [
+    Method(language.lower() + '_selected_directory_guest_retains_volume_ancestors_and_original_owner',
+           language, 'selected-language-guest')
+    for language in ('RUST', 'C', 'CPP')
+] + [
+    Method(name, 'RUST', 'selected-lifecycle', label)
+    for name, label in [
+        ('selected_directory_stale_revision_and_repeated_submission_cannot_rebind', 'selected-revision-and-submission'),
+        ('selected_directory_reparse_ancestor_is_refused_without_traversal', 'selected-reparse-refused'),
+        ('selected_directory_full_ancestor_chain_cannot_exceed_original_resource_limit', 'selected-original-resource-limit'),
+    ]
 ]
+
+
+def require(condition, message):
+    # Qualification must fail closed even when Python is invoked with -O.
+    if not condition:
+        raise ValueError(message)
+
+
+def check_listing(text: str) -> None:
+    expected = {method.name + ': test' for method in METHODS}
+    lines = [line for line in text.splitlines() if line]
+    require(len(METHODS) == len(expected) == 15 and len(lines) == len(expected) + 1
+            and set(lines[:-1]) == expected and lines[-1] == f'{len(expected)} tests, 0 benchmarks',
+            'Expected the complete directory_protected_sdk method list exactly once')
+
+
+def check_method(method: Method, stdout: str, stderr: str, guest: dict, temporary: Path) -> Path:
+    # libtest writes its result on stdout. The original native cases write
+    # their guest, synthetic store and final ownership proofs on stderr.
+    lines = [line for line in stdout.splitlines() if line]
+    summary = (r'test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; '
+               rf'{len(METHODS) - 1} filtered out;(?: finished in \d+(?:\.\d+)?s)?')
+    require(len(lines) == 3 and lines[:2] == ['running 1 test', f'test {method.name} ... ok']
+            and re.fullmatch(summary, lines[-1]) and not re.search(r'^(test |running \d+ test)', stderr, re.M),
+            'Unexpected libtest execution for ' + method.name)
+    markers = [line for line in stderr.splitlines()
+               if 'PROTECTED_DIRECTORY_' in line or 'SELECTED_DIRECTORY_' in line]
+    prefix = 'PROTECTED_DIRECTORY_STORE path='
+    stores = [line.removeprefix(prefix) for line in markers if line.startswith(prefix)]
+    require(len(stores) == 1, 'Expected one original store for ' + method.name)
+    store = Path(stores[0])
+    require(store.is_absolute() and store.parent.resolve() == temporary.resolve()
+            and store.is_dir() and not store.is_symlink() and not store.is_junction()
+            and store.resolve().parent == temporary.resolve(),
+            'Expected a retained synthetic store under this run for ' + method.name)
+    language = method.language
+    identity = (f'PROTECTED_DIRECTORY_GUEST language={language} bytes={guest["bytes"]} '
+                f'sha256={guest["sha256"]}')
+    if method.case:
+        expected = [prefix + stores[0], identity,
+                    f'PROTECTED_DIRECTORY_LIFECYCLE_PASS case={method.case} protected_session=true '
+                    'original_owner_reclaimed=true original_handles_closed=true old_task_not_revived=true '
+                    f'store={stores[0]}']
+    else:
+        expected = [identity, prefix + stores[0],
+                    f'PROTECTED_DIRECTORY_PASS language={language} actual_guest=true protected_session=true '
+                    'root_and_child_closed=true approval_reopen=true original_owner_reclaimed=true '
+                    'cancelled_capture_closed=true picker_provenance=false']
+        if method.scope == 'selected-language-guest':
+            expected.append(f'SELECTED_DIRECTORY_PASS language={language} actual_volume_root=true '
+                            'retained_ancestors=true original_limits=true picker_time_identity=false')
+    require(markers == expected, 'Missing, mismatched or duplicate native markers for ' + method.name)
+    return store
+
+
+def check_build(cc: dict) -> None:
+    require(cc['status'] == 'PASS_NEW_C_CPP_WASM_BUILD_STATIC_ABI_ONLY'
+            and all(cc[key] is True for key in ('original_inputs_unchanged', 'tools_unchanged', 'sysroot_unchanged')),
+            'C/C++ build or original input verification failed')
+
+
+def check_artifacts(original: dict, guests: dict) -> None:
+    require(pin(Path(original['path'])) == original, 'Native test executable changed')
+    for language in ('RUST', 'C', 'CPP'):
+        guest = guests[language]
+        current = pin(Path(guest['path']))
+        require(current['bytes'] == guest['bytes'] and current['sha256'] == guest['sha256'],
+                'Compiled guest changed: ' + language)
 
 
 def main() -> int:
@@ -45,7 +134,7 @@ def main() -> int:
     output = args.output.absolute()
     cache = Path('D:/build_cache').resolve()
     target = Path(os.environ.get('CARGO_TARGET_DIR', '')).absolute()
-    if (os.name != 'nt' or os.environ.get('MORROW_DISPOSABLE_WINDOWS_TEST')
+    if (os.name != 'nt' or 'MORROW_DISPOSABLE_WINDOWS_TEST' in os.environ
             or output.exists() or not output.resolve().is_relative_to(cache)
             or not target.resolve().is_relative_to(cache)
             or Path(os.environ.get('CARGO_HOME', '')).resolve() != cache/'cargo'):
@@ -97,8 +186,7 @@ def main() -> int:
             '--clangxx', llvm/'clang++.exe', '--wasm-ld', llvm/'wasm-ld.exe',
             '--capnp', environment['CAPNP']])
         cc = json.loads((output/'c-cpp-build/result.json').read_bytes())
-        assert cc['status'] == 'PASS_NEW_C_CPP_WASM_BUILD_STATIC_ABI_ONLY'
-        assert cc['original_inputs_unchanged'] and cc['tools_unchanged'] and cc['sysroot_unchanged']
+        check_build(cc)
         run('build-rust', [toolchain/'cargo.exe', 'build', '--manifest-path',
             ROOT/'extensions/fs-directory-request-v1/Cargo.toml', '--package',
             'morrow-fs-directory-request-guest', '--target', 'wasm32-unknown-unknown',
@@ -110,6 +198,10 @@ def main() -> int:
         spec.loader.exec_module(builder)
         for language, path in paths.items():
             guests[language] = dict(pin(path), static_abi=builder.inspect_wasm(path))
+            if language in ('C', 'CPP'):
+                artifact = cc['artifacts'][language.lower()]
+                require(all(artifact[key] == guests[language][key] for key in ('bytes', 'sha256')),
+                        'Guest differs from original C/C++ build: ' + language)
             environment[f'MORROW_{language}_DIRECTORY_REQUEST_WASM'] = str(path)
             environment[f'MORROW_{language}_DIRECTORY_REQUEST_WASM_SHA256'] = guests[language]['sha256']
         save('compiled-guests.json', guests)
@@ -117,43 +209,47 @@ def main() -> int:
             '--locked', '--offline', '--release', '--test', 'directory_protected_sdk',
             '--no-run', '--message-format=json'])
         executables = []
-        for line in (output/'build-host.stdout').read_text().splitlines():
+        for line in (output/'build-host.stdout').read_text(encoding='utf-8').splitlines():
             row = json.loads(line)
             if (row.get('reason') == 'compiler-artifact' and row.get('executable')
                     and row['target']['name'] == 'directory_protected_sdk' and row['profile']['test']):
                 executables.append(Path(row['executable']))
-        assert len(executables) == 1
+        require(len(executables) == 1 and executables[0].resolve().is_relative_to(target.resolve()),
+                'Expected exactly one directory_protected_sdk test executable under the Cargo target')
         executable = executables[0]
         original = pin(executable)
         save('executable.json', original)
-        listing = subprocess.run([str(executable), '--list'], cwd=ROOT, env=environment, capture_output=True)
-        (output/'methods-list.txt').write_bytes(listing.stdout + listing.stderr)
-        names = re.findall(r'^(.+): test\s*$', listing.stdout.decode(), re.M)
-        assert listing.returncode == 0 and sorted(names) == sorted(name for name, _, _ in METHODS)
-        for ordinal, (name, marker, scope) in enumerate(METHODS, 1):
+        run('list', [executable, '--list'])
+        listing = (output/'list.stdout').read_bytes() + (output/'list.stderr').read_bytes()
+        (output/'methods-list.txt').write_bytes(listing)
+        check_listing(listing.decode('utf-8'))
+        check_artifacts(original, guests)
+        stores = set()
+        for ordinal, method in enumerate(METHODS, 1):
             label = f'actual-{ordinal:02d}'
-            record = run(label, [executable, '--exact', name, '--ignored', '--test-threads=1', '--nocapture'])
-            text = (output/(label+'.stdout')).read_text() + (output/(label+'.stderr')).read_text()
-            assert len(re.findall(r'^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out;', text, re.M)) == 1
-            assert text.count(marker) == 1
-            stores = re.findall(r'^PROTECTED_DIRECTORY_STORE path=(.+)$', text, re.M)
-            assert len(stores) == 1 and Path(stores[0]).resolve().is_relative_to((output/'tmp').resolve())
-            assert pin(executable) == original
-            assert all(pin(path)['sha256'] == guests[language]['sha256'] for language, path in paths.items())
-            method = dict(method=name, scope=scope, original_store=stores[0], process=record)
-            methods.append(method)
-            save(label+'-accepted.json', method)
-            print(json.dumps(dict(state='ACTUAL_METHOD_PASSED', method=name)), flush=True)
+            record = run(label, [executable, '--exact', method.name, '--ignored', '--test-threads=1', '--nocapture'])
+            store = check_method(method, (output/(label+'.stdout')).read_text(encoding='utf-8'),
+                                 (output/(label+'.stderr')).read_text(encoding='utf-8'),
+                                 guests[method.language], output/'tmp')
+            require(store.resolve() not in stores, 'Synthetic store reused across tests')
+            stores.add(store.resolve())
+            check_artifacts(original, guests)
+            accepted = dict(method=method.name, scope=method.scope, language=method.language,
+                            original_store=str(store), process=record)
+            methods.append(accepted)
+            save(label+'-accepted.json', accepted)
+            print(json.dumps(dict(state='ACTUAL_METHOD_PASSED', method=method.name)), flush=True)
     except Exception as error:
         failure = dict(kind=type(error).__name__, detail=str(error))
     after = source_snapshot()
     save('source-after.json', after)
-    if before != after or source_digest() != source:
+    unchanged = before == after and source_digest() == source
+    if not unchanged:
         failure = failure or dict(kind='SourceDrift', detail='Complete source inventory changed')
     result = dict(status='PASS_SCOPED_WINDOWS_PROTECTED_DIRECTORY_LIFECYCLE' if failure is None else 'FAILED_NOT_ACCEPTED',
-        source_digest=source, source_unchanged=before == after, actual_methods=len(methods), methods=methods,
+        commit=before['head'], source_digest=source, source_unchanged=unchanged, actual_methods=len(methods), methods=methods,
         processes=processes, compiled_guests=guests, failure=failure,
-        original_protected_owner=True, original_worker_join_and_native_handle_closure=True,
+        original_protected_owner=failure is None, original_worker_join_and_native_handle_closure=failure is None,
         new_synthetic_libraries_only=True, account_or_policy_changes=0, vm_actions=0,
         native_picker_accepted=False, full_G04_accepted=False, full_SDK26_accepted=False,
         source_accepted=False, release_eligible=False)
