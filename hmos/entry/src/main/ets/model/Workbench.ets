@@ -11,6 +11,7 @@ import { LibraryBackupAppearance, SavedAppearanceSnapshot, WindowsAppearanceProf
 export interface TaskView { id: string; text: string; completion: number; }
 export interface CardView {
   id: string; revision: string; source: string; title: string; description: string;
+  icon?: number; color?: number;
   content_kind?: string;
   hypothesis: string; conclusion: string; category: string; stage: string;
   favorite: boolean; deleted: boolean; deleted_at: string; tasks: TaskView[]; assets: AssetView[];

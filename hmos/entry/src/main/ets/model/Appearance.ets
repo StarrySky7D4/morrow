@@ -305,3 +305,6 @@ export function luminance(color: string): number {
 export function contrast(a: string, b: string): number {
   const x = luminance(a); const y = luminance(b); return (Math.max(x, y) + .05) / (Math.min(x, y) + .05);
 }
+export function onAccent(accent: string): string {
+  return contrast('#FFFFFF', accent) >= contrast('#000000', accent) ? '#FFFFFF' : '#000000';
+}

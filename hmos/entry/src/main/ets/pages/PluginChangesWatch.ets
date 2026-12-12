@@ -49,8 +49,8 @@ struct WatchReview {
                   .fontSize(12).fontColor(this.palette.muted).width('100%')
               }
             } else {
-              Text(this.text('工作台将在一小时内核对游标及待读变更。关闭插件管理后仍可编辑卡片。',
-                'The workbench will check the cursor and pending changes for up to one hour. You can close Plugins and edit cards.'))
+              Text(this.text('工作台将在一小时内核对游标及待读变更。关闭插件管理后仍可编辑卡片。插件每次读取一页都需要单独批准。',
+                'The workbench will check the cursor and pending changes for up to one hour. You can close Plugins and edit cards. Each page needs separate approval.'))
                 .fontSize(13).fontColor(this.palette.ink).width('100%')
             }
           }.width('100%').alignItems(HorizontalAlign.Start)
@@ -75,6 +75,7 @@ struct WatchReview {
 @Component
 export struct PluginChangesWatch {
   @Prop entry: PluginEntry | undefined = undefined;
+  @Prop retained: boolean = false;
   @Prop revision: string = '';
   @Prop available: boolean = false;
   @Prop useSystemKeyboard: boolean = true;
@@ -102,6 +103,12 @@ export struct PluginChangesWatch {
     this.pageSize = Math.min(16, this.entry?.maxChangesPageSize ?? 16).toString();
     this.unsubscribe = this.watch?.subscribe((view: CardChangesWatchView): void => { this.view = view; });
     this.unsubscribePage = this.watch?.pages.subscribe((view: CardChangesPageView): void => { this.page = view; });
+    if (this.view.phase === 'watching' && this.here()) {
+      this.cards = this.view.cardIds;
+    } else if (this.pageHere() && this.page.phase === 'verified' && this.page.selection?.revision === this.revision) {
+      this.cards = this.page.selection.reviewedChanges.cards.join('\n');
+      this.bookmark = this.page.selection.reviewedChanges.bookmark ?? '';
+    }
   }
 
   aboutToDisappear(): void {
@@ -115,24 +122,29 @@ export struct PluginChangesWatch {
   }
 
   private text(zh: string, en: string): string { return this.locale === 'zh' ? zh : en; }
-  private here(): boolean { return this.view.id === this.entry?.id && this.view.digest === this.entry?.digest; }
-  private pageHere(): boolean { return this.page.selection?.id === this.entry?.id && this.page.selection?.digest === this.entry?.digest; }
+  private here(): boolean {
+    return this.view.id === this.entry?.id && this.view.digest === this.entry?.digest && this.view.revision === this.revision;
+  }
+  private pageHere(): boolean {
+    const selection = this.page.selection;
+    return !!selection && selection.id === this.entry?.id && selection.digest === this.entry?.digest;
+  }
   private waiting(): boolean {
     return this.page.phase === 'waitStarting' || this.page.phase === 'waiting' || this.page.phase === 'waitUnknown';
   }
   private busy(): boolean {
     return this.waiting() || this.page.phase === 'running' || this.page.phase === 'stopping' || this.page.phase === 'checking';
   }
-  private requiresCheck(): boolean { return this.pageHere() && this.page.phase === 'unknown'; }
+  private requiresCheck(): boolean { return this.page.phase === 'unknown'; }
   private hardwareKeyboard(): boolean { return !this.useSystemKeyboard && !this.softKeyboard; }
 
-  private originalSelection(): ChangesWatchSelection | undefined {
+  private originalSelection(recover: boolean = false): ChangesWatchSelection | undefined {
     const entry = this.entry;
     if (!entry?.enabled || !this.available) { return undefined; }
     this.problem = '';
     try {
       const selection: ChangesWatchSelection = { id: entry.id, digest: entry.digest, revision: this.revision,
-        reviewedChanges: this.requiresCheck() && this.page.selection ? this.page.selection.reviewedChanges :
+        reviewedChanges: recover && this.pageHere() && this.page.selection ? this.page.selection.reviewedChanges :
           reviewCards(this.cards, this.bookmark) };
       return this.canReview(selection) ? selection : undefined;
     } catch (error) {
@@ -191,10 +203,20 @@ export struct PluginChangesWatch {
 
   private check(): void {
     const watch = this.watch;
-    const scope = this.originalSelection();
+    const scope = this.originalSelection(this.requiresCheck());
     if (watch && scope) {
       watch.pages.check(scope, (): boolean => this.alive && this.watch === watch && this.canReview(scope));
     }
+  }
+
+  private editScope(field: string, value: string): void {
+    if (field === 'changes-card-ids') { this.cards = value; }
+    else if (field === 'changes-bookmark') { this.bookmark = value; }
+    else { this.pageSize = value; }
+    if (field !== 'changes-page-size' && this.entry) {
+      this.watch?.pages.clearCheckpoint(this.entry.id, this.entry.digest);
+    }
+    this.problem = '';
   }
 
   private formProblem(): string {
@@ -235,7 +257,7 @@ export struct PluginChangesWatch {
       Text(this.waitLabel()).id('changes-wait-status').fontFamily(this.palette.fontFamily).fontSize(12)
         .fontColor(this.palette.muted).width('100%')
       if (this.waiting()) {
-        if (this.page.phase === 'waitUnknown') {
+        if (this.page.phase === 'waitUnknown' || this.page.phase === 'waiting') {
           Button(this.text('核对等待', 'Check wait status'), { type: ButtonType.Normal })
             .id('changes-wait-check').height(38).fontSize(12).fontColor(this.palette.accent)
             .backgroundColor(Color.Transparent).onClick(() => this.watch?.pages.checkWait())
@@ -280,9 +302,14 @@ export struct PluginChangesWatch {
       }
     } else if (this.page.phase === 'unknown') {
       this.Note(this.text('本次读取结果待核对。', 'The result of this read needs to be checked.'))
-      Button(this.text('核对原范围', 'Check the original selection'), { type: ButtonType.Normal })
-        .id('changes-page-recover').height(38).fontSize(12).fontColor(this.palette.accent)
-        .backgroundColor(Color.Transparent).enabled(this.available).onClick(() => this.check())
+      if (this.entry?.enabled) {
+        Button(this.text('核对原范围', 'Check the original selection'), { type: ButtonType.Normal })
+          .id('changes-page-recover').height(38).fontSize(12).fontColor(this.palette.accent)
+          .backgroundColor(Color.Transparent).enabled(this.available).onClick(() => this.check())
+      } else if (this.available) {
+        this.Note(this.text('请加载并启用原版本的插件，再核对原范围。',
+          'Load and enable the original plugin version to check its selection.'))
+      }
     } else if (this.page.phase === 'rejected') {
       this.Note(this.page.problem === 'PluginChangesBookmarkChanged' ?
         this.text('书签已变更，请核对当前续读位置。', 'The bookmark changed. Check the current cursor.') :
@@ -299,7 +326,7 @@ export struct PluginChangesWatch {
       .id('changes-use-cursor').height(36).fontSize(12).fontColor(this.palette.accent).backgroundColor(Color.Transparent)
       .enabled(this.available && !this.busy()).onClick((): void => {
         if (this.page.selection) { this.cards = this.page.selection.reviewedChanges.cards.join('\n'); }
-        this.bookmark = cursor;
+        this.editScope('changes-bookmark', cursor);
         this.expanded = true;
       })
   }
@@ -314,10 +341,7 @@ export struct PluginChangesWatch {
         editingEnabled: this.available && !this.busy(), hardwareKeyboard: true,
         onText: (value: string, preview?: PreviewText): void => {
           if (preview) { return; }
-          if (field === 'changes-card-ids') { this.cards = value; }
-          else if (field === 'changes-bookmark') { this.bookmark = value; }
-          else { this.pageSize = value; }
-          this.problem = '';
+          this.editScope(field, value);
         }
       })
     }.width(field === 'changes-page-size' ? 110 : '100%').borderRadius(this.palette.radius)
@@ -326,7 +350,10 @@ export struct PluginChangesWatch {
 
   build() {
     Column({ space: 8 }) {
-      if (this.view.phase === 'watching') {
+      if (this.retained) {
+        Text(this.page.selection?.id ?? '').id('changes-retained-package').fontFamily(this.palette.fontFamily)
+          .fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.palette.ink).width('100%').wordBreak(WordBreak.BREAK_ALL)
+      } else if (this.view.phase === 'watching') {
         if (this.here()) {
           Text(this.text('正在观察', 'Watching') + '\n' + this.view.cardIds).id('changes-active-cards')
             .fontFamily(this.palette.fontFamily).fontSize(13).fontColor(this.palette.ink)
@@ -374,7 +401,7 @@ export struct PluginChangesWatch {
               TextArea({ text: this.cards }).id('changes-card-ids').width('100%').height(96).maxLength(9000)
                 .fontSize(13).fontColor(this.palette.ink).fontFamily(this.palette.fontFamily)
                 .borderRadius(this.palette.radius).backgroundColor(this.palette.line).enabled(this.available && !this.busy())
-                .onChange((value: string): void => { this.cards = value; this.problem = ''; })
+                .onChange((value: string): void => this.editScope('changes-card-ids', value))
             }
             this.Note(this.text('续读书签（可选）', 'Bookmark (optional)'))
             if (this.hardwareKeyboard()) {
@@ -383,7 +410,7 @@ export struct PluginChangesWatch {
               TextInput({ text: this.bookmark }).id('changes-bookmark').width('100%').height(40).maxLength(384)
                 .fontSize(13).fontColor(this.palette.ink).fontFamily(this.palette.fontFamily)
                 .borderRadius(this.palette.radius).backgroundColor(this.palette.line).enabled(this.available && !this.busy())
-                .onChange((value: string): void => { this.bookmark = value; this.problem = ''; })
+                .onChange((value: string): void => this.editScope('changes-bookmark', value))
             }
             if ((this.entry.maxChangesPageSize ?? 0) > 0) {
               this.Note(this.text('每页条数', 'Records per page'))
@@ -423,7 +450,7 @@ export struct PluginChangesWatch {
               .onClick((): void => this.review(false))
           }
       }
-      if (this.pageHere()) { this.PageStatus() }
+      if (this.retained || this.pageHere()) { this.PageStatus() }
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 }

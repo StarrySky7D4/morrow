@@ -10,6 +10,13 @@ vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.Mo
 const { MaterialChoice, normalizeMaterials, resolveMaterial, canFollow, blockedMaterialSources, materialFollowChain, styleRadiusScale, visualStyles,
   summaryMaterialId, summaryMaterialIds, defaultInputAppearance, inputBorderPaint } = exportsObject;
 const material = (id, values = {}) => Object.assign(new MaterialChoice(), { id }, values);
+test('workbench foreground follows the accent contrast even with a custom theme', () => {
+  for (const [accent, foreground] of [['#7662BA', '#FFFFFF'], ['#C0AFFA', '#000000'],
+    ['#757575', '#FFFFFF'], ['#767676', '#000000'], ['#00ff00', '#000000']]) {
+    assert.equal(exportsObject.onAccent(accent), foreground);
+    assert.ok(exportsObject.contrast(foreground, accent) >= 4.5);
+  }
+});
 test('the seven Flutter input styles share their normal, focused, error and disabled outline rules', () => {
   for (const style of visualStyles) {
     const theme = { ...defaultInputAppearance, style, line: '#80302D43' };

@@ -1,5 +1,5 @@
 import { common } from '@kit.AbilityKit';
-import { CardChangesWatch, ChangesWatchSelection } from '../model/CardChangesWatch';
+import { CardChangesPageView, CardChangesWatch, ChangesWatchSelection } from '../model/CardChangesWatch';
 import { PluginDependency, PluginDependencyPicker, PluginEntry, PluginHandler, PluginProvider,
   PluginView, PluginWorkbench } from '../model/PluginWorkbench';
 import { contentKinds } from '../model/PluginContentWorkbench';
@@ -113,6 +113,8 @@ export struct PluginLibrary {
   @Prop fontFamily: string = 'HarmonyOS Sans';
   @Prop changeFieldsUseSystemKeyboard: boolean = true;
   changesWatch?: CardChangesWatch;
+  @State private changesPage: CardChangesPageView = new CardChangesPageView();
+  private unsubscribeChanges?: () => void;
   @State view: PluginView = new PluginView();
   @State private serviceApprovalChanges: number = 0;
   @State selectedId: string = '';
@@ -127,6 +129,11 @@ export struct PluginLibrary {
   private contentBusy: boolean = false;
 
   aboutToAppear(): void {
+    if (!this.ioMode) {
+      this.unsubscribeChanges = this.changesWatch?.pages.subscribe((page: CardChangesPageView): void => {
+        this.changesPage = page;
+      });
+    }
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     this.workbench = new PluginWorkbench(context, (view: PluginView): void => {
       if (view.revision !== this.view.revision) {
@@ -146,6 +153,8 @@ export struct PluginLibrary {
   }
 
   aboutToDisappear(): void {
+    this.unsubscribeChanges?.();
+    this.unsubscribeChanges = undefined;
     this.closeContentTask();
     this.workbench?.dispose();
     this.workbench = undefined;
@@ -159,6 +168,17 @@ export struct PluginLibrary {
     return this.workbench !== undefined && this.available() && !this.view.preview && this.view.revision === selection.revision &&
       this.view.entries.some((entry: PluginEntry): boolean =>
         entry.id === selection.id && entry.digest === selection.digest && entry.enabled && entry.supportsChangesWatch === true);
+  }
+
+  private showRetainedChanges(): boolean {
+    const selection = this.changesPage.selection;
+    const phase = this.changesPage.phase;
+    if (!selection || (phase !== 'running' && phase !== 'stopping' && phase !== 'waiting' &&
+      phase !== 'waitStarting' && phase !== 'waitUnknown' && phase !== 'unknown' && phase !== 'checking')) {
+      return false;
+    }
+    return !this.view.entries.some((entry: PluginEntry): boolean =>
+      entry.id === selection.id && entry.digest === selection.digest && entry.supportsChangesWatch === true);
   }
 
   private transforms(entry: PluginEntry): PluginHandler[] {
@@ -556,6 +576,10 @@ export struct PluginLibrary {
   @Builder
   Library() {
     Column({ space: 10 }) {
+      if (this.showRetainedChanges()) {
+        PluginChangesWatch({ retained: true, watch: this.changesWatch, locale: this.locale, palette: this.formPalette(),
+          available: this.available() && !this.view.preview, revision: this.view.revision })
+      }
       Row({ space: 8 }) {
         Text(this.text('外部插件', 'External plugins')).fontFamily(this.fontFamily).fontSize(13).fontWeight(FontWeight.Medium)
           .fontColor(this.ink).layoutWeight(1)

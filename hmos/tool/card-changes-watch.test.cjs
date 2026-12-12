@@ -28,9 +28,9 @@ function fixture() {
       calls.push({ command: JSON.parse(wire), scope, admit, resolve, reject });
     }),
     sendChangesPage: (wire, scope, submission, admit, started) => new Promise((resolve, reject) => {
-      calls.push({ command: JSON.parse(wire), scope, submission, admit: () => {
+      calls.push({ command: JSON.parse(wire), scope, submission, admit: (returnedPromise = true) => {
         if (!admit()) return false;
-        started();
+        if (returnedPromise) started();
         return true;
       }, resolve, reject });
     }),
@@ -96,11 +96,13 @@ test('closing the plugin panel leaves the scope immutable and checks the origina
   const f = fixture();
   const review = selection(['card-a'], bookmark);
   assert.equal(f.watch.start(review), true);
+  assert.equal(f.view().revision, '17');
   assert.equal(f.watch.start(selection(['other'])), false);
   assert.equal(f.calls[0].scope, library);
   assert.equal(f.calls[0].command.action, 'plugin_changes_checkpoint');
   assert.equal(f.calls[0].admit(), true);
   review.reviewedChanges.cards.push('other');
+  review.revision = '18';
   f.unsubscribe();
   await respond(f.calls[0], { bookmarkState: 'current', latest: bookmark, pending: false });
   f.advance(3000);
@@ -111,6 +113,7 @@ test('closing the plugin panel leaves the scope immutable and checks the origina
   assert.equal(reopened.pending, true);
   assert.equal(reopened.latest, bookmark);
   assert.equal(reopened.cardIds, 'card-a');
+  assert.equal(reopened.revision, '17');
 });
 
 test('stop invalidates a queued poll and a late result cannot update a replacement watch', async () => {
@@ -126,6 +129,7 @@ test('stop invalidates a queued poll and a late result cannot update a replaceme
   assert.deepEqual(f.calls[1].command.plugin.reviewedChanges.cards, ['card-b']);
   await respond(f.calls[1], { revision: '18' });
   assert.equal(f.view().phase, 'failed');
+  assert.equal(f.view().revision, '17');
   f.advance(3000);
   assert.equal(f.calls.length, 2);
 });
@@ -139,6 +143,7 @@ test('a backgrounded watch expires using the original deadline without issuing a
   f.advance(60 * 60 * 1000);
   f.watch.setForeground(true);
   assert.equal(f.view().phase, 'expired');
+  assert.equal(f.view().revision, '17');
   assert.equal(f.calls.length, 1);
   f.watch.dispose();
   assert.equal(f.watch.start(selection()), false);
@@ -166,6 +171,8 @@ test('a reviewed page submits once and exposes the authoritative count and curso
   } }));
   await run;
   assert.equal(view.phase, 'received');
+  f.watch.pages.clearCheckpoint(id, digest);
+  assert.equal(view.phase, 'received');
   assert.equal(view.receipt.latest, bookmark);
   assert.equal(view.receipt.acknowledged, 1);
 });
@@ -182,6 +189,8 @@ test('an ambiguous run requires an explicit read of the original scope before an
   await run;
   f.watch.pages.subscribe(value => { view = value; });
   assert.equal(view.phase, 'unknown');
+  f.watch.pages.clearCheckpoint(original.id, original.digest);
+  assert.equal(view.phase, 'unknown');
   await f.watch.pages.run(original, 1, () => true);
   assert.equal(f.calls.length, 1);
   const check = f.watch.pages.check(selection(['different-input']), () => true);
@@ -191,6 +200,82 @@ test('an ambiguous run requires an explicit read of the original scope before an
   await check;
   assert.equal(view.phase, 'verified');
   assert.equal(view.checkpoint.latest, bookmark);
+});
+
+test('editing clears only the same plugin version’s verified resume position', async () => {
+  const f = fixture();
+  const pages = f.watch.pages;
+  let view;
+  pages.subscribe(value => { view = value; });
+  const original = selection();
+  const check = pages.check(original, () => true);
+  assert.equal(f.calls[0].admit(), true);
+  await respond(f.calls[0], { latest: bookmark });
+  await check;
+  const verified = view;
+  assert.equal(verified.phase, 'verified');
+  pages.clearCheckpoint('other', original.digest);
+  pages.clearCheckpoint(original.id, 'f'.repeat(64));
+  assert.equal(view, verified);
+  pages.clearCheckpoint(original.id, original.digest);
+  assert.equal(view.phase, 'idle');
+  assert.equal(view.checkpoint, undefined);
+  assert.equal(view.selection, undefined);
+  assert.equal(f.calls.length, 1);
+});
+
+test('another plugin or replacement digest cannot overwrite an unresolved page', async () => {
+  const f = fixture();
+  const pages = f.watch.pages;
+  let view;
+  pages.subscribe(value => { view = value; });
+  const run = pages.run(selection(['original'], bookmark), 2, () => true);
+  assert.equal(f.calls[0].admit(), true);
+  f.calls[0].reject(new Error('lost page response'));
+  await run;
+  const unresolved = view;
+  assert.equal(unresolved.phase, 'unknown');
+
+  for (const foreign of [{ ...selection(), id: 'other' }, { ...selection(), digest: 'f'.repeat(64) }]) {
+    await pages.run(foreign, 2, () => true);
+    await pages.startWait(foreign, 2, 30000, () => true);
+    await pages.check(foreign, () => true);
+    assert.equal(f.calls.length, 1);
+    assert.equal(view, unresolved);
+  }
+  const current = { ...selection(['changed']), revision: '18' };
+  const failed = pages.check(current, () => true);
+  assert.equal(f.calls[1].command.plugin.revision, '18');
+  assert.deepEqual(f.calls[1].command.plugin.reviewedChanges, { cards: ['original'], bookmark });
+  await respond(f.calls[1], { revision: '17', bookmarkState: 'current', latest: bookmark });
+  await failed;
+  assert.equal(view.phase, 'unknown');
+  assert.equal(view.selection, unresolved.selection);
+  const retry = pages.check(current, () => true);
+  await respond(f.calls[2], { bookmarkState: 'current', latest: bookmark });
+  await retry;
+  assert.equal(view.phase, 'verified');
+  assert.equal(view.selection.revision, '18');
+  assert.deepEqual(Array.from(view.selection.reviewedChanges.cards), ['original']);
+});
+
+function nativeNotStarted() {
+  return Object.assign(new Error('queue failed'), { code: 'NATIVE_NOT_STARTED' });
+}
+
+test('a rejected native queue has no uncertain direct read before or after it returns a promise', async () => {
+  for (const returnedPromise of [false, true]) {
+    const f = fixture();
+    let view;
+    f.watch.pages.subscribe(value => { view = value; });
+    const run = f.watch.pages.run(selection(), 2, () => true);
+    assert.equal(f.calls[0].admit(returnedPromise), true);
+    f.calls[0].reject(nativeNotStarted());
+    await run;
+    assert.equal(view.phase, 'rejected');
+    assert.equal(view.receipt, undefined);
+    assert.deepEqual(f.stops, []);
+  }
 });
 
 test('stop before admission cancels the exact queued page without a native signal', async () => {
@@ -262,6 +347,60 @@ async function waitReply(call, phase) {
   call.resolve(JSON.stringify({ ok: true, plugin: { submission: changesSubmission ?? changesPage.submission, phase } }));
   await new Promise(resolve => setImmediate(resolve));
 }
+
+test('a never-started claim keeps the original wait for manual status or cancellation', async () => {
+  for (const returnedPromise of [false, true]) {
+    const f = fixture();
+    let view;
+    f.watch.pages.subscribe(value => { view = value; });
+    const start = f.watch.pages.startWait(selection(['original']), 1, 30000, () => true);
+    const initial = f.calls[0];
+    assert.equal(initial.admit(), true);
+    await waitReply(initial, 'available');
+    await start;
+    const claim = f.calls[1];
+    assert.equal(claim.admit(returnedPromise), true);
+    claim.reject(nativeNotStarted());
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(view.phase, 'waitUnknown');
+    f.advance(1000);
+    await f.watch.pages.run(selection(['other']), 2, () => true);
+    assert.equal(f.calls.length, 2);
+
+    const cancel = returnedPromise;
+    f.watch.pages.checkWait(cancel);
+    const recovery = f.calls[2];
+    assert.equal(recovery.command.action, cancel ? 'plugin_changes_wait_cancel' : 'plugin_changes_wait_status');
+    assert.equal(recovery.command.plugin.changesSubmission, initial.command.plugin.changesPage.submission);
+    assert.equal(recovery.scope, library);
+    assert.equal(recovery.admit(), true);
+    await waitReply(recovery, cancel ? 'cancelled' : 'expired');
+    assert.equal(view.phase, cancel ? 'cancelled' : 'expired');
+    assert.equal(f.calls.length, 3);
+  }
+});
+
+test('stopping an accepted claim that never ran cancels the outstanding wait', async () => {
+  const f = fixture();
+  let view;
+  f.watch.pages.subscribe(value => { view = value; });
+  const start = f.watch.pages.startWait(selection(), 1, 30000, () => true);
+  assert.equal(f.calls[0].admit(), true);
+  await waitReply(f.calls[0], 'available');
+  await start;
+  const claim = f.calls[1];
+  assert.equal(claim.admit(), true);
+  f.watch.pages.stop();
+  assert.equal(view.phase, 'stopping');
+  claim.reject(nativeNotStarted());
+  await new Promise(resolve => setImmediate(resolve));
+  const cancel = f.calls[2];
+  assert.equal(cancel.command.action, 'plugin_changes_wait_cancel');
+  assert.equal(cancel.command.plugin.changesSubmission, claim.submission);
+  assert.equal(cancel.admit(), true);
+  await waitReply(cancel, 'cancelled');
+  assert.equal(view.phase, 'cancelled');
+});
 
 test('one approved wait can claim a page after the plugin panel closes', async () => {
   const f = fixture();

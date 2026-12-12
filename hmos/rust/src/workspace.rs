@@ -289,6 +289,47 @@ mod tests {
     }
 
     #[test]
+    fn workspace_projects_original_card_appearance_across_pages_updates_and_reopen() {
+        use morrow_core::content::CardRecord;
+        use morrow_workbench_plugin::tasks_v2;
+        use prost::Message;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hmos-development.sqlite");
+        let mut engine = Engine::open(&path).unwrap();
+        engine.workspace_mode = true;
+        let properties = tasks_v2::Properties {
+            version: 2,
+            category: "灵感".into(),
+            stage: "待整理".into(),
+            icon: 3,
+            color: 0xff329a75,
+            ..Default::default()
+        };
+        let card = CardRecord::new("styled", "idea", 2, "Card", properties.encode_to_vec()).unwrap();
+        engine.host.store_local_mut().create_local("add-styled", &card).unwrap();
+        let verify = |view: &crate::CardView| {
+            let json = serde_json::to_value(view).unwrap();
+            assert_eq!(json["icon"], 3);
+            assert_eq!(json["color"], 0xff329a75u32);
+        };
+        let (cards, done) = page(&mut engine, "styled-page", 0);
+        assert!(done);
+        verify(&cards[0]);
+        let delta = run(&mut engine, json!({
+            "action":"favorite", "id":"styled", "operation":"favorite-styled",
+            "flag":true, "source":cards[0].source
+        }));
+        verify(&delta.cards[0]);
+        drop(engine);
+        let mut reopened = Engine::open(&path).unwrap();
+        reopened.workspace_mode = true;
+        let current = run(&mut reopened, json!({"action":"workspace_card", "id":"styled"}));
+        verify(&current.cards[0]);
+        assert!(current.cards[0].favorite);
+    }
+
+    #[test]
     fn workspace_pages_pin_membership_and_revisions_after_the_legacy_ceiling() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("hmos-development.sqlite");

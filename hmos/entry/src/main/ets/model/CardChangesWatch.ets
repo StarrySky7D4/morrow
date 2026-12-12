@@ -50,6 +50,7 @@ export interface ChangesPageReceipt extends ChangesWatchPackage {
   guest: PageGuest | null;
 }
 interface PageReply { ok: boolean; effect: string; error: string; plugin?: ChangesPageReceipt; }
+interface NativeRequestError { code?: string; }
 type PagePhase = 'idle' | 'running' | 'stopping' | 'stopped' | 'checking' | 'received' | 'verified' | 'rejected' | 'unknown' |
   'waitStarting' | 'waiting' | 'waitUnknown' | 'cancelled' | 'expired' | 'changed' | 'unconfirmed';
 
@@ -109,16 +110,18 @@ export class CardChangesWatchView {
   readonly id: string;
   readonly digest: string;
   readonly cardIds: string;
+  readonly revision: string;
   readonly pending?: boolean;
   readonly bookmarkState?: BookmarkState;
   readonly latest: string;
 
   constructor(phase: WatchPhase = 'idle', id: string = '', digest: string = '', cardIds: string = '',
-    pending?: boolean, bookmarkState?: BookmarkState, latest: string = '') {
+    revision: string = '', pending?: boolean, bookmarkState?: BookmarkState, latest: string = '') {
     this.phase = phase;
     this.id = id;
     this.digest = digest;
     this.cardIds = cardIds;
+    this.revision = revision;
     this.pending = pending;
     this.bookmarkState = bookmarkState;
     this.latest = latest;
@@ -160,7 +163,8 @@ export class CardChangesWatch {
     this.wire = JSON.stringify(command);
     this.epoch++;
     this.deadline = this.now() + watchDurationMs;
-    this.publish(new CardChangesWatchView('watching', selection.id, selection.digest, this.selection.reviewedChanges.cards.join('\n')));
+    this.publish(new CardChangesWatchView('watching', selection.id, selection.digest,
+      this.selection.reviewedChanges.cards.join('\n'), selection.revision));
     this.tick();
     return true;
   }
@@ -198,7 +202,7 @@ export class CardChangesWatch {
     this.wire = '';
     this.clearTimer();
     this.publish(phase === 'idle' ? new CardChangesWatchView() :
-      new CardChangesWatchView(phase, this.view.id, this.view.digest, this.view.cardIds));
+      new CardChangesWatchView(phase, this.view.id, this.view.digest, this.view.cardIds, this.view.revision));
   }
 
   private tick(): void {
@@ -221,7 +225,7 @@ export class CardChangesWatch {
         this.finish('failed');
         return;
       }
-      this.publish(new CardChangesWatchView('watching', selection.id, selection.digest, this.view.cardIds,
+      this.publish(new CardChangesWatchView('watching', selection.id, selection.digest, this.view.cardIds, selection.revision,
         progress.pending, progress.bookmarkState, progress.latest ?? ''));
     } catch (_) {
       if (current()) { this.finish('failed'); }
@@ -313,13 +317,8 @@ export class CardChangesPages {
     return !this.disposed && this.foreground && !this.wait && !this.running && this.view.phase !== 'checking';
   }
 
-  private unresolved(selection: ChangesWatchSelection): boolean {
-    return this.view.phase === 'unknown' && this.view.selection?.id === selection.id &&
-      this.view.selection?.digest === selection.digest;
-  }
-
   async run(selection: ChangesWatchSelection, pageSize: number, canAdmit: () => boolean): Promise<void> {
-    if (!this.available() || this.unresolved(selection) || !canAdmit()) { return; }
+    if (!this.available() || this.view.phase === 'unknown' || !canAdmit()) { return; }
     const original = snapshot(selection);
     const submission = util.generateRandomUUID(true).replace(/-/g, '').toLowerCase();
     const plugin: PageSelection = { id: original.id, digest: original.digest, revision: original.revision,
@@ -385,8 +384,19 @@ export class CardChangesPages {
       } else {
         next.phase = 'unknown';
       }
-    } catch (_) {
-      next.phase = running.admitted ? 'unknown' : running.stopRequested ? 'stopped' : 'rejected';
+    } catch (error) {
+      const notStarted = (error as NativeRequestError)?.code === 'NATIVE_NOT_STARTED';
+      if (wait && notStarted) {
+        // The native queue can fail before returning or reject its promise without ever claiming the wait.
+        if (this.disposed || wait.cancelling || (this.wait !== wait && this.running !== running)) { return; }
+        this.running = undefined;
+        this.wait = wait;
+        wait.inFlight = false;
+        this.showPhase('waitUnknown', wait.selection);
+        if (running.stopRequested) { this.checkWait(true); }
+        return;
+      }
+      next.phase = running.admitted && !notStarted ? 'unknown' : running.stopRequested ? 'stopped' : 'rejected';
     }
     if (wait && !running.admitted) {
       if (this.wait === wait && !wait.cancelling) {
@@ -400,7 +410,7 @@ export class CardChangesPages {
   }
 
   async startWait(selection: ChangesWatchSelection, pageSize: number, waitMs: number, canAdmit: () => boolean): Promise<void> {
-    if (!this.available() || this.unresolved(selection) || !canAdmit()) { return; }
+    if (!this.available() || this.view.phase === 'unknown' || !canAdmit()) { return; }
     const original = snapshot(selection);
     const key = util.generateRandomUUID(true).replace(/-/g, '').toLowerCase();
     const wait = new PendingChangesWait(original, key, pageSize);
@@ -503,11 +513,19 @@ export class CardChangesPages {
     }
   }
 
+  clearCheckpoint(id: string, digest: string): void {
+    const selection = this.view.selection;
+    if (this.view.phase === 'verified' && selection?.id === id && selection.digest === digest) {
+      this.publish(new CardChangesPageView());
+    }
+  }
+
   async check(selection: ChangesWatchSelection, canAdmit: () => boolean): Promise<void> {
     if (!this.available() || !canAdmit()) { return; }
     const previous = this.view;
     const original = snapshot(selection);
-    if (previous.phase === 'unknown' && previous.selection?.id === original.id && previous.selection?.digest === original.digest) {
+    if (previous.phase === 'unknown') {
+      if (!previous.selection || previous.selection.id !== original.id || previous.selection.digest !== original.digest) { return; }
       original.reviewedChanges = previous.selection.reviewedChanges;
     }
     const checking = new CardChangesPageView();
@@ -528,7 +546,7 @@ export class CardChangesPages {
       this.publish(verified);
     } catch (_) {
       const failed = new CardChangesPageView();
-      failed.selection = original;
+      failed.selection = previous.phase === 'unknown' ? previous.selection : original;
       failed.phase = previous.phase === 'unknown' ? 'unknown' : 'rejected';
       failed.problem = 'ChangesCheckpointChanged';
       this.publish(failed);

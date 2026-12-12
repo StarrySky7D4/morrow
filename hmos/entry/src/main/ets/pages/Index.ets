@@ -49,11 +49,12 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { uiText } from '../model/UiStrings';
 import { resolveUiLocale, uiLanguageChoices, uiLanguageNames } from '../model/UiLocale';
 import { preferences } from '@kit.ArkData';
-import { AppearanceSnapshot, InputAppearance, MaterialChoice, TipItem, TipTexts, alpha, mix, contrast, themeTint, visualStyles, visualStyleLabels,
+import { AppearanceSnapshot, InputAppearance, MaterialChoice, TipItem, TipTexts, alpha, mix, contrast, onAccent, themeTint, visualStyles, visualStyleLabels,
   styleRadiusScale, reliefFrame, resolveMaterial, normalizeMaterials, canFollow, blockedMaterialSources, materialFollowChain, materialPreset,
   materialModes, summaryMaterialId, summaryMaterialIds,
   defaultDailyTipIds, maxTipItems, maxTipTextLength, tipComponentIds, tipCompletion } from '../model/Appearance';
 import { workspaceTipItems, replaceWorkspaceTips, moveTipItem } from '../model/WorkspaceTips';
+import { CardBadgePaint, cardBadgePaint, cardGlyph } from '../model/CardAppearance';
 import { RotatingTip } from './RotatingTip';
 import { AppearancePreferences, AppearancePreferenceView, appearancePreferenceStatus, appearancePreferenceName,
   appearancePreferenceKey, decodeAppearancePreferences, encodeAppearancePreferences, validateAppearanceCandidate } from '../model/AppearancePreferences';
@@ -391,6 +392,7 @@ struct Index {
   @State viewportWidth: number = 440;
   @State viewportHeight: number = 676;
   @State contentWidth: number = 416;
+  @State private heroContentHeight: number = 0;
   @State @Watch('workspaceConditionsChanged') filter: string = '全部';
   @State @Watch('workspaceConditionsChanged') sort: string = '默认顺序';
   @State capture: string = '';
@@ -6723,7 +6725,7 @@ struct Index {
     if (!custom) { return this.tone(this.dark ? '#C0AFFA' : '#7662BA', 0); }
     const selected = this.tone(custom, 0); const base = this.baseColor();
     if (contrast(selected, base) >= 4.5) { return selected; }
-    const target = contrast('#FFFFFF', base) > contrast('#000000', base) ? '#FFFFFF' : '#000000';
+    const target = onAccent(base);
     let low = 0; let high = 1;
     for (let i = 0; i < 12; i++) { const mid = (low + high) / 2; if (contrast(mix(selected, target, mid), base) >= 4.5) { high = mid; } else { low = mid; } }
     return mix(selected, target, high);
@@ -7026,7 +7028,7 @@ struct Index {
       Column() {
         Column() {
           Row({ space: 11 }) {
-            Row() { this.Glyph(() => 0xf55c, 23, () => this.dark ? '#302D43' : '#FFFFFF') }
+            Row() { this.Glyph(() => 0xf55c, 23, () => onAccent(this.accent())) }
               .width(32).height(32).justifyContent(FlexAlign.Center).backgroundColor(this.accent()).borderRadius(this.round(10.88))
             Text('Morrow').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(23).minFontSize(15).maxFontSize(23)
               .fontWeight(600).fontColor(this.ink()).letterSpacing(-1).maxLines(1).layoutWeight(1)
@@ -7196,9 +7198,12 @@ struct Index {
         Text(this.t('收纳日常的零碎，也留住灵光一闪。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.muted()).margin({ top: 8 })
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       Button({ type: ButtonType.Normal }) {
-        Row({ space: 7 }) { this.Glyph(() => 0xe047,  17, () => this.dark ? '#302D43' : '#FFFFFF'); Text(this.t('新建灵感')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11) }
-      }.height(46).padding({ left: 15, right: 15 }).borderRadius(this.round(12)).backgroundColor(this.accent())
-        .fontColor(this.dark ? '#302D43' : '#FFFFFF').enabled(this.ready && !this.busy).onClick(() => this.newCard())
+        Row({ space: 7 }) {
+          this.Glyph(() => 0xe047, 17, () => onAccent(this.accent()))
+          Text(this.t('新建灵感')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(onAccent(this.accent()))
+        }
+      }.id('workspace-new-card').height(46).padding({ left: 15, right: 15 }).borderRadius(this.round(12)).backgroundColor(this.accent())
+        .fontColor(onAccent(this.accent())).enabled(this.ready && !this.busy).onClick(() => this.newCard())
     }.width('100%')
   }
   @Builder
@@ -7218,7 +7223,8 @@ struct Index {
           IdeaOrb({ themeColor: this.compassPreviewFor('theme') || this.themeColor, toneGray: this.theme === '自定义' ? this.toneGray : undefined,
             accent: this.accent() }).position({ right: this.contentWidth < 520 ? -145 : -20, top: -70 }).opacity(this.contentWidth < 520 ? .24 : 1)
         }
-      }.width('100%').height('100%').borderRadius(this.glassCorner(23, 'panel:hero')).clip(true).hitTestBehavior(HitTestMode.None)
+      }.width('100%').height(Math.max(this.themeView.presentation ? 254 : 214, this.heroContentHeight))
+        .borderRadius(this.glassCorner(23, 'panel:hero')).clip(true).hitTestBehavior(HitTestMode.None)
       Column() {
         Row({ space: 7 }) {
           Circle().width(5).height(5).fill(this.accent())
@@ -7230,8 +7236,13 @@ struct Index {
         Text(this.t('一个念头、一件小事、一个「万一呢」。\n这里是它们开始的地方。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).lineHeight(20.35).fontColor(this.muted()).margin({ top: 10 })
         Row({ space: 10 }) { Text(this.t('记录此刻的想法')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontWeight(FontWeight.Medium).fontColor(this.accent()); this.Glyph(() => 0xe09b,  15, () => this.accent()) }
           .padding({ top: 5, bottom: 5 }).margin({ top: 20 }).onClick(() => this.newCard())
-      }.alignItems(HorizontalAlign.Start).padding(25).width('100%')
-    }.width('100%').height(this.themeView.presentation ? 254 : 214).borderRadius(this.glassCorner(23, 'panel:hero'))
+      }.alignItems(HorizontalAlign.Start).padding(25).width('100%').height(LayoutPolicy.wrapContent)
+        .onAreaChange((_, area: Area): void => {
+          const height = Number(area.height);
+          if (Number.isFinite(height) && height > 0 && height !== this.heroContentHeight) { this.heroContentHeight = height; }
+        })
+    }.width('100%').height(LayoutPolicy.wrapContent).constraintSize({ minHeight: this.themeView.presentation ? 254 : 214 })
+      .borderRadius(this.glassCorner(23, 'panel:hero'))
       .backgroundColor(this.glass()).backdropBlur(this.backdropRadius(this.glassPaint('panel:hero').blur))
       .linearGradient(this.glassPaint('panel:hero').gradient)
       .overlay(this.Rim('hero', 23))
@@ -7381,12 +7392,17 @@ struct Index {
     }
     return items;
   }
+  private overviewBadge(c: CardView): CardBadgePaint {
+    const custom = this.compassPreviewFor('theme') || this.themeColor;
+    return cardBadgePaint(c.color, this.dark, this.themePalette()?.secondary, custom ? this.accent() : undefined,
+      this.theme === '自定义' ? this.toneGray : undefined);
+  }
   @Builder
   IdeaCard(c: CardView) {
     Column() {
       Row() {
-        Row() { this.Glyph(() => this.icon(c.category),  19, () => this.accent()) }.justifyContent(FlexAlign.Center)
-          .width(34).height(34).backgroundColor('#267662BA').borderRadius(this.round(11))
+        Row() { this.Glyph(() => cardGlyph(c.icon), 19, () => this.overviewBadge(c).icon) }.justifyContent(FlexAlign.Center)
+          .width(34).height(34).backgroundColor(this.overviewBadge(c).iconBackground).borderRadius(this.round(11))
         Blank()
         this.CardMore(c)
         Button({ type: ButtonType.Normal }) { this.Glyph(() => c.favorite ? 0xf5d1 : 0xf5cf,  17, () => c.favorite ? this.accent() : this.muted()) }
@@ -7394,7 +7410,7 @@ struct Index {
           .enabled(!this.busy && this.pending.length === 0 && !c.deleted).onClick(() => this.favoriteCard(c))
       }.width('100%')
       this.CardTitle(c, 14, 1, 14)
-      Text(c.description.length > 0 ? c.description : '给这个念头，留一点生长的空间。').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).lineHeight(19.8).fontColor(this.muted())
+      Text(c.description).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).lineHeight(19.8).fontColor(this.muted())
         .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).margin({ top: 8 })
       if (c.assets.length > 0) {
         Text(cardAttachmentLabel(c.assets, this.t('附件 {count} · {name}'))).fontFamily(this.fontFamily || 'HarmonyOS Sans')
@@ -7402,8 +7418,9 @@ struct Index {
           .width('100%').margin({ top: 10 }).id('card-attachment-hint:' + c.id)
       }
       Row() {
-        Text(this.t(c.category)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).fontColor(this.accent()).padding({ left: 7, right: 7, top: 4, bottom: 4 })
-          .backgroundColor('#147662BA').borderRadius(this.round(5))
+        Text(this.t(c.category)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).fontColor(this.overviewBadge(c).category)
+          .padding({ left: 7, right: 7, top: 4, bottom: 4 }).backgroundColor(this.overviewBadge(c).categoryBackground)
+          .borderRadius(this.round(5))
         Blank()
         Text(this.t(c.stage)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).fontColor(this.muted())
       }.width('100%').margin({ top: 19 })
@@ -9492,7 +9509,7 @@ struct Index {
   Detail(c: CardView) {
     Flex({ direction: FlexDirection.Column, alignItems: ItemAlign.Stretch }) {
       Column() {
-        this.StudioHeader(this.icon(c.category), c.title || this.t('还没起名字的想法'), 'detail-title',
+        this.StudioHeader(cardGlyph(c.icon), c.title || this.t('还没起名字的想法'), 'detail-title',
           'detail-close', () => '关闭详情', () => !this.busy, () => this.closeDetail(),
           !c.deleted && c.content_kind === 'v2' && this.detailPluginCard !== c.id ? 'detail-soft-keyboard' : '')
         this.StudioSubtitle(this.detailPluginCard === c.id ? '插件任务' : '留住细节，让下一步更清楚。')

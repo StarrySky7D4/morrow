@@ -937,6 +937,8 @@ fn card_view(card: &CardRecord) -> Result<CardView> {
         revision: s.revision.to_string(),
         source: hex(&card.encode()),
         content_kind: None,
+        icon: None,
+        color: None,
         title: s.title,
         description: p.description,
         hypothesis: p.hypothesis,
