@@ -248,6 +248,128 @@ test('unknown outcomes preserve exact serialized bytes and explicit retry stops 
   h.ack(2); assert.equal((await latest).values.title.text, 'S2'); h.coordinator.dispose();
 });
 
+const inspected = { request_sha256: 'b'.repeat(64) };
+
+async function loseDraft(h, input = h.values('S1')) {
+  h.coordinator.update(input);
+  const issued = h.coordinator.flush();
+  h.calls[0].reject(new Error('original acknowledgement lost'));
+  await assert.rejects(issued, /acknowledgement lost/);
+  assert.equal(h.coordinator.canInspectPending, true);
+  return h.coordinator.pending;
+}
+
+test('inspect reads the exact frozen draft once, confirms only S1 and leaves complete S2 unsent', async () => {
+  const h = harness({ existing: true, restored: { generation: '9007199254740995', current_generation: '9007199254740995' } });
+  const s1 = h.values('draft_save 😀 "action":"draft_save"', { selection_base: 2, selection_extent: 4 });
+  s1.initial_favorite = true;
+  s1.assets = [{ origin: 2, asset_id: 'image', aliases: ['draft_save', '图像😀'] }];
+  const original = await loseDraft(h, s1);
+  const inspection = h.coordinator.inspectPending(), duplicate = h.coordinator.inspectPending();
+  assert.equal(h.coordinator.inspecting, true); assert.equal(h.coordinator.canInspectPending, false);
+  assert.equal(h.coordinator.unknown, true); assert.equal(h.coordinator.saving, false);
+  const s2 = h.values('live S2 😀', { selection_base: 2, selection_extent: 5, composing_start: 1, composing_end: 5 });
+  s2.assets = []; s2.description.text = 'newer\ncontent'; h.coordinator.update(s2);
+  await h.tick(5000);
+  assert.equal(h.calls.length, 2);
+  assert.equal(h.calls[1].serialized, original.replace(/^\{"action":"draft_save",/, '{"action":"draft_inspect_write",'));
+  assert.equal(h.calls[1].request.action, 'draft_inspect_write');
+  assert.equal(h.coordinator.pending, original);
+  const receipt = h.ack(1, { ...inspected, consumed_imports: ['import-op'] });
+  const [first, second] = await Promise.all([inspection, duplicate]);
+  assert.equal(first.generation, '9007199254740996'); assert.deepEqual(plain(first.values), plain(s1));
+  receipt.values.title.text = 'changed transport'; first.values.assets[0].aliases.length = 0;
+  assert.deepEqual(plain(second.values), plain(s1)); assert.deepEqual(plain(h.coordinator.confirmed.values), plain(s1));
+  assert.deepEqual(plain(h.coordinator.current), plain(s2)); assert.equal(h.coordinator.dirty, true);
+  assert.equal(h.coordinator.pending, undefined); assert.equal(h.coordinator.unknown, false);
+  assert.equal(h.coordinator.error, ''); assert.equal(h.coordinator.inspecting, false);
+  await assert.rejects(h.coordinator.inspectPending()); await assert.rejects(h.coordinator.retry());
+  await h.tick(5000); assert.equal(h.calls.length, 2);
+  const save = h.coordinator.flush();
+  assert.equal(h.calls[2].request.action, 'draft_save'); assert.equal(h.calls[2].request.draft.operation_id, 'operation-2');
+  assert.equal(h.calls[2].request.draft.expected_generation, '9007199254740996');
+  h.ack(2); await save; assert.equal(h.coordinator.dirty, false); h.coordinator.dispose();
+});
+
+test('missing, stale, mismatched and rejected reads preserve Unknown, S2 and the exact bytes for explicit retry', async () => {
+  const h = harness({ existing: true, restored: {}, initialTitle: 'last confirmed' });
+  const original = await loseDraft(h); const latest = h.values('later S2'); h.coordinator.update(latest);
+  const before = plain(h.coordinator.confirmed), failure = h.coordinator.error;
+  const variants = [
+    i => h.calls[i].reject(new h.api.DraftSaveFailure(true, 'inspect unavailable')),
+    i => h.calls[i].resolve(undefined),
+    i => h.ack(i, { ...inspected, active: false }),
+    i => h.ack(i, { ...inspected, current_active: false }),
+    i => h.ack(i, { ...inspected, current_generation: '10' }),
+    i => h.ack(i, { ...inspected, generation: '10', current_generation: '10' }),
+    i => h.ack(i, { ...inspected, operation_id: 'another write' }),
+    i => h.ack(i, { ...inspected, scope: { ...h.scope, draft_id: 'another draft' } }),
+    i => h.ack(i, { ...inspected, scope: { ...h.scope, source: 'ccdd' } }),
+    i => h.ack(i, { ...inspected, values: latest }),
+    i => h.ack(i, { ...inspected, values: h.values('S1', { selection_base: 0, selection_extent: 0 }) }),
+    i => h.ack(i, { ...inspected, business_retirement: {} }),
+    i => h.ack(i, { request_sha256: '' }),
+  ];
+  for (const respond of variants) {
+    const index = h.calls.length, lookup = h.coordinator.inspectPending(); await settle();
+    assert.equal(h.calls[index].request.action, 'draft_inspect_write');
+    respond(index); await assert.rejects(lookup); await h.tick(1000);
+    assert.equal(h.calls.length, index + 1); assert.equal(h.coordinator.pending, original);
+    assert.equal(h.coordinator.unknown, true); assert.equal(h.coordinator.error, failure);
+    assert.equal(h.coordinator.conflicted, false); assert.equal(h.coordinator.canInspectPending, true);
+    assert.deepEqual(plain(h.coordinator.current), plain(latest)); assert.deepEqual(plain(h.coordinator.confirmed), before);
+  }
+  const index = h.calls.length, resend = h.coordinator.retry();
+  assert.equal(h.calls[index].serialized, original);
+  await assert.rejects(h.coordinator.inspectPending()); h.ack(index, { repeated: true }); await resend;
+  assert.equal(h.coordinator.confirmed.values.title.text, 'S1'); assert.equal(h.coordinator.current.title.text, 'later S2');
+  await h.tick(1000); assert.equal(h.calls.length, index + 1); h.coordinator.dispose();
+});
+
+test('inspection excludes all write entry points and never follows a paused or disposed owner', async () => {
+  const h = harness({ existing: true });
+  await assert.rejects(h.coordinator.inspectPending()); assert.equal(h.calls.length, 0);
+  h.coordinator.update(h.values('original')); const save = h.coordinator.flush();
+  await assert.rejects(h.coordinator.inspectPending()); assert.equal(h.calls.length, 1);
+  h.calls[0].reject(new Error('lost')); await assert.rejects(save); const original = h.coordinator.pending;
+  h.coordinator.pauseWrites(); await assert.rejects(h.coordinator.inspectPending()); h.coordinator.resumeWrites();
+  const first = h.coordinator.inspectPending();
+  await assert.rejects(h.coordinator.retry(), /inspection/);
+  await assert.rejects(h.coordinator.flush(), /inspection/);
+  await assert.rejects(h.coordinator.ensureConfirmed(), /inspection/);
+  await assert.rejects(h.coordinator.followTask('9007199254740994', '1234', 'task-op'), /inspection/);
+  assert.equal(h.calls.length, 2);
+  h.coordinator.pauseWrites(); h.ack(1, inspected); await assert.rejects(first, /during inspection/);
+  assert.equal(h.coordinator.pending, original); assert.equal(h.coordinator.unknown, true);
+  h.coordinator.resumeWrites(); const last = h.coordinator.inspectPending(); await settle();
+  const count = h.states.length; h.coordinator.dispose(); h.ack(2, inspected);
+  await assert.rejects(last, /disposed/); await assert.rejects(h.coordinator.inspectPending(), /disposed/);
+  assert.equal(h.states.length, count); assert.equal(h.coordinator.confirmed, undefined);
+  assert.equal(h.coordinator.pending, original); assert.equal(h.calls.length, 3);
+});
+
+test('inspection validates task successor identity and prior pinned bytes before advancing the draft scope', async () => {
+  const selected = { origin: 2, asset_id: 'pinned', aliases: ['工作台'] };
+  const pin = { selection: selected, pin_id: 'draft-asset-0', display_name: 'record.png', media_type: 'image/png',
+    byte_length: '12', sha256: 'd'.repeat(64) };
+  const h = harness({ existing: true, initialAssets: [selected], restored: { assets: [pin] } });
+  const next = { ...h.scope, source_revision: '9007199254740994', source: 'ffee' };
+  const follow = h.coordinator.followTask(next.source_revision, next.source, 'accepted-task');
+  h.calls[0].reject(new Error('continuation lost')); await assert.rejects(follow);
+  const pending = h.coordinator.pending;
+  for (const invalid of [{ scope: h.scope }, { assets: [] }, { assets: [{ ...pin, sha256: 'f'.repeat(64) }] }]) {
+    const index = h.calls.length, lookup = h.coordinator.inspectPending(); await settle();
+    assert.equal(h.calls[index].request.draft.source_task_operation, 'accepted-task');
+    h.ack(index, { ...inspected, scope: next, ...invalid }); await assert.rejects(lookup);
+    assert.deepEqual(plain(h.coordinator.scope), plain(h.scope)); assert.equal(h.coordinator.pending, pending);
+  }
+  const lookup = h.coordinator.inspectPending(); await settle();
+  h.ack(4, { ...inspected, scope: next }); await lookup;
+  assert.deepEqual(plain(h.coordinator.scope), next); assert.equal(h.coordinator.confirmed.generation, '9');
+  assert.equal(h.coordinator.unknown, false); await h.tick(5000); assert.equal(h.calls.length, 5);
+  h.coordinator.dispose();
+});
+
 test('known rejection clears the proposal, surfaces flush failure and does not replay failed S1', async () => {
   const h = harness({ existing: true }); h.coordinator.update(h.values('rejected'));
   const failed = h.coordinator.flush(); h.calls[0].reject(new h.api.DraftSaveFailure(true, 'not committed'));

@@ -39,7 +39,7 @@ const names = ['save', 'businessPending', 'businessImportsReady', 'businessCurre
   'discardDraftConfirmed', 'closeEditor', 'keepDraftAndClose', 'beginRawFork', 'retryRawFork',
   'canPaste', 'canImportAttachment', 'importBoundary', 'newCardTodos', 'current', 'ownsEditorView',
   'draftField', 'directOwner', 'directValue', 'captureDirectInput', 'adoptExternalInput',
-  'retirementCapture', 'draftSelectionChanged', 'flushDraft', 'retryDraft', 'continueTaskDraft'];
+  'retirementCapture', 'draftSelectionChanged', 'draftChanged', 'flushDraft', 'canRecoverDraftWrite', 'recoverDraftWrite', 'continueTaskDraft'];
 names.push('finishBusinessInput', 'continueBusinessHandoff', 'finishBusinessClose', 'refreshAfterBusiness',
   'workspaceReplyCards', 'setWorkspaceCards', 'reconcileBusinessHandoff');
 for (const name of ['editorIdleForRead', 'currentEditorCardComplete', 'recoverLinkedBusinessDraft', 'recoverCurrentBusinessChild',

@@ -130,7 +130,7 @@ test('a lost draft continuation reply retains the exact request and reconciles w
  assert.equal(h.p.pending,'');
  assert.equal(h.draft.pending,attempts[0]);
  assert.equal(h.p.draftConflict,true);
- await h.p.retryDraft();
+ await h.p.recoverDraftWrite('retry',h.owner,h.draft.pending);
  assert.deepEqual(attempts,[attempts[0],attempts[0]]);
  assert.equal(h.draft.scope.source,h.p.cards[0].source);
  assert.equal(h.p.draftConflict,false);

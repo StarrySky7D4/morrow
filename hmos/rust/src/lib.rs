@@ -802,6 +802,23 @@ impl Engine {
                     .map_err(err)?
                     .into_iter()
                     .collect(),
+                "draft_inspect_write" => {
+                    let mut outer = r;
+                    let draft = outer.draft.take().ok_or("DraftRequestRequired")?;
+                    if !editor_business::route_is_empty(&outer) {
+                        return Err("DraftInspectionOuterFields".into());
+                    }
+                    // Request defaults erase the distinction between an omitted field
+                    // and e.g. an extra empty id or null envelope on the wire.
+                    if !outer.transport_json.is_empty() {
+                        let keys: std::collections::BTreeMap<String, serde::de::IgnoredAny> =
+                            serde_json::from_str(&outer.transport_json).map_err(|_| "DraftInspectionOuterFields")?;
+                        if keys.len() != 2 || !keys.contains_key("action") || !keys.contains_key("draft") {
+                            return Err("DraftInspectionOuterFields".into());
+                        }
+                    }
+                    editor_draft::inspect_write(&self.host, &draft.request()?)?.into_iter().collect()
+                }
                 "draft_read_history" => {
                     let mut request = r;
                     let card = std::mem::take(&mut request.id);

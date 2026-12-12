@@ -502,6 +502,7 @@ export class EditorDraftCoordinator {
   private operation: string = '';
   private expected: string = '0';
   private inFlight: Promise<DraftRecord> | undefined = undefined;
+  private inspection: Promise<DraftRecord> | undefined = undefined;
   private flushing: Promise<DraftRecord | undefined> | undefined = undefined;
   private timer: number = -1;
   private stopped: boolean = false;
@@ -557,6 +558,11 @@ export class EditorDraftCoordinator {
       !sameValues(this.ownedCurrent, this.baseline);
   }
   get saving(): boolean { return this.inFlight !== undefined; }
+  get inspecting(): boolean { return this.inspection !== undefined; }
+  get canInspectPending(): boolean {
+    return !this.stopped && !this.paused && !this.saving && !this.inspecting && !this.journalConflict &&
+      this.outcomeUnknown && this.serialized !== undefined && this.frozen !== undefined;
+  }
   get unknown(): boolean { return this.outcomeUnknown; }
   get conflicted(): boolean { return this.journalConflict; }
   get error(): string { return this.lastError; }
@@ -604,7 +610,37 @@ export class EditorDraftCoordinator {
     this.schedule(); this.notify();
   }
 
-  // Only an explicit retry may reconcile an uncertain original request. It
+  // Read only the exact frozen write. Never construct a replacement from live
+  // input, and fail closed if serialization no longer has the expected envelope.
+  async inspectPending(): Promise<DraftRecord> {
+    this.requireOpen();
+    if (this.inspection !== undefined) { return copyRecord(await this.inspection); }
+    const original = this.serialized, frozen = this.frozen;
+    const prefix = '{"action":"draft_save",';
+    if (!this.canInspectPending || !original || !frozen || !original.startsWith(prefix)) {
+      throw new Error('No settled unknown draft request to inspect');
+    }
+    this.cancelTimer();
+    const wire = '{"action":"draft_inspect_write",' + original.slice(prefix.length);
+    // Publish the inspection lock before the transport or a listener can
+    // synchronously request a retry. Errors leave the original Unknown intact.
+    this.inspection = Promise.resolve().then(async (): Promise<DraftRecord> => {
+      this.requireOpen();
+      if (this.paused) { throw new Error('Draft inspection interrupted'); }
+      const record = await this.send(wire);
+      this.requireOpen();
+      if (this.paused || this.serialized !== original || this.frozen !== frozen || !this.outcomeUnknown) {
+        throw new Error('Draft changed during inspection');
+      }
+      if (!record) { throw new Error('No matching current draft receipt'); }
+      this.confirmReceipt(record, frozen, true);
+      return record;
+    }).finally(() => { this.inspection = undefined; this.notify(); });
+    this.notify();
+    return copyRecord(await this.inspection);
+  }
+
+  // Only an explicit retry may resend an uncertain original request. It
   // stops at that receipt; newer input requires its own flush or observation.
   async retry(): Promise<DraftRecord | undefined> {
     this.requireWritable(); this.cancelTimer();
@@ -656,6 +692,7 @@ export class EditorDraftCoordinator {
   }
   private requireWritable(): void {
     this.requireOpen(); if (this.paused) { throw new Error('Draft writes are paused'); }
+    if (this.inspecting) { throw new Error('Draft inspection is in flight'); }
   }
   private notify(): void { if (!this.stopped) { this.changed(); } }
   private cancelTimer(): void {
@@ -663,10 +700,10 @@ export class EditorDraftCoordinator {
   }
   private schedule(): void {
     this.cancelTimer();
-    if (this.stopped || this.paused || this.outcomeUnknown || this.journalConflict || this.saving || !this.dirty) { return; }
+    if (this.stopped || this.paused || this.outcomeUnknown || this.journalConflict || this.saving || this.inspecting || !this.dirty) { return; }
     this.timer = setTimeout(() => {
       this.timer = -1;
-      if (this.stopped || this.paused || this.outcomeUnknown || this.journalConflict || this.saving || !this.dirty) { return; }
+      if (this.stopped || this.paused || this.outcomeUnknown || this.journalConflict || this.saving || this.inspecting || !this.dirty) { return; }
       // start() stores and publishes the failure before rejecting. Automatic
       // saves expose it through state; explicit flush/retry preserve rejection.
       this.start(false).catch(() => {});
@@ -711,41 +748,47 @@ export class EditorDraftCoordinator {
     this.inFlight = this.perform(retry); this.notify(); return this.inFlight;
   }
 
+  private confirmReceipt(record: DraftRecord, frozen: Values, inspecting: boolean): void {
+    validateRecord(record, inspecting);
+    const priorLink = this.ownedConfirmed?.fork_link;
+    const priorBusiness = this.ownedConfirmed?.business_link;
+    if (!!priorLink !== !!record.fork_link || priorLink && record.fork_link && !sameForkLink(priorLink, record.fork_link) ||
+      priorLink && record.scope.source !== this.ownedScope.source || record.fork_retirement || record.business_retirement ||
+      !!priorBusiness !== !!record.business_link ||
+      priorBusiness && record.business_link && !sameBusinessLink(priorBusiness, record.business_link) ||
+      priorBusiness && record.scope.source !== this.ownedScope.source) {
+      throw new Error('Draft receipt changed development lineage');
+    }
+    for (const asset of record.assets ?? []) {
+      const prior = this.ownedConfirmed?.assets.find((pin: StoredAsset): boolean => pin.selection.asset_id === asset.selection.asset_id);
+      if (prior && (prior.display_name !== asset.display_name || prior.media_type !== asset.media_type ||
+        prior.byte_length !== asset.byte_length || prior.sha256 !== asset.sha256)) {
+        throw new Error('Draft receipt changed a confirmed asset');
+      }
+    }
+    const expectedScope = this.successorScope ?? this.ownedScope;
+    if (!sameScope(record.scope, expectedScope) ||
+      (inspecting || !!this.successorScope) && record.scope.source !== expectedScope.source || record.operation_id !== this.operation ||
+      !sameValues(record.values, frozen) || !record.active || !validGeneration(record.generation) ||
+      record.generation !== nextGeneration(this.expected) || !validGeneration(record.current_generation)) {
+      throw new Error('Draft receipt differs from original request');
+    }
+    if (!record.current_active || record.current_generation !== record.generation) {
+      if (!inspecting) { this.journalConflict = true; }
+      throw new Error('Draft journal advanced during save');
+    }
+    this.ownedConfirmed = copyRecord(record); this.baseline = frozen; this.ownedScope = expectedScope;
+    this.journalGeneration = record.generation; this.serialized = undefined; this.frozen = undefined; this.successorScope = undefined;
+    this.outcomeUnknown = false; this.lastError = '';
+  }
+
   private async perform(retry: boolean): Promise<DraftRecord> {
     const wasUnknown = this.outcomeUnknown, frozen = copyValues(this.frozen as Values);
     let scheduleNext = false;
     try {
       const record = await this.send(this.serialized as string);
-      this.requireOpen(); validateRecord(record);
-      const priorLink = this.ownedConfirmed?.fork_link;
-      const priorBusiness = this.ownedConfirmed?.business_link;
-      if (!!priorLink !== !!record.fork_link || priorLink && record.fork_link && !sameForkLink(priorLink, record.fork_link) ||
-        priorLink && record.scope.source !== this.ownedScope.source || record.fork_retirement || record.business_retirement ||
-        !!priorBusiness !== !!record.business_link ||
-        priorBusiness && record.business_link && !sameBusinessLink(priorBusiness, record.business_link) ||
-        priorBusiness && record.scope.source !== this.ownedScope.source) {
-        throw new Error('Draft receipt changed development lineage');
-      }
-      for (const asset of record.assets ?? []) {
-        const prior = this.ownedConfirmed?.assets.find((pin: StoredAsset): boolean => pin.selection.asset_id === asset.selection.asset_id);
-        if (prior && (prior.display_name !== asset.display_name || prior.media_type !== asset.media_type ||
-          prior.byte_length !== asset.byte_length || prior.sha256 !== asset.sha256)) {
-          throw new Error('Draft receipt changed a confirmed asset');
-        }
-      }
-      const expectedScope = this.successorScope ?? this.ownedScope;
-      if (!sameScope(record.scope, expectedScope) ||
-        this.successorScope && record.scope.source !== expectedScope.source || record.operation_id !== this.operation ||
-        !sameValues(record.values, frozen) || !record.active || !validGeneration(record.generation) ||
-        record.generation !== nextGeneration(this.expected) || !validGeneration(record.current_generation)) {
-        throw new Error('Draft receipt differs from original request');
-      }
-      if (!record.current_active || record.current_generation !== record.generation) {
-        this.journalConflict = true; throw new Error('Draft journal advanced during save');
-      }
-      this.ownedConfirmed = copyRecord(record); this.baseline = frozen; this.ownedScope = expectedScope;
-      this.journalGeneration = record.generation; this.serialized = undefined; this.frozen = undefined; this.successorScope = undefined;
-      this.outcomeUnknown = false; this.lastError = ''; scheduleNext = !retry; this.notify();
+      this.requireOpen(); this.confirmReceipt(record, frozen, false);
+      scheduleNext = !retry; this.notify();
       return copyRecord(record);
     } catch (error) {
       if (!this.stopped) {

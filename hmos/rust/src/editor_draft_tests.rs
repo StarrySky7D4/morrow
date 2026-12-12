@@ -77,6 +77,110 @@ fn private_journal(host: &HostRuntime, request: &proto::WriteRequest) -> CardRec
         .unwrap()
 }
 
+fn inspection_request(value: &serde_json::Value) -> crate::Request {
+    let wire = value.to_string();
+    let mut outer: crate::Request = serde_json::from_str(&wire).unwrap();
+    outer.transport_json = wire;
+    outer
+}
+
+fn inspection_wire(write: &proto::WriteRequest) -> serde_json::Value {
+    serde_json::json!({"action": "draft_inspect_write", "draft": {
+        "card_id": write.card_id, "draft_id": write.draft_id,
+        "source_kind": write.source_kind, "source_revision": write.source_revision.to_string(),
+        "expected_generation": write.expected_generation.to_string(),
+        "operation_id": write.operation_id, "source_task_operation": write.source_task_operation,
+        "values": crate::draft_bridge::Values::from(write.values.as_ref().unwrap()),
+        "assets": write.assets.iter().map(crate::draft_bridge::AssetSelection::from).collect::<Vec<_>>(),
+    }})
+}
+
+#[test]
+fn inspect_write_only_returns_the_matching_current_snapshot_without_writes() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("hmos-development.sqlite");
+    let mut engine = crate::Engine::open(&path).unwrap();
+    let original = request("inspect-original", 0);
+    let wire = inspection_wire(&original);
+    let pending = engine.host.store_local().pending_usage().unwrap();
+    let absent = engine.execute(inspection_request(&wire)).unwrap();
+    assert!(absent.ok && absent.drafts.is_empty());
+    assert_eq!(absent.effect, "not_committed");
+    assert_eq!(engine.host.store_local().pending_usage().unwrap(), pending);
+    assert!(matches!(engine.host.store_local().lookup(&original.operation_id).unwrap(), Lookup::Absent));
+    assert!(read(&engine.host, &original.card_id, &original.draft_id).unwrap().is_none());
+
+    let mut save_wire = wire.clone();
+    save_wire["action"] = "draft_save".into();
+    let saved = engine.execute(inspection_request(&save_wire)).unwrap();
+    assert_eq!(saved.drafts.len(), 1);
+    drop(engine);
+
+    let mut engine = crate::Engine::open(&path).unwrap();
+    let before = private_journal(&engine.host, &original).encode();
+    let pending = engine.host.store_local().pending(0, 128).unwrap();
+    let matched = engine.execute(inspection_request(&wire)).unwrap();
+    assert_eq!(matched.effect, "not_committed");
+    assert_eq!(serde_json::to_value(&matched.drafts).unwrap(), serde_json::to_value(saved.drafts).unwrap());
+    assert!(matched.cards.is_empty() && matched.imports.is_empty());
+    for (field, replacement) in [
+        ("/draft/operation_id", serde_json::json!("other-op")),
+        ("/draft/expected_generation", serde_json::json!("1")),
+        ("/draft/values/title/text", serde_json::json!("forged")),
+        ("/draft/values/description/selection_base", serde_json::json!(1)),
+        ("/draft/assets", serde_json::json!([{"origin": 2, "asset_id": "other", "aliases": ["image"]}])),
+    ] {
+        let mut changed = wire.clone();
+        *changed.pointer_mut(field).unwrap() = replacement;
+        let result = engine.execute(inspection_request(&changed)).unwrap();
+        assert!(result.ok && result.drafts.is_empty(), "{field}");
+        assert_eq!(result.effect, "not_committed");
+        assert!(!serde_json::to_string(&result).unwrap().contains("raw description"));
+    }
+    assert_eq!(private_journal(&engine.host, &original).encode(), before);
+    assert_eq!(engine.host.store_local().pending(0, 128).unwrap(), pending);
+    assert!(matches!(engine.host.store_local().lookup("other-op").unwrap(), Lookup::Absent));
+}
+
+#[test]
+fn inspect_write_never_returns_historical_or_retired_drafts() {
+    let (_directory, _path, mut host) = fixture();
+    let first = request("inspect-old", 0);
+    let second = request("inspect-current", 1);
+    save(&mut host, &first, || 1).unwrap();
+    save(&mut host, &second, || 1).unwrap();
+    assert!(inspect_write(&host, &first).unwrap().is_none());
+    assert!(inspect_write(&host, &second).unwrap().is_some());
+    discard(&mut host, &second.card_id, &second.draft_id, 2, "inspect-retire", || 1).unwrap();
+    let retired = private_journal(&host, &second).encode();
+    assert!(inspect_write(&host, &second).unwrap().is_none());
+    assert_eq!(private_journal(&host, &second).encode(), retired);
+}
+
+#[test]
+fn inspect_write_rejects_mixed_envelopes_and_invalid_generations() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut engine = crate::Engine::open(&directory.path().join("hmos-development.sqlite")).unwrap();
+    let original = request("inspect-invalid", 0);
+    let wire = inspection_wire(&original);
+    for (field, extra) in [
+        ("id", serde_json::json!("outer-card")),
+        ("operation", serde_json::json!("")),
+        ("flag", serde_json::json!(false)),
+        ("fork", serde_json::Value::Null),
+    ] {
+        let mut invalid = wire.clone();
+        invalid[field] = extra;
+        assert_eq!(engine.execute(inspection_request(&invalid)).unwrap_err(), "DraftInspectionOuterFields");
+    }
+    for generation in ["01", "18446744073709551615"] {
+        let mut invalid = wire.clone();
+        invalid["draft"]["expected_generation"] = generation.into();
+        assert!(engine.execute(inspection_request(&invalid)).is_err());
+    }
+    assert!(matches!(engine.host.store_local().lookup(&original.operation_id).unwrap(), Lookup::Absent));
+}
+
 #[test]
 fn task_receipt_advances_the_existing_draft_and_keeps_exact_history() {
     let (_directory, path, mut host) = fixture();
@@ -101,6 +205,14 @@ fn task_receipt_advances_the_existing_draft_and_keeps_exact_history() {
     assert_eq!(advanced.slot.source_card, current.encode());
     assert_eq!(advanced.slot.generation, 2);
     assert_eq!(advanced.slot.request.as_ref().unwrap().values, first.values);
+    let mut wire = inspection_wire(&follow);
+    assert_eq!(engine.execute(inspection_request(&wire)).unwrap().drafts.len(), 1);
+    // This field is deliberately absent from the public View. The stored
+    // request must still prove which task mutation advanced the source.
+    for operation in ["other-task", ""] {
+        wire["draft"]["source_task_operation"] = operation.into();
+        assert!(engine.execute(inspection_request(&wire)).unwrap().drafts.is_empty());
+    }
     drop(engine);
 
     let mut host = reopen(&path);

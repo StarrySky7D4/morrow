@@ -789,6 +789,20 @@ pub fn read(host: &HostRuntime, card: &str, draft: &str) -> Result<Option<DraftR
         repeated: false,
     }))
 }
+/// Only a matching live snapshot can settle a lost draft-write reply. Absence
+/// or a newer generation says nothing about whether the earlier write ran.
+pub(crate) fn inspect_write(host: &HostRuntime, request: &proto::WriteRequest) -> Result<Option<DraftRecord>> {
+    phase_request(request)?;
+    let current = read(host, &request.card_id, &request.draft_id)?;
+    Ok(current.filter(|record| {
+        record.slot.active
+            && record.current_active
+            && record.current_generation == record.slot.generation
+            && request.expected_generation.checked_add(1) == Some(record.slot.generation)
+            // Compare the complete request before projecting fields into a View.
+            && record.slot.request.as_ref() == Some(request)
+    }))
+}
 /// Immutable operation view with real current-journal observations. Callers
 /// must separately verify their intent/plan proof before adopting its values.
 /// This read authorizes no ordinary writes, exports, or old-draft reactivation.

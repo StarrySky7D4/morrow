@@ -30,7 +30,20 @@ const retirementModel = { exports: {}, require(name) {
 } };
 vm.runInNewContext(compile(fs.readFileSync(retirementPath, 'utf8'), retirementPath), retirementModel);
 const { DraftReviewRetirement } = retirementModel.exports;
+function previewModel(name) {
+  const source = path.join(path.dirname(modelPath), name + '.ets');
+  const context = { exports: {}, setTimeout, clearTimeout, require(dep) {
+    assert.equal(dep, './EditorDraft'); return draftModel.exports;
+  } };
+  vm.runInNewContext(compile(fs.readFileSync(source, 'utf8'), source), context);
+  return context.exports;
+}
+const markdown = previewModel('Markdown');
+const { ImageReadTarget } = previewModel('VerifiedImages');
+const { storedAssetView } = previewModel('Attachments');
 const methods = ['draftActionsAvailable', 'activeDraftSnapshot', 'sameDraftSnapshot', 'inspectDraft',
+  'canUseReviewBody', 'reviewChanged', 'toggleReviewBody', 'previewedDraft', 'updateMarkdown', 'updateInlineImages',
+  'openInlineImage', 'bodyPreviewCanSplit',
   'refreshChangedDraft', 'attachmentReadRequest', 'pendingReviewRetirement', 'canRetireReviewedDraft',
   'confirmReviewedDraftRetirement', 'retireReviewedDraft', 'inspectReviewedDraftRetirement', 'finishReviewedDraftRetirement'];
 const viewSource = compile('export class ReviewPage {\n' + methods.map(name => member(name)).join('\n') + '\n}', 'index-draft-review.ts');
@@ -56,6 +69,7 @@ function harness(reply) {
   const reads = [], restored = [], dialogs = [];
   const context = {
     exports: {}, validateRecord, validGeneration, Command, DraftReviewRetirement, DraftSaveFailure,
+    ...markdown, ImageReadTarget, storedAssetView,
     util: { generateRandomUUID: () => 'review-retire-operation' },
     workbench: { async send(wire) { const cmd = JSON.parse(wire); reads.push(cmd); return reply(cmd); } },
   };
@@ -69,6 +83,86 @@ function harness(reply) {
   });
   return { page, reads, restored, dialogs };
 }
+
+function previewPage(t, request) {
+  const { page, reads, restored } = harness(() => { throw new Error('Unexpected draft request'); });
+  const targets = [], opened = [];
+  Object.assign(page, {
+    draftReview: fixture(), topStudioDialog: () => 'drafts', cards: [], description: 'unrelated live editor',
+    editorAssets: [{ id: 'asset-1', name: 'not-the-same.png' }], previewReviewBody: false,
+    markdownDoc: new markdown.MarkdownDoc(), inlineImages: { update(rows) { targets.push(JSON.parse(JSON.stringify(rows))); } },
+    previewAttachment(...args) { opened.push(args); },
+  });
+  page.markdown = new markdown.MarkdownPreviewCoordinator(request, () => {
+    page.markdownDoc = page.markdown.doc || new markdown.MarkdownDoc();
+    page.updateInlineImages();
+  }, 0);
+  t.after(() => { page.markdown.dispose(); assert.deepEqual(reads, []); assert.deepEqual(restored, []); });
+  return { page, targets, opened };
+}
+
+function imageDocument() {
+  const block = new markdown.MarkdownBlock();
+  block.runs = [Object.assign(new markdown.MarkdownRun(), { image: true, text: 'saved', href: 'attachment:fixture.png' })];
+  return { blocks: [block] };
+}
+
+test('review renders only its pinned image and never acquires an editor or changes the saved input', async t => {
+  const calls = [];
+  const { page, targets, opened } = previewPage(t, async text => { calls.push(text); return imageDocument(); });
+  const saved = page.draftReview, before = JSON.stringify(saved);
+  page.studioDialogWidth = () => 670;
+  assert.equal(page.bodyPreviewCanSplit(), true);
+  page.studioDialogWidth = () => 669;
+  assert.equal(page.bodyPreviewCanSplit(), false);
+  page.toggleReviewBody(saved);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(calls, [saved.values.description.text]);
+  assert.equal(page.markdown.scope, 'review:test-library:' + saved.request_sha256);
+  const [target] = targets.at(-1);
+  assert.deepEqual(JSON.parse(target.request), { action: 'draft_asset_export', id: 'card-1',
+    draft_id: 'draft-1', generation: '3', attachment_id: 'asset-1' });
+  assert.equal(target.sha256, saved.assets[0].sha256);
+  assert.equal(target.byte_length, '12');
+  page.openInlineImage('asset-1', saved);
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0][0].name, 'fixture.png');
+  assert.equal(opened[0][1], undefined);
+  assert.equal(opened[0][2], saved);
+  page.toggleReviewBody(saved);
+  page.openInlineImage('asset-1', saved);
+  assert.equal(opened.length, 1);
+  assert.deepEqual(targets.at(-1), []);
+  assert.equal(JSON.stringify(saved), before);
+  assert.equal(page.description, 'unrelated live editor');
+});
+
+test('switching to a new generation invalidates a pending preview and all old controls, including empty text', async t => {
+  let finish;
+  const { page, targets, opened } = previewPage(t, () => new Promise(resolve => { finish = resolve; }));
+  const old = page.draftReview;
+  page.toggleReviewBody(old);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  const next = fixture();
+  next.generation = next.current_generation = '4';
+  next.request_sha256 = 'd'.repeat(64); next.values.description.text = '  ';
+  page.draftReview = next;
+  page.reviewChanged();
+  assert.equal(page.previewReviewBody, false);
+  page.toggleReviewBody(old);
+  assert.equal(page.previewReviewBody, false);
+  page.toggleReviewBody(next);
+  assert.equal(page.markdown.loading, false);
+  page.openInlineImage('asset-1', old);
+  assert.deepEqual(opened, []);
+  finish(imageDocument());
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.markdown.doc, undefined);
+  assert.ok(targets.every(rows => rows.length === 0));
+  page.draftReview = undefined;
+  page.reviewChanged();
+  assert.equal(page.previewReviewBody, false);
+});
 
 test('review reads the saved input, and Resume rechecks the same record before invoking the editor', async () => {
   const record = fixture();
