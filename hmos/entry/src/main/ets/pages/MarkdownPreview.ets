@@ -2,6 +2,8 @@ import { SelectionContainer, SelectionContainerAttribute, SelectionContainerCont
   SelectionContainerTextJoinStyle } from '@kit.ArkUI';
 import { MarkdownDoc, MarkdownBlock, MarkdownQuote, MarkdownSection, MarkdownRun, MarkdownRow, MarkdownAttachment,
   MarkdownCellLayout, markdownRunGroups, markdownSections, markdownTableCells, markdownTableColumns, resolveMarkdownImage } from '../model/Markdown';
+import { MarkdownTextStyle, markdownBlockStyle, markdownBody, markdownCellAlignment, markdownCode,
+  markdownCodeText, markdownTableHead } from '../model/MarkdownPreviewStyle';
 import { VerifiedImageView } from '../model/VerifiedImages';
 import { alpha } from '../model/Appearance';
 import { uiText } from '../model/UiStrings';
@@ -145,7 +147,6 @@ export struct MarkdownPreview {
     return this.images.find((value: VerifiedImageView): boolean => value.id === this.attachmentId(run));
   }
   private localImageFailure(id: string, path: string): () => void { return (): void => this.imageError(id, path); }
-  private blockFontSize(block: MarkdownBlock): number { return block.kind === 'heading' ? [25, 21, 18, 16, 14, 13][Math.max(0, Math.min(5, block.level - 1))] : 13; }
   private cellAlign(value: string): TextAlign { return value === 'right' ? TextAlign.End : value === 'center' ? TextAlign.Center : TextAlign.Start; }
   private measureTable(index: number, area: Area): void {
     const width = Math.floor(Number(area.width));
@@ -155,20 +156,20 @@ export struct MarkdownPreview {
   }
 
   @Builder
-  Runs(runs: MarkdownRun[], size: number = 13, strong: boolean = false, alignment: TextAlign = TextAlign.Start) {
+  Runs(runs: MarkdownRun[], style: MarkdownTextStyle, alignment: TextAlign) {
     Text() {
       ForEach(runs, (run: MarkdownRun) => {
         Span(run.text)
-          .fontFamily(run.code ? 'monospace' : this.family).fontSize(run.code ? 12 : size)
-          .fontWeight(run.bold || strong ? FontWeight.Bold : FontWeight.Normal)
+          .fontFamily(run.code ? 'monospace' : this.family).fontSize(run.code ? markdownCode.size : style.size)
+          .fontWeight(run.bold ? 700 : run.code ? markdownCode.weight : style.weight)
+          .letterSpacing(run.code ? markdownCode.letterSpacing : style.letterSpacing)
           .fontStyle(run.italic ? FontStyle.Italic : FontStyle.Normal)
           .fontColor(run.href.length > 0 || run.code ? this.accent : this.ink)
-          .textBackgroundStyle({ color: run.code ? alpha(this.ink, .045) : Color.Transparent, radius: 3 })
           .decoration({ type: run.strike ? TextDecorationType.LineThrough : run.href || run.underline ?
             TextDecorationType.Underline : TextDecorationType.None })
           .onClick(() => { if (run.href && !run.href.startsWith('attachment:')) { this.openLink(run.href); } })
       })
-    }.fontSize(size).lineHeight(size * 1.8).width('100%').textAlign(alignment)
+    }.fontSize(style.size).lineHeight(style.lineHeight).width('100%').textAlign(alignment)
   }
   @Builder
   ImageRun(run: MarkdownRun) {
@@ -195,10 +196,10 @@ export struct MarkdownPreview {
     }
   }
   @Builder
-  Content(runs: MarkdownRun[], size: number, strong: boolean, alignment: TextAlign = TextAlign.Start) {
+  Content(runs: MarkdownRun[], style: MarkdownTextStyle, alignment: TextAlign) {
     ForEach(markdownRunGroups(runs), (group: MarkdownRun[]) => {
       if (group[0].image) { this.ImageRun(group[0]) }
-      else { this.Runs(group, size, strong, alignment) }
+      else { this.Runs(group, style, alignment) }
     }, (_group: MarkdownRun[], index: number): string => index.toString())
   }
   @Builder
@@ -209,8 +210,9 @@ export struct MarkdownPreview {
           ForEach(block.rows, (row: MarkdownRow, rowIndex: number) => {
             Flex({ alignItems: ItemAlign.Stretch }) {
               ForEach(markdownTableCells(row, columns.length), (cell: MarkdownCellLayout) => {
-                Column({ space: 8 }) {
-                  this.Content(cell.runs, 13, row.header, this.cellAlign(block.alignments[cell.column]))
+                Column({ space: blockSpacing }) {
+                  this.Content(cell.runs, row.header ? markdownTableHead : markdownBody,
+                    this.cellAlign(markdownCellAlignment(block.alignments[cell.column], row.header)))
                 }.layoutWeight(cell.span).padding(9).alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.Center)
                   .border({ width: { right: 1, bottom: 1 }, color: this.line })
                   .id('markdown-table-cell:' + rowIndex.toString() + ':' + cell.column.toString())
@@ -235,15 +237,18 @@ export struct MarkdownPreview {
     const step = Math.min(listItemGutter, available / Math.max(1, this.deepestList - 1));
     return Math.max(0, indent - 1) * step;
   }
+  private quotePadding(depth: number): Padding {
+    return { left: depth < 4 ? 12 : 4, right: depth < 4 ? 12 : 0, top: 4, bottom: 4 };
+  }
   @Builder
-  private ListMarker(marker: string, indent: number) {
+  private ListMarker(marker: string, indent: number, lineHeight: number) {
     if (marker === '☑' || marker === '☐') {
       Text(String.fromCodePoint(marker === '☑' ? 0xe157 : 0xe158))
-        .fontFamily('MorrowIcons').fontSize(14).lineHeight(23.4).fontColor(this.accent).width(listItemGutter)
+        .fontFamily('MorrowIcons').fontSize(14).lineHeight(lineHeight).fontColor(this.accent).width(listItemGutter)
         .padding({ right: listMarkerPadding }).textAlign(TextAlign.Center)
         .accessibilityText(marker).copyOption(CopyOptions.None)
     } else if (marker.length > 0) {
-      Text(marker).fontSize(13).fontFamily(this.family).lineHeight(23.4).width(listItemGutter)
+      Text(marker).fontSize(markdownBody.size).fontFamily(this.family).lineHeight(lineHeight).width(listItemGutter)
         .fontColor(this.ink).padding({ right: listMarkerPadding })
         .textAlign(marker.endsWith('.') ? TextAlign.End : TextAlign.Center).copyOption(CopyOptions.None)
     } else if (indent > 0) {
@@ -253,21 +258,22 @@ export struct MarkdownPreview {
   @Builder
   private Block(block: MarkdownBlock, index: number, indent: number, legacyQuote: number) {
     Row() {
-      this.ListMarker(block.marker, indent)
-      Column({ space: 8 }) {
+      this.ListMarker(block.marker, indent, markdownBlockStyle(block).lineHeight)
+      Column({ space: blockSpacing }) {
         if (block.kind === 'rule') { Divider().color(this.line).margin({ top: 6, bottom: 6 }) }
         else if (block.kind === 'table') { this.Table(block, index, markdownTableColumns(block)) }
         else if (block.kind === 'code') {
           if (block.language) { Text(block.language).fontSize(10).fontColor(this.muted).copyOption(CopyOptions.None) }
           Scroll() {
-            Text(block.runs.map((run: MarkdownRun) => run.text).join('')).fontFamily('monospace').fontSize(12)
-              .fontColor(this.accent).lineHeight(20).width(LayoutPolicy.wrapContent)
+            Text(markdownCodeText(block.runs)).fontFamily('monospace').fontSize(markdownCode.size)
+              .fontColor(this.accent).lineHeight(markdownCode.lineHeight).letterSpacing(markdownCode.letterSpacing)
+              .width(LayoutPolicy.wrapContent)
               .id('markdown-code-text:' + index.toString())
           }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).scrollBarColor(this.line)
             .width('100%').height(LayoutPolicy.wrapContent).align(Alignment.TopStart).id('markdown-code-scroll:' + index.toString())
-        } else { this.Content(block.runs, this.blockFontSize(block), block.kind === 'heading', this.cellAlign(block.alignments[0])) }
+        } else { this.Content(block.runs, markdownBlockStyle(block), this.cellAlign(block.alignments[0])) }
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        .padding(block.kind === 'code' ? 8 : legacyQuote > 0 ? 12 : 0)
+        .padding(block.kind === 'code' ? 8 : legacyQuote > 0 ? this.quotePadding(legacyQuote - 1) : 0)
         .backgroundColor(block.kind === 'code' ? alpha(this.ink, .045) : legacyQuote > 0 ? alpha(this.accent, .065) : Color.Transparent)
         .borderRadius(block.kind === 'code' ? 12 : 0)
         .border({ width: { left: legacyQuote > 0 ? 3 : 0 }, color: this.accent })
@@ -277,13 +283,13 @@ export struct MarkdownPreview {
   @Builder
   private Quote(section: MarkdownSection, quote: MarkdownQuote, indent: number, depth: number) {
     Row() {
-      this.ListMarker(quote.marker, indent)
+      this.ListMarker(quote.marker, indent, markdownBody.lineHeight)
       Column({ space: blockSpacing }) {
         ForEach(section.children, (child: MarkdownSection) => {
           this.Section(child, quote.indent, depth + 1)
         }, (child: MarkdownSection): string => (child.quote ? 'quote:' : 'block:') + child.index)
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        .padding({ left: depth < 4 ? 12 : 4, right: depth < 4 ? 12 : 0, top: 4, bottom: 4 })
+        .padding(this.quotePadding(depth))
         .backgroundColor(alpha(this.accent, .065)).border({ width: { left: 3 }, color: this.accent })
         .id('markdown-quote:' + section.index.toString())
     }.width('100%').alignItems(VerticalAlign.Top).padding({ left: this.listInset(indent) })

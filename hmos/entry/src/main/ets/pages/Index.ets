@@ -190,7 +190,7 @@ class AfterLayoutFrame extends FrameCallback {
   onFrame(_time: number): void {}
   onIdle(_time: number): void { this.restore(); }
 }
-interface TaskMenuEntry extends MenuElement { glyph: number; }
+interface ActionMenuEntry extends MenuElement { glyph: number; }
 interface DetailTaskInput { incarnation: number; taskId: string; source: string; text: string; composing: boolean; }
 interface TaskConfirmation {
   command: Command;
@@ -1081,9 +1081,9 @@ struct Index {
     if (this.keyboardMenuAnchor === anchor) { this.keyboardMenuAnchor = ''; }
   }
   private workbenchMenuOpen(): boolean {
-    return this.keyboardMenuAnchor === 'editor-recovery' || this.keyboardMenuAnchor.startsWith('workbench-menu:') ||
-      this.keyboardMenuAnchor.startsWith('card:') || this.keyboardMenuAnchor.startsWith('saved-task:') ||
-      this.keyboardMenuAnchor === 'daily' || this.keyboardMenuAnchor.startsWith('daily:');
+    // Native right-click menus handle Escape and release their own anchor on dismissal.
+    return !!this.keyboardMenuAnchor && !this.keyboardMenuAnchor.startsWith('card-context:') &&
+      !this.keyboardMenuAnchor.startsWith('surface-context:');
   }
   private openWorkbenchMenu(anchor: string): void {
     if (!this.keyboardMenuAnchor && this.workbenchShortcutAvailable()) { this.keyboardMenuAnchor = anchor; }
@@ -6096,7 +6096,7 @@ struct Index {
   private async copyTask(c: CardView, task: TaskView, owner: string, epoch: number): Promise<void> {
     if (!this.taskContextCurrent(c, task, owner, epoch)) { return; }
     try { await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, task.text)); }
-    catch (_) { if (this.taskContextCurrent(c, task, owner, epoch)) { this.message = this.t('未能复制'); } }
+    catch (_) { if (this.taskContextCurrent(c, task, owner, epoch)) { this.message = this.t('复制失败'); } }
   }
   private renderedTaskEpoch(owner: string, epoch: number): number {
     // The live editor can receive a caret event after the task row mounts.
@@ -6117,14 +6117,14 @@ struct Index {
     this.keyboardMenuAnchor = this.taskMenuAnchor(c, task, owner);
     return true;
   }
-  private taskMenu(c: CardView, task: TaskView, owner: string, epoch: number, liveEditorInput: boolean = false): TaskMenuEntry[] {
+  private taskMenu(c: CardView, task: TaskView, owner: string, epoch: number, liveEditorInput: boolean = false): ActionMenuEntry[] {
     if (!this.hasVersionedTasks(c) || c.deleted) { return []; }
     const inputEpoch = (): number => liveEditorInput ? this.renderedTaskEpoch(owner, epoch) : epoch;
     const current = (): boolean => this.taskMenuCurrent(c, task, owner, inputEpoch()) &&
       (!this.keyboardMenuAnchor || this.keyboardMenuAnchor === this.taskMenuAnchor(c, task, owner));
     // Compare the full card only once per menu build, then recheck at selection time.
     const present = current(), writable = present && this.taskWriteReady(c, owner);
-    const option = (label: string, glyph: number, run: () => void, available: boolean = true, copy: boolean = false): TaskMenuEntry => {
+    const option = (label: string, glyph: number, run: () => void, available: boolean = true, copy: boolean = false): ActionMenuEntry => {
       const enabled = available && (copy ? present : writable);
       return { value: this.t(label), glyph, enabled, action: (): void => {
         if (enabled && current() && (copy || this.taskWriteReady(c, owner))) {
@@ -6133,7 +6133,7 @@ struct Index {
         }
       } };
     };
-    const items: TaskMenuEntry[] = [];
+    const items: ActionMenuEntry[] = [];
     if (task.completion === 2 || task.completion === 0) {
       items.push(option('确认已完成', 0xe15a, (): void => { this.taskAction(c, task, true, owner, inputEpoch()); }));
     }
@@ -6371,10 +6371,10 @@ struct Index {
       }
     }.width('100%').id(this.savedTaskRowId(task, owner))
       .onKeyEvent((event: KeyEvent) => this.showTaskMenu(event, c, task, owner, epoch))
-      .bindContextMenuByResponseType(this.TaskActionMenu(this.savedTaskRowId(task, owner), this.taskMenu(c, task, owner, epoch, true)),
+      .bindContextMenuByResponseType(this.ActionMenu(this.savedTaskRowId(task, owner), this.taskMenu(c, task, owner, epoch, true)),
         ResponseType.RightClick, this.workbenchMenuOptions(this.taskMenuAnchor(c, task, owner)))
       .bindMenu(this.keyboardMenuAnchor === this.taskMenuAnchor(c, task, owner),
-        this.TaskActionMenu(this.savedTaskRowId(task, owner), this.taskMenu(c, task, owner, epoch, true)),
+        this.ActionMenu(this.savedTaskRowId(task, owner), this.taskMenu(c, task, owner, epoch, true)),
         this.workbenchMenuOptions(this.taskMenuAnchor(c, task, owner), Placement.BottomLeft))
       .onVisibleAreaChange([0], (visible: boolean): void => this.rememberSavedTaskRow(this.savedTaskRowId(task, owner), visible))
       .onDisAppear((): void => {
@@ -6656,8 +6656,8 @@ struct Index {
       this.orderRevision.toString(), this.queryPhase, this.queryIds.join(','), this.queryRefreshing.toString()]);
   }
   private canOrderCards(): boolean {
-    return this.pageAlive && this.foreground && this.ready && !!cardOrderPage(this.section) && !this.busy && !this.pending && !this.editorOpen && !this.detailId &&
-      !this.draftsOpen && !this.settingsSurfaceVisible() && !this.cardOrder.busy && !this.cardOrder.loading && this.queryPhase === 'ready' && !this.queryRefreshing;
+    return this.canSelectSort() && !!cardOrderPage(this.section) && this.builtinWritable &&
+      this.queryPhase === 'ready' && !this.queryRefreshing && !this.searchComposing;
   }
   private sortLabel(): string {
     const page = cardOrderPage(this.section);
@@ -6668,8 +6668,10 @@ struct Index {
     return this.t(value === '标题' ? '标题排序' : value);
   }
   private canSelectSort(): boolean {
-    return this.section === '回收站' ? this.pageAlive && this.ready && !this.busy && !this.pending && !this.editorOpen &&
-      !this.detailId && !this.cardOrder.busy && !this.cardOrder.loading : this.canOrderCards();
+    // Personal sort preferences are available even before the query has results.
+    return this.pageAlive && this.foreground && this.ready && (this.section === '回收站' || !!cardOrderPage(this.section)) &&
+      !this.busy && !this.pending && !this.editorOpen && !this.detailId && !this.draftsOpen && !this.settingsSurfaceVisible() &&
+      !this.orderWorking && !this.cardOrder.busy && !this.cardOrder.loading && !this.cardOrder.disposed;
   }
   private restoreCardOrder(): void {
     try {
@@ -6681,16 +6683,17 @@ struct Index {
   }
   private async selectCardSort(value: string): Promise<void> {
     if (!this.canSelectSort()) { return; }
-    const section = this.section; const page = cardOrderPage(section); const prior = this.sort;
-    this.sort = value === '自定义顺序' ? '默认顺序' : value;
+    const section = this.section; const page = cardOrderPage(section); const scope = this.libraryScope;
+    const prior = this.sort; const manual = value === '自定义顺序';
+    if (!page && manual) { return; }
+    this.sort = manual ? '默认顺序' : value;
     if (!page) { return; }
     try {
-      const saved = await this.cardOrder.select(page, value === '自定义顺序');
-      if (!saved && this.section === section) { this.sort = prior; }
+      if (await this.cardOrder.select(page, manual)) { return; }
     } catch (_) {
-      if (this.section === section) { this.sort = prior; }
-      if (this.pageAlive) { this.message = '卡片顺序未能保存：' + this.cardOrder.error; }
+      if (this.pageAlive && this.libraryScope === scope) { this.message = '卡片顺序未能保存：' + this.cardOrder.error; }
     }
+    if (this.pageAlive && this.libraryScope === scope && this.section === section) { this.sort = prior; }
   }
   private canNudge(c: CardView, delta: number): boolean {
     const index = this.workspaceCards.indexOf(this.section, c.id);
@@ -6700,11 +6703,10 @@ struct Index {
   private async moveCard(c: CardView, target: string, after: boolean, token: string, revision: number): Promise<void> {
     if (!this.canOrderCards() || !this.canChangeCard(c) || token !== this.cardViewToken() || revision !== this.cardOrder.revision) { return; }
     const page = cardOrderPage(this.section); if (!page) { return; }
-    const section = this.section;
     try {
+      // A drag or nudge enables manual order on this page only. Other pages keep their query sort.
       const saved = await this.cardOrder.move(page, c.id, target, after,
         this.pageCards().map((v: CardView): string => v.id), this.visibleCards().map((v: CardView): string => v.id), revision, token);
-      if (saved && this.pageAlive && this.section === section) { this.sort = '默认顺序'; }
       if (!saved && this.cardOrder.error && this.pageAlive) { this.message = '卡片顺序未能保存：' + this.cardOrder.error; }
     } catch (_) { if (this.pageAlive) { this.message = '卡片顺序未能保存：' + this.cardOrder.error; } }
   }
@@ -7173,16 +7175,21 @@ struct Index {
     return true;
   }
   private menuItem(label: string, allowed: () => boolean, action: () => void): MenuElement {
+    const enabled = allowed();
     return {
       value: this.t(label),
-      enabled: allowed(),
+      enabled,
       action: () => {
-        if (allowed()) {
+        if (enabled && allowed()) {
           this.keyboardMenuAnchor = '';
           action();
         }
       }
     };
+  }
+  private actionItem(label: string, glyph: number, allowed: () => boolean, action: () => void): ActionMenuEntry {
+    const item = this.menuItem(label, allowed, action);
+    return { value: item.value, glyph, enabled: item.enabled, action: item.action };
   }
   private editorRecoveryAvailable(): boolean {
     return this.workbenchShortcutAvailable() && !this.busy && !this.pending && !this.businessWorking &&
@@ -7217,6 +7224,14 @@ struct Index {
     const anchor = 'card-context:' + c.id;
     const options = this.workbenchMenuOptions(anchor);
     options.onWillAppear = (): void => this.openWorkbenchMenu(anchor);
+    return options;
+  }
+  private surfaceContextMenuOptions(id: string, settingsHome: boolean = false): ContextMenuOptions {
+    const anchor = 'surface-context:' + id;
+    const options = this.workbenchMenuOptions(anchor);
+    options.onWillAppear = (): void => {
+      if (!this.keyboardMenuAnchor && this.contextMenuAvailable(settingsHome)) { this.keyboardMenuAnchor = anchor; }
+    };
     return options;
   }
   private initialWorkbenchMenuItem(items: MenuElement[], selected: string): number {
@@ -7262,67 +7277,70 @@ struct Index {
     this.daily = complete ? [...retained, ...selected] : retained;
     this.persistAppearance();
   }
-  private dailyTaskMenu(id: string, settingsHome: boolean): TaskMenuEntry[] {
+  private dailyTaskMenu(id: string, settingsHome: boolean): ActionMenuEntry[] {
     const complete = !this.daily.includes(id);
-    const item = this.menuItem(complete ? '确认已完成' : '确认未完成',
+    return [this.actionItem(complete ? '确认已完成' : '确认未完成', complete ? 0xe15a : 0xef53,
       () => this.canChangeDaily(settingsHome, id) && this.daily.includes(id) !== complete,
-      () => this.setDailyCompletion([id], complete, settingsHome));
-    return [{ value: item.value, glyph: complete ? 0xe15a : 0xef53, enabled: item.enabled, action: item.action }];
+      () => this.setDailyCompletion([id], complete, settingsHome))];
   }
   @Builder
-  private TaskActionLabel(item: TaskMenuEntry) {
+  private ActionLabel(item: ActionMenuEntry) {
     Row({ space: 12 }) {
       this.Glyph(() => item.glyph, 18, () => this.ink())
       Text(item.value).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).fontColor(this.ink())
-        .constraintSize({ maxWidth: Math.min(226, this.viewportWidth - 108) })
+        .wordBreak(WordBreak.BREAK_WORD).constraintSize({ maxWidth: Math.min(226, this.viewportWidth - 108) })
     }.padding({ left: 12, right: 12, top: 8, bottom: 8 }).constraintSize({ minHeight: 48 })
       .opacity(item.enabled === false ? .38 : 1)
   }
   @Builder
-  private TaskActionMenu(anchor: string, items: TaskMenuEntry[]) {
+  private ActionMenu(anchor: string, items: ActionMenuEntry[]) {
     Menu() {
-      ForEach(items, (item: TaskMenuEntry, index: number) => {
-        MenuItem(this.TaskActionLabel(item)).enabled(item.enabled !== false)
+      ForEach(items, (item: ActionMenuEntry, index: number) => {
+        MenuItem(this.ActionLabel(item)).enabled(item.enabled !== false)
           .id('menu-option:' + anchor + ':' + index).accessibilityText(String(item.value))
           .defaultFocus(index === this.initialWorkbenchMenuItem(items, ''))
           .onClick((): void => { item.action(); })
-      }, (item: TaskMenuEntry): string => item.glyph.toString())
+      }, (item: ActionMenuEntry, index: number): string =>
+        index.toString() + ':' + item.glyph + ':' + String(item.value) + ':' + String(item.enabled))
     }.radius(this.round(12)).backgroundColor(this.surface())
   }
-  private surfaceMenu(id: string, settingsHome: boolean = false): MenuElement[] {
-    const section = this.section;
+  private surfaceMenu(id: string, settingsHome: boolean = false): ActionMenuEntry[] {
+    const section = this.section, library = this.libraryScope;
     const summary = summaryMaterialIds.includes(id);
-    const sameSection = (): boolean => summary ? summaryMaterialId(this.section) === id : id !== 'empty' || this.section === section;
+    const sameSection = (): boolean => library === this.libraryScope && section === this.section &&
+      (!summary || summaryMaterialId(this.section) === id);
     const current = (): boolean => sameSection() && this.contextMenuAvailable(settingsHome);
-    const writable = (): boolean => sameSection() && this.canUseSurfaceAction(settingsHome);
-    const items: MenuElement[] = [];
+    const writable = (): boolean => this.builtinWritable && sameSection() && this.canUseSurfaceAction(settingsHome);
+    const items: ActionMenuEntry[] = [];
     if (id === 'navigation') {
       for (const page of ['概览', '灵感', '进行中', '实验', '收藏', '回收站']) {
-        items.push(this.menuItem(this.label(page), current, () => this.navigate(page)));
+        items.push(this.actionItem(this.label(page), 0xf090, current, () => this.navigate(page)));
       }
     }
     if (id === 'hero' || id === 'empty' || summary) {
-      items.push(this.menuItem('新建灵感', () => this.builtinWritable && writable(), () => { this.newCard(); }));
+      items.push(this.actionItem('新建灵感', 0xe047, writable, () => { this.newCard(); }));
     }
     if (id === 'search' || summary) {
-      items.push(this.menuItem('清空搜索', () => current() && (this.search.length > 0 || this.searchComposing),
+      items.push(this.actionItem('清空搜索', 0xe568, () => current() && (this.search.length > 0 || this.searchComposing),
         () => this.clearWorkspaceSearch()));
     }
     if (id === 'quick') {
-      items.push(this.menuItem('新建灵感', () => this.canCaptureIdea(), () => { this.captureIdea(); }));
+      items.push(this.actionItem('新建灵感', 0xf22e, () => writable() && this.canCaptureIdea(), () => { this.captureIdea(); }));
     }
     if (id === 'daily') {
-      const dailyWritable = (): boolean => this.canChangeDaily(settingsHome);
-      items.push(this.menuItem('确认已完成', dailyWritable, () => this.setDailyCompletion(this.dailyTipIds(), true, settingsHome)));
-      items.push(this.menuItem('确认未完成', dailyWritable, () => this.setDailyCompletion(this.dailyTipIds(), false, settingsHome)));
+      const dailyWritable = (): boolean => sameSection() && this.canChangeDaily(settingsHome);
+      items.push(this.actionItem('确认已完成', 0xe1f7, dailyWritable, () => this.setDailyCompletion(this.dailyTipIds(), true, settingsHome)));
+      items.push(this.actionItem('确认未完成', 0xe531, dailyWritable, () => this.setDailyCompletion(this.dailyTipIds(), false, settingsHome)));
     }
     if (id === 'footer') {
       const show = !this.musicView.library.show_lyrics;
-      items.push(this.menuItem('底部显示歌词', () => writable() && this.musicView.canWrite,
+      items.push(this.actionItem('底部显示歌词', show ? 0xf06f9 : 0xe156,
+        () => writable() && this.musicView.canWrite && show !== this.musicView.library.show_lyrics,
         () => { this.musicAction('lyrics_toggle', '', show ? 1 : 0); }));
     }
     if (this.canConfigureMaterial(id)) {
-      items.push(this.menuItem('组件与卡片 · 独立设置', writable, () => this.beginMaterial(id)));
+      items.push(this.actionItem('组件与卡片 · 独立设置', 0xe683,
+        () => writable() && this.canConfigureMaterial(id), () => this.beginMaterial(id)));
     }
     return items;
   }
@@ -7377,9 +7395,10 @@ struct Index {
       })
       .borderRadius(this.glassCorner(26, 'panel:navigation')).border(this.glassBorder('navigation'))
       .id('component-menu-navigation').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'navigation'))
-      .bindContextMenuByResponseType(this.surfaceMenu('navigation'), ResponseType.RightClick)
-      .bindMenu(this.keyboardMenuAnchor === 'navigation', this.surfaceMenu('navigation'),
-        { onDisappear: () => this.keyboardMenuDismissed('navigation') })
+      .bindContextMenuByResponseType(this.ActionMenu('surface-context:navigation', this.surfaceMenu('navigation')),
+        ResponseType.RightClick, this.surfaceContextMenuOptions('navigation'))
+      .bindMenu(this.keyboardMenuAnchor === 'navigation',
+        this.ActionMenu('navigation', this.surfaceMenu('navigation')), this.workbenchMenuOptions('navigation', Placement.BottomLeft))
   }
   @Builder
   NavigationItem(section: string) {
@@ -7419,9 +7438,10 @@ struct Index {
       .onAreaChange((_, area: Area) => this.rememberSurface('corner-tips', 16, area))
       .border(this.material('corner-tips') ? this.glassBorder('corner-tips') : { width: 0, color: Color.Transparent })
       .id('component-menu-corner-tips').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'corner-tips'))
-      .bindContextMenuByResponseType(this.surfaceMenu('corner-tips'), ResponseType.RightClick)
-      .bindMenu(this.keyboardMenuAnchor === 'corner-tips', this.surfaceMenu('corner-tips'),
-        { onDisappear: () => this.keyboardMenuDismissed('corner-tips') })
+      .bindContextMenuByResponseType(this.ActionMenu('surface-context:corner-tips', this.surfaceMenu('corner-tips')),
+        ResponseType.RightClick, this.surfaceContextMenuOptions('corner-tips'))
+      .bindMenu(this.keyboardMenuAnchor === 'corner-tips',
+        this.ActionMenu('corner-tips', this.surfaceMenu('corner-tips')), this.workbenchMenuOptions('corner-tips', Placement.BottomLeft))
   }
   @Builder
   Header() {
@@ -7475,9 +7495,10 @@ struct Index {
         .onAreaChange((_, area: Area) => this.rememberSurface('search', 12, area))
         .border(this.glassBorder('search'))
         .id('component-menu-search').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'search'))
-        .bindContextMenuByResponseType(this.surfaceMenu('search'), ResponseType.RightClick)
-        .bindMenu(this.keyboardMenuAnchor === 'search', this.surfaceMenu('search'),
-          { onDisappear: () => this.keyboardMenuDismissed('search') })
+        .bindContextMenuByResponseType(this.ActionMenu('surface-context:search', this.surfaceMenu('search')),
+          ResponseType.RightClick, this.surfaceContextMenuOptions('search'))
+        .bindMenu(this.keyboardMenuAnchor === 'search',
+          this.ActionMenu('search', this.surfaceMenu('search')), this.workbenchMenuOptions('search', Placement.BottomLeft))
       this.WorkspaceKeyboardToggle('workspace-soft-keyboard', () => this.workbenchShortcutAvailable())
       Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf7ef, 19, () => this.muted()) }
         .width(40).height(38).backgroundColor(Color.Transparent).id('workspace-drafts').focusOnTouch(true)
@@ -7556,9 +7577,10 @@ struct Index {
       .onAreaChange((_, area: Area) => this.rememberSurface('hero', 23, area))
       .border(this.glassBorder('hero'))
       .id('component-menu-hero').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'hero'))
-      .bindContextMenuByResponseType(this.surfaceMenu('hero'), ResponseType.RightClick)
-      .bindMenu(this.keyboardMenuAnchor === 'hero', this.surfaceMenu('hero'),
-        { onDisappear: () => this.keyboardMenuDismissed('hero') })
+      .bindContextMenuByResponseType(this.ActionMenu('surface-context:hero', this.surfaceMenu('hero')),
+        ResponseType.RightClick, this.surfaceContextMenuOptions('hero'))
+      .bindMenu(this.keyboardMenuAnchor === 'hero',
+        this.ActionMenu('hero', this.surfaceMenu('hero')), this.workbenchMenuOptions('hero', Placement.BottomLeft))
   }
   private introText(): string {
     return this.section === '灵感' ? '先接住，再整理。把值得继续的念头转成小项目。' :
@@ -7604,13 +7626,16 @@ struct Index {
       .onAreaChange((_, area: Area) => this.rememberSurface(id, 20, area))
       .borderRadius(this.glassCorner(20, 'panel:' + id)).border(this.glassBorder(id))
       .id('component-menu-summary').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, id))
-      .bindContextMenuByResponseType(this.surfaceMenu(id), ResponseType.RightClick)
-      .bindMenu(this.keyboardMenuAnchor === id, this.surfaceMenu(id),
-        { onDisappear: () => this.keyboardMenuDismissed(id) })
+      .bindContextMenuByResponseType(this.ActionMenu('surface-context:' + id, this.surfaceMenu(id)),
+        ResponseType.RightClick, this.surfaceContextMenuOptions(id))
+      .bindMenu(this.keyboardMenuAnchor === id,
+        this.ActionMenu(id, this.surfaceMenu(id)), this.workbenchMenuOptions(id, Placement.BottomLeft))
   }
   private cardSortItems(): MenuElement[] {
+    const section = this.section; const scope = this.libraryScope;
     return ['自定义顺序', '默认顺序', '收藏优先', '标题'].map((value: string): MenuElement =>
-      this.menuItem(this.localizedSort(value), () => this.canSelectSort() && (value !== '自定义顺序' || this.canOrderCards()),
+      this.menuItem(this.localizedSort(value), () => this.section === section && this.libraryScope === scope &&
+        this.canSelectSort() && (value !== '自定义顺序' || !!cardOrderPage(section)),
         () => { this.selectCardSort(value); }));
   }
   @Builder
@@ -7673,38 +7698,41 @@ struct Index {
     const title = c.title?.trim() || this.t('还没起名字的想法');
     return this.t(c.favorite ? '取消收藏 {title}' : '收藏 {title}').split('{title}').join(title);
   }
-  private cardMenu(c: CardView): MenuElement[] {
-    const current = (): boolean => this.workbenchShortcutAvailable() && !this.workspaceQueryPending() &&
-      this.workspaceCards.indexOf(this.section, c.id) !== -1 &&
-      this.cards.find((card: CardView): boolean => card.id === c.id)?.source === c.source;
-    const canChange = (): boolean => current() && this.canChangeCard(c);
-    const items: MenuElement[] = [this.menuItem('查看详情', current, () => this.openDetail(c))];
+  private cardMenu(c: CardView): ActionMenuEntry[] {
+    const section = this.section, library = this.libraryScope;
+    const current = (): boolean => section === this.section && library === this.libraryScope &&
+      this.workbenchShortcutAvailable() && !this.workspaceQueryPending() && this.workspaceCards.indexOf(section, c.id) !== -1 &&
+      this.cards.some((card: CardView): boolean => card.id === c.id && card.source === c.source &&
+        card.revision === c.revision && card.deleted === c.deleted);
+    const writable = (): boolean => this.builtinWritable && current();
+    const canChange = (): boolean => writable() && this.canChangeCard(c);
+    const items: ActionMenuEntry[] = [this.actionItem('查看', 0xe45c, current, () => this.openDetail(c))];
     if (!c.deleted) {
-      items.push(this.menuItem('前移卡片', () => current() && this.canNudge(c, -1), () => this.nudgeCard(c, -1)),
-        this.menuItem('后移卡片', () => current() && this.canNudge(c, 1), () => this.nudgeCard(c, 1)),
-        this.menuItem('编辑', canChange, () => { this.select(c); }));
-      items.push(this.menuItem(this.locale.startsWith('zh') ? '引用到 Codex' : 'Link to Codex',
-        canChange, () => this.showCodex(c)));
+      items.push(this.actionItem('前移卡片', 0xe0a0, () => writable() && this.canNudge(c, -1), () => this.nudgeCard(c, -1)),
+        this.actionItem('后移卡片', 0xe097, () => writable() && this.canNudge(c, 1), () => this.nudgeCard(c, 1)),
+        this.actionItem('编辑', 0xf00d, canChange, () => { this.select(c); }));
     }
-    items.push(this.menuItem('复制', current, () => { this.copyCard(c); }));
-    items.push(this.menuItem('复制卡片 ID', current, () => {
-      this.message = writeLocalPlainText(c.id) ? '已复制卡片 ID' : '卡片 ID 未能复制，请重试。';
-    }));
-    if (c.category === '灵感' && !c.deleted) {
-      items.push(this.menuItem('转为项目', canChange, () => this.cardAction(c, 'category')));
-    }
+    items.push(this.actionItem('复制', 0xef7f, current, () => { this.copyCard(c); }));
     if (!c.deleted) {
-      items.push(this.menuItem(this.cardFavoriteLabel(c), canChange, () => this.favoriteCard(c)),
-        this.menuItem('移入回收站', canChange, () => this.deleteCard(c)));
+      if (c.category === '灵感') {
+        items.push(this.actionItem('转为项目', 0xe20a, canChange, () => this.cardAction(c, 'category')));
+      }
+      items.push(this.actionItem('删除', 0xe1bb, canChange, () => this.deleteCard(c)),
+        this.actionItem(this.cardFavoriteLabel(c), c.favorite ? 0xeee4 : 0xeee0, canChange, () => this.favoriteCard(c)));
       const materialId = 'card:' + c.id;
       if (this.canConfigureMaterial(materialId)) {
-        items.push(this.menuItem('组件与卡片 · 独立设置', () => current() && this.canUseSurfaceAction(false),
+        items.push(this.actionItem('组件与卡片 · 独立设置', 0xe683,
+          () => writable() && this.canUseSurfaceAction(false) && this.canConfigureMaterial(materialId),
           () => this.beginMaterial(materialId, 'card-menu:' + c.id)));
       }
+      items.push(this.actionItem('引用到 Codex', 0xe380, canChange, () => this.showCodex(c)));
     } else if (this.undoOpen(c)) {
-      items.push(this.menuItem('撤销删除（8秒内）', () => this.builtinWritable && current() && !this.busy && !this.pending &&
+      items.push(this.actionItem('撤销删除（8秒内）', 0xe68c, () => writable() && !this.busy && !this.pending &&
         this.undoOpen(c), () => this.restoreDeleted(c)));
     }
+    items.push(this.actionItem('复制卡片 ID', 0xe640, current, () => {
+      this.message = this.t(writeLocalPlainText(c.id) ? '已复制卡片 ID' : '卡片 ID 未能复制，请重试。');
+    }));
     return items;
   }
   private overviewBadge(c: CardView): CardBadgePaint {
@@ -7733,11 +7761,11 @@ struct Index {
           .fontSize(10).fontColor(this.accent()).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%').margin({ top: 10 }).id('card-attachment-hint:' + c.id)
       }
-      Row() {
+      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, justifyContent: FlexAlign.SpaceBetween,
+        space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(4) } }) {
         Text(this.t(c.category)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).fontColor(this.overviewBadge(c).category)
           .padding({ left: 7, right: 7, top: 4, bottom: 4 }).backgroundColor(this.overviewBadge(c).categoryBackground)
           .borderRadius(this.round(5))
-        Blank()
         Text(this.t(c.stage)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).fontColor(this.muted())
       }.width('100%').margin({ top: 19 })
       if (this.section !== '概览' && c.tasks.length > 0) {
@@ -7751,9 +7779,9 @@ struct Index {
       .borderRadius(this.glassCorner(19, 'panel:card:' + c.id)).border(this.glassBorder('card:' + c.id))
       .id('card-context:' + c.id).focusable(true).onClick(() => this.openDetail(c))
       .onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'card:' + c.id))
-      .bindContextMenuByResponseType(this.WorkbenchMenu('card-context:' + c.id, this.cardMenu(c)),
+      .bindContextMenuByResponseType(this.ActionMenu('card-context:' + c.id, this.cardMenu(c)),
         ResponseType.RightClick, this.cardContextMenuOptions(c))
-      .bindMenu(this.keyboardMenuAnchor === 'card:' + c.id, this.WorkbenchMenu('card:' + c.id, this.cardMenu(c)),
+      .bindMenu(this.keyboardMenuAnchor === 'card:' + c.id, this.ActionMenu('card:' + c.id, this.cardMenu(c)),
         this.workbenchMenuOptions('card:' + c.id, Placement.BottomLeft))
   }
   @Builder
@@ -7806,9 +7834,10 @@ struct Index {
         .onAreaChange((_, area: Area) => this.rememberSurface('empty', 20, area))
         .border(this.glassBorder('empty'))
         .id('component-menu-empty').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'empty'))
-        .bindContextMenuByResponseType(this.surfaceMenu('empty'), ResponseType.RightClick)
-        .bindMenu(this.keyboardMenuAnchor === 'empty', this.surfaceMenu('empty'),
-          { onDisappear: () => this.keyboardMenuDismissed('empty') })
+        .bindContextMenuByResponseType(this.ActionMenu('surface-context:empty', this.surfaceMenu('empty')),
+          ResponseType.RightClick, this.surfaceContextMenuOptions('empty'))
+        .bindMenu(this.keyboardMenuAnchor === 'empty',
+          this.ActionMenu('empty', this.surfaceMenu('empty')), this.workbenchMenuOptions('empty', Placement.BottomLeft))
     }
   }
   // The dock and its top gap share Flutter's 94 vp tail with Quick Capture.
@@ -7847,9 +7876,10 @@ struct Index {
         .borderRadius(this.glassCorner(17, 'panel:quick')).border(this.glassBorder('quick'))
         .margin({ top: 22, bottom: this.quickCaptureBottom() })
         .id('component-menu-quick').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'quick'))
-        .bindContextMenuByResponseType(this.surfaceMenu('quick'), ResponseType.RightClick)
-        .bindMenu(this.keyboardMenuAnchor === 'quick', this.surfaceMenu('quick'),
-          { onDisappear: () => this.keyboardMenuDismissed('quick') })
+        .bindContextMenuByResponseType(this.ActionMenu('surface-context:quick', this.surfaceMenu('quick')),
+          ResponseType.RightClick, this.surfaceContextMenuOptions('quick'))
+        .bindMenu(this.keyboardMenuAnchor === 'quick',
+          this.ActionMenu('quick', this.surfaceMenu('quick')), this.workbenchMenuOptions('quick', Placement.BottomLeft))
     }.width('100%')
   }
   @Builder
@@ -7950,9 +7980,10 @@ struct Index {
       .border(this.glassBorder('footer'))
       .hitTestBehavior(this.workspaceKeyboardVisible ? HitTestMode.None : HitTestMode.Default)
       .id('component-menu-footer').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'footer'))
-      .bindContextMenuByResponseType(this.surfaceMenu('footer'), ResponseType.RightClick)
-      .bindMenu(this.keyboardMenuAnchor === 'footer', this.surfaceMenu('footer'),
-        { onDisappear: () => this.keyboardMenuDismissed('footer') })
+      .bindContextMenuByResponseType(this.ActionMenu('surface-context:footer', this.surfaceMenu('footer')),
+        ResponseType.RightClick, this.surfaceContextMenuOptions('footer'))
+      .bindMenu(this.keyboardMenuAnchor === 'footer',
+        this.ActionMenu('footer', this.surfaceMenu('footer')), this.workbenchMenuOptions('footer', Placement.BottomLeft))
   }
   @Builder
   StageMenu(c: CardView) {
@@ -7977,7 +8008,7 @@ struct Index {
       .id('card-menu:' + c.id).accessibilityText(this.t('卡片操作') + ' · ' + c.title).focusOnTouch(true)
       .onClick((): void => this.openWorkbenchMenu('workbench-menu:card:' + c.id))
       .bindMenu(this.keyboardMenuAnchor === 'workbench-menu:card:' + c.id,
-        this.WorkbenchMenu('workbench-menu:card:' + c.id, this.cardMenu(c)),
+        this.ActionMenu('workbench-menu:card:' + c.id, this.cardMenu(c)),
         this.workbenchMenuOptions('workbench-menu:card:' + c.id, Placement.BottomRight))
   }
   @Builder
@@ -8042,9 +8073,9 @@ struct Index {
               .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis }).margin({ top: 8 })
             this.CardAttachmentHint(c)
           }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-          Row() {
-            this.CardMore(c)
+          Column() {
             if (!c.deleted) { this.Bookmark(c) }
+            this.CardMore(c)
           }
         }.width('100%').alignItems(VerticalAlign.Top)
       } else {
@@ -8057,7 +8088,7 @@ struct Index {
         } else {
           Row() {
             Row({ space: this.section === '进行中' ? 10 : 12 }) {
-              this.Glyph(() => this.section === '进行中' ? 0xe2a4 : 0xf126, 20, () => this.accent())
+              this.Glyph(() => this.section === '进行中' ? 0xe2a4 : 0xf126, this.section === '进行中' ? 20 : 19, () => this.accent())
               Column() { this.CardTitle(c) }.alignItems(HorizontalAlign.Start).layoutWeight(1)
             }.layoutWeight(1)
             this.CardMore(c)
@@ -8128,9 +8159,9 @@ struct Index {
       .onAreaChange((_, area: Area) => this.rememberSurface('card:' + c.id, 20, area))
       .id('card-context:' + c.id).focusable(true).onClick(() => this.openDetail(c))
       .onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'card:' + c.id))
-      .bindContextMenuByResponseType(this.WorkbenchMenu('card-context:' + c.id, this.cardMenu(c)),
+      .bindContextMenuByResponseType(this.ActionMenu('card-context:' + c.id, this.cardMenu(c)),
         ResponseType.RightClick, this.cardContextMenuOptions(c))
-      .bindMenu(this.keyboardMenuAnchor === 'card:' + c.id, this.WorkbenchMenu('card:' + c.id, this.cardMenu(c)),
+      .bindMenu(this.keyboardMenuAnchor === 'card:' + c.id, this.ActionMenu('card:' + c.id, this.cardMenu(c)),
         this.workbenchMenuOptions('card:' + c.id, Placement.BottomLeft))
   }
   @Builder
@@ -8754,10 +8785,10 @@ struct Index {
           .enabled(this.canChangeDaily(settingsHome, s)).onClick(() => this.setDailyCompletion([s], !this.daily.includes(s), settingsHome))
           .id(this.appearanceControlId('component-menu-daily:' + s, settingsHome)).focusable(true)
           .onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'daily:' + s, settingsHome))
-          .bindContextMenuByResponseType(this.TaskActionMenu('daily:' + s, this.dailyTaskMenu(s, settingsHome)),
+          .bindContextMenuByResponseType(this.ActionMenu('daily:' + s, this.dailyTaskMenu(s, settingsHome)),
             ResponseType.RightClick, this.workbenchMenuOptions('daily:' + s))
           .bindMenu(this.appearancePaneActive(settingsHome) && this.keyboardMenuAnchor === 'daily:' + s,
-            this.TaskActionMenu('daily:' + s, this.dailyTaskMenu(s, settingsHome)), this.workbenchMenuOptions('daily:' + s))
+            this.ActionMenu('daily:' + s, this.dailyTaskMenu(s, settingsHome)), this.workbenchMenuOptions('daily:' + s))
           .onDisAppear(() => this.keyboardMenuDismissed('daily:' + s))
       }, (s: string) => s)
       Text(this.tipTexts.caption || this.t('慢一点，也是在向前。')).fontFamily(this.fontFamily || 'HarmonyOS Sans')
@@ -8768,9 +8799,10 @@ struct Index {
       .onAreaChange((_, area: Area) => this.rememberSurface(this.appearanceSurfaceId('daily', settingsHome), 22, area))
       .border(this.glassBorder('daily')).id(this.appearanceControlId('component-menu-daily', settingsHome)).focusable(true)
       .onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'daily', settingsHome))
-      .bindContextMenuByResponseType(this.surfaceMenu('daily', settingsHome), ResponseType.RightClick)
-      .bindMenu(this.appearancePaneActive(settingsHome) && this.keyboardMenuAnchor === 'daily', this.surfaceMenu('daily', settingsHome),
-        { onDisappear: () => this.keyboardMenuDismissed('daily') })
+      .bindContextMenuByResponseType(this.ActionMenu('surface-context:daily', this.surfaceMenu('daily', settingsHome)),
+        ResponseType.RightClick, this.surfaceContextMenuOptions('daily', settingsHome))
+      .bindMenu(this.appearancePaneActive(settingsHome) && this.keyboardMenuAnchor === 'daily',
+        this.ActionMenu('daily', this.surfaceMenu('daily', settingsHome)), this.workbenchMenuOptions('daily', Placement.BottomLeft))
   }
   @Builder
   private MusicPanelSurface(settingsHome: boolean = false) {

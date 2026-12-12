@@ -16,7 +16,7 @@ const methods = ['topStudioDialog', 'foregroundSurfaceAvailable', 'settingsSurfa
   'draftHistorySplit', 'studioDialogWidth', 'clearDraftHistorySelection', 'selectFieldMenuChanged', 'canPickLanguage', 'canPickMaterialSource',
   'canPickSystemFont', 'fontRouteOwned', 'backSettings',
   'keyboardMenuDismissed', 'workbenchMenuOpen', 'openWorkbenchMenu', 'workbenchMenuOptions', 'cardContextMenuOptions',
-  'initialWorkbenchMenuItem',
+  'initialWorkbenchMenuItem', 'contextMenuAvailable', 'surfaceContextMenuOptions',
   'editorRecoveryAvailable', 'editorRecoveryMenu', 'menuItem', 'openDrafts', 'draftActionsAvailable',
   'openSaveRecovery', 'openHandoffRecovery', 'canOpenImportDecisions', 'openImportDecisions', 'draftRecoveryBackLabel'];
 const layoutFrame = source.match(/^class AfterLayoutFrame extends FrameCallback \{\r?\n[\s\S]*?^\}/m)?.[0];
@@ -659,4 +659,33 @@ test('the native pointer menu blocks shortcuts until its own dismissal callback'
   menu.onWillDisappear();
   view.newCardFromShortcut();
   assert.deepEqual(actions, [['new-card']]);
+});
+
+test('component context menus own shortcuts until closed and ignore a late dismissal from another component', () => {
+  const { view, actions } = page();
+  const menu = view.surfaceContextMenuOptions('hero');
+  menu.onWillAppear();
+  assert.equal(view.keyboardMenuAnchor, 'surface-context:hero');
+  view.focusWorkbenchSearch();
+  view.newCardFromShortcut();
+  view.escapeForegroundFromShortcut();
+  view.surfaceContextMenuOptions('search').onWillDisappear();
+  assert.equal(view.keyboardMenuAnchor, 'surface-context:hero');
+  assert.deepEqual(actions, []);
+  menu.onWillDisappear();
+  assert.equal(view.keyboardMenuAnchor, '');
+  for (const id of ['hero', 'navigation', 'summary:ideas', 'corner-tips', 'search', 'quick', 'empty', 'footer']) {
+    view.keyboardMenuAnchor = id;
+    view.escapeForegroundFromShortcut();
+    assert.equal(view.keyboardMenuAnchor, '', id);
+  }
+  view.settingsOpen = true;
+  view.settingsPage = '设置';
+  menu.onWillAppear();
+  assert.equal(view.keyboardMenuAnchor, '');
+  const daily = view.surfaceContextMenuOptions('daily', true);
+  daily.onWillAppear();
+  assert.equal(view.keyboardMenuAnchor, 'surface-context:daily');
+  daily.onWillDisappear();
+  assert.equal(view.keyboardMenuAnchor, '');
 });

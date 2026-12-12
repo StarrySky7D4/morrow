@@ -11,7 +11,7 @@ const methods = [
   'contextMenuKey', 'canChangeDaily', 'animateDaily', 'appearancePaneActive',
   'undoOpen',
   'topStudioDialog', 'foregroundSurfaceAvailable', 'settingsSurfaceVisible', 'workbenchShortcutAvailable', 'contextMenuAvailable', 'showKeyboardMenu',
-  'keyboardMenuDismissed', 'workbenchMenuOpen', 'menuItem', 'canUseSurfaceAction', 'setDailyCompletion', 'dailyTaskMenu',
+  'keyboardMenuDismissed', 'workbenchMenuOpen', 'menuItem', 'actionItem', 'canUseSurfaceAction', 'setDailyCompletion', 'dailyTaskMenu',
   'surfaceMenu', 'cardMenu', 'cardFavoriteLabel', 'workspaceQueryPending', 'workspaceSearchChanged', 'clearWorkspaceSearch', 'canCaptureIdea',
   'canConfigureMaterial', 'beginMaterial', 'popSettings', 'backSettings', 'materialTitle', 'pluginMaterialTitles',
   'escapeForegroundFromShortcut', 'onBackPress', 'themeOverridesMaterials', 'material', 'materialIds', 'materialSource', 'materialSourceOptions', 'previewMaterials',
@@ -381,11 +381,70 @@ test('the localized bookmark action names the card, preserving literal title tex
   assert.ok(item(view.cardMenu(card), 'Unfavorite Untitled').enabled);
 });
 
+test('workbench commands follow Flutter icon and label order with local actions last', () => {
+  const card = { id: 'card', category: '灵感', title: 'W'.repeat(60), source: 'source', revision: 7, deleted: false };
+  const { view } = page({ cards: [card] });
+  const commands = list => Array.from(list, entry => [entry.value, entry.glyph]);
+  assert.deepEqual(commands(view.cardMenu(card)), [
+    ['查看', 0xe45c], ['前移卡片', 0xe0a0], ['后移卡片', 0xe097], ['编辑', 0xf00d], ['复制', 0xef7f],
+    ['转为项目', 0xe20a], ['删除', 0xe1bb], ['收藏 ' + card.title, 0xeee0], ['组件与卡片 · 独立设置', 0xe683],
+    ['引用到 Codex', 0xe380], ['复制卡片 ID', 0xe640]
+  ]);
+  assert.deepEqual(commands(view.surfaceMenu('navigation')).slice(0, 6),
+    ['概览', '灵感', '进行中', '实验', '收藏', '回收站'].map(name => [name, 0xf090]));
+  assert.deepEqual(commands(view.surfaceMenu('hero')), [['新建灵感', 0xe047], ['组件与卡片 · 独立设置', 0xe683]]);
+  assert.deepEqual(commands(view.surfaceMenu('daily')).slice(0, 2), [['确认已完成', 0xe1f7], ['确认未完成', 0xe531]]);
+  assert.equal(view.surfaceMenu('quick')[0].glyph, 0xf22e);
+  assert.equal(view.surfaceMenu('search')[0].glyph, 0xe568);
+  card.category = '项目';
+  card.favorite = true;
+  assert.ok(!view.cardMenu(card).some(entry => entry.value === '转为项目'));
+  assert.equal(item(view.cardMenu(card), '取消收藏 ' + card.title).glyph, 0xeee4);
+});
+
+test('read-only menus keep inspection and copying, without re-enabling old callbacks', () => {
+  const card = { id: 'card', title: 'Example', source: 'old', category: '灵感', deleted: false };
+  const { view, actions } = page({ cards: [card], builtinWritable: false, capture: 'text' });
+  const menu = view.cardMenu(card);
+  assert.deepEqual(Array.from(menu.filter(entry => entry.enabled), entry => entry.value), ['查看', '复制', '复制卡片 ID']);
+  for (const id of ['hero', 'quick', 'daily', 'footer']) {
+    assert.ok(view.surfaceMenu(id).every(entry => !entry.enabled), id);
+  }
+  view.builtinWritable = true;
+  item(menu, '编辑').action();
+  assert.deepEqual(actions, []);
+});
+
+test('stale library, section, revision, deletion and lyrics choices cannot perform actions', () => {
+  const card = { id: 'card', title: 'Example', revision: 1, source: 'old', category: '灵感', deleted: false };
+  const { view, actions } = page({ cards: [card], libraryScope: 'original' });
+  const open = item(view.cardMenu(card), '查看');
+  const create = item(view.surfaceMenu('hero'), '新建灵感');
+  view.libraryScope = 'other';
+  open.action();
+  create.action();
+  view.libraryScope = 'original';
+  view.section = '收藏';
+  open.action();
+  create.action();
+  view.section = '概览';
+  view.cards = [{ ...card, revision: 2 }];
+  open.action();
+  view.cards = [{ ...card, deleted: true }];
+  open.action();
+  const toggle = item(view.surfaceMenu('footer'), '底部显示歌词');
+  assert.equal(toggle.glyph, 0xf06f9);
+  view.musicView.library.show_lyrics = true;
+  toggle.action();
+  assert.equal(view.surfaceMenu('footer')[0].glyph, 0xe156);
+  assert.deepEqual(actions, []);
+});
+
 test('a card menu keeps revision and delete-state checks when the commands are reused', () => {
   const card = { id: 'card', title: 'Example', source: 'old', category: '灵感', deleted: false };
   const { view, actions } = page({ cards: [card] });
   const menu = view.cardMenu(card);
-  item(menu, '查看详情').action();
+  item(menu, '查看').action();
   item(menu, '编辑').action();
   view.cards = [{ ...card, source: 'new' }];
   item(menu, '编辑').action();
@@ -402,7 +461,7 @@ test('a card menu keeps revision and delete-state checks when the commands are r
   item(trashMenu, '撤销删除（8秒内）').action();
   assert.equal(actions.filter(action => action[0] === 'restore').length, 1);
   assert.ok(!view.cardMenu(trash).some(entry => entry.value === '撤销删除（8秒内）'));
-  assert.equal(item(view.cardMenu(trash), '查看详情').enabled, true);
+  assert.equal(item(view.cardMenu(trash), '查看').enabled, true);
 });
 
 test('card material settings keep the invoking card menu as the focus target', () => {
@@ -415,7 +474,7 @@ test('card material settings keep the invoking card menu as the focus target', (
 test('a pending or changed result disables the menu of an old workbench card', () => {
   const card = { id: 'card', title: 'Example', source: 'old', category: '灵感', deleted: false };
   const { view, actions } = page({ cards: [card] });
-  const open = item(view.cardMenu(card), '查看详情');
+  const open = item(view.cardMenu(card), '查看');
   view.queryPhase = 'loading';
   open.action();
   view.queryPhase = 'ready';

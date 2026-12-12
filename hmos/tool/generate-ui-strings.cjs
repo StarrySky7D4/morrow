@@ -15,7 +15,7 @@ const root = path.resolve(__dirname, '..');
 const arb = process.env.HMOS_FLUTTER_ARB || path.resolve(root, '../build/io-safety-refactor/packages/morrow_i18n/lib/l10n');
 const zh = JSON.parse(fs.readFileSync(path.join(arb, 'app_zh.arb'), 'utf8'));
 const messages = {};
-const formatted = new Set(['mainProgress', 'mainTaskRemoveConfirm', 'mainTaskCompleteAllConfirm', 'mainFavoriteTooltip', 'mainUnfavoriteTooltip']);
+const formatted = new Set(['mainProgress', 'mainMoreSteps', 'mainTaskRemoveConfirm', 'mainTaskCompleteAllConfirm', 'mainFavoriteTooltip', 'mainUnfavoriteTooltip']);
 // The Flutter tooltips require a title. HMOS also uses compact actions in the editor.
 const favoriteActions = {
   en: ['Favorite', 'Unfavorite'],
@@ -29,6 +29,89 @@ const favoriteActions = {
 };
 // Workspace actions and draft recovery prompts with no Flutter ARB keys.
 const workbenchInput = {
+  // MaterialLocalizations.copyButtonLabel, used by extraCardActions.
+  '复制': {
+    en: 'Copy',
+    ja: 'コピー',
+    ko: '복사',
+    de: 'Kopieren',
+    fr: 'Copier',
+    es: 'Copiar',
+    pt: 'Copiar',
+    ru: 'Копировать',
+  },
+  // component_menus.dart provides inline Chinese and English move actions.
+  '前移卡片': {
+    en: 'Move card earlier',
+    ja: 'カードを前に移動',
+    ko: '카드를 앞으로 이동',
+    de: 'Karte nach vorne verschieben',
+    fr: 'Avancer la carte',
+    es: 'Adelantar tarjeta',
+    pt: 'Mover cartão para frente',
+    ru: 'Переместить карточку выше',
+  },
+  '后移卡片': {
+    en: 'Move card later',
+    ja: 'カードを後ろに移動',
+    ko: '카드를 뒤로 이동',
+    de: 'Karte nach hinten verschieben',
+    fr: 'Reculer la carte',
+    es: 'Retrasar tarjeta',
+    pt: 'Mover cartão para trás',
+    ru: 'Переместить карточку ниже',
+  },
+  // HMOS commands and feedback without app ARB keys.
+  '引用到 Codex': {
+    en: 'Link to Codex',
+    ja: 'Codex に参照を追加',
+    ko: 'Codex에 참조 추가',
+    de: 'In Codex verknüpfen',
+    fr: 'Ajouter une référence dans Codex',
+    es: 'Añadir referencia en Codex',
+    pt: 'Adicionar referência no Codex',
+    ru: 'Добавить ссылку в Codex',
+  },
+  '回收站': {
+    en: 'Trash',
+    ja: 'ゴミ箱',
+    ko: '휴지통',
+    de: 'Papierkorb',
+    fr: 'Corbeille',
+    es: 'Papelera',
+    pt: 'Lixeira',
+    ru: 'Корзина',
+  },
+  '复制卡片 ID': {
+    en: 'Copy card ID',
+    ja: 'カード ID をコピー',
+    ko: '카드 ID 복사',
+    de: 'Karten-ID kopieren',
+    fr: 'Copier l’ID de la carte',
+    es: 'Copiar ID de la tarjeta',
+    pt: 'Copiar ID do cartão',
+    ru: 'Копировать ID карточки',
+  },
+  '已复制卡片 ID': {
+    en: 'Card ID copied',
+    ja: 'カード ID をコピーしました',
+    ko: '카드 ID를 복사했습니다',
+    de: 'Karten-ID kopiert',
+    fr: 'ID de la carte copié',
+    es: 'ID de la tarjeta copiado',
+    pt: 'ID do cartão copiado',
+    ru: 'ID карточки скопирован',
+  },
+  '卡片 ID 未能复制，请重试。': {
+    en: 'Could not copy the card ID. Try again.',
+    ja: 'カード ID をコピーできませんでした。もう一度お試しください。',
+    ko: '카드 ID를 복사하지 못했습니다. 다시 시도하세요.',
+    de: 'Karten-ID konnte nicht kopiert werden. Versuche es erneut.',
+    fr: 'Impossible de copier l’ID de la carte. Réessayez.',
+    es: 'No se pudo copiar el ID de la tarjeta. Inténtalo otra vez.',
+    pt: 'Não foi possível copiar o ID do cartão. Tente novamente.',
+    ru: 'Не удалось скопировать ID карточки. Повторите попытку.',
+  },
   '启用软键盘': {
     en: 'Enable soft keyboard',
     ja: 'ソフトウェアキーボードを有効にする',
