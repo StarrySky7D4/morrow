@@ -120,7 +120,9 @@ export struct PluginChangesWatch {
   private waiting(): boolean {
     return this.page.phase === 'waitStarting' || this.page.phase === 'waiting' || this.page.phase === 'waitUnknown';
   }
-  private busy(): boolean { return this.waiting() || this.page.phase === 'running' || this.page.phase === 'checking'; }
+  private busy(): boolean {
+    return this.waiting() || this.page.phase === 'running' || this.page.phase === 'stopping' || this.page.phase === 'checking';
+  }
   private requiresCheck(): boolean { return this.pageHere() && this.page.phase === 'unknown'; }
   private hardwareKeyboard(): boolean { return !this.useSystemKeyboard && !this.softKeyboard; }
 
@@ -242,18 +244,33 @@ export struct PluginChangesWatch {
           .id('changes-wait-cancel').height(38).fontSize(12).fontColor(this.palette.accent)
           .backgroundColor(Color.Transparent).onClick(() => this.watch?.pages.checkWait(true))
       }
-    } else if (this.page.phase === 'running') {
-      this.Note(this.text('正在读取已批准的一页…', 'Reading the approved page…'))
+    } else if (this.page.phase === 'running' || this.page.phase === 'stopping') {
+      Text(this.page.phase === 'running' ? this.text('正在读取已批准的一页…', 'Reading the approved page…') :
+        this.text('正在停止读取…', 'Stopping the read…')).id('changes-page-status')
+        .fontFamily(this.palette.fontFamily).fontSize(12).fontColor(this.palette.muted).width('100%')
+      if (this.page.phase === 'running') {
+        Button(this.text('停止读取', 'Stop reading'), { type: ButtonType.Normal })
+          .id('changes-page-stop').height(38).fontSize(12).fontColor(this.palette.accent)
+          .backgroundColor(Color.Transparent).onClick(() => this.watch?.pages.stop())
+      }
     } else if (this.page.phase === 'checking') {
       this.Note(this.text('正在核对原资料库的游标…', 'Checking the cursor in the original library…'))
-    } else if (this.page.phase === 'received' && this.page.receipt) {
-      Text(this.text('已确认 ' + this.page.receipt.acknowledged + ' / ' + this.page.receipt.offered + ' 条',
-        'Acknowledged ' + this.page.receipt.acknowledged + ' of ' + this.page.receipt.offered))
-        .id('changes-page-receipt').fontFamily(this.palette.fontFamily).fontSize(13).fontColor(this.palette.ink).width('100%')
-      if (!this.page.receipt.complete) { this.Note(this.text('插件未完成整页。', 'The plugin did not complete the page.')) }
-      this.Note(this.page.receipt.pending ? this.text('还有待读变更。', 'More changes are available.') :
-        this.text('所选卡片暂无待读变更。', 'The selected cards have no pending changes.'))
-      if (this.page.receipt.latest) { this.PageCursor(this.page.receipt.latest) }
+    } else if (this.page.phase === 'received' || this.page.phase === 'stopped') {
+      if (this.page.phase === 'stopped') {
+        Text(this.text('已停止读取。', 'The read was stopped.')).id('changes-page-stopped')
+          .fontFamily(this.palette.fontFamily).fontSize(12).fontColor(this.palette.muted).width('100%')
+      }
+      if (this.page.receipt) {
+        Text(this.text('已确认 ' + this.page.receipt.acknowledged + ' / ' + this.page.receipt.offered + ' 条',
+          'Acknowledged ' + this.page.receipt.acknowledged + ' of ' + this.page.receipt.offered))
+          .id('changes-page-receipt').fontFamily(this.palette.fontFamily).fontSize(13).fontColor(this.palette.ink).width('100%')
+        if (this.page.phase === 'received' && !this.page.receipt.complete) {
+          this.Note(this.text('插件未完成整页。', 'The plugin did not complete the page.'))
+        }
+        this.Note(this.page.receipt.pending ? this.text('还有待读变更。', 'More changes are available.') :
+          this.text('所选卡片暂无待读变更。', 'The selected cards have no pending changes.'))
+        if (this.page.receipt.latest) { this.PageCursor(this.page.receipt.latest) }
+      }
     } else if (this.page.phase === 'verified' && this.page.checkpoint) {
       this.Note(this.page.checkpoint.pending ? this.text('原资料库仍有待读变更。', 'There are pending changes in the original library.') :
         this.text('原资料库暂无待读变更。', 'The original library has no pending changes.'))

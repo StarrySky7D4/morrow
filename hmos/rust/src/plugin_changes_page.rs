@@ -21,7 +21,10 @@ use serde::Deserialize;
 
 use crate::{Result, err, pure_transform::Runtime};
 
+mod running;
 mod waiting;
+use running::run_error;
+pub(crate) use running::{RunControl, control_for};
 pub(crate) use waiting::{WAIT_CANCEL, WAIT_CLAIM, WAIT_START, WAIT_STATUS, wait_limit_ms};
 
 pub(crate) const RUN: &str = "plugin_changes_run_page";
@@ -117,16 +120,12 @@ pub(crate) struct Outcome {
     pub(crate) latest: Option<ChangesCursor>,
     pub(crate) guest: Option<TransformOutput>,
     pub(crate) complete: bool,
+    pub(crate) stopped: bool,
 }
 
 impl Session {
     fn validate_submission(&self, submission: &str) -> Result<()> {
-        if submission.len() != 32
-            || submission
-                .bytes()
-                .any(|byte| !byte.is_ascii_hexdigit() || byte.is_ascii_uppercase())
-            || submission == "00000000000000000000000000000000"
-        {
+        if !running::valid_submission(submission) {
             return Err("PluginChangesSubmissionInvalid".into());
         }
         if self.seen.contains(submission) {
@@ -149,6 +148,7 @@ impl Session {
         cards: &[String],
         bookmark: Option<ChangesCursor>,
         effect: &mut &'static str,
+        control: &RunControl,
     ) -> Result<Outcome> {
         page_budget(&package, request.page_size)?;
         self.validate_submission(&request.submission)?;
@@ -160,6 +160,7 @@ impl Session {
             bookmark,
             None,
             effect,
+            control,
             |key| {
                 self.seen.insert(key.to_owned());
             },
@@ -185,6 +186,7 @@ fn run_reviewed(
     bookmark: Option<ChangesCursor>,
     wait_deadline: Option<Instant>,
     effect: &mut &'static str,
+    control: &RunControl,
     on_admitted: impl FnOnce(&str),
 ) -> Result<Outcome> {
     let handler = handler(&package)
@@ -194,11 +196,12 @@ fn run_reviewed(
     if wait_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
         return Err("PluginChangesWaitExpired".into());
     }
+    on_admitted(&request.submission);
+    control.guard().map_err(run_error)?;
     let runtime = Runtime::new_changes(package)?;
     let connection = host
         .connect_package_approved(runtime.package(), &BTreeSet::new())
         .map_err(err)?;
-    on_admitted(&request.submission);
     let result = run_bound(
         host,
         &connection,
@@ -210,6 +213,7 @@ fn run_reviewed(
         bookmark,
         wait_deadline,
         effect,
+        control,
     );
     let disconnected = host.disconnect(&connection).map_err(err);
     let result = result?;
@@ -229,7 +233,9 @@ fn run_bound(
     bookmark: Option<ChangesCursor>,
     wait_deadline: Option<Instant>,
     effect: &mut &'static str,
+    control: &RunControl,
 ) -> Result<Outcome> {
+    control.guard().map_err(run_error)?;
     let package = runtime.package().digest();
     if let Some(deadline) = wait_deadline {
         let remaining = deadline
@@ -259,6 +265,7 @@ fn run_bound(
         return Err("PluginChangesBookmarkChanged".into());
     }
     let authorize = || {
+        control.guard()?;
         if let Some(deadline) = wait_deadline {
             check_time(deadline)?;
         }
@@ -277,10 +284,10 @@ fn run_bound(
             Some(request.page_size),
             authorize,
         )
-        .map_err(err)?;
+        .map_err(run_error)?;
     let batch = store
         .materialize_changes_window(window, authorize)
-        .map_err(err)?;
+        .map_err(run_error)?;
     store
         .validate_changes_batch(&batch, package, cards)
         .map_err(err)?;
@@ -336,6 +343,7 @@ fn run_bound(
         delivered: false,
         closed: false,
         effect,
+        control,
     };
     let guest = runtime
         .run_changes(&invocation, &mut |bytes| page.exchange(bytes))
@@ -344,13 +352,16 @@ fn run_bound(
     let offered = page.frames.len() as u64;
     let cursor = page.verified_cursor()?;
     let acknowledged = cursor.map_or(0, |last| last.sequence);
-    let complete = guest.is_some() && acknowledged == offered && Instant::now() < deadline;
+    let stopped = control.finish();
+    let complete =
+        !stopped && guest.is_some() && acknowledged == offered && Instant::now() < deadline;
     Ok(Outcome {
         offered,
         acknowledged,
         latest: cursor.or(parent),
         guest,
         complete,
+        stopped,
     })
 }
 
@@ -369,6 +380,7 @@ struct Page<'owner> {
     delivered: bool,
     closed: bool,
     effect: &'owner mut &'static str,
+    control: &'owner RunControl,
 }
 
 fn check_time(deadline: Instant) -> morrow_core::Result<()> {
@@ -386,6 +398,7 @@ impl Page<'_> {
     }
 
     fn exchange(&mut self, wire: &[u8]) -> Result<Vec<u8>> {
+        self.control.guard().map_err(run_error)?;
         check_time(self.deadline).map_err(err)?;
         if self.attempts >= self.endpoint.budget.max_requests {
             return Err("PluginChangesPageLimit".into());
@@ -501,6 +514,7 @@ impl Page<'_> {
                 parent: self.parent,
             },
             || {
+                self.control.guard()?;
                 check_time(self.deadline)?;
                 self.binding.check_live()
             },
@@ -514,7 +528,7 @@ impl Page<'_> {
             Err(Error::CommitUnknown) => Err("PluginChangesReceiptUnknown".into()),
             Err(error) => {
                 *self.effect = effect;
-                Err(err(error))
+                Err(run_error(error))
             }
         }
     }
@@ -556,5 +570,167 @@ impl Page<'_> {
         }
         *self.effect = "committed";
         Ok(Some(cursor))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use morrow_core::{
+        content::CardRecord,
+        store::{EventBudget, Store},
+    };
+
+    fn ack(frame: &Frame) -> Action {
+        Action::Ack {
+            sequence: frame.sequence,
+            frame_sha256: frame.digest().unwrap(),
+            cursor: frame.cursor.clone(),
+        }
+    }
+
+    #[test]
+    fn stopping_a_running_page_preserves_the_first_ack_and_denies_the_next_one() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("workbench");
+        let mut store = Store::open(&path, EventBudget::default()).unwrap();
+        let package = Package::decode(include_bytes!(
+            "../tests/fixtures/changes-metadata/rust-changes.mplugin"
+        ))
+        .unwrap();
+        let digest = package.digest();
+        let cards: Vec<String> = vec!["first".into(), "second".into()];
+        for id in &cards {
+            let record = CardRecord::new(id, "text", 1, "title", b"body".to_vec()).unwrap();
+            store
+                .create_local(&format!("create-{id}"), &record)
+                .unwrap();
+        }
+        let endpoint = Endpoint {
+            reference: [1; 32],
+            source_epoch: [2; 32],
+            kind: Kind::Events,
+            budget: budget(&package).unwrap(),
+        };
+        let (parent, start) = store
+            .reviewed_changes_page_start(digest, &cards, None)
+            .unwrap();
+        let window = store
+            .open_changes_page(
+                digest,
+                &cards,
+                start,
+                ChangesBudget::default(),
+                Some(2),
+                || Ok(()),
+            )
+            .unwrap();
+        let batch = store.materialize_changes_window(window, || Ok(())).unwrap();
+        let subscription = reviewed_subscription(batch.scope_digest());
+        let deadline = batch.deadline();
+        let frames = batch
+            .into_metadata(endpoint.source_epoch)
+            .unwrap()
+            .into_iter()
+            .enumerate()
+            .map(|(index, metadata)| Frame {
+                sequence: index as u64 + 1,
+                source_epoch: endpoint.source_epoch,
+                bytes: metadata.encode().unwrap(),
+                cursor: metadata.cursor().unwrap().to_vec(),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(frames.len(), 2);
+        let request = |index, action| ChannelRequest {
+            call_id: [index; 32],
+            reference: endpoint.reference,
+            source_epoch: endpoint.source_epoch,
+            action,
+        };
+        let binding = store.changes_store_binding().unwrap();
+        let mut host = HostRuntime::new(store).unwrap();
+        let connection = host
+            .connect_package_approved(&package, &BTreeSet::new())
+            .unwrap();
+        let control = RunControl::default();
+        let mut effect = "not_committed";
+        let mut page = Page {
+            host: &mut host,
+            connection: &connection,
+            binding,
+            endpoint: endpoint.clone(),
+            deadline,
+            subscription,
+            parent,
+            frames,
+            checkpoint: None,
+            calls: BTreeMap::new(),
+            attempts: 0,
+            delivered: false,
+            closed: false,
+            effect: &mut effect,
+            control: &control,
+        };
+        let receive = |last_acked| Action::Receive {
+            last_acked,
+            credit_bytes: endpoint.budget.max_frame_bytes,
+        };
+        let response = page
+            .exchange(&request(1, receive(0)).encode().unwrap())
+            .unwrap();
+        let first = Response::decode(&response).unwrap().frame.unwrap();
+        page.exchange(&request(2, ack(&first)).encode().unwrap())
+            .unwrap();
+        let response = page
+            .exchange(&request(3, receive(1)).encode().unwrap())
+            .unwrap();
+        let second = Response::decode(&response).unwrap().frame.unwrap();
+        let second_ack = request(4, ack(&second));
+
+        assert!(control.stop());
+        assert_eq!(
+            page.exchange(&second_ack.encode().unwrap()).unwrap_err(),
+            "PluginChangesPageStopped"
+        );
+        // Model a stop after the exchange's entry check, before the journal commit.
+        let response = Response {
+            call_id: second_ack.call_id,
+            request_sha256: second_ack.digest().unwrap(),
+            reference: endpoint.reference,
+            source_epoch: endpoint.source_epoch,
+            status: Status::Acked,
+            frame: None,
+            last_acked: 2,
+            accepted_sequence: 0,
+            resource_reclaimed: false,
+        };
+        assert_eq!(
+            page.commit(&second_ack, &second, &response).unwrap_err(),
+            "PluginChangesPageStopped"
+        );
+        assert_eq!(
+            page.exchange(&request(5, receive(1)).encode().unwrap())
+                .unwrap_err(),
+            "PluginChangesPageStopped"
+        );
+        let cursor = page.verified_cursor().unwrap().unwrap();
+        assert_eq!(cursor.sequence, 1);
+        assert!(control.finish());
+        assert_eq!(effect, "committed");
+        host.disconnect(&connection).unwrap();
+        drop(host);
+
+        let reopened = Store::open(&path, EventBudget::default()).unwrap();
+        let progress = reopened
+            .inspect_reviewed_changes(digest, &cards, None)
+            .unwrap();
+        assert_eq!(progress.latest, Some(cursor));
+        assert!(progress.pending);
+        assert!(
+            reopened
+                .channel_ack_receipt(&subscription, &cursor.epoch, 2)
+                .unwrap()
+                .is_none()
+        );
     }
 }

@@ -578,11 +578,14 @@ impl Engine {
         Ok(ids)
     }
     pub fn execute(&mut self, r: Request) -> Result<Reply> {
-        let result = self.execute_request(r);
+        self.execute_with_changes_control(r, &plugin_changes_page::RunControl::default())
+    }
+    fn execute_with_changes_control(&mut self, r: Request, control: &plugin_changes_page::RunControl) -> Result<Reply> {
+        let result = self.execute_request(r, control);
         self.maintain_after_command();
         result.map(|mut reply| { reply.profile = self.profile(); reply })
     }
-    fn execute_request(&mut self, r: Request) -> Result<Reply> {
+    fn execute_request(&mut self, r: Request, changes_control: &plugin_changes_page::RunControl) -> Result<Reply> {
         self.effect = "not_committed";
         if r.query_scope.is_some() && r.action != "workspace_query" {
             return Err("UnexpectedWorkspaceQueryScope".into());
@@ -653,9 +656,9 @@ impl Engine {
             } else if r.action.starts_with("plugin_directory_") {
                 workspace.directory_control(&r.action, request)?
             } else if r.action == plugin_changes_page::RUN {
-                workspace.run_changes_page(&mut self.host, request, &mut self.effect)?
+                workspace.run_changes_page(&mut self.host, request, &mut self.effect, changes_control)?
             } else if r.action == plugin_changes_page::WAIT_CLAIM {
-                workspace.claim_changes_wait(&mut self.host, request, &mut self.effect)?
+                workspace.claim_changes_wait(&mut self.host, request, &mut self.effect, changes_control)?
             } else if r.action.starts_with("plugin_watch_") && r.action != "plugin_watch_approve" {
                 workspace.watch_control(&r.action, request)?
             } else {
@@ -1086,11 +1089,20 @@ fn unhex(text: &str) -> Result<Vec<u8>> {
         .collect()
 }
 pub fn dispatch(input: &str) -> String {
+    dispatch_controlled(input, None)
+}
+
+fn dispatch_controlled(input: &str, controlled: Option<(&str, &plugin_changes_page::RunControl)>) -> String {
     let result = (|| -> Result<Reply> {
         if input.len() > LIMIT {
             return Err("RequestTooLarge".into());
         }
         let mut r: Request = serde_json::from_str(input).map_err(|_| "InvalidRequest")?;
+        if let Some((submission, _)) = controlled
+            && r.plugin.as_ref().and_then(|plugin| plugin.changes_run_submission(&r.action)) != Some(submission)
+        {
+            return Ok(Reply { effect: "not_committed", ..Reply::failure("PluginChangesSubmissionInvalid".into()) });
+        }
         if r.query_scope.is_some() && r.action != "workspace_query" {
             return Err("UnexpectedWorkspaceQueryScope".into());
         }
@@ -1165,7 +1177,11 @@ pub fn dispatch(input: &str) -> String {
             return Ok(Reply::empty("not_committed"));
         }
         let engine = slot.as_mut().ok_or("NotOpen")?;
-        match engine.execute(r) {
+        let executed = match controlled {
+            Some((_, control)) => engine.execute_with_changes_control(r, control),
+            None => engine.execute(r),
+        };
+        match executed {
             Ok(reply) => Ok(reply),
             Err(message) => {
                 let mut reply = Reply::failure(message);
@@ -1194,6 +1210,20 @@ pub unsafe extern "C" fn morrow_hmos_request(input: *const c_char) -> *mut c_cha
             Err(_) => serde_json::to_string(&Reply::failure("InvalidUtf8".into())).unwrap(),
         }
     };
+    CString::new(reply).expect("JSON has no raw NUL").into_raw()
+}
+/// C++ keeps both strings live until return and owns the run registration.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn morrow_hmos_changes_request(input: *const c_char, key: *const c_char) -> *mut c_char {
+    let reply = (|| -> Result<String> {
+        if input.is_null() || key.is_null() { return Err("NullRequest".into()); }
+        let input = unsafe { CStr::from_ptr(input) }.to_str().map_err(|_| "InvalidUtf8")?;
+        let key = unsafe { CStr::from_ptr(key) }.to_str().map_err(|_| "InvalidUtf8")?;
+        let control = plugin_changes_page::control_for(key).ok_or("PluginChangesSubmissionInvalid")?;
+        let reply = dispatch_controlled(input, Some((key, &control)));
+        control.finish();
+        Ok(reply)
+    })().unwrap_or_else(|error| serde_json::to_string(&Reply::failure(error)).unwrap());
     CString::new(reply).expect("JSON has no raw NUL").into_raw()
 }
 /// Stateless measurement; independent of the serialized Store owner. The

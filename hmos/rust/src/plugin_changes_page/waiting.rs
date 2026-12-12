@@ -1,5 +1,5 @@
 //! One explicit review on the original library, with a shared wait and run deadline.
-use super::{Outcome, Request, Session, budget, handler, page_budget, run_reviewed};
+use super::{Outcome, Request, RunControl, Session, budget, handler, page_budget, run_reviewed};
 use crate::{Result, err};
 use morrow_core::{
     changes_metadata::{BookmarkState, ChangesCursor},
@@ -195,6 +195,7 @@ impl Session {
         registry: &Registry,
         submission: &str,
         effect: &mut &'static str,
+        control: &RunControl,
     ) -> Result<ClaimedPage> {
         let Some(wait) = self
             .wait
@@ -226,6 +227,7 @@ impl Session {
             grant.head,
             Some(grant.deadline),
             effect,
+            control,
             |_| {},
         )?;
         Ok(ClaimedPage {

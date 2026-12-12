@@ -1,5 +1,7 @@
 import { NodeContent } from '@kit.ArkUI';
 export const request: (input: string) => Promise<string>;
+export const requestChangesPage: (input: string, submission: string) => Promise<string>;
+export const stopChangesPage: (submission: string) => boolean;
 /** Pure Unicode16 extended-grapheme field validation. Preserves UTF16 positions;
  * JSON input is {field, text}. No Store mutation, IME completion or truncation. */
 export const editorField: (input: string) => Promise<string>;

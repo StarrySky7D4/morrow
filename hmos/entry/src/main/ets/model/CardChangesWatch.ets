@@ -44,12 +44,13 @@ export interface ChangesPageReceipt extends ChangesWatchPackage {
   offered: number;
   acknowledged: number;
   complete: boolean;
+  stopped: boolean;
   pending: boolean;
   latest: string | null;
   guest: PageGuest | null;
 }
 interface PageReply { ok: boolean; effect: string; error: string; plugin?: ChangesPageReceipt; }
-type PagePhase = 'idle' | 'running' | 'checking' | 'received' | 'verified' | 'rejected' | 'unknown' |
+type PagePhase = 'idle' | 'running' | 'stopping' | 'stopped' | 'checking' | 'received' | 'verified' | 'rejected' | 'unknown' |
   'waitStarting' | 'waiting' | 'waitUnknown' | 'cancelled' | 'expired' | 'changed' | 'unconfirmed';
 
 export class CardChangesPageView {
@@ -245,6 +246,18 @@ class PendingChangesWait {
   }
 }
 
+class RunningChangesPage {
+  readonly selection: ChangesWatchSelection;
+  readonly submission: string;
+  admitted = false;
+  stopRequested = false;
+
+  constructor(selection: ChangesWatchSelection, submission: string) {
+    this.selection = selection;
+    this.submission = submission;
+  }
+}
+
 export class CardChangesPages {
   private readonly library: string;
   private foreground: boolean;
@@ -252,6 +265,7 @@ export class CardChangesPages {
   private listeners: ((view: CardChangesPageView) => void)[] = [];
   private disposed = false;
   private wait?: PendingChangesWait;
+  private running?: RunningChangesPage;
   private waitEpoch = 0;
   private waitTimer = -1;
 
@@ -272,6 +286,7 @@ export class CardChangesPages {
     const wait = this.wait;
     this.disposed = true;
     this.listeners = [];
+    this.stop();
     this.wait = undefined;
     this.clearWaitTimer();
     if (wait?.startAdmitted) {
@@ -295,7 +310,7 @@ export class CardChangesPages {
   }
 
   private available(): boolean {
-    return !this.disposed && this.foreground && !this.wait && this.view.phase !== 'running' && this.view.phase !== 'checking';
+    return !this.disposed && this.foreground && !this.wait && !this.running && this.view.phase !== 'checking';
   }
 
   private unresolved(selection: ChangesWatchSelection): boolean {
@@ -310,8 +325,19 @@ export class CardChangesPages {
     const plugin: PageSelection = { id: original.id, digest: original.digest, revision: original.revision,
       reviewedChanges: original.reviewedChanges, changesPage: { pageSize, submission } };
     const command: PageCommand = { action: 'plugin_changes_run_page', plugin };
-    this.showPhase('running', original);
     await this.receivePage(JSON.stringify(command), original, submission, pageSize, canAdmit);
+  }
+
+  stop(): void {
+    const running = this.running;
+    if (!running || running.stopRequested) { return; }
+    if (running.admitted) {
+      try {
+        if (!workbench.stopChangesPage(this.library, running.submission)) { return; }
+      } catch (_) { return; }
+    }
+    running.stopRequested = true;
+    this.showPhase('stopping', running.selection);
   }
 
   private showPhase(phase: PagePhase, selection: ChangesWatchSelection, problem: string = ''): void {
@@ -326,42 +352,50 @@ export class CardChangesPages {
     canAdmit: () => boolean, wait?: PendingChangesWait): Promise<void> {
     const next = new CardChangesPageView();
     next.selection = original;
-    let admitted = false;
+    const running = new RunningChangesPage(original, submission);
+    if (!wait) {
+      this.running = running;
+      this.showPhase('running', original);
+    }
     try {
-      const reply = JSON.parse(await workbench.sendRaw(wire, this.library, (): boolean => {
-        admitted = !this.disposed && this.foreground && canAdmit();
-        if (admitted && wait) {
-          this.wait = undefined;
-          this.showPhase('running', original);
-        }
-        return admitted;
-      })) as PageReply;
+      const reply = JSON.parse(await workbench.sendChangesPage(wire, this.library, submission,
+        (): boolean => !this.disposed && this.foreground && !running.stopRequested && canAdmit(),
+        (): void => {
+          running.admitted = true;
+          if (wait) {
+            this.wait = undefined;
+            this.running = running;
+            this.showPhase('running', original);
+          }
+        })) as PageReply;
       const result = reply.plugin;
       if (reply.ok === true && result && samePackage(original, result) && result.submission === submission &&
         Number.isInteger(result.offered) && result.offered >= 0 && result.offered <= pageSize &&
         Number.isInteger(result.acknowledged) && result.acknowledged >= 0 && result.acknowledged <= result.offered &&
-        typeof result.complete === 'boolean' && (!result.complete || result.acknowledged === result.offered && !!result.guest) &&
+        typeof result.stopped === 'boolean' && typeof result.complete === 'boolean' &&
+        (!result.complete || !result.stopped && result.acknowledged === result.offered && !!result.guest) &&
         typeof result.pending === 'boolean' &&
         (result.latest === null ? result.acknowledged === 0 : typeof result.latest === 'string' && validBookmark(result.latest)) &&
         reply.effect === (result.acknowledged > 0 ? 'committed' : 'not_committed')) {
-        next.phase = 'received';
+        next.phase = result.stopped ? 'stopped' : 'received';
         next.receipt = result;
       } else if (reply.ok === false && reply.effect === 'not_committed') {
-        next.phase = 'rejected';
+        next.phase = reply.error === 'PluginChangesPageStopped' ? 'stopped' : 'rejected';
         next.problem = reply.error;
       } else {
         next.phase = 'unknown';
       }
     } catch (_) {
-      next.phase = admitted ? 'unknown' : 'rejected';
+      next.phase = running.admitted ? 'unknown' : running.stopRequested ? 'stopped' : 'rejected';
     }
-    if (wait && !admitted) {
+    if (wait && !running.admitted) {
       if (this.wait === wait && !wait.cancelling) {
         wait.inFlight = false;
         this.scheduleWait(wait);
       }
       return;
     }
+    if (this.running === running) { this.running = undefined; }
     this.publish(next);
   }
 

@@ -19,6 +19,10 @@
 #include <vector>
 
 extern "C" char *morrow_hmos_request(const char *);
+extern "C" bool morrow_hmos_changes_begin(const char *);
+extern "C" char *morrow_hmos_changes_request(const char *, const char *);
+extern "C" bool morrow_hmos_changes_stop(const char *);
+extern "C" void morrow_hmos_changes_release(const char *);
 extern "C" char *morrow_hmos_editor_field(const char *);
 extern "C" int32_t morrow_hmos_grapheme_boundary(const char16_t *, size_t, size_t, bool);
 extern "C" char *morrow_hmos_editor_input(const char *);
@@ -40,6 +44,7 @@ extern "C" void morrow_hmos_free(char *);
 
 namespace {
 constexpr size_t MAX_REQUEST = 512 * 1024;
+constexpr size_t CHANGES_SUBMISSION_LENGTH = 32;
 constexpr size_t MAX_APPEARANCE = 4 * 1024 * 1024;
 constexpr uint64_t MAX_FILE_BYTES = 200ULL * 1024 * 1024;
 bool Read(napi_env env, napi_value value, std::string &result, size_t limit = MAX_REQUEST) {
@@ -128,16 +133,24 @@ struct Work {
     napi_async_work work{};
     napi_deferred deferred{};
     std::string request, reply, appearance;
+    std::string changes_submission;
     Operation operation = Operation::Request;
     int source_fd = -1, destination_fd = -1;
     int music_container_format = -1;
     uint64_t max_bytes = 0;
     std::atomic<bool> started{false};
     ~Work() {
+        ReleaseChangesRegistration();
         // Never retry close after EINTR: the descriptor may already have been
         // released and reused. A transferred descriptor is set to -1 first.
         if (source_fd >= 0) close(source_fd);
         if (destination_fd >= 0) close(destination_fd);
+    }
+    void ReleaseChangesRegistration() {
+        if (!changes_submission.empty()) {
+            morrow_hmos_changes_release(changes_submission.c_str());
+            changes_submission.clear();
+        }
     }
 };
 bool ReadFd(napi_env env, napi_value value, int &fd) {
@@ -172,7 +185,10 @@ void Execute(napi_env, void *data) {
     w->started = true;
     char *reply = nullptr;
     switch (w->operation) {
-        case Operation::Request: reply = morrow_hmos_request(w->request.c_str()); break;
+        case Operation::Request:
+            reply = w->changes_submission.empty() ? morrow_hmos_request(w->request.c_str()) :
+                morrow_hmos_changes_request(w->request.c_str(), w->changes_submission.c_str());
+            break;
         case Operation::EditorField: reply = morrow_hmos_editor_field(w->request.c_str()); break;
         case Operation::EditorInput: reply = morrow_hmos_editor_input(w->request.c_str()); break;
         case Operation::Import: reply = morrow_hmos_import(w->request.c_str(), std::exchange(w->source_fd, -1)); break;
@@ -208,6 +224,7 @@ void Execute(napi_env, void *data) {
 }
 void Complete(napi_env env, napi_status status, void *data) {
     std::unique_ptr<Work> w(static_cast<Work *>(data));
+    w->ReleaseChangesRegistration();
     napi_value value;
     if (status == napi_ok && !w->reply.empty() &&
         napi_create_string_utf8(env, w->reply.c_str(), w->reply.size(), &value) == napi_ok) {
@@ -243,6 +260,32 @@ napi_value Request(napi_env env, napi_callback_info info) {
         napi_throw_type_error(env, "NATIVE_NOT_STARTED", "Expected bounded UTF-8 request"); return nullptr;
     }
     return Queue(env, std::move(work));
+}
+napi_value RequestChangesPage(napi_env env, napi_callback_info info) {
+    size_t argc = 3; napi_value argv[3];
+    auto work = std::make_unique<Work>();
+    std::string submission;
+    if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc != 2 ||
+        !Read(env, argv[0], work->request) || !Read(env, argv[1], submission, CHANGES_SUBMISSION_LENGTH)) {
+        napi_throw_type_error(env, "NATIVE_NOT_STARTED", "Expected bounded Changes request and submission");
+        return nullptr;
+    }
+    if (!morrow_hmos_changes_begin(submission.c_str())) {
+        napi_throw_error(env, "NATIVE_NOT_STARTED", "Cannot register Changes page");
+        return nullptr;
+    }
+    work->changes_submission = std::move(submission);
+    return Queue(env, std::move(work));
+}
+napi_value StopChangesPage(napi_env env, napi_callback_info info) {
+    size_t argc = 2; napi_value argv[2];
+    std::string submission;
+    const bool stopped = napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) == napi_ok &&
+        argc == 1 && Read(env, argv[0], submission, CHANGES_SUBMISSION_LENGTH) &&
+        morrow_hmos_changes_stop(submission.c_str());
+    napi_value result;
+    if (napi_get_boolean(env, stopped, &result) != napi_ok) return Undefined(env);
+    return result;
 }
 napi_value EditorField(napi_env env, napi_callback_info info) {
     size_t argc = 2; napi_value argv[2];
@@ -418,6 +461,8 @@ napi_value Release(napi_env env, napi_callback_info info) {
 napi_value Init(napi_env env, napi_value exports) {
     napi_property_descriptor methods[] = {
         {"request",nullptr,Request,nullptr,nullptr,nullptr,napi_default,nullptr},
+        {"requestChangesPage",nullptr,RequestChangesPage,nullptr,nullptr,nullptr,napi_default,nullptr},
+        {"stopChangesPage",nullptr,StopChangesPage,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"editorField",nullptr,EditorField,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"editorSelectionBoundary",nullptr,EditorSelectionBoundary,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"editorInput",nullptr,EditorInput,nullptr,nullptr,nullptr,napi_default,nullptr},

@@ -18,6 +18,8 @@ const library = 'library-abc123';
 function fixture() {
   const exports = {};
   const calls = [];
+  const stops = [];
+  let acceptStop = true;
   const timers = new Map();
   let elapsed = 0;
   let timerId = 0;
@@ -25,6 +27,17 @@ function fixture() {
     sendRaw: (wire, scope, admit) => new Promise((resolve, reject) => {
       calls.push({ command: JSON.parse(wire), scope, admit, resolve, reject });
     }),
+    sendChangesPage: (wire, scope, submission, admit, started) => new Promise((resolve, reject) => {
+      calls.push({ command: JSON.parse(wire), scope, submission, admit: () => {
+        if (!admit()) return false;
+        started();
+        return true;
+      }, resolve, reject });
+    }),
+    stopChangesPage: (scope, submission) => {
+      stops.push({ scope, submission });
+      return acceptStop;
+    },
   };
   vm.runInNewContext(script, {
     exports,
@@ -46,7 +59,8 @@ function fixture() {
   let view;
   const unsubscribe = watch.subscribe(value => { view = value; });
   return {
-    watch, calls, unsubscribe, view: () => view, review: exports.reviewCards,
+    watch, calls, stops, unsubscribe, view: () => view, review: exports.reviewCards,
+    rejectStop() { acceptStop = false; },
     advance(ms) {
       elapsed += ms;
       for (const [id, timer] of timers) {
@@ -148,7 +162,7 @@ test('a reviewed page submits once and exposes the authoritative count and curso
   const { id, digest, revision, changesPage } = command.plugin;
   resolve(JSON.stringify({ ok: true, effect: 'committed', plugin: {
     id, digest, revision, submission: changesPage.submission, offered: 1, acknowledged: 1, latest: bookmark,
-    pending: true, complete: true, guest: { type: 'morrow.changes.metadata.count.v1', output: 'AQAAAAAAAAA=' },
+    pending: true, complete: true, stopped: false, guest: { type: 'morrow.changes.metadata.count.v1', output: 'AQAAAAAAAAA=' },
   } }));
   await run;
   assert.equal(view.phase, 'received');
@@ -177,6 +191,70 @@ test('an ambiguous run requires an explicit read of the original scope before an
   await check;
   assert.equal(view.phase, 'verified');
   assert.equal(view.checkpoint.latest, bookmark);
+});
+
+test('stop before admission cancels the exact queued page without a native signal', async () => {
+  const f = fixture();
+  let view;
+  f.watch.pages.subscribe(value => { view = value; });
+  const run = f.watch.pages.run(selection(), 2, () => true);
+  const call = f.calls[0];
+  f.watch.pages.stop();
+  assert.equal(view.phase, 'stopping');
+  assert.equal(call.admit(), false);
+  call.reject(new Error('WorkbenchRequestCancelled'));
+  await run;
+  assert.equal(view.phase, 'stopped');
+  assert.equal(view.receipt, undefined);
+  assert.deepEqual(f.stops, []);
+});
+
+test('an admitted stop bypasses queued commands and shows the partial durable receipt', async () => {
+  const f = fixture();
+  let view;
+  f.watch.pages.subscribe(value => { view = value; });
+  const run = f.watch.pages.run(selection(), 2, () => true);
+  const call = f.calls[0];
+  assert.equal(call.admit(), true);
+  f.watch.pages.stop();
+  f.watch.pages.stop();
+  assert.deepEqual(f.stops, [{ scope: library, submission: call.command.plugin.changesPage.submission }]);
+  assert.equal(view.phase, 'stopping');
+  await f.watch.pages.run(selection(), 2, () => true);
+  assert.equal(f.calls.length, 1);
+  const { id, digest, revision } = call.command.plugin;
+  call.resolve(JSON.stringify({ ok: true, effect: 'committed', plugin: {
+    id, digest, revision, submission: call.submission, offered: 2, acknowledged: 1, latest: bookmark,
+    pending: true, complete: false, stopped: true, guest: null,
+  } }));
+  await run;
+  assert.equal(view.phase, 'stopped');
+  assert.equal(view.receipt.acknowledged, 1);
+  assert.equal(view.receipt.latest, bookmark);
+  assert.equal(view.receipt.pending, true);
+});
+
+test('a late stop keeps the real result and an accepted stop with an unknown effect requires verification', async () => {
+  for (const accepted of [false, true]) {
+    const f = fixture();
+    let view;
+    f.watch.pages.subscribe(value => { view = value; });
+    const run = f.watch.pages.run(selection(), 2, () => true);
+    const call = f.calls[0];
+    assert.equal(call.admit(), true);
+    if (!accepted) f.rejectStop();
+    f.watch.pages.stop();
+    assert.equal(view.phase, accepted ? 'stopping' : 'running');
+    const { id, digest, revision } = call.command.plugin;
+    call.resolve(JSON.stringify(accepted ? { ok: false, effect: 'unknown', error: 'PluginChangesPageStopped' } : {
+      ok: true, effect: 'not_committed', plugin: {
+        id, digest, revision, submission: call.submission, offered: 0, acknowledged: 0, latest: null,
+        pending: false, complete: true, stopped: false, guest: { type: 'count', output: 'AAAAAAAAAAA=' },
+      },
+    }));
+    await run;
+    assert.equal(view.phase, accepted ? 'unknown' : 'received');
+  }
 });
 
 async function waitReply(call, phase) {
@@ -209,10 +287,11 @@ test('one approved wait can claim a page after the plugin panel closes', async (
   assert.equal(claim.command.action, 'plugin_changes_wait_claim');
   const { id, digest, revision, changesPage } = initial.command.plugin;
   assert.deepEqual(claim.command.plugin, { changesSubmission: changesPage.submission });
+  assert.equal(claim.submission, changesPage.submission);
   assert.equal(claim.admit(), true);
   claim.resolve(JSON.stringify({ ok: true, effect: 'committed', plugin: {
     id, digest, revision, submission: changesPage.submission, offered: 1, acknowledged: 1, latest: bookmark,
-    pending: false, complete: true, guest: { type: 'morrow.changes.metadata.count.v1', output: 'AQAAAAAAAAA=' },
+    pending: false, complete: true, stopped: false, guest: { type: 'morrow.changes.metadata.count.v1', output: 'AQAAAAAAAAA=' },
   } }));
   await new Promise(resolve => setImmediate(resolve));
   f.watch.pages.subscribe(value => { view = value; });

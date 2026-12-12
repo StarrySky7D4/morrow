@@ -91,6 +91,16 @@ struct ReviewedChanges {
     bookmark: Option<String>,
 }
 
+impl Request {
+    pub(crate) fn changes_run_submission(&self, action: &str) -> Option<&str> {
+        match action {
+            plugin_changes_page::RUN => self.changes_page.as_ref().map(|page| page.submission.as_str()),
+            plugin_changes_page::WAIT_CLAIM => Some(&self.changes_submission),
+            _ => None,
+        }
+    }
+}
+
 fn decode_changes_bookmark(raw: &str) -> Result<ChangesCursor> {
     if raw.len() != ChangesCursor::BYTES * 2 || !raw.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("PluginChangesBookmarkInvalid".into());
@@ -559,6 +569,7 @@ impl Workspace {
 
     pub(crate) fn run_changes_page(
         &mut self, host: &mut HostRuntime, request: Request, effect: &mut &'static str,
+        control: &plugin_changes_page::RunControl,
     ) -> Result<Value> {
         let (revision, package) = self.selected_changes_package(&request)?;
         let digest = package.digest();
@@ -566,7 +577,7 @@ impl Workspace {
         let page = request.changes_page.ok_or("PluginChangesPageRequired")?;
         let submission = page.submission.clone();
         let bookmark = scope.bookmark.as_deref().map(decode_changes_bookmark).transpose()?;
-        let run = self.changes.run(host, package, page, &scope.cards, bookmark, effect)?;
+        let run = self.changes.run(host, package, page, &scope.cards, bookmark, effect, control)?;
         Self::changes_page_reply(host, &request.id, digest, revision, &submission, &scope.cards, run)
     }
 
@@ -582,9 +593,10 @@ impl Workspace {
 
     pub(crate) fn claim_changes_wait(
         &mut self, host: &mut HostRuntime, request: Request, effect: &mut &'static str,
+        control: &plugin_changes_page::RunControl,
     ) -> Result<Value> {
         let key = request.changes_submission;
-        let page = self.changes.claim_wait(host, &self.registry, &key, effect)?;
+        let page = self.changes.claim_wait(host, &self.registry, &key, effect, control)?;
         Self::changes_page_reply(host, &page.id, page.digest, page.revision, &key, &page.cards, page.outcome)
     }
 
@@ -597,6 +609,7 @@ impl Workspace {
         Ok(json!({
             "revision": revision.to_string(), "id": id, "digest": hex(&digest), "submission": submission,
             "offered": run.offered, "acknowledged": run.acknowledged, "complete": run.complete, "pending": progress.pending,
+            "stopped": run.stopped,
             "latest": run.latest.map(|cursor| hex(&cursor.encode())),
             "guest": run.guest.map(|output| json!({"type": output.type_id, "output": STANDARD.encode(output.bytes)})),
         }))
@@ -902,6 +915,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugin_changes_page::RunControl;
     use morrow_core::{plugin_package::proto::Capability, store::{EventBudget, Store}};
 
     struct Fixture {
@@ -1045,9 +1059,10 @@ mod tests {
         for (n, id) in [(1, "a"), (2, "b")] {
             let mut effect = "not_committed";
             let input = request(&fixture, n, last.as_deref());
-            let reply = fixture.workspace.run_changes_page(&mut fixture.host, input, &mut effect).unwrap();
+            let reply = fixture.workspace.run_changes_page(&mut fixture.host, input, &mut effect, &RunControl::default()).unwrap();
             assert_eq!(effect, "committed");
             assert_eq!(reply["complete"], true);
+            assert_eq!(reply["stopped"], false);
             assert_eq!(reply["acknowledged"], 1);
             assert_eq!(reply["pending"], n == 1);
             assert_eq!(reply["guest"]["output"], STANDARD.encode(1u64.to_le_bytes()));
@@ -1065,7 +1080,7 @@ mod tests {
             if n == 2 {
                 let stale = request(&fixture, 3, last.as_deref());
                 let mut stale_effect = "not_committed";
-                assert_eq!(fixture.workspace.run_changes_page(&mut fixture.host, stale, &mut stale_effect).unwrap_err(),
+                assert_eq!(fixture.workspace.run_changes_page(&mut fixture.host, stale, &mut stale_effect, &RunControl::default()).unwrap_err(),
                     "PluginChangesBookmarkChanged");
                 assert_eq!(stale_effect, "not_committed");
             }
@@ -1073,10 +1088,10 @@ mod tests {
         }
         let duplicate = request(&fixture, 2, last.as_deref());
         let mut effect = "not_committed";
-        assert_eq!(fixture.workspace.run_changes_page(&mut fixture.host, duplicate, &mut effect).unwrap_err(),
+        assert_eq!(fixture.workspace.run_changes_page(&mut fixture.host, duplicate, &mut effect, &RunControl::default()).unwrap_err(),
             "PluginChangesSubmissionUsed");
         let empty = request(&fixture, 4, None);
-        let reply = fixture.workspace.run_changes_page(&mut fixture.host, empty, &mut effect).unwrap();
+        let reply = fixture.workspace.run_changes_page(&mut fixture.host, empty, &mut effect, &RunControl::default()).unwrap();
         assert_eq!(reply["complete"], true);
         assert_eq!(reply["offered"], 0);
         assert_eq!(reply["latest"], last.unwrap());
@@ -1094,6 +1109,37 @@ mod tests {
 
     fn wait_key(key: &str) -> Request {
         Request { changes_submission: key.into(), ..Request::default() }
+    }
+
+    #[test]
+    fn stopping_before_guest_entry_consumes_the_direct_approval_and_the_wait_claim() {
+        use morrow_core::content::CardRecord;
+        use plugin_changes_page::{WAIT_START, WAIT_STATUS};
+        let root = tempfile::tempdir().unwrap();
+        let mut fixture = Fixture::open(root.path()).unwrap();
+        let package = Package::decode(include_bytes!("../tests/fixtures/changes-metadata/rust-changes.mplugin")).unwrap();
+        install_enabled(&mut fixture, &package);
+        let card = CardRecord::new("chosen", "text", 1, "title", b"body".to_vec()).unwrap();
+        fixture.host.store_local_mut().create_local("create-chosen", &card).unwrap();
+        let direct = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let wait = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let mut effect = "not_committed";
+        let stopped = RunControl::default();
+        assert!(stopped.stop());
+        for (control, expected) in [(&stopped, "PluginChangesPageStopped"), (&RunControl::default(), "PluginChangesSubmissionUsed")] {
+            let request = wait_request(&fixture, &package, direct, &["chosen"], 30_000);
+            assert_eq!(fixture.workspace.run_changes_page(&mut fixture.host, request, &mut effect, control).unwrap_err(), expected);
+        }
+        let request = wait_request(&fixture, &package, wait, &["chosen"], 30_000);
+        assert_eq!(fixture.execute(WAIT_START, request).unwrap()["phase"], "available");
+        assert_eq!(fixture.workspace.claim_changes_wait(&mut fixture.host, wait_key(wait), &mut effect, &stopped).unwrap_err(),
+            "PluginChangesPageStopped");
+        assert_eq!(fixture.workspace.claim_changes_wait(&mut fixture.host, wait_key(wait), &mut effect, &RunControl::default()).unwrap_err(),
+            "PluginChangesWaitUnavailable");
+        assert_eq!(fixture.execute(WAIT_STATUS, wait_key(wait)).unwrap()["phase"], "claimed");
+        let progress = fixture.host.store_local().inspect_reviewed_changes(package.digest(), &["chosen".into()], None).unwrap();
+        assert!(progress.pending && progress.latest.is_none());
+        assert_eq!(effect, "not_committed");
     }
 
     #[test]
@@ -1122,15 +1168,15 @@ mod tests {
         let cards = vec!["chosen".into()];
         assert!(fixture.host.store_local().inspect_reviewed_changes(package.digest(), &cards, None).unwrap().latest.is_none());
         let direct = wait_request(&fixture, &package, "22222222222222222222222222222222", &["chosen"], 30_000);
-        assert_eq!(fixture.workspace.run_changes_page(&mut fixture.host, direct, &mut effect).unwrap_err(), "PluginChangesWaitBusy");
-        let reply = fixture.workspace.claim_changes_wait(&mut fixture.host, wait_key(key), &mut effect).unwrap();
+        assert_eq!(fixture.workspace.run_changes_page(&mut fixture.host, direct, &mut effect, &RunControl::default()).unwrap_err(), "PluginChangesWaitBusy");
+        let reply = fixture.workspace.claim_changes_wait(&mut fixture.host, wait_key(key), &mut effect, &RunControl::default()).unwrap();
         assert_eq!(reply["submission"], key);
         assert_eq!(reply["acknowledged"], 1);
         assert_eq!(reply["complete"], true);
         assert_eq!(reply["pending"], false);
         assert_eq!(effect, "committed");
         effect = "not_committed";
-        assert_eq!(fixture.workspace.claim_changes_wait(&mut fixture.host, wait_key(key), &mut effect).unwrap_err(),
+        assert_eq!(fixture.workspace.claim_changes_wait(&mut fixture.host, wait_key(key), &mut effect, &RunControl::default()).unwrap_err(),
             "PluginChangesWaitUnavailable");
         assert_eq!(effect, "not_committed");
         assert_eq!(fixture.execute(WAIT_STATUS, wait_key(key)).unwrap()["phase"], "claimed");
@@ -1144,10 +1190,10 @@ mod tests {
         let mut other_reader = plugin_changes_page::Session::default();
         let outcome = other_reader.run(&mut fixture.host, Package::decode(archive).unwrap(),
             plugin_changes_page::Request { submission: "44444444444444444444444444444444".into(), page_size: 1 },
-            &["later".into()], None, &mut effect).unwrap();
+            &["later".into()], None, &mut effect, &RunControl::default()).unwrap();
         assert_eq!(outcome.acknowledged, 1);
         assert_eq!(fixture.execute(WAIT_STATUS, wait_key(next)).unwrap()["phase"], "changed");
-        assert!(fixture.workspace.claim_changes_wait(&mut fixture.host, wait_key(next), &mut effect).is_err());
+        assert!(fixture.workspace.claim_changes_wait(&mut fixture.host, wait_key(next), &mut effect, &RunControl::default()).is_err());
     }
 
     #[test]
@@ -1179,7 +1225,7 @@ mod tests {
             };
             assert_eq!(fixture.execute(action, wait_key(key)).unwrap()["phase"], phase);
             let mut effect = "not_committed";
-            assert!(fixture.workspace.claim_changes_wait(&mut fixture.host, wait_key(key), &mut effect).is_err());
+            assert!(fixture.workspace.claim_changes_wait(&mut fixture.host, wait_key(key), &mut effect, &RunControl::default()).is_err());
             assert_eq!(effect, "not_committed");
         }
         let progress = fixture.host.store_local().inspect_reviewed_changes(package.digest(), &["chosen".into()], None).unwrap();

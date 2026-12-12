@@ -96,6 +96,20 @@ class Workbench {
       return native.request(serialized);
     });
   }
+  sendChangesPage(serialized: string, scope: string, submission: string, admit: () => boolean,
+    started: () => void): Promise<string> {
+    return this.queue((): Promise<string> => {
+      this.requireScope(scope);
+      if (!admit()) { throw new Error('WorkbenchRequestCancelled'); }
+      const reply = native.requestChangesPage(serialized, submission);
+      started();
+      return reply;
+    });
+  }
+  stopChangesPage(scope: string, submission: string): boolean {
+    this.requireScope(scope);
+    return native.stopChangesPage(submission);
+  }
   importFd(serialized: string, fd: number, scope?: string): Promise<string> {
     return this.queue((): Promise<string> => {
       this.requireScope(scope);
