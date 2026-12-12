@@ -153,9 +153,60 @@ test('actual ordinary checkbox callbacks preserve 0/1 explicit directions withou
   const callbacks=actualCallback('checkbox',h.p,s.card,s.card.tasks[0],s.owner,s.epoch);await callbacks[0](completion===0);assert.equal(JSON.parse(h.mutationWires[0]).flag,completion===0);assert.equal(h.p.cards[0].tasks[0].completion,1-completion);
  }
 });
+test('saved task menu keys work on the foreground row without sending a command on open', async t => {
+ const key=(keyCode, modifiers=[],type=1)=>({keyCode,type,getModifierKeyState:keys=>keys.every(k=>modifiers.includes(k))});
+ for(const editor of [false,true]) {
+  const h=fixture(t,{editor, clean:true}),p=h.p,s=h.snapshot(),[task,other]=s.card.tasks;
+  const open=(event,row=task)=>p.showTaskMenu(event,s.card,row,s.owner,s.epoch);
+  for(const e of [key(2099),key(2099,['Shift','Ctrl']),key(2099,['Alt','Shift']),key(2067,[],2)]) assert.equal(open(e),false);
+  assert.equal(p.openSavedTaskMenu(s.card,task,s.owner,s.epoch),true);
+  assert.equal(p.keyboardMenuAnchor,p.taskMenuAnchor(s.card,task,s.owner));
+  assert.equal(open(key(2067),other),false);
+  p.keyboardMenuDismissed(p.keyboardMenuAnchor);
+  for(const e of [key(2067),key(2099,['Shift'])]){
+   assert.equal(open(e),true);
+   const id=p.taskMenuAnchor(s.card,task,s.owner);
+   assert.equal(p.keyboardMenuAnchor,id);
+   assert.equal(open(e,other),false);
+   assert.equal(h.mutationWires.length,0);
+   for(const changed of [{...s.card,id:'other'}, {...s.card,revision:'9876'}]) {
+    p.keyboardMenuDismissed(p.taskMenuAnchor(changed,task,s.owner));
+    assert.equal(p.keyboardMenuAnchor,id);
+   }
+   p.keyboardMenuDismissed(id);
+  }
+  for(const field of ['attachmentPreviewOpen','colorCompass','taskConfirmation','savedTaskDrag','studioClosing','selectFieldMenu']) {
+    const old=p[field]; p[field]=true; assert.equal(open(key(2067)),false,field);p[field]=old;
+  }
+  assert.equal(open(key(2067)),true);
+  const menu=p.taskMenu(s.card,task,s.owner,s.epoch,true);
+  assert.equal(menu.find(it=>it.value==='上移').enabled,false);
+  assert.equal(menu.find(it=>it.value==='下移').enabled,true);
+  p.attachmentPreviewOpen=true;
+  menu[0].action();await settle();
+  assert.equal(h.mutationWires.length,0);
+  p.attachmentPreviewOpen=false;
+  menu[0].action();await settle();
+  assert.equal(p.keyboardMenuAnchor,'');
+  assert.equal(h.mutationWires.length,1);
+ }
+});
+test('read-only saved tasks keep copy available and a legacy or deleted row offers no edit menu',t=>{
+ for(const editor of [false,true]){
+  const h=fixture(t,{editor,clean:true}),p=h.p,s=h.snapshot(),task=s.card.tasks[0];
+  p.builtinWritable=false;
+  assert.deepEqual(plain(p.taskMenu(s.card,task,s.owner,s.epoch)).filter(it=>it.enabled).map(it=>it.value),['复制']);
+  for(const patch of [{content_kind:'legacy',format_version:1},{deleted:true}]){
+   const card={...s.card,...patch};
+   assert.equal(p.taskMenu(card,task,s.owner,s.epoch).length,0);
+   assert.equal(p.showTaskMenu({keyCode:2067,type:1},card,task,s.owner,s.epoch),false);
+  }
+ }
+});
 test('pending menus provide both real directions and the same editing actions in both views',async t=>{
  for(const editor of [false,true])for(const flag of [true,false]){const h=fixture(t,{editor}),s=h.snapshot(),menu=h.p.taskMenu(s.card,s.card.tasks[0],s.owner,s.epoch);
-  assert.deepEqual(plain(menu).map(x=>x.value),['确认已完成','确认未完成','重命名','上移','下移','复制','移除待办']);
+  assert.deepEqual(plain(menu).map(x=>x.value),['确认已完成','确认未完成','重命名','复制','上移','下移','删除']);
+  assert.deepEqual(plain(menu).map(x=>x.glyph),[0xe15a,0xef53,0xf00d,0xef7f,0xe0a0,0xe097,0xe1bb]);
   assert.equal(menu.every(x=>typeof x.action==='function'),true);menu[flag?0:1].action();await settle();assert.equal(JSON.parse(h.mutationWires[0]).flag,flag);
  }
 });
@@ -226,10 +277,10 @@ test('Unknown cannot retry against a replacement card, while a neutral foregroun
 
 test('actual menu rename/reorder/remove retain their original TaskIds and confirmation ownership',async t=>{
  {const h=fixture(t,{editor:true}),s=h.snapshot();h.p.taskMenu(s.card,s.card.tasks[0],s.owner,s.epoch)[2].action();assert.equal(h.p.taskEditId,'task-a');assert.equal(h.p.taskRenameValue.text,'same');assert.equal(h.mutationWires.length,0);}
- {const h=fixture(t,{editor:true}),s=h.snapshot();h.p.taskMenu(s.card,s.card.tasks[0],s.owner,s.epoch)[4].action();await settle();const command=h.calls.map(JSON.parse).find(c=>c.action==='task_reorder');assert.deepEqual(command.order,['task-b','task-a']);assert.equal(command.source,s.card.source);}
+ {const h=fixture(t,{editor:true}),s=h.snapshot();h.p.taskMenu(s.card,s.card.tasks[0],s.owner,s.epoch).find(item=>item.value==='下移').action();await settle();const command=h.calls.map(JSON.parse).find(c=>c.action==='task_reorder');assert.deepEqual(command.order,['task-b','task-a']);assert.equal(command.source,s.card.source);}
  for(const change of ['none','epoch','source','owner','foreground']){
   const h=fixture(t,{editor:true}),s=h.snapshot();
-  h.p.taskMenu(s.card,s.card.tasks[0],s.owner,s.epoch).find(item=>item.value==='移除待办').action();
+  h.p.taskMenu(s.card,s.card.tasks[0],s.owner,s.epoch).find(item=>item.value==='删除').action();
   const request=h.p.taskConfirmation;assert.ok(request);
   if(change==='epoch')h.p.editorInputEpoch++;if(change==='source')h.p.cards[0].source='aabb';if(change==='owner')h.p.editorViewOwner='different-owner';if(change==='foreground')h.p.foreground=false;
   h.p.finishTaskConfirmation(request,true);await settle();const commands=h.calls.map(JSON.parse).filter(c=>c.action==='task_remove');assert.equal(commands.length,change==='none'?1:0,change);

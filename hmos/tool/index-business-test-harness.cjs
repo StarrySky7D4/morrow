@@ -46,6 +46,7 @@ for (const name of ['editorIdleForRead', 'currentEditorCardComplete', 'recoverLi
   'prepareCurrentBusinessRecovery', 'installRecoveredBusinessChild']) if (!names.includes(name)) names.push(name);
 for (const name of ['taskCardComplete', 'taskContextCurrent', 'canTaskAction', 'taskAction', 'taskNoCommit', 'taskReplyCurrent', 'taskReceipt', 'taskRevisionLess',
   'taskMenu', 'detailTask', 'canChangeCard', 't']) if (!names.includes(name)) names.push(name);
+names.push('contextMenuKey', 'showTaskMenu', 'openSavedTaskMenu', 'taskMenuCurrent', 'taskMenuAnchor', 'keyboardMenuDismissed');
 names.push('hasVersionedTasks', 'sameTaskRows', 'taskCardCurrent', 'taskWriteReady', 'canSubmitTask', 'taskStages', 'taskExpectedRows', 'renderedTaskEpoch',
   'bindDetailTasks', 'detailTaskReady', 'beginDetailTaskRename', 'detailTaskTextChanged', 'detailTaskInputCurrent',
   'finishDetailTaskInput', 'taskCommandForCard', 'submitDetailTaskText', 'detailTaskStageValue', 'chooseDetailTaskStage',
@@ -254,6 +255,7 @@ function harness(options = {}) {
   draft.pauseWrites = () => { events.push({ kind: 'pause' }); return pause(); };
   draft.resumeWrites = () => { events.push({ kind: 'resume' }); return resume(); };
   const context = vm.createContext({ exports: {}, ...m, uiText: load('UiStrings').uiText, DraftValues: m.Values, DraftTextValue: m.TextValue, Command: wb.Command,
+    KeyType: { Down: 1, Up: 2 }, KeyCode: { KEYCODE_MENU: 2067, KEYCODE_F10: 2099 },
     FrameCallback: class {},
     workbench: wb.workbench, util: { generateRandomUUID: () => 'index-op-' + (++uuid) }, setTimeout: fn => { const id = ++timer; timers.set(id, fn); return id; },
     clearTimeout: id => timers.delete(id), setInterval: fn => { const id = ++timer; timers.set(id, fn); return id; },
@@ -263,7 +265,7 @@ function harness(options = {}) {
   const fieldPolicy = new m.EditorFieldPolicy(async wire => { const request = JSON.parse(wire); events.push({ kind: 'field', request });
     if (options.fieldIntercept) await options.fieldIntercept(request, page, draft); return JSON.stringify(fieldReply(request.field, request.text)); });
   Object.assign(page, { ready: true, builtinWritable: true, pageAlive: true, foreground: true, textureMotionReduced: true, editorOpen: true, editorDraft: draft, editorValues: m.copyValues(values), fieldPolicy,
-    musicView: {}, studioClosing: '',
+    musicView: {}, studioClosing: '', keyboardMenuAnchor: '',
     finishGlassPaint() {},
     editorInputEpoch: 0, attachmentEditorIdentity: 'index-editor-owner', editorViewOwner: 'index-editor-owner', editorViewVisible: true, editorViewRevoked: false,
     editorBoundary: '', draftCaptureIncomplete: false, draftCaptureBlocked: new Set(), draftFocusedFields: new Set(['title', 'description']),

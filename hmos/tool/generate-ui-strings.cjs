@@ -15,7 +15,7 @@ const root = path.resolve(__dirname, '..');
 const arb = process.env.HMOS_FLUTTER_ARB || path.resolve(root, '../build/io-safety-refactor/packages/morrow_i18n/lib/l10n');
 const zh = JSON.parse(fs.readFileSync(path.join(arb, 'app_zh.arb'), 'utf8'));
 const messages = {};
-const formatted = new Set(['mainTaskRemoveConfirm', 'mainTaskCompleteAllConfirm', 'mainFavoriteTooltip', 'mainUnfavoriteTooltip']);
+const formatted = new Set(['mainProgress', 'mainTaskRemoveConfirm', 'mainTaskCompleteAllConfirm', 'mainFavoriteTooltip', 'mainUnfavoriteTooltip']);
 // The Flutter tooltips require a title. HMOS also uses compact actions in the editor.
 const favoriteActions = {
   en: ['Favorite', 'Unfavorite'],

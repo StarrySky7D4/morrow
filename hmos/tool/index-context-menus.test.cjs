@@ -8,6 +8,8 @@ const { MaterialChoice, TipTexts, canFollow, blockedMaterialSources, normalizeMa
 const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
 
 const methods = [
+  'contextMenuKey', 'canChangeDaily', 'animateDaily', 'appearancePaneActive',
+  'undoOpen',
   'topStudioDialog', 'foregroundSurfaceAvailable', 'settingsSurfaceVisible', 'workbenchShortcutAvailable', 'contextMenuAvailable', 'showKeyboardMenu',
   'keyboardMenuDismissed', 'workbenchMenuOpen', 'menuItem', 'canUseSurfaceAction', 'setDailyCompletion', 'dailyTaskMenu',
   'surfaceMenu', 'cardMenu', 'cardFavoriteLabel', 'workspaceQueryPending', 'workspaceSearchChanged', 'clearWorkspaceSearch', 'canCaptureIdea',
@@ -17,7 +19,8 @@ const methods = [
 ];
 const KeyCode = { KEYCODE_MENU: 2067, KEYCODE_F10: 2099 };
 const KeyType = { Down: 1, Up: 2 };
-const code = ts.transpileModule('export class ActualContextMenus {\n' + methods.map(name => member(name)).join('\n') + '\n}', {
+const deletionModel = require('node:fs').readFileSync(require('node:path').resolve(__dirname, '../entry/src/main/ets/model/CardDeletion.ets'), 'utf8');
+const code = ts.transpileModule(deletionModel + '\nexport class ActualContextMenus {\n' + methods.map(name => member(name)).join('\n') + '\n}', {
   reportDiagnostics: true,
   compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS }
 });
@@ -31,7 +34,7 @@ function page(patch = {}) {
   const view = Object.assign(new context.exports.ActualContextMenus(), {
     pageAlive: true, ready: true, builtinWritable: true, foreground: true, busy: false, pending: '', settingsOpen: false, settingsPage: '设置',
     editorOpen: false, detailId: '', draftsOpen: false, attachmentPreviewOpen: false, textureLinkOpen: false,
-    keyboardMenuAnchor: '', businessWorking: false, section: '概览', search: '', capture: '', daily: [],
+    keyboardMenuAnchor: '', businessWorking: false, section: '概览', search: '', capture: '', daily: [], showAppearance: true,
     settingsRoutes: new TestNavPathStack(), settingsOpeners: [],
     queryPhase: 'ready', queryRefreshing: false, workspaceCards: { indexOf: () => 0 },
     cards: [], materials: [], mode: '磨砂', glassOpacity: 76, locale: 'zh', tipTexts: new TipTexts(), tipRowAreas: new Map(), tipEpoch: 0,
@@ -305,6 +308,56 @@ test('daily menus update one item or the current group and retain other completi
   assert.deepEqual(actions, [['persist'], ['persist']]);
 });
 
+test('a daily tap and open menus recheck ownership and writability before persisting', () => {
+  for (const patch of [{builtinWritable:false}, {pending:'unknown'}, {busy:true}, {businessWorking:true},
+    {businessPending:()=>true}, {foreground:false}, {settingsTransitionBusy:true}, {showAppearance:false},
+    {codexFace:true}, {settingsOpen:true}, {editorOpen:true}, {draftsOpen:true}, {pageAlive:false}]) {
+    const {view, actions} = page();
+    const one = view.dailyTaskMenu(dailyTasks[0], false)[0];
+    const group = item(view.surfaceMenu('daily'), '确认已完成');
+    assert.equal(one.enabled && group.enabled, true);
+    Object.assign(view, patch);
+    assert.equal(view.dailyTaskMenu(dailyTasks[0], false)[0].enabled, false);
+    assert.equal(item(view.surfaceMenu('daily'), '确认已完成').enabled, false);
+    one.action();
+    group.action();
+    view.setDailyCompletion([dailyTasks[0]], true, false);
+    assert.deepEqual(Array.from(view.daily), []);
+    assert.deepEqual(actions, []);
+  }
+});
+
+test('daily actions use stable IDs, ignore removed items and avoid duplicate saves', () => {
+  const {view, actions} = page({settingsOpen:true, settingsPaneVisible:true, showAppearance:false});
+  const rows = [{id:'daily:a',text:'one'}, {id:'daily:b',text:'one'}];
+  view.tipTexts.daily = rows;
+  const first = view.dailyTaskMenu('daily:a',true)[0];
+  const second = view.dailyTaskMenu('daily:b',true)[0];
+  view.tipTexts.daily = [{...rows[1], text:'renamed'}];
+  first.action();
+  view.setDailyCompletion(['daily:a'],true,true);
+  second.action();
+  second.action();
+  assert.deepEqual(Array.from(view.daily), ['daily:b']);
+  assert.deepEqual(actions, [['persist']]);
+  view.setDailyCompletion(['daily:b'],false,true);
+  assert.deepEqual(Array.from(view.daily), []);
+  assert.deepEqual(actions, [['persist'], ['persist']]);
+  assert.equal(view.animateDaily(true),true);
+  assert.equal(view.animateDaily(false),false);
+  view.textureMotionReduced = true;
+  assert.equal(view.animateDaily(true),false);
+});
+
+test('escape closes the keyboard task menu without dismissing its owning dialog', () => {
+  for (const anchor of ['daily', 'daily:abc', 'saved-task:abc']) {
+    const {view} = page({keyboardMenuAnchor:anchor, detailId: 'card'});
+    view.escapeForegroundFromShortcut();
+    assert.equal(view.keyboardMenuAnchor,'');
+    assert.equal(view.detailId,'card');
+  }
+});
+
 test('quick capture menu delegates only with input and the footer uses the existing lyrics setting', () => {
   const { view, actions } = page({ capture: '  ' });
   assert.equal(item(view.surfaceMenu('quick'), '新建灵感').enabled, false);
@@ -338,12 +391,18 @@ test('a card menu keeps revision and delete-state checks when the commands are r
   item(menu, '编辑').action();
   item(menu, '组件与卡片 · 独立设置').action();
   assert.deepEqual(actions, [['view', 'card'], ['edit', 'card']]);
-  const trash = { ...card, source: 'deleted', deleted: true };
+  const trash = { ...card, source: 'deleted', deleted: true, deleted_at: String(Date.now()) };
+  view.undoTimes = [trash.deleted_at];
   view.cards = [trash];
   const trashMenu = view.cardMenu(trash);
   assert.ok(!trashMenu.some(entry => entry.value === '编辑'));
   item(trashMenu, '撤销删除（8秒内）').action();
   assert.deepEqual(actions.at(-1), ['restore', 'card']);
+  view.undoTimes = [];
+  item(trashMenu, '撤销删除（8秒内）').action();
+  assert.equal(actions.filter(action => action[0] === 'restore').length, 1);
+  assert.ok(!view.cardMenu(trash).some(entry => entry.value === '撤销删除（8秒内）'));
+  assert.equal(item(view.cardMenu(trash), '查看详情').enabled, true);
 });
 
 test('card material settings keep the invoking card menu as the focus target', () => {

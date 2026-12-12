@@ -93,7 +93,7 @@ import { RecessedGlassRelief } from './RecessedGlassRelief';
 import { AmbientBackdrop, IdeaOrb, GlassRim, PaperBackdrop } from './StudioArtwork';
 import { common, wantConstant } from '@kit.AbilityKit';
 import { LazyVWaterFlowLayout, LazyVWaterFlowLayoutAttribute,
-  AnimatorResult, ColorMetrics, FrameCallback, LengthMetrics, KeyboardAvoidMode, window } from '@kit.ArkUI';
+  AnimatorResult, ColorMetrics, curves, FrameCallback, LengthMetrics, KeyboardAvoidMode, window } from '@kit.ArkUI';
 import { KeyCode } from '@kit.InputKit';
 import { util } from '@kit.ArkTS';
 import native from 'libmorrow.so';
@@ -190,6 +190,7 @@ class AfterLayoutFrame extends FrameCallback {
   onFrame(_time: number): void {}
   onIdle(_time: number): void { this.restore(); }
 }
+interface TaskMenuEntry extends MenuElement { glyph: number; }
 interface DetailTaskInput { incarnation: number; taskId: string; source: string; text: string; composing: boolean; }
 interface TaskConfirmation {
   command: Command;
@@ -376,6 +377,8 @@ struct Index {
   @State message: string = '';
   @State private deleteNotice: CardDeletion | null = null;
   private deleteNoticeTimer: number = -1;
+  @State private undoTimes: string[] = [];
+  private undoExpiryTimer: number = -1;
   @State @Watch('revokeTextureRoute') private codexFace: boolean = false;
   @State private codexInitial: CodexLinkRequest | null = null;
   @State private codexDropHovered: boolean = false;
@@ -643,6 +646,7 @@ struct Index {
   @State locale: string = 'zh';
   @State followSystemLanguage: boolean = true;
   @State daily: string[] = [];
+  private readonly dailySwapCurve = curves.cubicBezierCurve(.215, .61, .355, 1);
   @State tipTexts: TipTexts = new TipTexts();
   @State tipDraft: TipItem[] = [];
   @State tipCaption: string = '';
@@ -807,6 +811,7 @@ struct Index {
     return this.section !== '回收站' && this.queryPhase === 'loading' && !this.queryRefreshing;
   }
   private workspaceContentChanged(): void {
+    this.refreshUndoWindows(this.cards.filter((c: CardView) => c.deleted).map((c: CardView) => c.deleted_at));
     this.contentGeneration++; this.updateWorkspaceCards(); this.workspaceConditionsChanged(); this.updateMarkdown();
   }
   private workspaceConditionsChanged(): void {
@@ -1061,11 +1066,14 @@ struct Index {
     return this.settingsSurfaceVisible() === settingsHome && (!settingsHome || this.settingsPage === '设置') &&
       this.foregroundSurfaceAvailable();
   }
-  private showKeyboardMenu(event: KeyEvent, anchor: string, settingsHome: boolean = false): boolean {
-    if (this.keyboardMenuAnchor || event.type !== KeyType.Down || !this.contextMenuAvailable(settingsHome)) { return false; }
+  private contextMenuKey(event: KeyEvent): boolean {
+    if (event.type !== KeyType.Down) { return false; }
     const shiftedF10 = event.keyCode === KeyCode.KEYCODE_F10 && event.getModifierKeyState?.(['Shift']) &&
       !event.getModifierKeyState?.(['Ctrl']) && !event.getModifierKeyState?.(['Alt']);
-    if (event.keyCode !== KeyCode.KEYCODE_MENU && !shiftedF10) { return false; }
+    return event.keyCode === KeyCode.KEYCODE_MENU || !!shiftedF10;
+  }
+  private showKeyboardMenu(event: KeyEvent, anchor: string, settingsHome: boolean = false): boolean {
+    if (this.keyboardMenuAnchor || !this.contextMenuKey(event) || !this.contextMenuAvailable(settingsHome)) { return false; }
     this.keyboardMenuAnchor = anchor;
     return true;
   }
@@ -1074,7 +1082,8 @@ struct Index {
   }
   private workbenchMenuOpen(): boolean {
     return this.keyboardMenuAnchor === 'editor-recovery' || this.keyboardMenuAnchor.startsWith('workbench-menu:') ||
-      this.keyboardMenuAnchor.startsWith('card:');
+      this.keyboardMenuAnchor.startsWith('card:') || this.keyboardMenuAnchor.startsWith('saved-task:') ||
+      this.keyboardMenuAnchor === 'daily' || this.keyboardMenuAnchor.startsWith('daily:');
   }
   private openWorkbenchMenu(anchor: string): void {
     if (!this.keyboardMenuAnchor && this.workbenchShortcutAvailable()) { this.keyboardMenuAnchor = anchor; }
@@ -1199,6 +1208,7 @@ struct Index {
   }
   aboutToDisappear(): void {
     this.clearDeleteNotice();
+    if (this.undoExpiryTimer >= 0) { clearTimeout(this.undoExpiryTimer); this.undoExpiryTimer = -1; }
     this.finishGlassPaint();
     this.stopWorkspaceReveal();
     if (this.heldCard) { this.endCardDrag(); }
@@ -1252,10 +1262,12 @@ struct Index {
     if (this.settingsScrollTimer !== -1) { clearTimeout(this.settingsScrollTimer); }
   }
   private foregroundChanged(): void {
+    if (this.foreground && this.undoExpiryTimer >= 0) { this.refreshUndoWindows(); }
     this.changesWatch?.setForeground(this.foreground);
     this.appearanceEpoch++;
     if (this.workspaceCovers || this.section === '收藏') { this.refreshWorkspaceCovers(); }
     if (!this.foreground) {
+      this.keyboardMenuAnchor = '';
       this.codexWorkspace?.stop();
       this.finishGlassPaint();
       this.stopWorkspaceReveal();
@@ -4715,10 +4727,10 @@ struct Index {
     if (this.taskEditId.length > 0 && action !== 'task_rename') { this.message = '请先保存或取消待办重命名'; return; }
     if (this.dirty) { this.message = '请先保存正文编辑'; return; }
     const c = this.current(); if (!c) { return; }
-    if (action === 'restore' && deletionUndoRemaining(c.deleted_at, Date.now()) === 0) {
+    const cmd = this.command(action);
+    if (action === 'restore' && (!c.deleted || deletionUndoRemaining(c.deleted_at, Number(cmd.now_ms)) === 0)) {
       this.message = '已超过共享核心的 8 秒撤销删除期限，卡片保持删除状态。'; return;
     }
-    const cmd = this.command(action);
     if (action === 'favorite') { cmd.flag = !c.favorite; }
     if (task) { cmd.task_id = task.id; }
     if (action === 'task_rename') {
@@ -5757,7 +5769,7 @@ struct Index {
       task.id === right[index].id && task.text === right[index].text && task.completion === right[index].completion);
   }
   private taskCardCurrent(c: CardView, owner: string, epoch: number): boolean {
-    if (!this.pageAlive || !this.foreground || epoch !== this.editorInputEpoch || this.selected !== c.id || !this.hasVersionedTasks(c) ||
+    if (!this.pageAlive || !this.foreground || epoch !== this.editorInputEpoch || this.selected !== c.id || c.deleted || !this.hasVersionedTasks(c) ||
       !this.taskCardComplete(c)) { return false; }
     const candidates = this.cards.filter((value: CardView): boolean => value.id === c.id);
     if (candidates.length !== 1) { return false; }
@@ -6090,26 +6102,50 @@ struct Index {
     // The live editor can receive a caret event after the task row mounts.
     return owner ? this.editorInputEpoch : epoch;
   }
-  private taskMenu(c: CardView, task: TaskView, owner: string, epoch: number, liveEditorInput: boolean = false): MenuElement[] {
+  private taskMenuAnchor(c: CardView, task: TaskView, owner: string): string {
+    return 'saved-task:' + JSON.stringify([owner, c.id, c.revision, task.id]);
+  }
+  private taskMenuCurrent(c: CardView, task: TaskView, owner: string, epoch: number): boolean {
+    return !this.studioClosing && !this.attachmentPreviewClosing && !this.selectFieldMenu && !this.savedTaskDrag &&
+      this.topStudioDialog() === (owner ? 'editor' : 'detail') && this.taskContextCurrent(c, task, owner, epoch);
+  }
+  private showTaskMenu(event: KeyEvent, c: CardView, task: TaskView, owner: string, epoch: number): boolean {
+    return this.contextMenuKey(event) && this.openSavedTaskMenu(c, task, owner, epoch);
+  }
+  private openSavedTaskMenu(c: CardView, task: TaskView, owner: string, epoch: number): boolean {
+    if (this.keyboardMenuAnchor || !this.taskMenuCurrent(c, task, owner, this.renderedTaskEpoch(owner, epoch))) { return false; }
+    this.keyboardMenuAnchor = this.taskMenuAnchor(c, task, owner);
+    return true;
+  }
+  private taskMenu(c: CardView, task: TaskView, owner: string, epoch: number, liveEditorInput: boolean = false): TaskMenuEntry[] {
+    if (!this.hasVersionedTasks(c) || c.deleted) { return []; }
     const inputEpoch = (): number => liveEditorInput ? this.renderedTaskEpoch(owner, epoch) : epoch;
-    const enabled = this.canTaskAction(c, task, owner, inputEpoch());
-    const items: MenuElement[] = [];
+    const current = (): boolean => this.taskMenuCurrent(c, task, owner, inputEpoch()) &&
+      (!this.keyboardMenuAnchor || this.keyboardMenuAnchor === this.taskMenuAnchor(c, task, owner));
+    // Compare the full card only once per menu build, then recheck at selection time.
+    const present = current(), writable = present && this.taskWriteReady(c, owner);
+    const option = (label: string, glyph: number, run: () => void, available: boolean = true, copy: boolean = false): TaskMenuEntry => {
+      const enabled = available && (copy ? present : writable);
+      return { value: this.t(label), glyph, enabled, action: (): void => {
+        if (enabled && current() && (copy || this.taskWriteReady(c, owner))) {
+          this.keyboardMenuDismissed(this.taskMenuAnchor(c, task, owner));
+          run();
+        }
+      } };
+    };
+    const items: TaskMenuEntry[] = [];
     if (task.completion === 2 || task.completion === 0) {
-      items.push({ value: this.t('确认已完成'), enabled,
-        action: (): void => { this.taskAction(c, task, true, owner, inputEpoch()); } });
+      items.push(option('确认已完成', 0xe15a, (): void => { this.taskAction(c, task, true, owner, inputEpoch()); }));
     }
     if (task.completion === 2 || task.completion === 1) {
-      items.push({ value: this.t('确认未完成'), enabled,
-        action: (): void => { this.taskAction(c, task, false, owner, inputEpoch()); } });
+      items.push(option('确认未完成', 0xef53, (): void => { this.taskAction(c, task, false, owner, inputEpoch()); }));
     }
-    items.push({ value: this.t('重命名'), enabled, action: (): void => this.openTaskRename(c, task, owner, inputEpoch()) });
-    items.push({ value: this.t('上移'), enabled: enabled && c.tasks[0]?.id !== task.id,
-      action: (): void => this.moveSelectedTask(c, task, owner, inputEpoch(), -1) });
-    items.push({ value: this.t('下移'), enabled: enabled && c.tasks[c.tasks.length - 1]?.id !== task.id,
-      action: (): void => this.moveSelectedTask(c, task, owner, inputEpoch(), 1) });
-    items.push({ value: this.t('复制'), enabled: this.taskContextCurrent(c, task, owner, inputEpoch()),
-      action: (): void => { this.copyTask(c, task, owner, inputEpoch()); } });
-    items.push({ value: this.t('移除待办'), enabled, action: (): void => this.removeSelectedTask(c, task, owner, inputEpoch()) });
+    items.push(option('重命名', 0xf00d, (): void => this.openTaskRename(c, task, owner, inputEpoch())));
+    items.push(option('复制', 0xef7f, (): void => { this.copyTask(c, task, owner, inputEpoch()); }, true, true));
+    items.push(option('上移', 0xe0a0, (): void => this.moveSelectedTask(c, task, owner, inputEpoch(), -1), c.tasks[0]?.id !== task.id));
+    items.push(option('下移', 0xe097, (): void => this.moveSelectedTask(c, task, owner, inputEpoch(), 1),
+      c.tasks[c.tasks.length - 1]?.id !== task.id));
+    items.push(option('删除', 0xe1bb, (): void => this.removeSelectedTask(c, task, owner, inputEpoch())));
     return items;
   }
   private openTaskRename(c: CardView, task: TaskView, owner: string, epoch: number): void {
@@ -6323,17 +6359,28 @@ struct Index {
           }
           this.TaskCompletionControl(c, task, owner, epoch)
           Text(task.text).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.ink()).layoutWeight(1)
-            .copyOption(CopyOptions.LocalDevice).bindContextMenuByResponseType(this.taskMenu(c, task, owner, epoch, true), ResponseType.RightClick)
+            .copyOption(CopyOptions.LocalDevice)
         }.width('100%')
-        if (this.hasVersionedTasks(c)) { this.SavedTaskActions(c, task, owner, epoch) }
-        this.TaskPendingDecision(c, task, owner, epoch)
+        if (this.hasVersionedTasks(c) && !c.deleted) {
+          this.SavedTaskActions(c, task, owner, epoch)
+          this.TaskPendingDecision(c, task, owner, epoch)
+        }
       }.width('100%')
       if (this.savedTaskInsertion?.target === task.id && this.savedTaskDrag?.owner === owner) {
         this.ReorderGuide(owner ? 'editor-task-insert:' : 'detail-task-insert:', this.savedTaskInsertion!)
       }
     }.width('100%').id(this.savedTaskRowId(task, owner))
+      .onKeyEvent((event: KeyEvent) => this.showTaskMenu(event, c, task, owner, epoch))
+      .bindContextMenuByResponseType(this.TaskActionMenu(this.savedTaskRowId(task, owner), this.taskMenu(c, task, owner, epoch, true)),
+        ResponseType.RightClick, this.workbenchMenuOptions(this.taskMenuAnchor(c, task, owner)))
+      .bindMenu(this.keyboardMenuAnchor === this.taskMenuAnchor(c, task, owner),
+        this.TaskActionMenu(this.savedTaskRowId(task, owner), this.taskMenu(c, task, owner, epoch, true)),
+        this.workbenchMenuOptions(this.taskMenuAnchor(c, task, owner), Placement.BottomLeft))
       .onVisibleAreaChange([0], (visible: boolean): void => this.rememberSavedTaskRow(this.savedTaskRowId(task, owner), visible))
-      .onDisAppear((): void => this.rememberSavedTaskRow(this.savedTaskRowId(task, owner), false))
+      .onDisAppear((): void => {
+        this.keyboardMenuDismissed(this.taskMenuAnchor(c, task, owner));
+        this.rememberSavedTaskRow(this.savedTaskRowId(task, owner), false);
+      })
   }
   @Builder
   private SavedTaskAction(icon: number, action: string, label: string, task: TaskView, owner: string, enabled: () => boolean,
@@ -6364,12 +6411,13 @@ struct Index {
         () => this.canTaskAction(c, task, owner, this.renderedTaskEpoch(owner, epoch)),
         () => this.removeSelectedTask(c, task, owner, this.renderedTaskEpoch(owner, epoch)),
         (): FocusMovement => this.savedTaskTabOrder(c, task, owner, epoch, 'remove'))
-      Button('···', { type: ButtonType.Normal }).fontSize(20).fontColor(this.muted()).width(36).height(36).padding(0)
+      Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xe402, 20, () => this.muted()) }
+        .width(36).height(36).padding(0)
         .backgroundColor(Color.Transparent).borderRadius(this.round(8)).focusBox(this.appearanceFocusBox())
         .id(this.savedTaskControlId(owner, 'menu', task.id)).accessibilityText(this.t('待办操作') + '：' + task.text)
         .enabled(this.taskContextCurrent(c, task, owner, this.renderedTaskEpoch(owner, epoch)))
         .nextFocus(this.savedTaskTabOrder(c, task, owner, epoch, 'menu'))
-        .bindMenu(this.taskMenu(c, task, owner, epoch, true))
+        .onClick((): void => { this.openSavedTaskMenu(c, task, owner, epoch); })
     }.width('100%')
   }
   @Builder
@@ -6521,8 +6569,21 @@ struct Index {
   DetailTaskPanel(c: CardView, epoch: number) {
     Column({ space: 8 }) {
       Text(this.t('待办事项')).fontSize(13).fontWeight(600).fontColor(this.ink()).width('100%')
-      Text(this.taskProgress(c)).fontSize(11).fontColor(this.muted()).width('100%')
-      ForEach(c.tasks, (task: TaskView) => { this.SavedTaskRow(c, task, '', epoch) }, (task: TaskView): string => task.id + ':' + task.completion)
+      if (c.format_version === 1) {
+        Text(this.t('小小的进展 · {done}/{total}').replace('{done}', c.tasks.filter((t: TaskView) => t.completion === 1).length.toString())
+          .replace('{total}', c.tasks.length.toString())).fontSize(11).fontColor(this.muted()).width('100%')
+        Text(this.t('旧版待办仍按文字匹配，升级后可分别管理同名条目。')).fontSize(11).fontColor(this.muted()).width('100%')
+        ForEach(c.tasks, (task: TaskView) => {
+          Row({ space: 8 }) {
+            this.Glyph(() => task.completion === 1 ? 0xf635 : 0xef53, 18, () => this.muted())
+            Text(task.text).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.ink()).layoutWeight(1)
+              .copyOption(CopyOptions.LocalDevice)
+          }.width('100%').accessibilityGroup(true).accessibilityChecked(task.completion === 1)
+        }, (_task: TaskView, index: number) => index.toString())
+      } else {
+        Text(this.taskProgress(c)).fontSize(11).fontColor(this.muted()).width('100%')
+        ForEach(c.tasks, (task: TaskView) => { this.SavedTaskRow(c, task, '', epoch) }, (task: TaskView): string => task.id + ':' + task.completion)
+      }
       if (!c.deleted && this.hasVersionedTasks(c)) {
         if (this.detailTaskAdd) {
           ForEach([this.detailTaskAdd], (input: DetailTaskInput) => { this.DetailTaskAddField(c, input, epoch) },
@@ -6804,6 +6865,40 @@ struct Index {
     this.dragSource = '';
     this.codexDropHovered = false;
   }
+  // The snackbar can be dismissed or replaced while one or more cards still
+  // have time left. Invalidate all undo surfaces at the next actual deadline.
+  private refreshUndoWindows(times: string[] = this.undoTimes): void {
+    if (this.undoExpiryTimer >= 0) { clearTimeout(this.undoExpiryTimer); this.undoExpiryTimer = -1; }
+    if (!this.pageAlive) { return; }
+    const now = Date.now();
+    const active: string[] = [];
+    let delay = 0;
+    for (const timestamp of times) {
+      const remaining = deletionUndoRemaining(timestamp, now);
+      if (remaining === 0) { continue; }
+      active.push(timestamp);
+      if (delay === 0 || remaining < delay) { delay = remaining; }
+    }
+    if (active.length || this.undoTimes.length) { this.undoTimes = active; }
+    if (delay === 0) { return; }
+    const timer = setTimeout((): void => {
+      if (this.undoExpiryTimer !== timer || !this.pageAlive) { return; }
+      this.undoExpiryTimer = -1;
+      this.refreshUndoWindows();
+    }, delay);
+    this.undoExpiryTimer = timer;
+  }
+  private undoOpen(c: CardView): boolean {
+    // Read observable time for ArkUI, then revalidate even before a delayed timer fires.
+    return c.deleted && this.undoTimes.includes(c.deleted_at) &&
+      deletionUndoRemaining(c.deleted_at, Date.now()) > 0;
+  }
+  private editorDeletionAction(c: CardView, owner: string): void {
+    const current = this.current();
+    if (!this.foreground || !this.ownsEditorView(owner) || !current || current.id !== c.id || current.source !== c.source ||
+      current.deleted !== c.deleted || (c.deleted && (!this.undoOpen(c) || current.deleted_at !== c.deleted_at))) { return; }
+    this.mutate(c.deleted ? 'restore' : 'delete');
+  }
   private clearDeleteNotice(): void {
     if (this.deleteNoticeTimer >= 0) { clearTimeout(this.deleteNoticeTimer); this.deleteNoticeTimer = -1; }
     this.deleteNotice = null;
@@ -6821,19 +6916,22 @@ struct Index {
     if (!this.workbenchShortcutAvailable() || this.busy || this.pending ||
       this.deleteNotice?.id !== deletion.id || this.deleteNotice?.source !== deletion.source) { return; }
     const current = this.cards.find((card: CardView): boolean => card.id === deletion.id);
-    if (current && (!current.deleted || current.source !== deletion.source)) { this.clearDeleteNotice(); return; }
+    if (current && (!current.deleted || current.source !== deletion.source || current.deleted_at !== deletion.deletedAt)) {
+      this.clearDeleteNotice(); return;
+    }
     this.submitRestore(deletion.id, deletion.source, deletion.deletedAt);
   }
   private restoreDeleted(c: CardView): void {
-    if (!c.deleted || this.busy || this.pending || this.editorOpen ||
-      this.cards.find((v: CardView) => v.id === c.id)?.source !== c.source) { return; }
+    const current = this.cards.find((v: CardView) => v.id === c.id);
+    if (!this.pageAlive || !this.foreground || !this.undoOpen(c) || this.busy || this.pending || this.editorOpen ||
+      !current?.deleted || current.source !== c.source || current.deleted_at !== c.deleted_at) { return; }
     this.submitRestore(c.id, c.source, c.deleted_at);
   }
   private submitRestore(id: string, source: string, deletedAt: string): void {
     if (!this.builtinWritable) { return; }
     const now = Date.now();
     if (deletionUndoRemaining(deletedAt, now) === 0) {
-      this.clearDeleteNotice();
+      if (this.deleteNotice?.id === id && this.deleteNotice?.source === source) { this.clearDeleteNotice(); }
       this.message = '已超过共享核心的 8 秒撤销删除期限，卡片保持删除状态。'; return;
     }
     const cmd = new Command(); cmd.action = 'restore'; cmd.id = id; cmd.source = source;
@@ -7150,19 +7248,46 @@ struct Index {
   private tipLines(id: string): string[] {
     return workspaceTipItems(this.tipTexts, id, this.locale).map((row: TipItem) => row.text);
   }
-  private setDailyCompletion(ids: string[], complete: boolean): void {
+  private canChangeDaily(settingsHome: boolean, id?: string): boolean {
+    return this.builtinWritable && this.canUseSurfaceAction(settingsHome) && !this.settingsTransitionBusy &&
+      (settingsHome || (this.showAppearance && !this.codexFace)) &&
+      (id === undefined || this.dailyTipIds().includes(id));
+  }
+  private setDailyCompletion(ids: string[], complete: boolean, settingsHome: boolean): void {
+    if (!this.canChangeDaily(settingsHome)) { return; }
     const active = this.dailyTipIds();
-    const selected = ids.filter((id: string) => active.includes(id));
+    const selected = ids.filter((id: string) => active.includes(id) && this.daily.includes(id) !== complete);
     if (selected.length === 0) { return; }
     const retained = tipCompletion(this.daily, active).filter((id: string) => !selected.includes(id));
     this.daily = complete ? [...retained, ...selected] : retained;
     this.persistAppearance();
   }
-  private dailyTaskMenu(id: string, settingsHome: boolean): MenuElement[] {
+  private dailyTaskMenu(id: string, settingsHome: boolean): TaskMenuEntry[] {
     const complete = !this.daily.includes(id);
-    return [this.menuItem(complete ? '确认已完成' : '确认未完成',
-      () => this.canUseSurfaceAction(settingsHome) && this.dailyTipIds().includes(id),
-      () => this.setDailyCompletion([id], complete))];
+    const item = this.menuItem(complete ? '确认已完成' : '确认未完成',
+      () => this.canChangeDaily(settingsHome, id) && this.daily.includes(id) !== complete,
+      () => this.setDailyCompletion([id], complete, settingsHome));
+    return [{ value: item.value, glyph: complete ? 0xe15a : 0xef53, enabled: item.enabled, action: item.action }];
+  }
+  @Builder
+  private TaskActionLabel(item: TaskMenuEntry) {
+    Row({ space: 12 }) {
+      this.Glyph(() => item.glyph, 18, () => this.ink())
+      Text(item.value).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).fontColor(this.ink())
+        .constraintSize({ maxWidth: Math.min(226, this.viewportWidth - 108) })
+    }.padding({ left: 12, right: 12, top: 8, bottom: 8 }).constraintSize({ minHeight: 48 })
+      .opacity(item.enabled === false ? .38 : 1)
+  }
+  @Builder
+  private TaskActionMenu(anchor: string, items: TaskMenuEntry[]) {
+    Menu() {
+      ForEach(items, (item: TaskMenuEntry, index: number) => {
+        MenuItem(this.TaskActionLabel(item)).enabled(item.enabled !== false)
+          .id('menu-option:' + anchor + ':' + index).accessibilityText(String(item.value))
+          .defaultFocus(index === this.initialWorkbenchMenuItem(items, ''))
+          .onClick((): void => { item.action(); })
+      }, (item: TaskMenuEntry): string => item.glyph.toString())
+    }.radius(this.round(12)).backgroundColor(this.surface())
   }
   private surfaceMenu(id: string, settingsHome: boolean = false): MenuElement[] {
     const section = this.section;
@@ -7187,8 +7312,9 @@ struct Index {
       items.push(this.menuItem('新建灵感', () => this.canCaptureIdea(), () => { this.captureIdea(); }));
     }
     if (id === 'daily') {
-      items.push(this.menuItem('确认已完成', writable, () => this.setDailyCompletion(this.dailyTipIds(), true)));
-      items.push(this.menuItem('确认未完成', writable, () => this.setDailyCompletion(this.dailyTipIds(), false)));
+      const dailyWritable = (): boolean => this.canChangeDaily(settingsHome);
+      items.push(this.menuItem('确认已完成', dailyWritable, () => this.setDailyCompletion(this.dailyTipIds(), true, settingsHome)));
+      items.push(this.menuItem('确认未完成', dailyWritable, () => this.setDailyCompletion(this.dailyTipIds(), false, settingsHome)));
     }
     if (id === 'footer') {
       const show = !this.musicView.library.show_lyrics;
@@ -7575,8 +7701,9 @@ struct Index {
         items.push(this.menuItem('组件与卡片 · 独立设置', () => current() && this.canUseSurfaceAction(false),
           () => this.beginMaterial(materialId, 'card-menu:' + c.id)));
       }
-    } else {
-      items.push(this.menuItem('撤销删除（8秒内）', () => this.builtinWritable && current() && !this.busy && !this.pending, () => this.restoreDeleted(c)));
+    } else if (this.undoOpen(c)) {
+      items.push(this.menuItem('撤销删除（8秒内）', () => this.builtinWritable && current() && !this.busy && !this.pending &&
+        this.undoOpen(c), () => this.restoreDeleted(c)));
     }
     return items;
   }
@@ -8591,22 +8718,50 @@ struct Index {
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
   @Builder
+  private DailyTaskMark(id: string, settingsHome: boolean) {
+    Stack() {
+      ForEach([false, true], (checked: boolean) => {
+        Text(String.fromCodePoint(checked ? 0xf635 : 0xef53)).fontFamily('MorrowIcons').fontSize(16)
+          .fontColor(alpha(this.accent(), checked ? .9 : .4)).width(16).height(16).textAlign(TextAlign.Center)
+          .opacity(this.daily.includes(id) === checked ? 1 : 0)
+          .scale({ x: this.daily.includes(id) === checked ? 1 : .9, y: this.daily.includes(id) === checked ? 1 : .9 })
+          .animation({ duration: this.animateDaily(settingsHome) ? 220 : 0, curve: this.dailySwapCurve })
+      }, (checked: boolean) => checked ? 'done' : 'open')
+      SurfaceRelief({ panelWidth: 16, panelHeight: 16, radius: 8, animate: this.animateDaily(settingsHome),
+        frame: reliefFrame(this.visualStyle, this.styleDepth * (this.daily.includes(id) ? -.7 : .45), this.dark, this.surface()) })
+    }.width(16).height(16).hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
+  }
+  private animateDaily(settingsHome: boolean): boolean {
+    return this.foreground && !this.textureMotionReduced && !this.settingsTransitionBusy && this.appearancePaneActive(settingsHome);
+  }
+  @Builder
   DailyPanel(settingsHome: boolean = false) {
-    Column({ space: 12 }) {
-      Row({ space: 7 }) { this.Glyph(() => 0xeedd,  17, () => this.accent()); Text(this.t('此刻的小事')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontWeight(FontWeight.Medium).fontColor(this.ink()) }.width('100%')
+    Column() {
+      Row({ space: 7 }) {
+        this.Glyph(() => 0xeedd, 17, () => this.accent())
+        Text(this.t('此刻的小事')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontWeight(600).fontColor(this.ink())
+      }.width('100%').margin({ bottom: 17 })
       ForEach(this.dailyTipIds(), (s: string) => {
-        Row({ space: 8 }) {
-          Text(this.daily.includes(s) ? '✓' : '○').fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(16).fontColor(this.accent())
-          Text(this.dailyTipText(s)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.muted())
-            .decoration({ type: this.daily.includes(s) ? TextDecorationType.LineThrough : TextDecorationType.None }).layoutWeight(1)
-        }.width('100%').padding({ top: 4, bottom: 4 }).onClick(() => this.setDailyCompletion([s], !this.daily.includes(s)))
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 9 }) {
+            this.DailyTaskMark(s, settingsHome)
+            Text(this.dailyTipText(s)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.muted())
+              .decoration({ type: this.daily.includes(s) ? TextDecorationType.LineThrough : TextDecorationType.None }).layoutWeight(1)
+          }.width('100%').padding({ top: 9, bottom: 9 })
+        }.width('100%').height(LayoutPolicy.wrapContent).padding(0).backgroundColor(Color.Transparent).borderRadius(this.round(7))
+          .focusBox(this.appearanceFocusBox()).accessibilityRole(AccessibilityRoleType.CHECKBOX)
+          .accessibilityChecked(this.daily.includes(s)).accessibilityText(this.dailyTipText(s))
+          .enabled(this.canChangeDaily(settingsHome, s)).onClick(() => this.setDailyCompletion([s], !this.daily.includes(s), settingsHome))
           .id(this.appearanceControlId('component-menu-daily:' + s, settingsHome)).focusable(true)
           .onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'daily:' + s, settingsHome))
-          .bindContextMenuByResponseType(this.dailyTaskMenu(s, settingsHome), ResponseType.RightClick)
-          .bindMenu(this.appearancePaneActive(settingsHome) && this.keyboardMenuAnchor === 'daily:' + s, this.dailyTaskMenu(s, settingsHome),
-            { onDisappear: () => this.keyboardMenuDismissed('daily:' + s) })
+          .bindContextMenuByResponseType(this.TaskActionMenu('daily:' + s, this.dailyTaskMenu(s, settingsHome)),
+            ResponseType.RightClick, this.workbenchMenuOptions('daily:' + s))
+          .bindMenu(this.appearancePaneActive(settingsHome) && this.keyboardMenuAnchor === 'daily:' + s,
+            this.TaskActionMenu('daily:' + s, this.dailyTaskMenu(s, settingsHome)), this.workbenchMenuOptions('daily:' + s))
+          .onDisAppear(() => this.keyboardMenuDismissed('daily:' + s))
       }, (s: string) => s)
-      Text(this.tipTexts.caption || this.t('慢一点，也是在向前。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).fontColor(this.muted()).width('100%')
+      Text(this.tipTexts.caption || this.t('慢一点，也是在向前。')).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+        .fontSize(9).fontColor(this.muted()).width('100%').margin({ top: 9 })
     }.padding(19).width('100%').borderRadius(this.glassCorner(22, 'panel:daily'))
       .backdropBlur(this.backdropRadius(this.glassPaint('panel:daily').blur)).linearGradient(this.glassPaint('panel:daily').gradient)
       .overlay(this.Rim('daily', 22, this.appearanceSurfaceId('daily', settingsHome), true, this.appearancePaneActive(settingsHome)))
@@ -9941,7 +10096,11 @@ struct Index {
                 this.DetailTaskPanel(c, epoch)
               }, (epoch: number): string => c.id + ':' + c.revision + ':' + epoch.toString())
             }
-            if (c.deleted) { Text(this.t('这张卡片已移入回收站，删除后 8 秒内可以撤销。')).fontSize(12).fontColor(this.muted()).width('100%') }
+            if (c.deleted) {
+              Text(this.t(this.undoOpen(c) ? '这张卡片已移入回收站，删除后 8 秒内可以撤销。' :
+                '已超过共享核心的 8 秒撤销删除期限，卡片保持删除状态。')).fontSize(12).fontColor(this.muted()).width('100%')
+                .id('detail-delete-status')
+            }
             if (this.message) { Text(this.message).fontSize(12).lineHeight(20).fontColor(this.muted()).width('100%').id('detail-message') }
             if (this.pending && !this.busy) {
               Button(this.t('核对')).id('detail-task-retry').fontSize(12).backgroundColor(this.accent()).onClick(() => this.retry())
@@ -9996,9 +10155,11 @@ struct Index {
             .id('detail-plugin-tasks-back').enabled(this.canChangeCard(c)).onClick(() => this.toggleDetailPlugin(c))
         } else if (c.deleted) {
           this.DetailCopy(c)
-          Button(this.t('撤销删除（8秒内）'), { type: ButtonType.Normal })
-            .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).studioAction().borderRadius(this.round(10))
-            .enabled(this.builtinWritable && !this.busy && !this.pending).onClick(() => this.restoreDeleted(c))
+          if (this.undoOpen(c)) {
+            Button(this.t('撤销删除（8秒内）'), { type: ButtonType.Normal }).id('detail-undo-delete')
+              .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).studioAction().borderRadius(this.round(10))
+              .enabled(this.builtinWritable && !this.busy && !this.pending).onClick(() => this.restoreDeleted(c))
+          }
         } else {
           Button(this.locale.startsWith('zh') ? '问 Codex' : 'Ask Codex', { type: ButtonType.Normal }).id('detail-codex')
             .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).studioAction().borderRadius(this.round(10))
@@ -11045,9 +11206,15 @@ struct Index {
               Button(this.t(this.current()?.favorite ? '取消收藏' : '收藏'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
                 .onClick(() => this.mutate('favorite')).enabled(this.builtinWritable && !this.pasteWorking && !this.attachmentWorking && !this.busy && this.pending.length === 0 && !this.current()?.deleted)
               Blank()
-              Button(this.t(this.current()?.deleted ? '撤销删除（8秒内）' : '移入回收站'), { type: ButtonType.Normal }).fontSize(11)
-                .fontColor(this.current()?.deleted ? this.accent() : (this.dark ? '#FFB4AB' : '#BA1A1A')).backgroundColor(Color.Transparent)
-                .onClick(() => this.mutate(this.current()?.deleted ? 'restore' : 'delete')).enabled(this.builtinWritable && !this.pasteWorking && !this.attachmentWorking && !this.busy && this.pending.length === 0)
+              ForEach([this.current()!], (card: CardView) => {
+                if (!card.deleted || this.undoOpen(card)) {
+                  Button(this.t(card.deleted ? '撤销删除（8秒内）' : '移入回收站'), { type: ButtonType.Normal }).fontSize(11)
+                    .id(card.deleted ? 'editor-undo-delete' : 'editor-delete')
+                    .fontColor(card.deleted ? this.accent() : (this.dark ? '#FFB4AB' : '#BA1A1A')).backgroundColor(Color.Transparent)
+                    .onClick(() => this.editorDeletionAction(card, owner))
+                    .enabled(this.builtinWritable && !this.pasteWorking && !this.attachmentWorking && !this.busy && this.pending.length === 0)
+                }
+              }, (card: CardView): string => card.id + ':' + card.source)
             }.width('100%')
           }
         }.padding({ left: 24, right: 24, bottom: 16 }).width('100%')
