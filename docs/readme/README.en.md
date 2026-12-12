@@ -4,7 +4,7 @@
 
 Leave a little room for tomorrow’s ideas.
 
-Morrow (明隙) is a local-first, card-based workspace for ideas, evolving toward a cross-platform plugin architecture. Formerly daemon, its code package is `morrow_studio`. Windows uses Flutter for the interface and a Rust host with sandboxed Wasm plugins for workbench logic. Web runs Rust/Wasm locally in the browser; Android still uses the earlier path. Full plugin and product parity across platforms remains unqualified.
+Morrow (明隙) is a local-first, card-based workspace for ideas, evolving toward a cross-platform plugin architecture. Formerly daemon, its code package is `morrow_studio`. Windows uses Flutter for the interface and a Rust host with sandboxed Wasm plugins for workbench logic. Web runs Rust/Wasm locally in the browser; Android offers a preview with an isolated service. Full plugin and product parity across platforms remains unqualified.
 
 ## Current development checkpoint
 
@@ -26,9 +26,9 @@ C09’s local trusted relative directory selection passed bounded Windows valida
 
 ## Download and compatibility
 
-Latest published app preview: **0.1.9-test.56+60**, a **Windows x64 testing preview**, not a stable release. Download the Windows ZIP, corresponding source ZIP and SHA-256 list. Extract the entire archive and run `morrow_studio.exe`; keep all DLLs, the host, `data`, `plugins` and license files.
+Latest published app preview: **0.1.9-test.58+62**, a **Windows x64 testing preview**, not a stable release. Download the Windows ZIP, corresponding source ZIP and SHA-256 list. Extract the entire archive and run `morrow_studio.exe`; keep all DLLs, the host, `data`, `plugins` and license files.
 
-[Download test.56](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.56) · [Compatible test.1 preview](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.1)
+[Download test.58](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.58-windows-prebuild.1) · [Compatible test.1 preview](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.1)
 
 `test.1` is the last `0.1.x` preview compatible with the original data types. Later test releases advance a rewrite and may introduce breaking changes. `0.2.0` follows architecture and data-model stabilization and acceptance. Old test.1 data is not imported or overwritten automatically. Back up the library and its original protection file before upgrading. Protection is bound to the Windows user; copying the database alone does not migrate it between accounts.
 

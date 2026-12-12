@@ -4,7 +4,7 @@
 
 내일의 아이디어를 위한 작은 여백.
 
-Morrow(明隙)는 카드를 중심으로 아이디어를 정리하는 로컬 우선 작업 공간이며, 모든 플랫폼을 위한 플러그인 구조로 발전하고 있습니다. 이전 이름은 daemon, 코드 패키지 이름은 `morrow_studio`입니다. Windows에서는 Flutter가 화면을, Rust 호스트와 격리된 Wasm 플러그인이 작업 로직을 담당합니다. Web은 브라우저에서 Rust/Wasm을 로컬로 실행합니다. Android는 기존 경로를 유지하며, 플랫폼 전반의 제품 및 플러그인 기능 동등성은 아직 검증되지 않았습니다.
+Morrow(明隙)는 카드를 중심으로 아이디어를 정리하는 로컬 우선 작업 공간이며, 모든 플랫폼을 위한 플러그인 구조로 발전하고 있습니다. 이전 이름은 daemon, 코드 패키지 이름은 `morrow_studio`입니다. Windows에서는 Flutter가 화면을, Rust 호스트와 격리된 Wasm 플러그인이 작업 로직을 담당합니다. Web은 브라우저에서 Rust/Wasm을 로컬로 실행합니다. Android에는 격리된 서비스 기반 프리뷰가 있으며, 플랫폼 전반의 제품 및 플러그인 기능 동등성은 아직 검증되지 않았습니다.
 
 ## 현재 개발 체크포인트
 
@@ -26,9 +26,9 @@ C09 로컬 신뢰 상대 디렉터리 선택은 Windows 제한 검증을 통과�
 
 ## 다운로드와 호환성
 
-최신 공개 앱 프리뷰는 **0.1.9-test.56+60**이며, **Windows x64 테스트 미리 보기**로 안정 버전이 아닙니다. Windows ZIP, 해당 소스 ZIP, SHA-256 목록을 다운로드하세요. 전체 압축을 풀고 `morrow_studio.exe`를 실행하며, DLL, 호스트, `data`, `plugins`, 라이선스 파일을 모두 유지하세요.
+최신 공개 앱 프리뷰는 **0.1.9-test.58+62**이며, **Windows x64 테스트 미리 보기**로 안정 버전이 아닙니다. Windows ZIP, 해당 소스 ZIP, SHA-256 목록을 다운로드하세요. 전체 압축을 풀고 `morrow_studio.exe`를 실행하며, DLL, 호스트, `data`, `plugins`, 라이선스 파일을 모두 유지하세요.
 
-[test.56 다운로드](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.56) · [호환 테스트 버전 test.1](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.1)
+[test.58 다운로드](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.58-windows-prebuild.1) · [호환 테스트 버전 test.1](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.1)
 
 `test.1`은 기존 데이터 형식과 호환되는 마지막 `0.1.x` 테스트 버전입니다. 이후 test 버전은 재작성을 진행하므로 호환성을 깨는 변경이 있을 수 있습니다. 아키텍처와 데이터 모델을 확정하고 검증한 뒤 `0.2.0`을 출시합니다. test.1 데이터는 자동으로 가져오거나 덮어쓰지 않습니다. 업그레이드 전에 라이브러리와 원본 보호 파일을 백업하세요. 보호는 Windows 사용자에 연결되므로 데이터베이스 복사만으로 다른 계정으로 이전할 수 없습니다.
 

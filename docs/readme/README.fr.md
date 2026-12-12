@@ -4,7 +4,7 @@
 
 Gardez un peu de place pour les idées de demain.
 
-Morrow (明隙) est un espace de travail local organisé en cartes, qui évolue vers une architecture de plugins multiplateforme. Anciennement daemon, son paquet se nomme `morrow_studio`. Sous Windows, Flutter fournit l’interface, avec un hôte Rust et des plugins Wasm isolés pour la logique. Web exécute Rust/Wasm localement dans le navigateur ; Android conserve l’ancien parcours. L’équivalence complète du produit et des plugins entre plateformes reste à valider.
+Morrow (明隙) est un espace de travail local organisé en cartes, qui évolue vers une architecture de plugins multiplateforme. Anciennement daemon, son paquet se nomme `morrow_studio`. Sous Windows, Flutter fournit l’interface, avec un hôte Rust et des plugins Wasm isolés pour la logique. Web exécute Rust/Wasm localement dans le navigateur ; Android propose un aperçu avec un service isolé. L’équivalence complète du produit et des plugins entre plateformes reste à valider.
 
 ## Point de développement actuel
 
@@ -26,9 +26,9 @@ La sélection relative locale de confiance C09 a passé une validation Windows l
 
 ## Téléchargement et compatibilité
 
-Dernière préversion publiée de l’application : **0.1.9-test.56+60**, une **préversion de test Windows x64**, non stable. Téléchargez le ZIP Windows, les sources correspondantes et la liste SHA-256. Extrayez toute l’archive puis lancez `morrow_studio.exe`, en conservant les DLL, l’hôte, `data`, `plugins` et les licences.
+Dernière préversion publiée de l’application : **0.1.9-test.58+62**, une **préversion de test Windows x64**, non stable. Téléchargez le ZIP Windows, les sources correspondantes et la liste SHA-256. Extrayez toute l’archive puis lancez `morrow_studio.exe`, en conservant les DLL, l’hôte, `data`, `plugins` et les licences.
 
-[Télécharger test.56](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.56) · [Version compatible test.1](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.1)
+[Télécharger test.58](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.58-windows-prebuild.1) · [Version compatible test.1](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.1)
 
 `test.1` est la dernière version de test `0.1.x` compatible avec les types de données d’origine. Les versions suivantes accompagnent une réécriture et peuvent rompre la compatibilité. `0.2.0` suivra la stabilisation et la validation de l’architecture et du modèle de données. Les données test.1 ne sont ni importées ni écrasées automatiquement. Sauvegardez la bibliothèque et son fichier de protection d’origine avant toute mise à niveau. La protection dépend de l’utilisateur Windows ; copier la base seule ne permet pas un transfert entre comptes.
 

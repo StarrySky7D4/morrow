@@ -4,7 +4,7 @@
 
 明日のアイデアのために、少し余白を。
 
-Morrow（明隙）は、カードでアイデアを整理するローカルファーストのワークスペースです。全プラットフォーム対応のプラグイン構成へ移行中です。旧名は daemon、コードのパッケージ名は `morrow_studio`。Windows では Flutter が画面を、Rust ホストと隔離された Wasm プラグインが処理を担当します。Web はブラウザー内で Rust/Wasm をローカル実行します。Android は従来の経路を維持しており、全プラットフォームでの製品・プラグイン機能の同等性は未検証です。
+Morrow（明隙）は、カードでアイデアを整理するローカルファーストのワークスペースです。全プラットフォーム対応のプラグイン構成へ移行中です。旧名は daemon、コードのパッケージ名は `morrow_studio`。Windows では Flutter が画面を、Rust ホストと隔離された Wasm プラグインが処理を担当します。Web はブラウザー内で Rust/Wasm をローカル実行します。Android では分離サービスを使うプレビューを提供しています。全プラットフォームでの製品・プラグイン機能の同等性は未検証です。
 
 ## 現在の開発チェックポイント
 
@@ -26,9 +26,9 @@ C09のローカルな信頼済み相対ディレクトリ選択はWindows限定�
 
 ## ダウンロードと互換性
 
-最新の公開アプリプレビューは **0.1.9-test.56+60**。**Windows x64 向けテストプレビュー**であり、安定版ではありません。Windows ZIP、対応するソース ZIP、SHA-256 一覧をダウンロードできます。すべて展開して `morrow_studio.exe` を実行し、DLL、ホスト、`data`、`plugins`、ライセンスファイルを残してください。
+最新の公開アプリプレビューは **0.1.9-test.58+62**。**Windows x64 向けテストプレビュー**であり、安定版ではありません。Windows ZIP、対応するソース ZIP、SHA-256 一覧をダウンロードできます。すべて展開して `morrow_studio.exe` を実行し、DLL、ホスト、`data`、`plugins`、ライセンスファイルを残してください。
 
-[test.56 をダウンロード](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.56) · [互換テスト版 test.1](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.1)
+[test.58 をダウンロード](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.58-windows-prebuild.1) · [互換テスト版 test.1](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.1)
 
 `test.1` は、従来のデータ型と互換性を持つ最後の `0.1.x` テスト版です。以降の test 版では大規模な書き直しを進めるため、互換性を壊す変更が含まれる可能性があります。構成とデータモデルの確定・検証後に `0.2.0` を公開します。test.1 のデータは自動移行・上書きされません。更新前にライブラリと元の保護ファイルをバックアップしてください。保護は Windows ユーザーに紐づくため、データベースのコピーだけでは別アカウントへ移行できません。
 
