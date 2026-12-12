@@ -235,6 +235,7 @@ interface CardCreationQuery {
 interface ProjectMove {
   operation: string;
   library: string;
+  section: string;
   queryEpoch: number;
   editorEpoch: number;
   id: string;
@@ -2467,16 +2468,33 @@ struct Index {
   }
   private pasteFromKeyboard(owner: string, field: string, event: KeyEvent,
     fieldFocused: () => boolean = (): boolean => true): boolean {
-    if (event.type !== KeyType.Down || event.keyCode !== KeyCode.KEYCODE_V || event.metaKey !== 0 ||
-      !event.getModifierKeyState?.(['Ctrl']) || event.getModifierKeyState?.(['Alt']) || event.getModifierKeyState?.(['Shift']) ||
+    if (event.type !== KeyType.Down || event.metaKey !== 0 ||
+      (event.keyCode !== KeyCode.KEYCODE_V && event.keyCode !== KeyCode.KEYCODE_INSERT)) { return false; }
+    const ctrl = event.getModifierKeyState?.(['Ctrl']);
+    const shift = event.getModifierKeyState?.(['Shift']);
+    const paste = event.keyCode === KeyCode.KEYCODE_V ? ctrl && !shift : shift && !ctrl;
+    if (!paste || event.getModifierKeyState?.(['Alt']) ||
       !this.foreground || !this.ownsEditorView(owner) || this.topStudioDialog() !== 'editor' || this.studioClosing ||
       this.lastDraftField !== field || !this.draftFocusedFields.has(field) || !fieldFocused()) { return false; }
     if (this.pasteWorking) { return true; }
     if (!this.canPaste() || !this.attachmentFiles) { return false; }
     // Claim the actual shortcut before the native text widget reads the
     // clipboard so both paths cannot apply the same key press.
-    this.pasteContent(undefined, fieldFocused);
+    this.pasteContent(undefined, fieldFocused, event.keyCode === KeyCode.KEYCODE_INSERT);
     return true;
+  }
+  private previewFocusedPaste(owner: string, text: string): void {
+    // Keep the active editor visible on compact screens. A split view can
+    // display the result while typing continues at the native caret.
+    const draft = this.editorDraft;
+    if (!text || this.previewBody || !this.bodyPreviewCanSplit() || !this.ownsEditorView(owner) ||
+      !this.foreground || this.topStudioDialog() !== 'editor' || this.studioClosing ||
+      !draft || draft.disposed || draft.unknown || draft.conflicted || this.draftRetiring ||
+      this.draftRetirementUnknown || this.draftCaptureIncomplete || this.draftRestoreInput ||
+      this.lastDraftField !== 'description' || !this.draftFocusedFields.has('description')) { return; }
+    const field = this.draftField('description');
+    if (field.composing_start !== -1 || field.composing_end !== -1 || field.text !== text || this.description !== text) { return; }
+    this.setBodyPreview(true);
   }
   private pasteBodyTable(editorOwner: string, text: string): boolean {
     if (!text.includes('\t') || !text.includes('\n') || !this.ownsEditorView(editorOwner)) { return false; }
@@ -2503,7 +2521,7 @@ struct Index {
     this.bodyPasteCaretEcho = undefined;
     if (this.focusedPasteField === 'description') { this.editorInputEpoch++; }
   }
-  private async pasteContent(nativeTable?: string, keyboardFocus?: () => boolean): Promise<void> {
+  private async pasteContent(nativeTable?: string, keyboardFocus?: () => boolean, shiftInsert: boolean = false): Promise<void> {
     if (!this.canPaste() || !this.attachmentFiles) { return; }
     const draft = this.editorDraft!, files = this.attachmentFiles, name = this.lastDraftField;
     const snapshot = copyText(this.draftField(name)), originalValues = draft.current, editor = this.attachmentEditorIdentity, inputEpoch = this.editorInputEpoch;
@@ -2535,7 +2553,12 @@ struct Index {
       if (!owner() || !await this.loadImports()) { throw new Error('粘贴目标或附件记录已变化，未开始导入。'); }
       const plan: ClipboardPastePlan = await this.prepareClipboardPlan(input, files, name, owner, spools);
       if (!owner() || !this.clipboardInput.isCurrent(input)) { throw new Error('剪贴板或插入位置已变化，未开始导入。'); }
-      if (!plan.text && plan.attachments.length === 0) { throw new Error(plan.warnings.join('\n') || '剪贴板中没有可读取的内容。'); }
+      if (!plan.text && plan.attachments.length === 0) {
+        // Some systems return no records for Shift+Insert even when Ctrl+V can
+        // read the same clipboard. Keep the selection and await an explicit retry.
+        const empty = shiftInsert ? 'Shift+Insert 未能读取内容。请按 Ctrl+V 或点击“粘贴”。' : '剪贴板中没有可读取的内容。';
+        throw new Error(plan.warnings.join('\n') || empty);
+      }
       if (draft.dirty || draft.saving) {
         // Confirm earlier input before the paste coordinator freezes its generation.
         // A selection-only autosave can otherwise finish during text preflight.
@@ -2604,6 +2627,10 @@ struct Index {
         if (!this.pageAlive || !this.editorOpen || this.editorDraft !== draft || this.attachmentEditorIdentity !== editor) { return; }
         if (name === 'description' && result.text_inserted) {
           if (!fromNative && !fromKeyboard) { this.setBodyPreview(true); }
+          else if (result.phase === 'complete' && this.editorFocusIntent === focusIntent && !draft.dirty &&
+            draft.confirmed && (!keyboardFocus || keyboardFocus())) {
+            this.previewFocusedPaste(editor, draft.confirmed.values.description.text);
+          }
           this.updateMarkdown();
         }
         if (result.text_inserted && (name !== 'description' || this.bodyInputVisible())) { this.restoreSelection(name); }
@@ -4353,10 +4380,12 @@ struct Index {
       this.clearDeleteNotice();
     }
     if (this.projectNotice || this.submittedProjectMove) { this.clearProjectMove(); }
-    if (cmd.action === 'category' && cmd.category === '进行中' && this.section === '灵感' && !this.detailId && !this.searchComposing) {
+    if (cmd.action === 'category' && cmd.category === '进行中' && !this.detailId && !this.searchComposing) {
       const c = this.cards.find((v: CardView): boolean => v.id === cmd.id && v.category === '灵感' && v.source === cmd.source);
-      if (c) {
-        this.submittedProjectMove = { operation: cmd.operation, library: this.libraryScope, queryEpoch: this.workspaceSelectionEpoch,
+      // The same inbox card can also be promoted from its Overview or Favorites menu.
+      if (c && !c.deleted && (this.section === '灵感' || this.section === '概览' || (this.section === '收藏' && c.favorite))) {
+        this.submittedProjectMove = { operation: cmd.operation, library: this.libraryScope, section: this.section,
+          queryEpoch: this.workspaceSelectionEpoch,
           editorEpoch: this.editorInputEpoch, id: c.id, revision: c.revision, title: c.title, expires: 0 };
       }
     }
@@ -7212,7 +7241,7 @@ struct Index {
   }
   private projectMoveCurrent(move: ProjectMove): boolean {
     return this.libraryScope === move.library && this.workspaceSelectionEpoch === move.queryEpoch &&
-      this.editorInputEpoch === move.editorEpoch && this.section === '灵感' && !this.searchComposing &&
+      this.editorInputEpoch === move.editorEpoch && this.section === move.section && !this.searchComposing &&
       !this.settingsTransitionBusy && this.workbenchShortcutAvailable();
   }
   private projectMoveVisible(move: ProjectMove): boolean {
@@ -8580,7 +8609,11 @@ struct Index {
   }
   @Builder
   SettingLabel(text: string, value: () => string = () => '') {
-    Row() { Text(this.t(text)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()); Blank(); Text(value()).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent()) }.width('100%')
+    Row({ space: 6 }) {
+      Text(this.t(text)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted())
+        .layoutWeight(1).wordBreak(WordBreak.BREAK_WORD)
+      Text(value()).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent())
+    }.width('100%')
   }
   private appearancePaneActive(full: boolean, page: string = '设置'): boolean {
     return full ? this.settingsPaneVisible && this.settingsPage === page : !this.settingsPaneVisible;
@@ -9017,6 +9050,28 @@ struct Index {
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
   private appearanceTone(): string { return this.themePalette() ? (this.dark ? '深色' : '白色') : this.theme; }
+  private themeColorCaption(): string {
+    const value = this.compassPreviewFor('theme') || this.themeColor;
+    return value ? this.t('{color} · 全局控件').replace('{color}', value.toUpperCase()) : this.t('默认主题色 · 全局控件');
+  }
+  private canvasCaption(): string {
+    switch (this.canvasBackground) {
+      case '默认': return this.t('流动的光晕，为灵感留一点色彩。');
+      case '纯色': return this.t('一张安静的纯色画布。');
+      case '纹理': return this.t('细密的纸感网点，让空间多一点触感。');
+      default: return this.t('透明度和染色仅作用于应用画布，底色跟随主题。');
+    }
+  }
+  @Builder
+  private ToneLegend(id: string, left: string, right: string, full: boolean) {
+    Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center,
+      space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(4) } }) {
+      Text(this.t(left)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted())
+        .wordBreak(WordBreak.BREAK_WORD).id(this.appearanceControlId(id + '-low', full))
+      Text(this.t(right)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted())
+        .wordBreak(WordBreak.BREAK_WORD).id(this.appearanceControlId(id + '-high', full))
+    }.width('100%')
+  }
   @Builder
   private AppearanceTone(full: boolean) {
     Column() {
@@ -9039,7 +9094,8 @@ struct Index {
                   .border({ width: 1.5, color: this.appearanceTone() === theme ? this.accent() : Color.Transparent })
                   .id(this.appearanceControlId('appearance-tone-chip:' + theme, full))
                 Text(this.t(theme)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10)
-                  .fontColor(this.appearanceTone() === theme ? this.accent() : this.muted())
+                  .fontColor(this.appearanceTone() === theme ? this.accent() : this.muted()).textAlign(TextAlign.Center)
+                  .wordBreak(WordBreak.BREAK_WORD)
               }.width('100%')
             }.layoutWeight(1).height(LayoutPolicy.wrapContent).padding({ top: 4, bottom: 4 }).borderRadius(this.round(10))
               .backgroundColor(Color.Transparent).id((full ? 'appearance-tone:' : 'rail-tone:') + theme)
@@ -9048,32 +9104,58 @@ struct Index {
           }, (theme: string): string => theme)
         }.width('100%')
         if (!this.themePalette()) {
-          Button(this.t('主题色彩色罗盘'), { type: ButtonType.Normal }).width('100%').height(38).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
+          Button({ type: ButtonType.Normal }) {
+            Row({ space: 8 }) {
+              this.Glyph(() => 0xf24f, 16, () => this.accent())
+              Text(this.t('主题色彩色罗盘')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11)
+                .fontColor(this.accent()).textAlign(TextAlign.Center).flexShrink(1).wordBreak(WordBreak.BREAK_WORD)
+            }.width('100%').justifyContent(FlexAlign.Center).hitTestBehavior(HitTestMode.None)
+          }.width('100%').height(LayoutPolicy.wrapContent).constraintSize({ minHeight: 38 }).padding(8)
+            .backgroundColor(Color.Transparent).accessibilityText(this.t('主题色彩色罗盘'))
             .id(this.appearanceControlId('theme-color-compass', full)).enabled(this.colorTargetAvailable('theme'))
             .border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(11) })
             .onClick(() => this.openColorCompass('theme', 'theme-color-compass'))
-          Row() {
-            Text(this.compassPreviewFor('theme') || this.themeColor ?
-              '全局颜色 · ' + (this.compassPreviewFor('theme') || this.themeColor) : '默认主题色 · 全局控件')
-              .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()).layoutWeight(1)
+          Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center,
+            space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(4) } }) {
+            Text(this.themeColorCaption()).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+              .fontSize(10).fontColor(this.muted()).wordBreak(WordBreak.BREAK_WORD)
               .id(this.appearanceControlId('theme-color-value', full))
-            Button(this.t('恢复默认'), { type: ButtonType.Normal }).fontFamily(this.fontFamily || 'HarmonyOS Sans')
-              .fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent).padding({ left: 8, right: 8 })
+            Button({ type: ButtonType.Normal }) {
+              Text(this.t('恢复默认')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11)
+                .fontColor(this.themeColor ? this.accent() : this.muted()).wordBreak(WordBreak.BREAK_WORD)
+                .textAlign(TextAlign.Center).hitTestBehavior(HitTestMode.None)
+            }.height(LayoutPolicy.wrapContent).constraintSize({ minHeight: 36, maxWidth: '100%' })
+              .backgroundColor(Color.Transparent).padding({ left: 8, right: 8, top: 6, bottom: 6 })
+              .id(this.appearanceControlId('theme-color-reset', full)).accessibilityText(this.t('恢复默认'))
+              .enabled(!!this.themeColor && this.colorTargetAvailable('theme'))
               .onClick(() => this.animateGlass((): void => { this.themeColor = ''; this.persistAppearance(); }))
           }.width('100%')
         }
       }.width('100%').margin({ top: 22 })
       if (!this.themePalette() && this.theme === '自定义') {
-        Button(this.t(this.showTone ? '收起自定义色调' : '调整自定义色调'), { type: ButtonType.Normal })
-          .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
-          .padding({ top: 16, bottom: 12 }).width('100%').onClick(() => { this.showTone = !this.showTone; })
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 8 }) {
+            Text(this.t(this.showTone ? '收起自定义色调' : '调整自定义色调'))
+              .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.accent())
+              .wordBreak(WordBreak.BREAK_WORD).layoutWeight(1)
+            Row() { this.Glyph(() => 0xe246, 18, () => this.accent()) }
+              .rotate({ angle: this.showTone ? 180 : 0 }).animation({ duration: this.animateWorkspacePanels() ? 200 : 0 })
+          }.width('100%').hitTestBehavior(HitTestMode.None)
+        }.height(LayoutPolicy.wrapContent).constraintSize({ minHeight: 40 }).width('100%')
+          .backgroundColor(Color.Transparent).padding({ top: 12, bottom: 12, left: 8, right: 8 })
+          .id(this.appearanceControlId('custom-tone-toggle', full)).accessibilitySelected(this.showTone)
+          .accessibilityText(this.t(this.showTone ? '收起自定义色调' : '调整自定义色调'))
+          .onClick(() => { this.showTone = !this.showTone; })
         if (this.showTone) {
           this.SettingLabel('主题灰度', () => `${Math.round(this.toneGray)}%`)
           this.SettingsSlider('theme-grayscale', '主题灰度', () => this.toneGray, 100,
             (v: number) => { this.toneGray = v; }, { save: true, fullPane: full })
+          this.ToneLegend('theme-grayscale', '保留原色', '黑白灰', full)
+          Divider().color(this.line()).margin({ top: 14, bottom: 14 })
           this.SettingLabel('自定义明暗', () => `${Math.round(this.lightness)}%`)
           this.SettingsSlider('theme-lightness', '自定义明暗', () => this.lightness, 100,
             (v: number) => { this.lightness = v; }, { save: true, fullPane: full })
+          this.ToneLegend('theme-lightness', '深黑', '亮白', full)
         }
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
@@ -9096,7 +9178,8 @@ struct Index {
                 () => this.canvasBackground === bg ? this.accent() : this.muted())
               Text(this.t(bg)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10)
                 .fontColor(this.canvasBackground === bg ? this.accent() : this.muted()).textAlign(TextAlign.Center)
-            }.justifyContent(FlexAlign.Center).width('100%')
+                .flexShrink(1).wordBreak(WordBreak.BREAK_WORD).id(this.appearanceControlId('canvas-label-' + index.toString(), full))
+            }.justifyContent(FlexAlign.Center).width('100%').hitTestBehavior(HitTestMode.None)
           }.width('48%').height(LayoutPolicy.wrapContent).constraintSize({ minHeight: 38 })
             .padding({ left: 6, right: 6, top: 8, bottom: 8 }).margin({ top: 8 }).borderRadius(this.round(10))
             .id((full ? 'appearance-background-' : 'rail-background-') + index.toString())
@@ -9173,15 +9256,17 @@ struct Index {
         }.width('100%')
       }
       if (this.canvasBackground !== '纹理' || !this.appearanceView.current?.texture) {
-        Text(this.canvasBackground === '默认' ? '流动的光晕，为灵感留一点色彩。' : this.canvasBackground === '纯色' ? '一张安静的纯色画布。' : this.canvasBackground === '纹理' ? '细密的纸感网点，让空间多一点触感。' : '移动端使用主题底色；透明参数作用于应用画布。').fontFamily(this.fontFamily || 'HarmonyOS Sans')
-          .fontSize(9).lineHeight(15).fontColor(this.muted()).margin({ top: 10 }).width('100%')
+        Text(this.canvasCaption()).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+          .fontSize(9).lineHeight(14.4).fontColor(this.muted()).margin({ top: 10 }).width('100%')
+          .wordBreak(WordBreak.BREAK_WORD).id(this.appearanceControlId('canvas-detail', full))
       }
     }.alignItems(HorizontalAlign.Start).width('100%')
   }
   @Builder
   AppearanceState(full: boolean = false, page: string = '设置') {
     Column({ space: 8 }) {
-      Text(this.appearanceStatus).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()).width('100%')
+      Text(this.t(this.appearanceStatus)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()).width('100%')
+        .wordBreak(WordBreak.BREAK_WORD).id(this.appearanceControlId('appearance-status', full, page))
       if (this.appearanceView.state === 'read-failed' || this.appearanceView.state === 'write-unknown') {
         Button(this.t('重新读取并核对'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
           .enabled(!this.appearanceView.busy).id(this.appearanceControlId('appearance-recover', full, page))
@@ -10919,6 +11004,7 @@ struct Index {
       onNativeInteraction: (): void => this.interruptFocusedBodyPaste(owner),
       onKeyDown: (event: KeyEvent): boolean => this.pasteFromKeyboard(owner, 'description', event),
       onTextPaste: (text: string): boolean => this.pasteBodyTable(owner, text),
+      onNativeTextPasted: (value: string): void => this.previewFocusedPaste(owner, value),
       onText: (value: string, preview?: PreviewText): void => this.leaseTextChanged(owner, 'description', value, preview),
       onRange: (start: number, end: number): void => this.leaseSelectionChanged(owner, 'description', start, end),
       onFieldFocus: (focused: boolean): void => this.leaseFocusChanged(owner, 'description', focused),
@@ -11791,9 +11877,11 @@ struct Index {
           this.EditorAttachmentNotices()
           Column({ space: 10 }) {
             Row({ space: 8 }) {
-              this.Glyph(() => 0xf0023,  18, () => this.accent()); Text(this.t('正文 · Markdown')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).fontWeight(600).fontColor(this.ink()); Blank()
+              this.Glyph(() => 0xf0023, 18, () => this.accent())
+              Text(this.t('正文 · Markdown')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14)
+                .fontWeight(600).fontColor(this.ink()).layoutWeight(1).id('editor-markdown-heading')
               Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf4a1,  19, () => this.previewBody ? this.accent() : this.muted()) }
-                .width(32).height(32).backgroundColor(Color.Transparent).focusOnTouch(false).id('draft-preview-toggle')
+                .width(32).height(32).padding(0).backgroundColor(Color.Transparent).focusOnTouch(false).id('draft-preview-toggle')
                 .accessibilityText(this.t(this.previewBody ? '隐藏预览' : '实时预览')).accessibilitySelected(this.previewBody)
                 .bindTips(this.t(this.previewBody ? '隐藏预览' : '实时预览'))
                 .enabled(!this.pasteWorking && !this.attachmentWorking)
@@ -11805,7 +11893,7 @@ struct Index {
                   if (event.type === TouchType.Cancel && this.bodyPreviewPress?.owner === owner) { this.bodyPreviewPress = undefined; }
                 })
                 .onClick((event: ClickEvent) => this.toggleBodyPreview(owner, event.source))
-            }.width('100%').height(32)
+            }.width('100%').constraintSize({ minHeight: 32 })
             Divider().color(this.line())
             Row({ space: this.previewBody && this.bodyPreviewCanSplit() ? 24 : 0 }) {
               Column() { this.BodyInput(owner) }.layoutWeight(1)

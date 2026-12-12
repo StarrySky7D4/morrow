@@ -49,7 +49,7 @@ const integrationCode = compile('export class IndexPasteIntegration {\n' + metho
 function integrationModels(workbench) {
   const modules = new Map(), timers = new Map(); let timer = 0, operation = 0;
   const context = vm.createContext({ exports: {}, console, encodeURIComponent, Buffer,
-    KeyType: { Down: 0, Up: 1 }, KeyCode: { KEYCODE_V: 2038 },
+    KeyType: { Down: 0, Up: 1 }, KeyCode: { KEYCODE_V: 2038, KEYCODE_INSERT: 2083 },
     util: { generateRandomUUID: () => 'operation-' + (++operation) }, workbench,
     setTimeout: callback => { const id = ++timer; timers.set(id, callback); return id; }, clearTimeout: id => timers.delete(id) });
   function load(name) {
@@ -175,7 +175,7 @@ function keyboardPasteEvent(modifiers = ['Ctrl'], overrides = {}) {
     getModifierKeyState: keys => keys.every(key => modifiers.includes(key)), ...overrides };
 }
 
-test('focused Ctrl+V uses the rich clipboard path once and leaves the body in editing mode', async () => {
+test('focused Ctrl+V reads once and shows a live preview beside the selected body', async () => {
   const uri = 'file://docs/copied.png';
   const h = harness([rich, { 'text/uri': uri }]);
   h.files.putFile(uri, Buffer.from(imageBytes), { name: 'copied.png' });
@@ -200,7 +200,82 @@ test('focused Ctrl+V uses the rich clipboard path once and leaves the body in ed
     assert.equal(h.draft.current.description.selection_extent, 'before converted'.length);
     assert.deepEqual(h.events.filter(event => event.kind === 'native-import').map(event => event.request.name),
       ['clipboard-record-1.html', 'copied.png']);
-    assert.equal(h.page.previewBody, false);
+    assert.equal(h.page.previewBody, true);
+    assert.equal(h.page.bodyInputVisible(), true);
+    assert.equal(h.page.draftFocusedFields.has('description'), true);
+  } finally { h.close(); }
+});
+
+test('only plain Shift+Insert consumes the Insert key and compact paste keeps the caret visible', async () => {
+  for (const width of [709, 710]) {
+    const h = harness([{ 'text/plain': '# test' }]);
+    const p = h.page;
+    p.viewportWidth = width;
+    const paste = p.pasteContent.bind(p);
+    let run;
+    p.pasteContent = (...args) => { run = paste(...args); return run; };
+    const insert = (modifiers, overrides = {}) => p.pasteFromKeyboard(p.editorViewOwner, 'description',
+      keyboardPasteEvent(modifiers, { keyCode: 2083, ...overrides }));
+    try {
+      for (const keys of [[], ['Ctrl'], ['Ctrl', 'Shift'], ['Alt', 'Shift']]) assert.equal(insert(keys), false);
+      assert.equal(insert(['Shift'], { metaKey: 1 }), false);
+      assert.equal(insert(['Shift'], { type: 1 }), false);
+      assert.equal(run, undefined);
+      assert.equal(insert(['Shift']), true);
+      await run;
+      assert.equal(h.clipboard.logs.filter(entry => entry[0] === 'getData').length, 1);
+      assert.equal(h.draft.current.description.text, 'before # test');
+      assert.equal(h.draft.current.description.selection_extent, 'before # test'.length);
+      assert.equal(p.previewBody, width >= 710);
+      assert.equal(p.bodyInputVisible(), true);
+      assert.equal(p.draftFocusedFields.has('description'), true);
+    } finally { h.close(); }
+  }
+});
+
+test('an empty Shift+Insert read preserves the selected range and offers an explicit system paste', async () => {
+  const h = harness([]);
+  const p = h.page, before = plain(h.draft.current.description);
+  const paste = p.pasteContent.bind(p);
+  let run;
+  p.pasteContent = (...args) => { run = paste(...args); return run; };
+  try {
+    assert.equal(p.pasteFromKeyboard(p.editorViewOwner, 'description', keyboardPasteEvent(['Shift'], { keyCode: 2083 })), true);
+    await run;
+    assert.match(p.editorPasteNotice, /Shift\+Insert.*Ctrl\+V.*粘贴/);
+    assert.deepEqual(plain(h.draft.current.description), before);
+    assert.equal(p.previewBody, false);
+    assert.equal(h.clipboard.logs.filter(entry => entry[0] === 'getData').length, 1);
+    assert.equal(p.pasteFromKeyboard(p.editorViewOwner, 'description', keyboardPasteEvent()), true);
+    await run;
+    assert.equal(p.editorPasteNotice, '剪贴板中没有可读取的内容。');
+    assert.equal(h.clipboard.logs.filter(entry => entry[0] === 'getData').length, 2);
+    assert.deepEqual(plain(h.draft.current.description), before);
+  } finally { h.close(); }
+});
+
+test('native plain paste opens a split view only for captured text in the current focused editor', () => {
+  const h = harness([]);
+  try {
+    const p = h.page, owner = p.editorViewOwner, text = 'before **native**';
+    p.leaseTextChanged(owner, 'description', text);
+    p.leaseSelectionChanged(owner, 'description', text.length, text.length);
+    assert.equal(p.previewBody, false);
+    p.previewFocusedPaste('previous', text);
+    p.previewFocusedPaste(owner, 'stale');
+    assert.equal(p.previewBody, false);
+    for (const [key, blocked] of Object.entries({ foreground: false, editorViewRevoked: true, draftCaptureIncomplete: true,
+      draftFocusedFields: new Set(), lastDraftField: 'title', studioClosing: 'editor', viewportWidth: 709 })) {
+      const original = p[key]; p[key] = blocked;
+      p.previewFocusedPaste(owner, text);
+      assert.equal(p.previewBody, false, key); p[key] = original;
+    }
+    p.previewFocusedPaste(owner, text);
+    assert.equal(p.previewBody, true);
+    assert.equal(p.bodyInputVisible(), true);
+    assert.equal(h.draft.current.description.selection_extent, text.length);
+    assert.deepEqual(h.clipboard.logs, []);
+    assert.match(source, /onNativeTextPasted: .*this\.previewFocusedPaste\(owner, value\)/);
   } finally { h.close(); }
 });
 
@@ -221,6 +296,7 @@ test('keyboard paste cancels before importing when the initiating input loses fo
     assert.equal(h.draft.current.assets.length, 0);
     assert.equal(h.events.some(event => event.kind === 'native-import'), false);
     assert.equal(h.page.pasteWorking, false);
+    assert.equal(h.page.previewBody, false);
   } finally { h.close(); }
 });
 
@@ -371,6 +447,8 @@ test('native table paste accepts the confirmed caret of an untouched empty body'
     await work;
     assert.equal(h.draft.confirmed.values.description.text, table);
     assert.equal(h.draft.current.assets.length, 1);
+    assert.equal(h.page.previewBody, true);
+    assert.equal(h.page.bodyInputVisible(), true);
     assert.match(h.page.editorPasteNotice, /表格已转换/);
   } finally { h.close(); }
 });

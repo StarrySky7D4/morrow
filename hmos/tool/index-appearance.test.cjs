@@ -5,6 +5,62 @@ function raw(patch={}) {const h=harness();return JSON.stringify(Object.assign(ne
 function preview(h,patch){Object.assign(h.page,patch);h.page.persistAppearance();}
 const buttons=h=>h.render().filter(n=>n.type==='Button').map(n=>n.attributes.id?.[0]);
 
+test('appearance captions use the live language, color preview and all four backgrounds without changing preferences', () => {
+  const h = harness(), page = h.page;
+  let preview = '';
+  page.compassPreviewFor = target => target === 'theme' ? preview : '';
+  const languages = ['en', 'ja', 'ko', 'de', 'fr', 'es', 'pt', 'ru'];
+  for (const locale of languages) {
+    page.locale = locale;
+    page.themeColor = '';
+    assert.notEqual(page.themeColorCaption(), '默认主题色 · 全局控件');
+    page.themeColor = '#ab34fe';
+    assert.match(page.themeColorCaption(), /#AB34FE/);
+    assert.doesNotMatch(page.themeColorCaption(), /全局控件|\{color\}/);
+    preview = '#cc00aa';
+    assert.match(page.themeColorCaption(), /#CC00AA/);
+    preview = '';
+    const captions = new Set();
+    for (const mode of ['默认', '纯色', '纹理', '透明']) {
+      page.canvasBackground = mode;
+      const value = page.canvasCaption();
+      page.locale = 'zh';
+      assert.notEqual(value, page.canvasCaption(), locale + mode);
+      page.locale = locale;
+      captions.add(value);
+    }
+    assert.equal(captions.size, 4);
+    for (const key of ['圆角', '保留原色', '黑白灰', '深黑', '亮白', '重新读取并核对', '保存当前外观']) {
+      assert.notEqual(page.t(key), key, locale + key);
+    }
+  }
+  page.locale = 'zh';
+  assert.equal(page.themeColorCaption(), '#AB34FE · 全局控件');
+  assert.equal(h.counts().puts, 0);
+});
+
+test('translated appearance status reflects the actual persistence outcome and keeps recovery controls', () => {
+  const h = harness();
+  for (const state of ['not-loaded', 'loading', 'read-failed', 'write-unknown', 'saving', 'preview', 'confirmed', 'invalid']) {
+    const view = {state: ['saving','preview','confirmed','invalid'].includes(state) ? 'ready' : state,
+      busy: state === 'saving', dirty: state === 'preview'};
+    h.page.appearanceView = view;
+    h.page.appearanceInputError = state === 'invalid' ? 'invalid' : '';
+    const source = h.page.appearanceStatus = state === 'invalid' ? '当前外观输入尚未通过校验，未保存。' :
+      h.actual.appearancePreferenceStatus(view);
+    for (const locale of ['zh','en','ja','ko','de','fr','es','pt','ru']) {
+      h.page.locale = locale;
+      const rendered = h.render().find(n => n.type === 'Text');
+      assert.equal(rendered.args[0], h.page.t(source));
+      assert.equal(rendered.args[0] === source, locale === 'zh', state + locale);
+      assert.equal(rendered.args[0].startsWith('✓'), state === 'confirmed');
+      assert.equal(h.page.appearanceStatus, source);
+      assert.deepEqual(buttons(h), ['read-failed','write-unknown'].includes(state) ? ['appearance-recover'] :
+        ['preview','invalid'].includes(state) ? ['appearance-save-preview'] : []);
+    }
+  }
+});
+
 test('startup reads the active library plugin before enabling writes, preserving access on failure', async () => {
   for (const outcome of [true, false, 'unavailable']) {
     const calls = [];

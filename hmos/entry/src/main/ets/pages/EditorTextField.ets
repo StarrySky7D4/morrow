@@ -30,6 +30,7 @@ export struct EditorTextField {
   onUncaptured: (event: string) => void = (_event: string): void => {};
   onNativeInteraction: () => void = (): void => {};
   onTextPaste: (text: string) => boolean = (_text: string): boolean => false;
+  onNativeTextPasted: (text: string) => void = (_text: string): void => {};
   onKeyDown: (event: KeyEvent) => boolean = (_event: KeyEvent): boolean => false;
 
   private ready: boolean = false;
@@ -39,10 +40,13 @@ export struct EditorTextField {
   private activePreview: boolean = false;
   private nextPreview: PreviewText | undefined = undefined;
   private nativePastePending: boolean = false;
+  private nativePasteAccepted: boolean = false;
   private documentSelection?: DocumentSelection;
   private extendingSelection: boolean = false;
 
-  aboutToDisappear(): void { this.ready = false; this.nativePastePending = false; this.documentSelection = undefined; }
+  aboutToDisappear(): void {
+    this.ready = false; this.nativePastePending = false; this.nativePasteAccepted = false; this.documentSelection = undefined;
+  }
 
   private fontSize(): number { return this.singleLine ? 23 : 13; }
   private fontWeight(): FontWeight { return this.singleLine ? FontWeight.Medium : FontWeight.Normal; }
@@ -55,6 +59,7 @@ export struct EditorTextField {
       this.displayed = value;
       this.activePreview = false;
       this.nextPreview = undefined;
+      this.nativePasteAccepted = false;
       this.documentSelection = undefined;
       const style = new TextStyle({
         fontSize: LengthMetrics.fp(this.fontSize()), fontFamily: this.fontFamily, fontWeight: this.fontWeight(), fontColor: this.ink
@@ -92,11 +97,15 @@ export struct EditorTextField {
     if (!this.ready) { return false; }
     const paste = this.nativePastePending;
     this.nativePastePending = false;
+    this.nativePasteAccepted = false;
     const insert = change.replacementString;
     if (insert.length > 0 && insert.getStyles(0, insert.length).some((style: SpanStyle): boolean =>
       style.styledKey === StyledStringKey.IMAGE || style.styledKey === StyledStringKey.CUSTOM_SPAN)) { return false; }
     const candidate = change.previewText?.getString() ?? '';
     if (paste && !candidate && this.onTextPaste(insert.getString())) { return false; }
+    // Native paste retains RichEditor's undo and selection. Only an applied
+    // insertion can open the preview, after both text and range are captured.
+    this.nativePasteAccepted = paste && !candidate && !this.activePreview && insert.length > 0;
     const previous = this.controller.getPreviewText();
     this.nextPreview = candidate ? {
       value: candidate, offset: previous?.value.length ? previous.offset : change.range.start ?? -1
@@ -123,10 +132,13 @@ export struct EditorTextField {
 
   private captureChange(): void {
     if (!this.ready || this.settingText) { return; }
+    const pasted = this.nativePasteAccepted;
+    this.nativePasteAccepted = false;
     const preview = this.nextPreview;
     this.nextPreview = undefined;
     this.publishText(this.controller.getStyledString().getString(), preview);
     this.publishRange(this.controller.getSelection());
+    if (pasted && this.ready && this.editingEnabled) { this.onNativeTextPasted(this.committed); }
   }
 
   private publishRange(range: RichEditorRange): void {

@@ -46,7 +46,7 @@ const methodNames=['start','setWorkspaceCards','appearanceOwner','appearanceOwne
   'aboutToAppear','aboutToDisappear','clearDeleteNotice','cancelWorkspaceRestore','stopWorkspaceReveal','foregroundChanged','t','tipSettingsRoute','canEditTipDraft','canApplyTipSettings','saveTipSettings',
   'loadTipDraft','resetTipDraft','editTipText','tipRow','updateTipDraft','addTip','moveTip','removeTip','reorderTip','tipTooLong','popSettings',
   'animateWorkspacePanels','toggleSidebar','toggleAppearancePanel','liquidMotionEnabled','SettingsSlider',
-  'appearancePaneActive','appearanceControlId',
+  'appearancePaneActive','appearanceControlId','themeColorCaption','canvasCaption',
   'languageChoice','languageName','systemLanguageChanged','selectLanguage'];
 const pageCode=compile('export class ActualIndexAppearance {\n'+fieldNames.map(name=>member(name,true)).join('\n')+'\n'+
   methodNames.map(name=>member(name)).join('\n')+'\n'+builder('AppearanceState')+'\n}',sourcePath);
@@ -121,7 +121,7 @@ function harness(options={}) {
     Command,workbench,CodexHistory,CodexWorkspace,CardChangesWatch,NavPathStack:TestNavPathStack,libraryProtectionNotice:error=>error,
     applicationFontFiles:()=>({settings:{subscribe:()=>()=>{}}}),
     $rawfile:value=>value,clearTimeout(){},
-    Color:{Transparent:'transparent'},ButtonType:{Normal:'normal'},HorizontalAlign:{Start:'start'},
+    Color:{Transparent:'transparent'},ButtonType:{Normal:'normal'},HorizontalAlign:{Start:'start'},WordBreak:{BREAK_WORD:1},
     KeyboardAvoidMode:{RESIZE_WITH_CARET:3},
     Column:(...args)=>component('Column',...args),Text:(...args)=>component('Text',...args),Button:(...args)=>component('Button',...args),
     AppearanceSlider:(...args)=>component('AppearanceSlider',...args)};

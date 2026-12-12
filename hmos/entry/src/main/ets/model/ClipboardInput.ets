@@ -176,7 +176,7 @@ export class ClipboardInput {
     return value;
   }
 
-  // Only a successful PasteButton action or the focused editor's Ctrl+V
+  // Only a successful PasteButton action or a focused editor paste shortcut
   // invokes this read. The system authorizes the current clipboard access.
   // Owner is the frozen editor/field/selection/IME boundary, checked after every await.
   async readAuthorized(owner: () => boolean): Promise<ClipboardSnapshot> {

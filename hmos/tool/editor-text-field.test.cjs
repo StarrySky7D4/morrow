@@ -84,6 +84,38 @@ test('programmatic title refresh and detached controller callbacks do not become
   assert.deepEqual(events, [['ready']]);
 });
 
+test('native paste reports once after committed body text and range, excluding edits, IME and intercepted changes', () => {
+  const { field, native, events } = mount('a', { singleLine: false,
+    onTextPaste: value => value === 'intercepted', onNativeTextPasted: value => events.push(['pasted', value]) });
+  const prepare = (text, candidate) => {
+    field.nativePastePending = true;
+    return native.listener.onWillChange({ range: { start: 1, end: 1 }, replacementString: new StyledString(text),
+      previewText: candidate ? new StyledString(candidate) : undefined });
+  };
+  assert.equal(prepare('😀'), true);
+  assert.deepEqual(events, [['ready']]);
+  native.text = new StyledString('a😀'); native.caret = 3;
+  native.listener.onDidChange();
+  assert.deepEqual(events, [['ready'], ['text', 'a😀', -1, ''], ['range', 3, 3], ['pasted', 'a😀']]);
+  native.listener.onDidChange();
+  assert.equal(prepare('intercepted'), false);
+  assert.equal(prepare('candidate', 'candidate'), true);
+  native.text = new StyledString('acandidate😀');
+  native.listener.onDidChange();
+  assert.equal(events.filter(e => e[0] === 'pasted').length, 1);
+});
+
+test('a pending native paste cannot preview a replacement body or a detached view', () => {
+  for (const detach of [false, true]) {
+    const { field, native } = mount('old', { onNativeTextPasted: () => assert.fail('unexpected preview') });
+    field.nativePastePending = true;
+    assert.equal(native.listener.onWillChange({ range: { start: 0 }, replacementString: new StyledString('new') }), true);
+    if (detach) { field.aboutToDisappear(); }
+    else { field.value = 'replacement'; field.syncText(); }
+    native.listener.onDidChange();
+  }
+});
+
 test('the multiline editor preserves line breaks and limits table interception to the pending paste', () => {
   const original = 'first\n😀second\nlast';
   const table = 'name\tcount\nrose\t7';
