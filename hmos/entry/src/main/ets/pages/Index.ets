@@ -7760,22 +7760,48 @@ struct Index {
       .keyboardShortcut('k', [ModifierKey.CTRL], () => this.focusWorkbenchSearch())
       .keyboardShortcut('n', [ModifierKey.CTRL], () => this.newCardFromShortcut())
   }
+  private greetingActionLimit(): number {
+    // Keep room for the headline even with a long translation or a large font.
+    return Math.max(86, this.contentWidth * .42);
+  }
+  private greetingTitle(): string {
+    if (this.section !== '概览') { return this.label(this.section); }
+    const title = this.t('让想法，自由生长。');
+    if (this.locale !== 'zh') { return title; }
+    // Balanced CJK wrapping can split 自由. Prefer the comma when the full
+    // headline doesn't fit beside the button (30 padding + 17 icon + 7 gap).
+    const context = this.getUIContext();
+    const measure = context.getMeasureUtils();
+    const family = this.fontFamily || 'HarmonyOS Sans';
+    const label = context.px2vp(measure.measureText({ textContent: this.t('新建灵感'), fontFamily: family, fontSize: 11 }));
+    const width = context.px2vp(measure.measureText({
+      textContent: title, fontFamily: family, fontSize: 27, fontWeight: 600, letterSpacing: -.7
+    }));
+    const available = this.contentWidth - Math.min(this.greetingActionLimit(), 54 + Math.ceil(label)) - 12;
+    return width > available ? title.replace('，', '，\n') : title;
+  }
   @Builder
   Greeting() {
     Row({ space: 12 }) {
       Column() {
         Text(this.t('A LITTLE SPACE FOR BIG IDEAS')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).letterSpacing(2).fontColor(this.accent())
-        Text(this.section === '概览' ? this.t('让想法，自由生长。') : this.label(this.section)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(27).lineHeight(35)
-          .lineBreakStrategy(LineBreakStrategy.BALANCED).fontWeight(FontWeight.Medium).letterSpacing(-.7).fontColor(this.ink()).margin({ top: 9 })
+        Text(this.greetingTitle()).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(27).lineHeight('35.1fp')
+          .wordBreak(WordBreak.BREAK_WORD).lineBreakStrategy(LineBreakStrategy.BALANCED).fontWeight(600).letterSpacing(-.7)
+          .fontColor(this.ink()).margin({ top: 9 }).id('workspace-headline')
+          .accessibilityText(this.section === '概览' ? this.t('让想法，自由生长。') : this.label(this.section))
         Text(this.t('收纳日常的零碎，也留住灵光一闪。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.muted()).margin({ top: 8 })
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       Button({ type: ButtonType.Normal }) {
         Row({ space: 7 }) {
           this.Glyph(() => 0xe047, 17, () => onAccent(this.accent()))
           Text(this.t('新建灵感')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(onAccent(this.accent()))
-        }
-      }.id('workspace-new-card').height(46).padding({ left: 15, right: 15 }).borderRadius(this.round(12)).backgroundColor(this.accent())
-        .fontColor(onAccent(this.accent())).enabled(this.builtinWritable && this.ready && !this.busy).onClick(() => this.newCard())
+            .wordBreak(WordBreak.BREAK_WORD).flexShrink(1)
+        }.hitTestBehavior(HitTestMode.None)
+      }.id('workspace-new-card').height(LayoutPolicy.wrapContent).constraintSize({ maxWidth: this.greetingActionLimit() })
+        .padding({ left: 15, right: 15, top: 17, bottom: 17 }).borderRadius(this.round(12)).backgroundColor(this.accent())
+        .accessibilityText(this.t('新建灵感')).focusBox(this.appearanceFocusBox())
+        .onFocus(() => this.trackWorkbenchFocus('workspace-new-card', true)).onBlur(() => this.trackWorkbenchFocus('workspace-new-card', false))
+        .enabled(this.builtinWritable && this.ready && !this.busy).onClick(() => this.newCard())
     }.width('100%')
   }
   private heroTrailingInset(): number {
@@ -8386,20 +8412,25 @@ struct Index {
         Text(c.description).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).lineHeight(20.4).fontColor(this.muted()).maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis }).margin({ top: 8 })
         if (this.section === '灵感') {
           this.CardAttachmentHint(c)
-          Flex({ wrap: FlexWrap.Wrap }) {
+          Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(4) } }) {
             Button({ type: ButtonType.Normal }) {
               Row({ space: 6 }) {
                 this.Glyph(() => c.stage === '已整理' ? 0xe159 : 0xef53, 16, () => this.accent())
                 Text(this.t(c.stage === '已整理' ? '已整理' : '标记已整理')).fontSize(12).fontColor(this.accent())
-              }
-            }.height(36).backgroundColor(Color.Transparent).enabled(this.canChangeCard(c))
-              .onClick(() => this.cardAction(c, 'stage', c.stage === '已整理' ? '待整理' : '已整理')).margin({ right: 8 })
+                  .fontFamily(this.fontFamily || 'HarmonyOS Sans').wordBreak(WordBreak.BREAK_WORD).flexShrink(1)
+              }.hitTestBehavior(HitTestMode.None)
+            }.id('inbox-organize:' + c.id).height(LayoutPolicy.wrapContent).constraintSize({ minHeight: 36, maxWidth: '100%' })
+              .padding({ left: 10, right: 10, top: 6, bottom: 6 }).backgroundColor(Color.Transparent)
+              .accessibilityText(this.t(c.stage === '已整理' ? '已整理' : '标记已整理')).accessibilitySelected(c.stage === '已整理')
+              .enabled(this.canChangeCard(c)).onClick(() => this.cardAction(c, 'stage', c.stage === '已整理' ? '待整理' : '已整理'))
             Button({ type: ButtonType.Normal }) {
               Row({ space: 6 }) {
                 this.Glyph(() => 0xe09b, 16, () => this.accent())
                 Text(this.t('转为项目')).fontSize(12).fontColor(this.accent())
-              }
-            }.height(36).padding({ left: 12, right: 12 })
+                  .fontFamily(this.fontFamily || 'HarmonyOS Sans').wordBreak(WordBreak.BREAK_WORD).flexShrink(1)
+              }.hitTestBehavior(HitTestMode.None)
+            }.id('inbox-promote:' + c.id).height(LayoutPolicy.wrapContent).constraintSize({ minHeight: 36, maxWidth: '100%' })
+              .padding({ left: 12, right: 12, top: 6, bottom: 6 }).accessibilityText(this.t('转为项目'))
               .backgroundColor(Color.Transparent).border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(10) })
               .enabled(this.canChangeCard(c)).onClick(() => this.cardAction(c, 'category'))
           }.width('100%').margin({ top: 12 })
@@ -8413,9 +8444,13 @@ struct Index {
           Progress({ value: c.tasks.filter((t: TaskView) => t.completion === 1).length, total: Math.max(1, c.tasks.length), type: ProgressType.Linear })
             .color(this.accent()).backgroundColor(this.line()).style({ strokeWidth: 5 }).width('100%').margin({ bottom: 12 })
           if (c.tasks.length === 0) {
-            Button(this.t('打开项目，编辑下一步'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent())
-              .fontFamily(this.fontFamily || 'HarmonyOS Sans').backgroundColor(Color.Transparent).height(36).padding({ left: 10, right: 10 })
-              .id('project-next-step:' + c.id).onClick(() => this.openDetail(c))
+            Button({ type: ButtonType.Normal }) {
+              Text(this.t('打开项目，编辑下一步')).fontSize(12).fontColor(this.accent())
+                .fontFamily(this.fontFamily || 'HarmonyOS Sans').wordBreak(WordBreak.BREAK_WORD).textAlign(TextAlign.Start)
+                .hitTestBehavior(HitTestMode.None)
+            }.id('project-next-step:' + c.id).height(LayoutPolicy.wrapContent).constraintSize({ minHeight: 36, maxWidth: '100%' })
+              .backgroundColor(Color.Transparent).padding({ left: 10, right: 10, top: 6, bottom: 6 })
+              .accessibilityText(this.t('打开项目，编辑下一步')).onClick(() => this.openDetail(c))
           }
           ForEach(c.tasks.slice(0, 3), (task: TaskView) => {
             Row({ space: 8 }) {
@@ -8725,17 +8760,35 @@ struct Index {
       }
     }.alignItems(HorizontalAlign.Start).width('100%').margin({ top: 8 })
   }
+  private appearanceIconWidth(full: boolean): number {
+    if (full) { return 40; }
+    // Keep the Flutter icon cell unless the title needs its decorative insets.
+    // The side panel includes a 24 vp gutter and a padded, bordered glass panel.
+    const context = this.getUIContext();
+    const width = context.getMeasureUtils().measureText({
+      textContent: this.t('空间外观'), fontFamily: this.fontFamily || 'HarmonyOS Sans', fontSize: 13, fontWeight: 600
+    });
+    const available = this.sidePanelWidth() - 24 - 2 * (19 + 1);
+    const actions = (this.codexWorkspace ? 54 : 100) + 40;
+    return Math.max(16, Math.min(40, available - actions - 2 * 8 - Math.ceil(context.px2vp(width)) - 1));
+  }
   @Builder
-  Appearance(full: boolean = false) {
-    Column() {
+  private AppearanceHeading(full: boolean) {
+    Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, justifyContent: FlexAlign.SpaceBetween,
+      space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(4) } }) {
       Row({ space: 8 }) {
-        Row() { this.Glyph(() => 0xf0258,  16, () => this.ink()) }.width(40).height(40).justifyContent(FlexAlign.Center)
-        Text(this.t('空间外观')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontWeight(600).fontColor(this.ink()).layoutWeight(1)
+        Row() { this.Glyph(() => 0xf0258, 16, () => this.ink()) }
+          .width(this.appearanceIconWidth(full)).height(40).justifyContent(FlexAlign.Center)
+          .id(this.appearanceControlId('appearance-heading-icon', full)).accessibilityLevel('no-hide-descendants')
+        Text(this.t('空间外观')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontWeight(600)
+          .fontColor(this.ink()).flexShrink(1).id(this.appearanceControlId('appearance-heading-title', full))
+      }.width(LayoutPolicy.wrapContent)
+      Row() {
         if (this.codexWorkspace) {
           Button('Codex', { type: ButtonType.Normal }).id(this.appearanceControlId('workspace-codex', full))
             .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
             .width(54).height(40).padding(0).focusBox(this.appearanceFocusBox())
-            .accessibilityText(this.t('翻到 Codex 对话')).enabled(this.canFlipToCodex(full))
+            .accessibilityText(this.t('翻到 Codex 对话')).bindTips(this.t('翻到 Codex 对话')).enabled(this.canFlipToCodex(full))
             .onAppear((): void => {
               if (this.appearancePaneActive(full) && this.paneFocusOrigin?.id === 'workspace-codex') { this.restorePaneFocus(); }
             })
@@ -8748,9 +8801,16 @@ struct Index {
           Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xe45b, 16, () => this.muted()) }
             .width(40).height(40).padding(0).backgroundColor(Color.Transparent).id('settings-expand')
             .focusBox(this.appearanceFocusBox())
-            .accessibilityText(this.t('展开完整设置')).onClick(() => this.openSettings('设置', 'settings-expand'))
+            .accessibilityText(this.t('展开完整设置')).bindTips(this.t('展开完整设置'))
+            .onClick(() => this.openSettings('设置', 'settings-expand'))
         }
-      }.width('100%')
+      }.width(LayoutPolicy.wrapContent)
+    }.width('100%').id(this.appearanceControlId('appearance-heading', full))
+  }
+  @Builder
+  Appearance(full: boolean = false) {
+    Column() {
+      this.AppearanceHeading(full)
       this.StylePicker(full)
       StyledSelectField({ theme: this.inputAppearance(), label: this.t('界面语言'), value: this.languageName(this.languageChoice()),
         options: uiLanguageChoices.map((choice: string): StyledSelectOption => ({ value: this.languageName(choice), optionKey: choice })),
@@ -9878,6 +9938,12 @@ struct Index {
         if (page === '组件与卡片') {
           this.MaterialList()
         } else if (page === '设置' && this.settingsPaneVisible && this.settingsPage === page && this.codexFace) {
+          if (this.assistantReceiptVisible()) {
+            Row({ space: 8 }) {
+              this.WorkspaceNoticeContent(true)
+            }.width('100%').padding({ left: 12, right: 12, top: 4, bottom: 4 }).flexShrink(0)
+              .backgroundColor(this.surface()).borderRadius(this.round(12)).id('codex-workspace-receipt')
+          }
           Column() {
             this.CodexBody(this.codexWorkspace)
           }.width('100%').layoutWeight(1).id('codex-settings-panel')
@@ -12082,6 +12148,54 @@ struct Index {
   }
 
   @Builder
+  private WorkspaceNoticeContent(assistant: boolean) {
+    Scroll() {
+      Text(this.workspaceNoticeText()).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11)
+        .lineHeight(18).fontColor(this.ink()).width('100%').wordBreak(WordBreak.BREAK_WORD)
+    }.layoutWeight(1).height(LayoutPolicy.wrapContent).constraintSize({ maxHeight: assistant ? 54 : 72 })
+      .align(Alignment.TopStart).scrollBar(BarState.Auto)
+    if (this.pending) {
+      this.WorkspaceReconcile(this.pending, assistant)
+    } else {
+      if (!assistant && this.deleteNotice && !this.message) { this.UndoDeleteButton(this.deleteNotice) }
+      Button('×', { type: ButtonType.Normal }).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(18)
+        .fontColor(this.muted()).backgroundColor(Color.Transparent).padding(0).width(40).height(40)
+        .accessibilityText(this.t('关闭')).id('workspace-status-dismiss')
+        .onClick(() => {
+          if (this.pending) { return; }
+          if (this.message) { this.message = ''; }
+          else { this.clearDeleteNotice(); }
+        })
+    }
+  }
+
+  private assistantReceiptVisible(): boolean {
+    // Keep the assistant's input area free of the floating workspace notice.
+    // A definite refusal after reconciliation must remain readable and dismissible.
+    return this.ready && this.settingsPaneVisible && this.settingsOpen && this.settingsPage === '设置' &&
+      this.codexFace && !this.detailId && !this.editorOpen && !this.draftsOpen &&
+      (!!this.pending || this.message.startsWith('未提交：'));
+  }
+  private workspaceNoticeText(): string {
+    if (this.pending) {
+      return this.detailReceiptText() || this.t('操作结果尚未确认。请核对原记录，不要重复操作。');
+    }
+    return this.t(this.message) || this.t('已删除「{title}」').replace('{title}',
+      (): string => this.deleteNotice?.title || this.t('还没起名字的想法'));
+  }
+  private canReconcileWorkspace(original: string, assistant: boolean): boolean {
+    if (!original || this.pending !== original || this.busy || this.settingsTransitionBusy || this.selectFieldMenu ||
+      this.keyboardMenuAnchor || !this.foregroundSurfaceAvailable()) { return false; }
+    return assistant ? this.assistantReceiptVisible() : !(this.settingsPaneVisible && this.codexFace);
+  }
+  @Builder
+  private WorkspaceReconcile(original: string, assistant: boolean) {
+    Button(this.t('核对')).fontSize(11).backgroundColor(this.accent()).id('workspace-status-reconcile')
+      .accessibilityDescription(this.workspaceNoticeText()).enabled(this.canReconcileWorkspace(original, assistant))
+      .onClick((): void => { if (this.canReconcileWorkspace(original, assistant)) { this.retry(); } })
+  }
+
+  @Builder
   private StudioPrimaryScene() {
     Stack() {
       this.StudioUnderlay()
@@ -12117,24 +12231,10 @@ struct Index {
           dimColor: this.studioBarrierColor(), content: (): void => { this.StudioDetailBody(); },
           onDismiss: (): void => { this.closeDetail(); },
           onExitComplete: (): void => { this.finishStudioExit('detail'); } })
-      } else if (this.ready && !(this.settingsPaneVisible && this.codexFace) && (this.message.length > 0 || this.deleteNotice)) {
+      } else if (this.ready && !(this.settingsPaneVisible && this.codexFace) &&
+        (this.message.length > 0 || this.deleteNotice || (this.pending && !this.busy))) {
         Row({ space: 8 }) {
-          Text(this.t(this.message) || this.t('已删除「{title}」').replace('{title}',
-            (): string => this.deleteNotice?.title || this.t('还没起名字的想法')))
-            .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.ink()).layoutWeight(1)
-          if (this.pending.length > 0 && !this.busy) {
-            Button(this.t('核对')).fontSize(11).backgroundColor(this.accent()).onClick(() => this.retry())
-              .id('workspace-status-reconcile')
-          } else {
-            if (this.deleteNotice && !this.message) { this.UndoDeleteButton(this.deleteNotice) }
-            Button('×', { type: ButtonType.Normal }).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(18)
-              .fontColor(this.muted()).backgroundColor(Color.Transparent).padding(0).width(40).height(40)
-              .accessibilityText(this.t('关闭')).id('workspace-status-dismiss')
-              .onClick(() => {
-                if (this.message) { this.message = ''; }
-                else { this.clearDeleteNotice(); }
-              })
-          }
+          this.WorkspaceNoticeContent(false)
         }.padding(14).width('90%').backgroundColor(this.dark ? '#F5292634' : '#F5FFFFFF').borderRadius(this.round(12))
           .focusable(this.topStudioDialog() === '')
           .border({ width: this.styleEdgeWidth(), color: this.line() }).position({ x: '5%', y: Math.max(0, this.viewportHeight - 124) })
