@@ -3,6 +3,7 @@
 use crate::{FontPreference, Result, Workbench};
 use morrow_workbench_plugin::preferences::{self, proto, Preferences, Source, Track};
 use serde_json::{Map, Value};
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
 mod locale_catalog {

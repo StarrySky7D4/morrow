@@ -10,7 +10,7 @@ use crate::{
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::{path::Path, time::Duration};
 mod binding;
-#[cfg(not(target_arch = "wasm32"))]
+// The history schema, verification and journal accounting are shared with OPFS.
 mod changes_history;
 mod changes_metadata;
 #[cfg(target_os = "linux")]

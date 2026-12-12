@@ -17,7 +17,7 @@ impl Workbench {
             if let Some(bundle) = &package { storage.install_package(bundle)?; }
             initialize_manager(Registry::from_storage(Box::new(storage))?, &mut package)
         };
-        let initialized = initialize();
+        let initialized = initialize().map(Some);
         Ok(Self {state:WorkbenchState::with_manager(host, initialized, package)?})
     }
     pub(crate) fn local_state(&self) -> Result<&WorkbenchState> { Ok(&self.state) }
