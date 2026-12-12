@@ -9,7 +9,7 @@ const layoutFrame = source.match(/^class AfterLayoutFrame extends FrameCallback 
 assert.ok(layoutFrame);
 const methods = ['acceptWorkspaceQuery', 'rememberWorkspace', 'restoreWorkspace', 'workspaceHasRestorableLayout',
   'cancelWorkspaceRestore', 'workspaceQueryPending', 'updateWorkspaceCards', 'navigate', 'animateWorkspacePanels',
-  'revealWorkspace', 'stopWorkspaceReveal'].map(name => member(name));
+  'revealWorkspace', 'stopWorkspaceReveal', 'workspaceFooterInset', 'quickCaptureBottom'].map(name => member(name));
 const motionChanged = member('textureMotionChanged', true);
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
@@ -23,6 +23,19 @@ assert.deepEqual(compiled.diagnostics.filter(diagnostic => diagnostic.category =
 const exportsObject = {};
 vm.runInNewContext(compiled.outputText, {
   exports: exportsObject, FrameCallback: class {}, Observed: type => type, cardOrderPage: section => section
+});
+
+test('visible footer reserves its own height inside the quick capture tail, keyboard restores the full viewport', () => {
+  const view = new exportsObject.WorkspaceView();
+  for (const height of [56, 58.5, 94, 102]) {
+    view.workspaceFooterHeight = height;
+    view.workspaceKeyboardVisible = false;
+    assert.equal(view.workspaceFooterInset(), height);
+    assert.equal(view.quickCaptureBottom() + view.workspaceFooterInset(), Math.max(94, height));
+    view.workspaceKeyboardVisible = true;
+    assert.equal(view.workspaceFooterInset(), 0);
+    assert.equal(view.quickCaptureBottom(), 94);
+  }
 });
 
 function viewport() {

@@ -734,6 +734,7 @@ struct Index {
   @State private workspaceRevealOpacity: number = 1;
   private workspaceRevealAnimator: AnimatorResult | undefined = undefined;
   @State private workspaceKeyboardVisible: boolean = false;
+  @State private workspaceFooterHeight: number = 56;
   private workspaceKeyboardWindow: window.Window | undefined;
   private workspaceKeyboardEpoch: number = 0;
   private workspaceKeyboardChanged: (height: number) => void = (height: number): void => {
@@ -7194,7 +7195,7 @@ struct Index {
       Column() {
         Text(this.t('A LITTLE SPACE FOR BIG IDEAS')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).letterSpacing(2).fontColor(this.accent())
         Text(this.section === '概览' ? this.t('让想法，自由生长。') : this.label(this.section)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(27).lineHeight(35)
-          .fontWeight(FontWeight.Medium).letterSpacing(-.7).fontColor(this.ink()).margin({ top: 9 })
+          .lineBreakStrategy(LineBreakStrategy.BALANCED).fontWeight(FontWeight.Medium).letterSpacing(-.7).fontColor(this.ink()).margin({ top: 9 })
         Text(this.t('收纳日常的零碎，也留住灵光一闪。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.muted()).margin({ top: 8 })
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       Button({ type: ButtonType.Normal }) {
@@ -7495,6 +7496,13 @@ struct Index {
           { onDisappear: () => this.keyboardMenuDismissed('empty') })
     }
   }
+  // Keep the transparent dock clear without adding a second gap after Quick Capture.
+  private workspaceFooterInset(): number {
+    return this.workspaceKeyboardVisible ? 0 : this.workspaceFooterHeight;
+  }
+  private quickCaptureBottom(): number {
+    return Math.max(0, 94 - this.workspaceFooterInset());
+  }
   @Builder
   WorkspaceFooter() {
     Column() {
@@ -7521,7 +7529,7 @@ struct Index {
         .overlay(this.Rim('quick', 17))
         .onAreaChange((_, area: Area) => this.rememberSurface('quick', 17, area))
         .borderRadius(this.glassCorner(17, 'panel:quick')).border(this.glassBorder('quick'))
-        .margin({ top: 22, bottom: 94 })
+        .margin({ top: 22, bottom: this.quickCaptureBottom() })
         .id('component-menu-quick').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'quick'))
         .bindContextMenuByResponseType(this.surfaceMenu('quick'), ResponseType.RightClick)
         .bindMenu(this.keyboardMenuAnchor === 'quick', this.surfaceMenu('quick'),
@@ -7563,6 +7571,7 @@ struct Index {
           .columnsGap(LengthMetrics.vp(14)).rowsGap(LengthMetrics.vp(14)).width('100%')
           .header(this.WorkspaceLeading()).footer(this.WorkspaceFooter())
       }.scrollBar(BarState.Off).width('100%').height('100%').clip(true).align(Alignment.TopStart)
+        .padding({ bottom: this.workspaceFooterInset() }).clipContent(ContentClipMode.CONTENT_ONLY)
         .id(this.workspaceQueryPending() ? 'workspace-results' : 'workspace-scroll')
         .opacity(this.workspaceQueryPending() ? 0 : this.workspaceRevealOpacity).enabled(!this.workspaceQueryPending())
         .accessibilityLevel(this.workspaceQueryPending() ? 'no-hide-descendants' : 'auto')
@@ -7583,6 +7592,7 @@ struct Index {
             this.WorkspaceFooter()
           }.width('100%')
         }.initialOffset({ xOffset: 0, yOffset: this.workspaceOffsets.get(this.section) ?? 0 })
+          .padding({ bottom: this.workspaceFooterInset() }).clipContent(ContentClipMode.CONTENT_ONLY)
           .scrollBar(BarState.Off).width('100%').height('100%').clip(true).align(Alignment.TopStart).id('workspace-scroll')
           .opacity(this.workspaceRevealOpacity)
       }
@@ -7602,7 +7612,11 @@ struct Index {
       .accessibilityLevel(this.workspaceKeyboardVisible ? 'no-hide-descendants' : 'auto')
       .linearGradient(this.glassPaint('panel:footer').gradient)
       .backdropBlur(this.backdropRadius(this.glassPaint('panel:footer').blur)).overlay(this.Rim('footer', 14))
-      .onAreaChange((_, area: Area) => this.rememberSurface('footer', 14, area))
+      .onAreaChange((_, area: Area): void => {
+        const height = Number(area.height);
+        if (Number.isFinite(height) && height > 0 && height !== this.workspaceFooterHeight) { this.workspaceFooterHeight = height; }
+        this.rememberSurface('footer', 14, area);
+      })
       .border(this.glassBorder('footer'))
       .hitTestBehavior(this.workspaceKeyboardVisible ? HitTestMode.None : HitTestMode.Default)
       .id('component-menu-footer').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'footer'))
