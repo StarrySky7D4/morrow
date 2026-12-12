@@ -232,6 +232,27 @@ test('all write blockers, unknown task state, incomplete/legacy DTO and invalid 
   await h.decision(s,'task-a',flag);assert.equal(h.mutationWires.length,0,editor+':'+blocker);
  }
 });
+test('an incomplete editor capture keeps the accepted task replay bound to its original writer',async t=>{
+ const started=deferred(),gate=deferred();
+ const h=fixture(t,{editor:true,reply:async(_wire,_c,receive)=>{
+  const result=receive();started.resolve();await gate.promise;return result;
+ }});
+ const initial=h.snapshot();
+ const run=h.decision(initial,'task-a',true);await started.promise;
+ const original=h.p.pending;
+ h.p.draftCaptureIncomplete=true;gate.resolve();await run;
+ assert.equal(h.p.pending,original);assert.equal(h.p.cards[0].tasks[0].completion,2);
+ assert.equal(h.draft.scope.source_revision,initial.card.revision);assert.equal(h.p.draftConflict,false);
+ h.p.draftCaptureIncomplete=false;
+ const replacement=fixture(t,{editor:true});
+ h.p.editorDraft=replacement.draft;await h.p.retry();
+ assert.equal(h.mutationWires.length,1);assert.equal(h.p.pending,original);
+ h.p.editorDraft=h.draft;await h.p.retry();
+ assert.deepEqual(h.mutationWires,[original,original]);assert.equal(h.p.pending,'');
+ assert.equal(h.p.cards[0].tasks[0].completion,1);
+ assert.equal(h.draft.scope.source_revision,String(BigInt(initial.card.revision)+1n));
+ assert.equal(h.draft.current.todos.text,'independent raw todo');
+});
 test('registration of raw input must remain owned through actual flush before task dispatch',async t=>{
  const h=fixture(t,{editor:true}),s=h.snapshot(),gate=deferred();h.setRawIntercept(async()=>{await gate.promise;});const run=h.decision(s,'task-a',true);await settle();h.p.editorInputEpoch++;gate.resolve();await run;
  assert.equal(h.mutationWires.length,0);assert.equal(h.p.pending,'');assert.equal(h.draft.current.todos.text,'independent raw todo');

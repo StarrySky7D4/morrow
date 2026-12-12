@@ -2,7 +2,7 @@
 // Fresh actual Index Save/Session/Business/Draft/FieldPolicy/Workbench queue.
 // Native replies, field worker and framework lease delivery are controlled;
 // these assertions are not Store, ArkUI IME, SDK semantic or device acceptance.
-const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
+const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto'), vm = require('node:vm');
 const assert = require('node:assert/strict'), { test, after } = require('node:test');
 const { editorHarness, plain, settle, deferred, actualMethod, source, sourceSHA, assertSourceUnchanged } = require('./index-business-test-harness.cjs');
 const harness = options => editorHarness(options, 'field');
@@ -174,6 +174,178 @@ test('the added-task control saves trimmed text and clears only its confirmed or
     assert.equal(h.draft.current.todos.text, '');
     assert.equal(h.page.taskText, '');
   } finally { await h.close(); }
+});
+function recoveredTask(options = {}) {
+  const h = harness({ todos: '  Recovered task  ', ...options });
+  h.page.editorBusinessMode = 'current_v2';
+  h.page.editorInputChanged('description', 'Edited body');
+  assert.equal(h.page.dirty, true);
+  return h;
+}
+test('an ordinary recovered edit can add its pending task and then save the body on the exact successor', async () => {
+  const h = recoveredTask(); try {
+    const { page, draft } = h, owner = page.editorViewOwner;
+    const initial = plain(draft.confirmed), originalTask = plain(page.current().tasks[0]);
+    assert.equal(initial.values.todos.text, '  Recovered task  ');
+    assert.equal(page.canAddEditorTask(owner), true);
+    await page.save();
+    assert.equal(h.business().length, 0);
+    assert.match(page.message, /未添加的待办/);
+    assert.equal(page.canEditTasks(), false);
+    page.renameTask(page.current().tasks[0]);
+    assert.equal(page.taskEditId, '');
+    await page.taskAction(page.current(), page.current().tasks[0], true, owner, page.editorInputEpoch);
+    page.addEditorTask('old-owner');
+    await h.finish();
+    assert.equal(h.business().length, 0);
+    page.lastDraftField = 'todos';
+    page.addEditorTask(owner);
+    await h.finish();
+    assert.equal(h.business().length, 1);
+    const added = h.business()[0].command, card = page.current();
+    assert.equal(added.action, 'task_add');
+    assert.equal(added.source, initial.scope.source);
+    assert.equal(added.text, 'Recovered task');
+    assert.deepEqual(plain(card.tasks), [originalTask, { id: added.task_id, text: added.text, completion: 0 }]);
+    assert.equal(card.description, initial.values.description.text);
+    assert.equal(draft.scope.source, card.source);
+    assert.equal(draft.scope.source_revision, '2');
+    assert.equal(draft.scope.draft_id, initial.scope.draft_id);
+    assert.equal(h.raw().at(-1).request.source_task_operation, added.operation);
+    assert.equal(draft.current.todos.text, '');
+    assert.equal(page.taskText, '');
+    assert.equal(page.hasRecoveredTaskInput(), false);
+    assert.equal(page.lastDraftField, 'description');
+    assert.equal(page.dirty, true);
+    assert.equal(page.draftConflict, false);
+    const retained = plain(initial.values);
+    retained.description.text = 'Edited body';
+    retained.todos.text = '';
+    assert.deepEqual(plain(draft.current), retained);
+    assert.deepEqual(plain(draft.confirmed.assets), initial.assets);
+    await page.save();
+    assert.equal(h.business().length, 2, page.message);
+    const body = h.business()[1];
+    assert.equal(JSON.parse(h.state.submission).mode, 'current_v2');
+    assert.equal(body.command.action, 'edit');
+    assert.equal(body.command.source, card.source);
+    assert.equal(body.command.description, retained.description.text);
+    assert.equal(body.command.todos, '');
+    assert.equal(body.publication.save_operation, draft.confirmed.operation_id);
+    assert.equal(h.finishes.length, 1, page.message);
+    assert.deepEqual(h.finishes[0].receipt.historical_card.tasks, plain(card.tasks));
+  } finally { await h.close(); }
+});
+test('whitespace in pending task input survives a save attempt until explicitly cleared', async () => {
+  const h = recoveredTask({ todos: '   ' }); try {
+    const { page, draft } = h;
+    assert.equal(page.canAddEditorTask(page.editorViewOwner), false);
+    await page.save();
+    assert.equal(h.business().length, 0);
+    assert.match(page.message, /清空输入框/);
+    assert.equal(draft.current.todos.text, '   ');
+    page.editorInputChanged('todos', '');
+    await page.save();
+    assert.deepEqual(h.business().map(e => e.command.action), ['edit']);
+    assert.equal(h.business()[0].command.description, 'Edited body');
+    assert.equal(h.business()[0].command.todos, '');
+    assert.equal(h.finishes.length, 1, page.message);
+  } finally { await h.close(); }
+});
+test('the recovered task callbacks allow correction while focused and reject delayed text after dismissal', async () => {
+  const h = recoveredTask(); try {
+    const page = h.page, owner = page.editorViewOwner;
+    const builder = source.slice(source.indexOf('  private RecoveredTaskInput('), source.indexOf('  private EditorClipboardTools('));
+    const handlers = builder.match(/TaskAddInput\(\{ fieldId: 'draft-todos',[\s\S]*?(onInput:[\s\S]*?onSubmit:[^\n]+?) \}\)/);
+    assert.ok(handlers, 'callbacks from the actual legacy input');
+    const code = ts.transpileModule('function callbacks(owner: string) { return { ' + handlers[1] + ' }; }', {
+      compilerOptions: { target: ts.ScriptTarget.ES2020 }
+    }).outputText;
+    const callbacks = vm.runInNewContext(code + '\ncallbacks', {});
+    const input = callbacks.call(page, owner), old = callbacks.call(page, 'replaced-owner');
+    old.onFieldFocus(true);
+    old.onInput('old event');
+    assert.equal(h.draft.current.todos.text, '  Recovered task  ');
+    input.onFieldFocus(true);
+    input.onInput('');
+    assert.equal(page.hasRecoveredTaskInput(), false);
+    assert.equal(page.editorFieldFocused(owner, 'todos'), true);
+    input.onInput('Correction');
+    assert.equal(h.draft.current.todos.text, 'Correction');
+    input.onInput('');
+    input.onFieldFocus(false);
+    assert.equal(page.lastDraftField, 'description');
+    const epoch = page.editorInputEpoch;
+    input.onFieldFocus(true);
+    input.onInput('late event');
+    input.onRange(0, 1);
+    input.onSubmit();
+    await h.finish();
+    assert.equal(page.editorFieldFocused(owner, 'todos'), false);
+    assert.equal(page.editorInputEpoch, epoch);
+    assert.equal(h.draft.current.todos.text, '');
+    assert.equal(page.hasRecoveredTaskInput(), false);
+    assert.equal(h.business().length, 0);
+  } finally { await h.close(); }
+});
+test('dirty task input cannot advance a fork, business child or stale card source', async () => {
+  const hash = 'c'.repeat(64), child = 'original-fixture-raw';
+  const forkLink = { schema_version: 1, parent_draft_id: 'parent', parent_generation: '1', parent_save_operation: 'parent-save',
+    child_operation: child, parent_request_sha256: hash };
+  const businessLink = {
+    schema_version: 1, parent: { draft_id: 'parent', generation: '1', save_operation: 'parent-save', request_sha256: hash },
+    intent: { intent_id: 'morrow-host-editor-intent-' + hash, prepare_operation: 'prepare', generation: '1',
+      prepared_record_sha256: hash, request_sha256: hash },
+    plan_operation: 'plan', handoff_request_sha256: hash, child_operation: child, committed_operation: 'commit',
+    committed_revision: '1', command_sha256: hash, content_sha256: hash, request_sha256: hash, publication_sha256: hash
+  };
+  for (const [reason, options] of [['fork', { forkLink }], ['business', { businessLink }], ['source', {}], ['revision', {}]]) {
+    const h = recoveredTask(options); try {
+      const { page, draft } = h;
+      if (reason === 'source') page.current().source = 'bbaa';
+      if (reason === 'revision') page.current().revision = '2';
+      const before = plain(draft.current);
+      assert.equal(page.canAddEditorTask(page.editorViewOwner), false, reason);
+      page.addEditorTask(page.editorViewOwner);
+      page.mutate('task_add');
+      await h.finish();
+      assert.equal(h.business().length, 0, reason);
+      assert.deepEqual(plain(draft.current), before, reason);
+      assert.equal(draft.scope.source_revision, '1');
+    } finally { await h.close(); }
+  }
+});
+test('a task receipt consumes only unchanged task input even when the body changes in flight', async () => {
+  for (const change of ['body', 'repeat', 'rebind', 'selection', 'IME']) {
+    const gate = deferred(), h = recoveredTask({ todos: 'Pending', businessEffect: () => gate.promise });
+    try {
+      const { page, draft } = h;
+      page.addEditorTask(page.editorViewOwner);
+      await settle();
+      assert.equal(h.business().length, 1, change);
+      page.editorInputChanged('description', 'Body after dispatch');
+      if (change === 'repeat' || change === 'rebind') {
+        page.editorInputChanged('todos', 'Other');
+        page.editorInputChanged('todos', 'Pending');
+        // Returning to the foreground rebinds the inputs of the same editor.
+        if (change === 'rebind') page.bindInputRules();
+      } else if (change === 'selection') {
+        page.draftSelectionChanged('todos', 4, 1);
+      } else if (change === 'IME') {
+        page.editorInputChanged('todos', 'Pending', { value: '候选', offset: 3 });
+      }
+      const latest = plain(draft.current.todos);
+      gate.resolve();
+      await h.finish();
+      assert.equal(h.business().length, 1);
+      assert.equal(draft.current.description.text, 'Body after dispatch');
+      assert.equal(draft.current.todos.text, change === 'body' ? '' : latest.text, change);
+      if (change !== 'body') assert.deepEqual(plain(draft.current.todos), latest, change);
+      assert.equal(draft.scope.source, page.current().source);
+      assert.equal(page.dirty, true);
+      assert.equal(page.draftConflict, false);
+    } finally { gate.resolve(); await h.close(); }
+  }
 });
 test('the rename dialog rejects old tokens, unchanged text and a different card source', async () => {
   const h = harness(); try {

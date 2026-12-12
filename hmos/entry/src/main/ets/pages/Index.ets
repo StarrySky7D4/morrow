@@ -570,6 +570,8 @@ struct Index {
   private submittedInputEpoch: number = -1;
   private submittedEditor: string = '';
   private submittedDraft: EditorDraftCoordinator | undefined = undefined;
+  private submittedTodoRevision: number = -1;
+  private submittedEditorTask: boolean = false;
   private submittedRename: DraftTextValue | undefined = undefined;
   private submittedRenameEpoch: number = -1;
   private submittedRenameEditor: string = '';
@@ -2137,6 +2139,27 @@ struct Index {
     return this.editorDraft?.scope.source_kind === 1 || !!this.ownedTodosBaseline &&
       this.ownedTodosBaseline.qualified && this.ownedTodosBaseline.confirmed?.card_id === this.editorDraft?.scope.card_id;
   }
+  // Only older HMOS journals can have a pending task in a versioned body edit.
+  // Even whitespace belongs to the user until explicitly cleared.
+  private hasRecoveredTaskInput(): boolean {
+    return !this.newCardTodos() && (this.taskText.length > 0 || this.editorValues.todos.text.length > 0 ||
+      this.draftCaptureBlocked.has('todos'));
+  }
+  private canResumeTaskInput(): boolean {
+    const draft = this.editorDraft, card = this.current();
+    if (!draft || !card || !this.editorOpen || !this.hasRecoveredTaskInput() || this.ownedTodosBaseline ||
+      (this.editorBusinessMode !== 'current_v2' && this.editorBusinessMode !== 'edit') ||
+      card.deleted || !this.hasVersionedTasks(card) || card.tasks.length >= 128) { return false; }
+    const scope = draft.scope, record = draft.confirmed;
+    // Only a plain draft can follow the task receipt onto the next source.
+    return scope.source_kind === 0 && scope.card_id === card.id && scope.source_revision === card.revision &&
+      scope.source === card.source && !record?.fork_link && !record?.business_link;
+  }
+  private recoveredTaskHint(): string {
+    return this.t(this.canResumeTaskInput() && this.taskText.trim().length > 0 ?
+      '草稿中有未添加的待办。请先添加，或复制后清空输入框，再保存正文。' :
+      '此草稿不能直接添加待办。请复制文字并清空输入框，再保存正文。');
+  }
   private directOwner(key: string): string { return key === 'taskRename' ? this.attachmentEditorIdentity + ':' + this.taskEditId : this.attachmentEditorIdentity; }
   private directValue(key: string): DraftTextValue { return key === 'taskRename' ? this.taskRenameValue : this.draftField(key); }
   private directInputCurrent(owner: string, key: string, revision: number, value: DraftTextValue): boolean {
@@ -2146,11 +2169,15 @@ struct Index {
       this.inputRevisions.get(key) === revision && (key !== 'taskRename' || !!this.taskEditId) && samePasteTarget(value, this.directValue(key));
   }
   private bindInputRules(): void {
+    // A foreground rebind must not make a changed-then-restored task look
+    // like the original revision still awaiting its receipt.
+    const todoRevision = this.inputRevisions.get('todos') ?? 0;
     this.directInput.stop(); this.inputPolicy.stop(); this.inputRevisions.clear();
     for (const key of ['title', 'description', 'hypothesis', 'conclusion', 'todos']) {
       if (key === 'todos' && this.newCardTodos()) { this.directInput.unbind(key); continue; }
-      this.inputRevisions.set(key, 0);
-      this.directInput.bind(key, key, this.directOwner(key), 0, copyText(this.directValue(key)));
+      const revision = key === 'todos' ? todoRevision : 0;
+      this.inputRevisions.set(key, revision);
+      this.directInput.bind(key, key, this.directOwner(key), revision, copyText(this.directValue(key)));
     }
     this.directInput.unbind('taskRename');
     if (this.taskEditId) { this.inputRevisions.set('taskRename', 0); this.directInput.bind('taskRename', 'todos', this.directOwner('taskRename'), 0, copyText(this.taskRenameValue)); }
@@ -4397,6 +4424,8 @@ struct Index {
       cmd.draft_id = record.scope.draft_id; cmd.generation = record.generation; cmd.draft_operation = record.operation_id;
     }
     this.submittedRaw = frozen;
+    this.submittedEditorTask = !!taskSnapshot && !!taskOwner;
+    this.submittedTodoRevision = cmd.action === 'task_add' && !detailInput ? (this.inputRevisions.get('todos') ?? 0) : -1;
     this.submittedInputEpoch = inputEpoch; this.submittedEditor = editor; this.submittedDraft = draft;
     this.submittedRename = cmd.action === 'task_rename' ? copyText(rename) : undefined;
     this.submittedRenameEpoch = inputEpoch; this.submittedRenameEditor = editor;
@@ -4424,6 +4453,7 @@ struct Index {
     const taskCard = this.submittedTaskCard;
     const boundTask = cmd.action === 'task_toggle' || !!taskCard;
     const editorTask = open && !!taskCard;
+    if (taskCard && (editorTask !== this.submittedEditorTask || editorTask && replyDraft !== this.submittedDraft)) { return; }
     const taskDraft = editorTask && replyDraft && !replyDraft.writesPaused ? replyDraft : undefined;
     const capturedInput = editorTask && (cmd.action === 'task_add' || cmd.action === 'task_rename');
     const detailInput = this.submittedDetailTaskInput;
@@ -4449,6 +4479,11 @@ struct Index {
         return;
       }
       if (boundTask && !this.taskReceipt(cmd, result)) { throw new Error('原任务操作回执未确认。'); }
+      if (editorTask && this.draftCaptureIncomplete) {
+        // Keep the accepted operation available for exact replay until the
+        // editor can publish all fields with the task's successor source.
+        this.message = '输入法预编辑位置无法确认，请完成输入后保留草稿。'; return;
+      }
       const deletion = confirmedCardDeletion(cmd, result);
       this.setWorkspaceCards(this.workspaceReplyCards(result, cmd.id)); this.pending = '';
       this.submittedTaskCard = undefined; this.submittedDetailTaskInput = undefined;
@@ -4466,10 +4501,15 @@ struct Index {
           (cmd.action === 'create' && values.todos.text !== cmd.todos);
       }
       const todoRaw = this.editorDraft?.current.todos ?? this.editorValues.todos;
-      const submittedTodo = this.submittedRaw?.todos.text;
-      if (!detailInput && cmd.action === 'task_add' && this.taskText === submittedTodo && todoRaw.text === submittedTodo &&
-        todoRaw.composing_start === -1 && todoRaw.composing_end === -1 && unchangedRaw && !this.draftCaptureBlocked.has('todos')) {
+      const submittedTodo = this.submittedRaw?.todos;
+      // Body edits during task_add are independent. Consume only the exact
+      // task field, including its selection and revision (even for A→B→A).
+      if (editorTask && cmd.action === 'task_add' && submittedTodo && this.taskText === submittedTodo.text &&
+        this.submittedEditor === owner && samePasteTarget(todoRaw, submittedTodo) &&
+        this.directInputCurrent(this.submittedEditor, 'todos', this.submittedTodoRevision, submittedTodo)) {
         this.taskText = ''; this.draftTextChanged('todos', '');
+        if (this.editorFieldFocused(owner, 'todos')) { this.leaseFocusChanged(owner, 'todos', false); }
+        if (this.lastDraftField === 'todos') { this.lastDraftField = 'description'; }
       }
       if (cmd.action === 'task_rename' && this.selected === cmd.id && this.taskEditId === cmd.task_id &&
         this.taskRenameText.trim() === cmd.text && this.submittedRename &&
@@ -4556,7 +4596,7 @@ struct Index {
     if (!this.inputReadyFor(mode === 'create' ? 'create' : 'edit', !!quick && this.quickCapturePhase === 'saving')) {
       this.message = '请先完成文字输入或规则检查，草稿仍保留。'; return;
     }
-    if ((mode === 'edit' || mode === 'current_v2') && values.todos.text.length > 0) { this.message = '待办文字属于原草稿接续，请恢复其保存上下文后再继续，完整文字未清除。'; return; }
+    if ((mode === 'edit' || mode === 'current_v2') && values.todos.text.length > 0) { this.message = this.recoveredTaskHint(); return; }
     this.businessWorking = true; this.fieldValidationWorking = true;
     let binding: BusinessEditorBinding | undefined = undefined;
     try {
@@ -5049,7 +5089,7 @@ struct Index {
     // entrypoint admits a direction, including normal 0/1 checkbox clicks.
     if (action === 'task_toggle') { this.message = '请使用原任务的明确状态操作。'; return; }
     if (this.taskEditId.length > 0 && action !== 'task_rename') { this.message = '请先保存或取消待办重命名'; return; }
-    if (this.dirty) { this.message = '请先保存正文编辑'; return; }
+    if (this.dirty && (action !== 'task_add' || !this.canResumeTaskInput())) { this.message = '请先保存正文编辑'; return; }
     const c = this.current(); if (!c) { return; }
     const cmd = this.command(action);
     if (action === 'restore' && (!c.deleted || deletionUndoRemaining(c.deleted_at, Number(cmd.now_ms)) === 0)) {
@@ -5073,10 +5113,10 @@ struct Index {
       this.submit(cmd, undefined, c, this.editorViewOwner, this.editorInputEpoch);
     } else { this.submit(cmd); }
   }
-  private canEditTasks(renameId: string = ''): boolean {
+  private canEditTasks(renameId: string = '', adding: boolean = false): boolean {
     if (!this.builtinWritable || this.businessWorking || this.businessPending()) { return false; }
     return this.ready && !this.rawFork && !this.rawForkWorking && !this.editorBoundary && !this.editorViewRevoked && !this.attachmentWorking && !this.pasteWorking && !this.fieldValidationWorking && !this.busy && !this.draftWorking && !this.draftConflict && !this.draftCaptureIncomplete && !this.editorDraft?.unknown && this.pending.length === 0 &&
-      !!this.current() && !this.current()?.deleted && !this.dirty && this.taskEditId === renameId;
+      !!this.current() && !this.current()?.deleted && (adding ? this.canResumeTaskInput() : !this.dirty) && this.taskEditId === renameId;
   }
   private renameTask(task: TaskView): void {
     if (!this.canEditTasks()) { return; }
@@ -5091,8 +5131,9 @@ struct Index {
   }
   private canAddEditorTask(owner: string): boolean {
     const raw = this.editorValues.todos;
-    return this.ownsEditorView(owner) && this.canEditTasks() &&
-      (this.current()?.tasks.length ?? 128) < 128 && !!this.taskText.trim() &&
+    const card = this.current();
+    return !!card && this.taskCardCurrent(card, owner, this.editorInputEpoch) &&
+      this.taskWriteReady(card, owner, '', true) && !!this.taskText.trim() &&
       raw.text === this.taskText && raw.composing_start === -1 && raw.composing_end === -1 && this.inputReadyFor('task_add');
   }
   private addEditorTask(owner: string): void {
@@ -6123,21 +6164,22 @@ struct Index {
     const rendered = c.tasks.find((value: TaskView): boolean => value.id === task.id);
     return !!rendered && rendered.completion === task.completion && rendered.text === task.text;
   }
-  private taskWriteReady(c: CardView, owner: string, renameId: string = ''): boolean {
+  private taskWriteReady(c: CardView, owner: string, renameId: string = '', adding: boolean = false): boolean {
     return !this.businessWorking && !this.businessPending() &&
       !this.rawFork && !this.rawForkWorking && !this.editorBoundary && !this.fieldValidationWorking &&
       !this.draftRetiring && !this.draftRetirementUnknown && !this.draftRestoreInput && this.taskEditId === renameId &&
       !this.draftCaptureIncomplete && !this.editorDraft?.unknown && !this.draftConflict &&
       (!owner || !!this.editorDraft && !this.editorDraft.disposed && !this.editorDraft.conflicted && !this.editorDraft.writesPaused &&
         this.draftRetiredIdentity !== this.editorDraft.scope.draft_id) &&
-      (owner ? this.canEditTasks(renameId) : this.canChangeCard(c));
+      (owner ? this.canEditTasks(renameId, adding) : this.canChangeCard(c));
   }
   private canTaskAction(c: CardView, task: TaskView, owner: string, epoch: number): boolean {
     return (owner !== '' || !this.detailTaskRename) && this.taskContextCurrent(c, task, owner, epoch) && this.taskWriteReady(c, owner);
   }
   private canSubmitTask(cmd: Command, c: CardView, owner: string, epoch: number, detailInput?: DetailTaskInput): boolean {
     const renameId = owner && cmd.action === 'task_rename' ? cmd.task_id : '';
-    return cmd.id === c.id && cmd.source === c.source && this.taskCardCurrent(c, owner, epoch) && this.taskWriteReady(c, owner, renameId) &&
+    return cmd.id === c.id && cmd.source === c.source && this.taskCardCurrent(c, owner, epoch) &&
+      this.taskWriteReady(c, owner, renameId, cmd.action === 'task_add') &&
       (detailInput ? !owner && this.detailTaskInputCurrent(detailInput, cmd) : (owner !== '' || !this.detailTaskRename)) &&
       this.taskExpectedRows(c, cmd) !== undefined;
   }
@@ -6771,7 +6813,8 @@ struct Index {
           forward: this.detailTaskCanSave(c, input, epoch) ? 'detail-task-add' : 'detail-stage' },
         onInput: (text: string, preview?: PreviewText): void => this.detailTaskTextChanged(c.id, input, text, preview),
         onSubmit: (): void => { this.submitDetailTaskText(c, input, epoch); } })
-      Button(this.t('添加待办'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
+      Button(this.t('添加待办'), { type: ButtonType.Normal }).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+        .fontSize(14).height(44).fontColor(this.accent()).backgroundColor(Color.Transparent).focusBox(this.appearanceFocusBox())
         .alignSelf(ItemAlign.End).id('detail-task-add').enabled(this.detailTaskCanSave(c, input, epoch))
         .nextFocus({ backward: 'detail-task-add-input', forward: 'detail-stage' })
         .onClick((): void => { this.submitDetailTaskText(c, input, epoch); })
@@ -6909,11 +6952,12 @@ struct Index {
   @Builder
   DetailTaskPanel(c: CardView, epoch: number) {
     Column({ space: 8 }) {
-      Text(this.t('待办事项')).fontSize(13).fontWeight(600).fontColor(this.ink()).width('100%')
       if (c.format_version === 1) {
         Text(this.t('小小的进展 · {done}/{total}').replace('{done}', c.tasks.filter((t: TaskView) => t.completion === 1).length.toString())
-          .replace('{total}', c.tasks.length.toString())).fontSize(11).fontColor(this.muted()).width('100%')
-        Text(this.t('旧版待办仍按文字匹配，升级后可分别管理同名条目。')).fontSize(11).fontColor(this.muted()).width('100%')
+          .replace('{total}', c.tasks.length.toString())).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+          .fontSize(14).lineHeight(20).fontColor(this.ink()).width('100%').id('detail-task-progress')
+        Text(this.t('旧版待办仍按文字匹配，升级后可分别管理同名条目。')).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+          .fontSize(13).lineHeight(20).fontColor(this.muted()).width('100%')
         ForEach(c.tasks, (task: TaskView) => {
           Row({ space: 8 }) {
             this.Glyph(() => task.completion === 1 ? 0xf635 : 0xef53, 18, () => this.muted())
@@ -6922,7 +6966,8 @@ struct Index {
           }.width('100%').accessibilityGroup(true).accessibilityChecked(task.completion === 1)
         }, (_task: TaskView, index: number) => index.toString())
       } else {
-        Text(this.taskProgress(c)).fontSize(11).fontColor(this.muted()).width('100%')
+        Text(this.taskProgress(c)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).lineHeight(20)
+          .fontColor(this.ink()).width('100%').id('detail-task-progress')
         ForEach(c.tasks, (task: TaskView) => { this.SavedTaskRow(c, task, '', epoch) }, (task: TaskView): string => task.id + ':' + task.completion)
       }
       if (!c.deleted && this.hasVersionedTasks(c)) {
@@ -6935,12 +6980,14 @@ struct Index {
           (): FocusMovement => ({ backward: this.detailStagePreviousControl(c, epoch), forward: this.detailTaskStageValue(c) !== c.stage
             ? 'detail-task-stage-save' : this.taskStages(c.category).includes(this.detailTaskStageValue(c)) ? 'detail-task-complete-all' : 'detail-copy' }))
         Button(this.t('仅修改阶段'), { type: ButtonType.Normal }).width('100%')
-          .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
+          .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).height(44).focusBox(this.appearanceFocusBox())
+          .fontColor(this.accent()).backgroundColor(Color.Transparent)
           .id('detail-task-stage-save').enabled(this.detailTaskReady(c, epoch) && this.detailTaskStageValue(c) !== c.stage)
           .nextFocus({ backward: 'detail-stage', forward: 'detail-task-complete-all' })
           .onClick((): void => { this.saveDetailTaskStage(c, epoch); })
         Button(this.t('全部勾选并设置阶段'), { type: ButtonType.Normal }).width('100%')
-          .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).id('detail-task-complete-all')
+          .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(14).height(44).focusBox(this.appearanceFocusBox())
+          .fontColor(this.accent()).backgroundColor(Color.Transparent).id('detail-task-complete-all')
           .enabled(this.detailTaskReady(c, epoch) && this.taskStages(c.category).includes(this.detailTaskStageValue(c)))
           .nextFocus({ backward: this.detailTaskStageValue(c) !== c.stage ? 'detail-task-stage-save' : 'detail-stage', forward: 'detail-copy' })
           .onClick((): void => this.openTaskConfirmation(c, '', epoch))
@@ -11864,6 +11911,41 @@ struct Index {
     }.width('100%')
   }
   @Builder
+  private RecoveredTaskInput(owner: string) {
+    Column({ space: 8 }) {
+      if (this.hasRecoveredTaskInput()) {
+        Text(this.recoveredTaskHint()).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).lineHeight(20)
+          .fontColor(this.ink()).width('100%').id('editor-recovered-task-hint')
+      }
+      TaskAddInput({ fieldId: 'draft-todos', controller: this.taskController, theme: this.inputAppearance(),
+        value: this.taskText, label: this.t('待办内容'), fontFamily: this.fontFamily || 'HarmonyOS Sans',
+        ink: this.ink(), muted: this.muted(), controlEnabled: this.editorTextEnabled('todos'),
+        hardwareKeyboard: this.workspaceUsesHardwareKeyboard(),
+        tabOrder: { forward: this.canAddEditorTask(owner) ? 'editor-task-add' : 'editor-keep-draft' },
+        onKeyDown: (event: KeyEvent): boolean => this.pasteFromKeyboard(owner, 'todos', event),
+        onInput: (text: string, preview?: PreviewText): void => {
+          if (this.hasRecoveredTaskInput() || this.editorFieldFocused(owner, 'todos')) {
+            this.leaseTextChanged(owner, 'todos', text, preview);
+          }
+        },
+        onRange: (start: number, end: number): void => this.leaseSelectionChanged(owner, 'todos', start, end),
+        onFieldFocus: (focused: boolean): void => {
+          if (focused && !this.hasRecoveredTaskInput()) { return; }
+          this.leaseFocusChanged(owner, 'todos', focused);
+          if (!focused && this.ownsEditorView(owner) && !this.hasRecoveredTaskInput() && this.lastDraftField === 'todos') {
+            this.lastDraftField = 'description';
+          }
+        },
+        onSubmit: (): void => this.addEditorTask(owner) })
+      this.FieldCounter('todos', 18)
+      Button(this.t('添加待办'), { type: ButtonType.Normal }).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+        .fontSize(14).height(44).fontColor(this.accent()).backgroundColor(Color.Transparent)
+        .alignSelf(ItemAlign.End).id('editor-task-add').enabled(this.canAddEditorTask(owner))
+        .focusBox(this.appearanceFocusBox()).nextFocus({ backward: 'draft-todos', forward: 'editor-keep-draft' })
+        .onClick(() => this.addEditorTask(owner))
+    }.width('100%').id('editor-recovered-task')
+  }
+  @Builder
   private EditorClipboardTools(owner: string) {
     Column({ space: 6 }) {
       Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
@@ -11994,73 +12076,19 @@ struct Index {
               onScrollDrag: (owner: string, point: CardDragPoint): boolean =>
                 this.foreground && this.ownsEditorView(owner) && this.scrollAtDragEdge(point, 'editor-scroll', this.editorScroller)
             })
-          } else if (this.current()) {
-            Divider().color(this.line())
-            Row() {
-              Text(this.t('待办事项')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.ink()); Blank()
-              Text(this.t(this.current()?.stage ?? '')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted())
-            }.width('100%')
-            ForEach([this.current()!], (taskCard: CardView) => {
-              // Rebind actions when leaving rename or returning to unchanged card text.
-              ForEach([this.taskEditId + ':' + this.dirty], () => {
-                ForEach(taskCard.tasks, (task: TaskView) => {
-                  this.SavedTaskRow(taskCard, task, owner, this.editorInputEpoch)
-                }, (task: TaskView) => task.id + ':' + task.completion.toString() + ':' + task.text)
-              }, (state: string): string => state)
-            }, (taskCard: CardView): string => taskCard.source)
-            if (!this.current()?.deleted) {
-              Column({ space: 6 }) {
-                TaskAddInput({ fieldId: 'draft-todos', controller: this.taskController, theme: this.inputAppearance(),
-                  value: this.taskText, label: this.t('待办内容'), fontFamily: this.fontFamily || 'HarmonyOS Sans',
-                  ink: this.ink(), muted: this.muted(), controlEnabled: this.editorTextEnabled('todos'),
-                  hardwareKeyboard: this.workspaceUsesHardwareKeyboard(),
-                  tabOrder: { backward: this.lastSavedTaskControl(this.current()!, owner, this.editorInputEpoch),
-                    forward: this.canAddEditorTask(owner) ? 'editor-task-add' :
-                      (this.current()!.tasks.length > 0 && this.canEditTasks() ? 'editor-task-complete-all' : '') },
-                  onKeyDown: (event: KeyEvent): boolean => this.pasteFromKeyboard(owner, 'todos', event),
-                  onInput: (text: string, preview?: PreviewText): void => this.leaseTextChanged(owner, 'todos', text, preview),
-                  onRange: (start: number, end: number): void => this.leaseSelectionChanged(owner, 'todos', start, end),
-                  onFieldFocus: (focused: boolean): void => this.leaseFocusChanged(owner, 'todos', focused),
-                  onSubmit: (): void => this.addEditorTask(owner) })
-                this.FieldCounter('todos', 18)
-                Button(this.t('添加待办'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
-                  .alignSelf(ItemAlign.End).id('editor-task-add').enabled(this.canAddEditorTask(owner))
-                  .nextFocus({ backward: 'draft-todos', forward: this.current()!.tasks.length > 0 ? 'editor-task-complete-all' : '' })
-                  .onClick(() => this.addEditorTask(owner))
-              }.width('100%')
-              if ((this.current()?.tasks.length ?? 0) > 0) {
-                Button(this.t('全部勾选并设置阶段'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent())
-                  .backgroundColor(Color.Transparent).id('editor-task-complete-all').enabled(this.canEditTasks())
-                  .nextFocus({ backward: this.canAddEditorTask(owner) ? 'editor-task-add' : 'draft-todos' })
-                  .onClick((): void => {
-                    const card = this.current();
-                    if (card) { this.openTaskConfirmation(card, owner, this.editorInputEpoch); }
-                  })
-              }
-            }
-            Row({ space: 12 }) {
-              Button(this.t(this.current()?.favorite ? '取消收藏' : '收藏'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
-                .onClick(() => this.mutate('favorite')).enabled(this.builtinWritable && !this.pasteWorking && !this.attachmentWorking && !this.busy && this.pending.length === 0 && !this.current()?.deleted)
-              Blank()
-              ForEach([this.current()!], (card: CardView) => {
-                if (!card.deleted || this.undoOpen(card)) {
-                  Button(this.t(card.deleted ? '撤销删除（8秒内）' : '移入回收站'), { type: ButtonType.Normal }).fontSize(11)
-                    .id(card.deleted ? 'editor-undo-delete' : 'editor-delete')
-                    .fontColor(card.deleted ? this.accent() : (this.dark ? '#FFB4AB' : '#BA1A1A')).backgroundColor(Color.Transparent)
-                    .onClick(() => this.editorDeletionAction(card, owner))
-                    .enabled(this.builtinWritable && !this.pasteWorking && !this.attachmentWorking && !this.busy && this.pending.length === 0)
-                }
-              }, (card: CardView): string => card.id + ':' + card.source)
-            }.width('100%')
+          } else if (this.hasRecoveredTaskInput() || this.editorFieldFocused(owner, 'todos')) {
+            this.RecoveredTaskInput(owner)
+          }
+          if (this.current()?.deleted && this.undoOpen(this.current()!)) {
+            ForEach([this.current()!], (card: CardView) => {
+              Button(this.t('撤销删除（8秒内）'), { type: ButtonType.Normal }).fontSize(11)
+                .id('editor-undo-delete').fontColor(this.accent()).backgroundColor(Color.Transparent)
+                .onClick(() => this.editorDeletionAction(card, owner))
+                .enabled(this.builtinWritable && !this.pasteWorking && !this.attachmentWorking && !this.busy && this.pending.length === 0)
+            }, (card: CardView): string => card.id + ':' + card.source)
           }
         }.padding({ left: 24, right: 24, bottom: 16 }).width('100%')
       }.height(LayoutPolicy.wrapContent).flexShrink(1).width('100%').scrollBar(BarState.Off).align(Alignment.TopStart).id('editor-scroll')
-        .onDidScroll((): void => this.savedTasksScrolled(owner))
-        .onDragEnter((event: DragEvent, extra?: string): void => this.hoverSavedTasks(owner, event, extra))
-        .onDragMove((event: DragEvent, extra?: string): void => this.hoverSavedTasks(owner, event, extra))
-        .onDragLeave((): void => this.leaveSavedTaskViewport(owner))
-        .onDrop((event: DragEvent, extra?: string): void => this.dropSavedTasks(owner, event, extra))
-        .onDisAppear((): void => { if (this.savedTaskDrag?.owner === owner) { this.finishSavedTaskDrag(); } })
       this.EditorFooter()
     }.width('100%').height(LayoutPolicy.wrapContent).borderRadius(this.glassCorner(28, 'dialog')).clip(true)
   }
@@ -12141,7 +12169,7 @@ struct Index {
         Button(this.t(this.busy ? '正在保存…' : '保存灵感'), { type: ButtonType.Normal }).fontSize(12).height(40)
           .constraintSize({ minWidth: 48 }).padding(this.studioActionPadding(22))
           .fontColor(onAccent(this.accent())).backgroundColor(this.accent()).borderRadius(this.round(10))
-          .enabled(this.pendingDraftWrite === undefined && this.builtinWritable && this.ready && !this.businessWorking && !this.businessPending() && !this.pasteWorking && !this.attachmentWorking && !this.fieldValidationWorking && !this.busy && !this.draftWorking && !this.draftConflict && !this.draftCaptureIncomplete && !this.draftRetirementUnknown && this.pending.length === 0 && !this.current()?.deleted && this.inputReadyFor(this.selected ? 'edit' : 'create')).onClick(() => this.save())
+          .enabled(this.pendingDraftWrite === undefined && this.builtinWritable && this.ready && !this.businessWorking && !this.businessPending() && !this.pasteWorking && !this.attachmentWorking && !this.fieldValidationWorking && !this.busy && !this.draftWorking && !this.draftConflict && !this.draftCaptureIncomplete && !this.draftRetirementUnknown && this.pending.length === 0 && !this.current()?.deleted && !this.hasRecoveredTaskInput() && this.inputReadyFor(this.selected ? 'edit' : 'create')).onClick(() => this.save())
       }.padding({ left: 24, right: 24, top: 14, bottom: 14 }).width('100%').id('editor-actions')
       if (this.pending.length > 0 && !this.busy) {
         Button(this.t('使用原操作重试 / 核对')).fontSize(12).backgroundColor(this.accent()).margin({ bottom: 12 })

@@ -225,10 +225,32 @@ test('invalid exact-close receipt retains its original fixed close and raw edito
     assert.equal(h.page.businessPending(), true); await settle(); assert.equal(h.retirements().length, 1);
   } finally { await h.close(); }
 });
+test('existing V2 editors only offer pending task recovery, new cards retain row editing', async () => {
+  const editor = source.slice(source.indexOf('  private EditorClipboardTools('), source.indexOf('      this.EditorFooter()'));
+  assert.ok(editor.includes('if (this.newCardTodos())'));
+  assert.ok(editor.includes('EditorTodos({'));
+  assert.ok(editor.includes("else if (this.hasRecoveredTaskInput() || this.editorFieldFocused(owner, 'todos'))"));
+  assert.ok(editor.includes('this.RecoveredTaskInput(owner)'));
+  assert.doesNotMatch(editor, /this\.SavedTaskRow\(|TaskAddInput\(|editor-task-complete-all|editor-delete/);
+  const detail = source.slice(source.indexOf('  DetailTaskPanel('), source.indexOf('  TaskCompletionControl('));
+  assert.ok(detail.includes("this.SavedTaskRow(c, task, '', epoch)"));
+  assert.ok(detail.includes('this.DetailTaskAddField(c, input, epoch)'));
+  for (const [existing, todos, rows, recover] of [
+    [false, 'new', true, false], [true, '', false, false], [true, ' ', false, true],
+    [true, 'raw', false, true],
+  ]) {
+    const h = harness({ existing, todos });
+    try {
+      assert.equal(h.page.newCardTodos(), rows);
+      assert.equal(h.page.hasRecoveredTaskInput(), recover);
+      assert.equal(h.draft.current.todos.text, todos);
+    } finally { await h.close(); }
+  }
+});
 test('existing V2 pending task blocks body Save and preserves task identity; separate raw remains retainable', async () => {
   const raw = 'pending single task', h = harness({ existing: true, todos: raw }); try {
     h.edit('edited existing body', 'description'); await h.save(); assert.equal(h.business().length, 0);
-    assert.equal(h.draft.current.todos.text, raw); assert.match(h.page.message, /恢复其保存上下文.*完整文字未清除/);
+    assert.equal(h.draft.current.todos.text, raw); assert.match(h.page.message, /请先添加，或复制后清空输入框/);
     assert.equal(await h.page.flushDraft(), true); assert.equal(h.draft.confirmed.values.description.text, 'edited existing body');
     assert.equal(h.page.cards[0].tasks[0].id, 'original-v2-task-id'); assert.equal(h.retirements().length, 0);
     assert.equal(h.page.editorOpen, true); assert.equal(h.draft.disposed, false);

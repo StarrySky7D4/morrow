@@ -52,7 +52,7 @@ names.push('hasVersionedTasks', 'sameTaskRows', 'taskCardCurrent', 'taskWriteRea
   'finishDetailTaskInput', 'taskCommandForCard', 'submitDetailTaskText', 'detailTaskStageValue', 'chooseDetailTaskStage',
   'detailTaskInputEnabled', 'activeDetailTaskInput', 'detailTaskCanSave', 'activeTaskRenameToken', 'restoreTaskRenameFocus',
   'finishEditorTaskRename', 'cancelTaskRename', 'editorTaskRenameEditable', 'canSaveEditorTaskRename', 'saveEditorTaskRename',
-  'canAddEditorTask', 'addEditorTask',
+  'canAddEditorTask', 'addEditorTask', 'hasRecoveredTaskInput', 'canResumeTaskInput', 'recoveredTaskHint', 'directInputCurrent',
   'saveDetailTaskStage', 'openTaskConfirmation', 'taskConfirmationMessage', 'canConfirmTaskChange', 'finishTaskConfirmation',
   'applyTaskConfirmation', 'beginStudioExit', 'finishStudioExit', 'submitTaskOrder', 'copyTask', 'openTaskRename', 'moveSelectedTask',
   'removeSelectedTask', 'startSavedTaskDrag', 'ownsSavedTaskDrag', 'matchingSavedTaskDrag', 'savedTaskRowId',
@@ -156,7 +156,8 @@ function harness(options = {}) {
         publication_sha256: publicationHash(b.id, p.publication), publication: plain(p.publication), live_matches: true, live_revision: revision,
         historical_card: { id: b.id, revision, source, title: b.title, description: b.description, hypothesis: b.hypothesis,
           conclusion: b.conclusion, category: b.category, stage: b.stage, favorite: b.favorite ?? false, deleted: false, deleted_at: '0',
-          tasks: b.todos ? [...new Set(b.todos.split('\n').map(x => x.trim()).filter(Boolean))].map((text, n) => ({ id: 'task-' + n, text, completion: 0 })) : [],
+          tasks: p.mode === 'current_v2' ? plain(state.originalTasks) :
+            b.todos ? [...new Set(b.todos.split('\n').map(x => x.trim()).filter(Boolean))].map((text, n) => ({ id: 'task-' + n, text, completion: 0 })) : [],
           assets: state.publication.assets.map(pin => ({ id: pin.selection.asset_id, name: pin.display_name, kind: 'image',
             media_type: pin.media_type, byte_length: pin.byte_length, sha256: pin.sha256 })) } } };
   }
@@ -197,6 +198,11 @@ function harness(options = {}) {
     }
     if (p.action === 'editor_intent_prepare') {
       const request = JSON.parse(p.editor_intent.request_json); state.phase = 'prepared'; state.submission = p.editor_intent.request_json;
+      if (request.mode === 'current_v2') {
+        const card = page.cards.find(c => c.id === request.business.id && c.source === request.business.source);
+        assert.ok(card, 'controlled V2 save must target the accepted source');
+        state.originalTasks = plain(card.tasks);
+      }
       state.publication = plain(state.current?.scope.draft_id === request.publication.draft_id ? state.current : latestRaw || record);
       state.generation = ''; state.disposition = ''; state.close = ''; state.handoff = ''; state.retirement = '';
       assert.ok(state.publication, 'actual raw receipt exists before intent prepare');
@@ -337,14 +343,15 @@ function editorHarness(options = {}, profile = 'field') {
   const scope = { card_id: field ? 'card-field-fixture' : 'card-create-fixture', draft_id: field ? 'draft-field-fixture' : 'draft-create-fixture',
     source_kind: existing ? 0 : 1, source_revision: existing ? (field ? '1' : '7') : '0', source: existing ? '0a02aabb' : '' };
   const initialRecord = { scope, values, generation: '1', current_generation: '1', active: true, current_active: true, repeated: false,
-    operation_id: 'original-fixture-raw', request_sha256: 'b'.repeat(64), consumed_imports: [], fork_link: null, fork_retirement: null,
-    business_link: null, business_retirement: null, assets: [{ selection: plain(values.assets[0]), pin_id: 'draft-asset-0',
+    operation_id: 'original-fixture-raw', request_sha256: 'b'.repeat(64), consumed_imports: [], fork_link: options.forkLink ?? null, fork_retirement: null,
+    business_link: options.businessLink ?? null, business_retirement: null, assets: [{ selection: plain(values.assets[0]), pin_id: 'draft-asset-0',
       display_name: 'original.png', media_type: 'image/png', byte_length: '8', sha256: 'a'.repeat(64) }] };
   let base; const ready = harness({ mode: existing ? 'edit' : 'create', record: initialRecord,
     fieldIntercept: async request => { events.push({ kind: 'field-check', request: plain(request) });
       if (options.fieldEffect) await options.fieldEffect({ request, page: base.page, draft: base.draft, events });
       if (options.fieldUnknown) throw Error('controlled field worker Unknown'); } }); base = ready;
   const { page, draft, m } = base, owned = [draft]; base.enableActualFields();
+  page.bindInputRules();
   page.directInput.canConfirm = () => options.directReady !== false;
   page.todoBusinessReady = options.todosReady !== false;
   page.draftFocusedFields = new Set(['title', 'description', 'hypothesis', 'conclusion', 'todos']);
