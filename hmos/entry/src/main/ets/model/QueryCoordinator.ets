@@ -4,6 +4,7 @@
 export class QueryConditions {
   generation: number = 0;
   scope: string = '';
+  readOnly: boolean = false;
   section: string = '概览';
   filter: string = '全部';
   text: string = '';
@@ -39,11 +40,11 @@ export class QueryCoordinator {
   private operation: string = '';
   // The host owns the results. Store only references for recently confirmed views.
   private completed: Map<string, string> = new Map<string, string>();
-  private request: (conditions: QueryConditions, operation: string) => Promise<string[]>;
+  private request: (conditions: QueryConditions, operation: string, admit: () => boolean) => Promise<string[]>;
   private changed: (state: QueryState) => void;
   private newOperation: () => string;
   private debounce: number;
-  constructor(request: (conditions: QueryConditions, operation: string) => Promise<string[]>,
+  constructor(request: (conditions: QueryConditions, operation: string, admit: () => boolean) => Promise<string[]>,
     changed: (state: QueryState) => void, newOperation: () => string, debounce: number = 200) {
     this.request = request; this.changed = changed; this.newOperation = newOperation; this.debounce = debounce;
   }
@@ -51,13 +52,15 @@ export class QueryCoordinator {
   select(conditions: QueryConditions, deferred: boolean = false): void {
     if (this.disposed) { return; }
     const previous = this.conditions;
-    const sameView = previous !== undefined && previous.scope === conditions.scope && previous.section === conditions.section &&
+    const sameView = previous !== undefined && previous.scope === conditions.scope &&
+      previous.readOnly === conditions.readOnly && previous.section === conditions.section &&
       previous.filter === conditions.filter && previous.text === conditions.text && previous.sort === conditions.sort;
     if (sameView && previous !== undefined && previous.generation === conditions.generation && this.deferred === deferred) { return; }
     const retain = sameView && !deferred && (this.state.phase === 'ready' || this.state.refreshing);
     const ids = retain ? this.state.ids : [];
     const typing = previous !== undefined && previous.text !== conditions.text;
-    if (previous?.generation !== conditions.generation || previous?.scope !== conditions.scope) {
+    if (previous?.generation !== conditions.generation || previous?.scope !== conditions.scope ||
+      previous?.readOnly !== conditions.readOnly) {
       this.completed.clear();
     }
     this.reset();
@@ -65,6 +68,7 @@ export class QueryCoordinator {
     this.conditions = new QueryConditions();
     this.conditions.generation = conditions.generation;
     this.conditions.scope = conditions.scope;
+    this.conditions.readOnly = conditions.readOnly;
     this.conditions.section = conditions.section; this.conditions.filter = conditions.filter;
     this.conditions.text = conditions.text; this.conditions.sort = conditions.sort;
     this.deferred = deferred;
@@ -100,17 +104,20 @@ export class QueryCoordinator {
     const key = JSON.stringify([conditions.section, conditions.filter, conditions.text, conditions.sort]);
     this.due = false; this.running = true;
     try {
-      if (this.operation.length === 0) {
+      if (!conditions.readOnly && this.operation.length === 0) {
         this.operation = this.completed.get(key) ?? this.newOperation();
       }
       const operation = this.operation;
-      const ids = await this.request(conditions, operation);
+      // The shared native queue can still be waiting when the active permission changes.
+      const ids = await this.request(conditions, operation, (): boolean => !this.disposed && serial === this.serial);
       if (!this.disposed && serial === this.serial) {
-        this.completed.delete(key);
-        this.completed.set(key, operation);
-        if (this.completed.size > 8) {
-          const oldest = this.completed.keys().next();
-          if (!oldest.done) { this.completed.delete(oldest.value); }
+        if (!conditions.readOnly) {
+          this.completed.delete(key);
+          this.completed.set(key, operation);
+          if (this.completed.size > 8) {
+            const oldest = this.completed.keys().next();
+            if (!oldest.done) { this.completed.delete(oldest.value); }
+          }
         }
         this.state = new QueryState(); this.state.phase = 'ready'; this.state.ids = ids;
         this.changed(this.state);

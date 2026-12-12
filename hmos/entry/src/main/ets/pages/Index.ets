@@ -32,6 +32,7 @@ import { editorInputHash } from '../model/EditorInputHash';
 import { EditorDirectInput, EditorDirectInputProposal } from '../model/EditorDirectInput';
 import { EditorTodos } from './EditorTodos';
 import { EditorTextField } from './EditorTextField';
+import { RestoreDocumentSelection } from '../model/DocumentSelection';
 import { StyledSelectField, StyledSelectOption } from './StyledSelectField';
 import { componentDragBounds, ReorderLine, ReorderPreview } from './ReorderUi';
 import { EditorViewLease } from './EditorViewLease';
@@ -48,7 +49,6 @@ import { ClipboardPaste, ClipboardPasteAttachment, ClipboardPastePlan, Clipboard
   ClipboardPasteIdentity, ClipboardPasteReceipt, ClipboardPasteResult } from '../model/ClipboardPaste';
 import { writeLocalPlainText } from '../model/PlainClipboard';
 import { DraftReviewRetirement } from '../model/DraftReviewRetirement';
-import { pasteboard } from '@kit.BasicServicesKit';
 import { uiText } from '../model/UiStrings';
 import { resolveUiLocale, uiLanguageChoices, uiLanguageNames } from '../model/UiLocale';
 import { preferences } from '@kit.ArkData';
@@ -598,6 +598,7 @@ struct Index {
   private draftSource: string = '';
   @State private draftRestoreInput: boolean = false;
   private draftSelectionPending: Set<string> = new Set();
+  private focusedSelectionRestore?: RestoreDocumentSelection;
   private draftFocusedFields: Set<string> = new Set();
   private draftCaptureBlocked: Set<string> = new Set();
   @State draftCaptureIncomplete: boolean = false;
@@ -819,14 +820,24 @@ struct Index {
   @State private contentGeneration: number = 0;
   private queryNeedsRestore: boolean = false;
   private queries: QueryCoordinator = new QueryCoordinator(
-    async (conditions: QueryConditions, operation: string): Promise<string[]> => {
-      const cmd = new Command(); cmd.action = 'workspace_query';
-      cmd.operation = operation; cmd.query_scope = conditions.scope;
+    async (conditions: QueryConditions, operation: string, admit: () => boolean): Promise<string[]> => {
+      const cmd = new Command(); cmd.action = conditions.readOnly ? 'query' : 'workspace_query';
+      if (!conditions.readOnly) {
+        cmd.operation = operation; cmd.query_scope = conditions.scope;
+      }
       cmd.section = conditions.section; cmd.filter = conditions.filter;
       cmd.text = conditions.text; cmd.sort = conditions.sort;
-      const reply = await workbench.send(JSON.stringify(cmd));
-      if (reply.query?.operation !== operation) { throw new Error(reply.error || 'WorkspaceQueryReplyMismatch'); }
-      if (!reply.ok) { throw new QueryFailure(reply.error, reply.query.failure ?? ''); }
+      // Plain query accepts no query_scope. Both paths check the library at native queue admission.
+      const reply = JSON.parse(await workbench.sendRaw(JSON.stringify(cmd), conditions.scope, admit)) as Reply;
+      if (conditions.readOnly) {
+        if (!reply.ok || reply.query !== undefined || reply.effect !== 'not_committed') {
+          throw new Error(reply.error || 'WorkspaceQueryReplyMismatch');
+        }
+      } else {
+        if (reply.query?.operation !== operation) { throw new Error(reply.error || 'WorkspaceQueryReplyMismatch'); }
+        if (!reply.ok) { throw new QueryFailure(reply.error, reply.query.failure ?? ''); }
+      }
+      if (!Array.isArray(reply.ids)) { throw new Error('WorkspaceQueryReplyMismatch'); }
       return reply.ids;
     }, (state: QueryState): void => this.acceptWorkspaceQuery(state),
     (): string => 'query-' + util.generateRandomUUID(true).replace(/-/g, ''));
@@ -859,6 +870,11 @@ struct Index {
     this.workspaceSelectionEpoch++;
     this.workspaceConditionsChanged();
   }
+  private setBuiltinWritable(value: boolean): void {
+    if (this.builtinWritable === value) { return; }
+    this.builtinWritable = value;
+    this.workspaceConditionsChanged();
+  }
   private workspaceConditionsChanged(): void {
     if (!this.ready) { return; }
     if (this.workspaceCovers || this.section === '收藏') { this.refreshWorkspaceCovers(); }
@@ -867,6 +883,7 @@ struct Index {
     }
     const conditions = new QueryConditions(); conditions.generation = this.contentGeneration;
     conditions.scope = this.libraryScope;
+    conditions.readOnly = !this.builtinWritable;
     conditions.section = this.section === '灵感' ? '灵感收件箱' : this.section === '进行中' ? '小项目' :
       this.section === '实验' ? '实验室' : this.section === '收藏' ? '已收藏' : '概览';
     conditions.filter = this.filter;
@@ -2875,20 +2892,27 @@ struct Index {
     if (!this.draftSelectionPending.has(name)) { return; }
     const value = copyText(this.draftField(name)), start = value.selection_base, end = value.selection_extent;
     const draft = this.editorDraft, owner = this.editorViewOwner;
-    if (start < 0 || end < 0) { this.draftSelectionPending.delete(name); return; }
+    const restore = this.focusedSelectionRestore;
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < 0 ||
+      start > value.text.length || end > value.text.length || value.composing_start !== -1 || value.composing_end !== -1) {
+      this.draftSelectionPending.delete(name); return;
+    }
     // Do not start a new IME composition or steal focus. The caller already
     // focused this field; native controllers cannot restore the old IME session.
     setTimeout(() => {
       if (!this.ownsEditorView(owner) || !draft || draft.disposed || this.draftRetiring || this.draftRetirementUnknown || this.editorDraft !== draft) { return; }
       if (!this.draftFocusedFields.has(name) || !this.draftSelectionPending.has(name)) { return; }
+      if (restore !== this.focusedSelectionRestore || (restore && !this.editorFieldFocused(owner, name))) { return; }
       if (!samePasteTarget(value, this.draftField(name))) { this.draftSelectionPending.delete(name); return; }
       this.draftSelectionPending.delete(name);
       const low = Math.min(start, end), high = Math.max(start, end);
       if (name === 'title' || name === 'description' || name === 'hypothesis' || name === 'conclusion') {
+        // Only the focused instance can restore the anchor behind ArkUI's ordered range.
+        if (restore) { restore(value.text, start, end); return; }
+        if (low !== high) { return; }
         const controller = name === 'title' ? this.titleController : name === 'description' ? this.descriptionController :
           name === 'hypothesis' ? this.hypothesisController : this.conclusionController;
-        if (low === high) { controller.setCaretOffset(low); }
-        else { controller.setSelection(low, high, { menuPolicy: MenuPolicy.HIDE }); }
+        controller.setCaretOffset(low);
       } else {
         if (low === high) { this.taskController.caretPosition(low); }
         else { this.taskController.setTextSelection(low, high, { menuPolicy: MenuPolicy.HIDE }); }
@@ -2919,6 +2943,7 @@ struct Index {
     // Revoke before resolving the waiter. No cleanup transport is admitted
     // while a view with this lease can submit another accepted SDK capture.
     this.editorViewRevoked = true;
+    this.focusedSelectionRestore = undefined;
     this.directInput.stop(); this.inputPolicy.stop(); this.fieldPolicy.stop();
     const resolve = this.editorDetachResolve; this.editorDetachResolve = undefined;
     if (resolve) { resolve(); }
@@ -2951,11 +2976,16 @@ struct Index {
     }
     this.draftSelectionChanged(name, start, end);
   }
-  private leaseFocusChanged(owner: string, name: string, focused: boolean): void {
+  private leaseFocusChanged(owner: string, name: string, focused: boolean, restore?: RestoreDocumentSelection): void {
     if (!this.ownsEditorView(owner)) { return; }
     if (!focused && name === 'description' && this.bodyPasteCaretEcho?.owner === owner) { this.bodyPasteCaretEcho = undefined; }
-    if (focused) { this.editorFieldFocus = { owner: owner, name: name }; }
-    else if (this.editorFieldFocused(owner, name)) { this.editorFieldFocus = null; }
+    if (focused) {
+      this.editorFieldFocus = { owner: owner, name: name };
+      this.focusedSelectionRestore = restore;
+    } else if (this.editorFieldFocused(owner, name)) {
+      this.editorFieldFocus = null;
+      this.focusedSelectionRestore = undefined;
+    }
     if (focused) { this.editorFocusIntent++; this.focusDraftField(name); } else { this.blurDraftField(name); }
   }
   private leaseTaskRenameChanged(owner: string, task: string, incarnation: string, value: string, preview?: PreviewText): void {
@@ -5740,11 +5770,14 @@ struct Index {
   private material(id: string): MaterialChoice | undefined {
     return this.themeOverridesMaterials() ? undefined : resolveMaterial(this.materials, id);
   }
+  private bareTipSurface(id: string): boolean {
+    // Flutter chooses the widget before Glass applies the theme override.
+    return (id === 'footer' || id === 'corner-tips') && !resolveMaterial(this.materials, id);
+  }
   private depthFor(id: string = ''): number { const depth = this.material(id)?.depth ?? -1; return depth < 0 ? this.styleDepth : depth; }
   private surfaceShadow(id: string = '', style: string = this.visualStyle, depth: number = this.depthFor(id),
     mode: string = this.modeFor(id)): GlassShadowPaint | undefined {
-    // Flutter's footer and sidebar hint only cast shadows with an explicit material.
-    if ((id === 'footer' || id === 'corner-tips') && !this.material(id)) { return undefined; }
+    if (this.bareTipSurface(id)) { return undefined; }
     // The search Glass is recessed; _styleGlass removes its outer casts.
     if (id === 'search' && style !== 'flat') { return undefined; }
     const d = depth; const opacity = Math.min(1, d);
@@ -5771,7 +5804,7 @@ struct Index {
     }
   }
   private surfaceHighlight(id: string = '', depth: number = this.depthFor(id)): GlassShadowPaint | undefined {
-    if (id === 'search' || ((id === 'footer' || id === 'corner-tips') && !this.material(id))) { return undefined; }
+    if (id === 'search' || this.bareTipSurface(id)) { return undefined; }
     const opacity: number = Math.min(1, depth);
     switch (this.visualStyle) {
       case 'neumorphism': return { radius: 5, offsetX: -1.5 * depth, offsetY: -1.5 * depth,
@@ -5817,7 +5850,7 @@ struct Index {
   }
   private glassPaintTarget(id: string): GlassPaint {
     const component = id.startsWith('panel:') ? id.substring('panel:'.length) : '';
-    const bareFooter = component === 'footer' && !this.material(component);
+    const bare = this.bareTipSurface(component);
     const preview = id === 'preview' ? this.previewMaterial() : undefined;
     const mode = id === 'preview' ? this.previewMode() : this.modeFor(component);
     const depth = id === 'preview' ? this.previewDepth() : this.depthFor(component);
@@ -5826,21 +5859,22 @@ struct Index {
       case 'dialog': gradient = this.dialogGradient(); break;
       case 'readable': gradient = this.gradient('', true); break;
       case 'preview': gradient = this.materialGradient(preview, mode); break;
-      case 'panel:footer':
-        gradient = bareFooter ? { direction: GradientDirection.RightBottom,
-          colors: [['#00000000', 0], ['#00000000', .5], ['#00000000', 1]] } : this.gradient(component);
-        break;
-      default: gradient = this.gradient(component);
+      default: {
+        if (bare) {
+          const color = component === 'corner-tips' ? alpha(this.accent(), .065) : '#00000000';
+          gradient = { direction: GradientDirection.RightBottom, colors: [[color, 0], [color, .5], [color, 1]] };
+        } else { gradient = this.gradient(component); }
+      }
     }
     const shadows: GlassShadowPaint[] = [];
     const light = this.surfaceHighlight(component, depth);
     const shade = this.surfaceShadow(component, this.visualStyle, depth, mode);
     if (light) { shadows.push(light); }
     if (shade) { shadows.push(shade); }
-    return { blur: bareFooter ? 0 : preview?.blur ?? this.materialBlur(component), gradient, shadows,
+    return { blur: bare ? 0 : preview?.blur ?? this.materialBlur(component), gradient, shadows,
       radius: id === 'preview' ? this.previewRadius() : this.round(20, component),
       relief: reliefFrame(this.visualStyle, depth, this.dark, this.surface()),
-      border: bareFooter ? { width: 0, color: '#00000000' } : this.targetGlassBorder(mode),
+      border: bare ? { width: 0, color: '#00000000' } : this.targetGlassBorder(mode),
       liquid: this.hasLiquidRim(component, mode) ? 1 : 0 };
   }
   private captureGlassPaint(): GlassPaintScene {
@@ -6129,11 +6163,17 @@ struct Index {
         if (this.canChangeCard(c)) { this.cardAction(c, 'delete'); }
       } } });
   }
-  private async copyCard(c: CardView): Promise<void> {
-    try {
-      await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, c.title + '\n\n' + c.description));
-      if (this.pageAlive) { this.message = '已复制卡片文字'; }
-    } catch (_) { if (this.pageAlive) { this.message = '卡片文字未能复制，请重试。'; } }
+  private copyCard(c: CardView, library: string, detailEpoch?: number): void {
+    if (!this.pageAlive || !this.ready || this.libraryScope !== library) { return; }
+    if (detailEpoch === undefined) {
+      // The menu already checked its section and query. A list card need not be selected.
+      if (!this.workbenchShortcutAvailable()) { return; }
+    } else if (!this.canSelectDetailText() || this.attachmentPreviewClosing || this.selectFieldMenu ||
+      this.workbenchMenuOpen() || this.detailId !== c.id || this.selected !== c.id || this.editorInputEpoch !== detailEpoch) { return; }
+    const card = this.cards.find((value: CardView): boolean => value.id === c.id);
+    if (!card || card.source !== c.source || card.revision !== c.revision || card.deleted !== c.deleted ||
+      card.title !== c.title || card.description !== c.description) { return; }
+    this.message = this.t(writeLocalPlainText(card.title + '\n\n' + card.description) ? '已复制卡片文字' : '卡片文字未能复制，请重试。');
   }
   private hasVersionedTasks(c: CardView): boolean {
     // Legacy denotes migration origin, not necessarily the current storage format.
@@ -6474,10 +6514,9 @@ struct Index {
     const cmd = this.taskCommandForCard(c, 'task_reorder'); cmd.order = order;
     await this.submit(cmd, undefined, c, owner, epoch);
   }
-  private async copyTask(c: CardView, task: TaskView, owner: string, epoch: number): Promise<void> {
-    if (!this.taskContextCurrent(c, task, owner, epoch)) { return; }
-    try { await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, task.text)); }
-    catch (_) { if (this.taskContextCurrent(c, task, owner, epoch)) { this.message = this.t('复制失败'); } }
+  private copyTask(c: CardView, task: TaskView, owner: string, epoch: number): void {
+    if (!this.taskMenuCurrent(c, task, owner, epoch)) { return; }
+    if (!writeLocalPlainText(task.text)) { this.message = this.t('复制失败'); }
   }
   private renderedTaskEpoch(owner: string, epoch: number): number {
     // The live editor can receive a caret event after the task row mounts.
@@ -6500,8 +6539,9 @@ struct Index {
   }
   private taskMenu(c: CardView, task: TaskView, owner: string, epoch: number, liveEditorInput: boolean = false): ActionMenuEntry[] {
     if (!this.hasVersionedTasks(c) || c.deleted) { return []; }
+    const library = this.libraryScope;
     const inputEpoch = (): number => liveEditorInput ? this.renderedTaskEpoch(owner, epoch) : epoch;
-    const current = (): boolean => this.taskMenuCurrent(c, task, owner, inputEpoch()) &&
+    const current = (): boolean => this.libraryScope === library && this.taskMenuCurrent(c, task, owner, inputEpoch()) &&
       (!this.keyboardMenuAnchor || this.keyboardMenuAnchor === this.taskMenuAnchor(c, task, owner));
     // Compare the full card only once per menu build, then recheck at selection time.
     const present = current(), writable = present && this.taskWriteReady(c, owner);
@@ -7396,7 +7436,7 @@ struct Index {
       .clip(false).hitTestBehavior(HitTestMode.Transparent)
   }
   private hasLiquidRim(id: string, mode: string = this.modeFor(id)): boolean {
-    return mode === '液体玻璃' && ((id !== 'footer' && id !== 'corner-tips') || !!this.material(id));
+    return mode === '液体玻璃' && !this.bareTipSurface(id);
   }
   private rimHitTest(paintId: string): HitTestMode {
     return this.liquidMotionEnabled() && this.glassPaint(paintId).liquid > .001 ? HitTestMode.Transparent : HitTestMode.None;
@@ -7871,11 +7911,10 @@ struct Index {
       RotatingTip({ lines: this.tipLines('corner-tips'), rotationEnabled: this.sidebarExpanded && this.workbenchShortcutAvailable() && !this.textureMotionReduced,
         family: this.fontFamily || 'HarmonyOS Sans', textSize: 10, textLineHeight: 18, color: this.muted() })
     }.alignItems(HorizontalAlign.Start).padding(14).width('100%').borderRadius(this.glassCorner(16, 'panel:corner-tips'))
-      .backgroundColor(this.material('corner-tips') ? alpha(this.material('corner-tips')?.color || this.surface(),
-        (this.material('corner-tips')?.opacity ?? 0) / 100) : alpha(this.accent(), .065))
-      .backdropBlur(this.backdropRadius(this.material('corner-tips')?.blur ?? 0)).overlay(this.Rim('corner-tips', 16))
+      .backgroundColor(this.glass()).linearGradient(this.glassPaint('panel:corner-tips').gradient)
+      .backdropBlur(this.backdropRadius(this.glassPaint('panel:corner-tips').blur)).overlay(this.Rim('corner-tips', 16))
       .onAreaChange((_, area: Area) => this.rememberSurface('corner-tips', 16, area))
-      .border(this.material('corner-tips') ? this.glassBorder('corner-tips') : { width: 0, color: Color.Transparent })
+      .border(this.glassBorder('corner-tips'))
       .id('component-menu-corner-tips').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'corner-tips'))
       .bindContextMenuByResponseType(this.ActionMenu('surface-context:corner-tips', this.surfaceMenu('corner-tips')),
         ResponseType.RightClick, this.surfaceContextMenuOptions('corner-tips'))
@@ -8205,7 +8244,7 @@ struct Index {
         this.actionItem('后移卡片', 0xe097, () => writable() && this.canNudge(c, 1), () => this.nudgeCard(c, 1)),
         this.actionItem('编辑', 0xf00d, canChange, () => { this.select(c); }));
     }
-    items.push(this.actionItem('复制', 0xef7f, current, () => { this.copyCard(c); }));
+    items.push(this.actionItem('复制', 0xef7f, current, () => { this.copyCard(c, library); }));
     if (!c.deleted) {
       if (c.category === '灵感') {
         items.push(this.actionItem('转为项目', 0xe20a, canChange, () => this.cardAction(c, 'category')));
@@ -10167,7 +10206,7 @@ struct Index {
         libraryScope: this.libraryScope, ink: this.ink(), muted: this.muted(), accent: this.accent(), line: this.line(),
         radius: this.round(11), fontFamily: this.fontFamily || 'HarmonyOS Sans', locale: this.locale,
         useSystemKeyboard: this.viewportWidth < 1050,
-        onWritable: (value: boolean): void => { this.builtinWritable = value; },
+        onWritable: (value: boolean): void => this.setBuiltinWritable(value),
         onConfiguring: (busy: boolean): void => { this.builtinConfiguring = busy; } })
     }.width('100%').padding(19)
   }
@@ -10800,9 +10839,9 @@ struct Index {
     .height(40).constraintSize({ minWidth: 48 }).padding(this.studioActionPadding())
   }
   @Builder
-  private DetailCopy(card: CardView) {
+  private DetailCopy(card: CardView, library: string, epoch: number) {
     Button(this.t('复制'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
-      .studioAction().borderRadius(this.round(10)).onClick(() => this.copyCard(card)).id('detail-copy')
+      .studioAction().borderRadius(this.round(10)).onClick(() => this.copyCard(card, library, epoch)).id('detail-copy')
       .nextFocus(this.pending && !this.busy ? { backward: 'detail-task-retry', forward: 'detail-done' } : {})
   }
   private canSelectDetailText(): boolean {
@@ -10922,7 +10961,7 @@ struct Index {
   private DetailUtilityActions(c: CardView) {
     Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End,
       space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
-      this.DetailCopy(c)
+      this.DetailCopy(c, this.libraryScope, this.editorInputEpoch)
       Button(this.t('插件任务'), { type: ButtonType.Normal })
         .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).studioAction().borderRadius(this.round(10))
         .id('detail-plugin-tasks').enabled(this.canChangeCard(c)).onClick(() => this.toggleDetailPlugin(c))
@@ -10981,12 +11020,12 @@ struct Index {
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End,
         space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
         if (this.detailPluginCard === c.id) {
-          this.DetailCopy(c)
+          this.DetailCopy(c, this.libraryScope, this.editorInputEpoch)
           Button(this.t('返回详情'), { type: ButtonType.Normal })
             .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).studioAction().borderRadius(this.round(10))
             .id('detail-plugin-tasks-back').enabled(this.canChangeCard(c)).onClick(() => this.toggleDetailPlugin(c))
         } else if (c.deleted) {
-          this.DetailCopy(c)
+          this.DetailCopy(c, this.libraryScope, this.editorInputEpoch)
           if (this.undoOpen(c)) {
             Button(this.t('撤销删除（8秒内）'), { type: ButtonType.Normal }).id('detail-undo-delete')
               .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).studioAction().borderRadius(this.round(10))
@@ -11099,7 +11138,8 @@ struct Index {
       onNativeTextPasted: (value: string): void => this.previewFocusedPaste(owner, value),
       onText: (value: string, preview?: PreviewText): void => this.leaseTextChanged(owner, 'description', value, preview),
       onRange: (start: number, end: number): void => this.leaseSelectionChanged(owner, 'description', start, end),
-      onFieldFocus: (focused: boolean): void => this.leaseFocusChanged(owner, 'description', focused),
+      onFieldFocus: (focused: boolean, restore?: RestoreDocumentSelection): void =>
+        this.leaseFocusChanged(owner, 'description', focused, restore),
       onUncaptured: (event: string): void => this.leaseUncaptured(owner, 'description', event) })
   }
   @Builder
@@ -11868,8 +11908,8 @@ struct Index {
       onKeyDown: (event: KeyEvent): boolean => this.pasteFromKeyboard(owner, name, event),
       onText: (value: string, preview?: PreviewText): void => this.leaseTextChanged(owner, name, value, preview),
       onRange: (start: number, end: number): void => this.leaseSelectionChanged(owner, name, start, end),
-      onFieldFocus: (focused: boolean): void => {
-        if (!focused || this.category === '实验') { this.leaseFocusChanged(owner, name, focused); }
+      onFieldFocus: (focused: boolean, restore?: RestoreDocumentSelection): void => {
+        if (!focused || this.category === '实验') { this.leaseFocusChanged(owner, name, focused, restore); }
       },
       onUncaptured: (event: string): void => this.leaseUncaptured(owner, name, event) })
   }
@@ -11891,7 +11931,8 @@ struct Index {
       onReady: (): void => this.focusFreshEditorTitle(owner),
       onText: (value: string, preview?: PreviewText): void => this.leaseTextChanged(owner, 'title', value, preview),
       onRange: (start: number, end: number): void => this.leaseSelectionChanged(owner, 'title', start, end),
-      onFieldFocus: (focused: boolean): void => this.leaseFocusChanged(owner, 'title', focused),
+      onFieldFocus: (focused: boolean, restore?: RestoreDocumentSelection): void =>
+        this.leaseFocusChanged(owner, 'title', focused, restore),
       onUncaptured: (event: string): void => this.leaseUncaptured(owner, 'title', event) })
   }
   @Builder

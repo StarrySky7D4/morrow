@@ -49,7 +49,7 @@ const methods = ['themePalette', 'themeOverridesMaterials', 'surfaceShadow', 'su
   'surfaceRadius', 'previewRadius', 'compassPreviewFor', 'tone', 'baseColor', 'ink',
   'solidTintColor', 'selectedSolidTint', 'chooseSolidTint', 'colorTargetAvailable',
   'muted', 'accent', 'line', 'glassEdge', 'glassBorder', 'targetGlassBorder', 'materialBlur', 'backdropRadius', 'gradient',
-  'materialGradient', 'hasLiquidRim', 'rimHitTest',
+  'materialGradient', 'bareTipSurface', 'hasLiquidRim', 'rimHitTest',
   'liquidMotionEnabled', 'appearancePaneActive', 'appearanceSurfaceId', 'dialogGradient', 'canvasBackgroundColorValue',
   'textureRefractionReady', 'canvasRefractionKey', 'artworkDuration',
   'studioDialogHeight', 'studioDialogWidth', 'compactStudioDialog', 'studioActionPadding',
@@ -144,6 +144,56 @@ test('the floating footer is clear until its own material is enabled', () => {
 
   custom.enabled = false;
   assert.deepEqual(plain(p.glassPaintTarget('panel:footer')), bare);
+});
+
+test('sidebar tip animates from a plain accent fill to the followed glass material', () => {
+  const { p, animations, material } = page();
+  const tip = source.slice(source.indexOf('  CornerTip() {'), source.indexOf('  Header() {'));
+  for (const expr of ["glassPaint('panel:corner-tips').gradient", "glassPaint('panel:corner-tips').blur",
+    "glassBorder('corner-tips')"]) assert.ok(tip.includes(expr), expr);
+  const id = 'panel:corner-tips';
+  p.mode = '液体玻璃';
+  p.visualStyle = 'clay';
+  const bare = plain(p.glassPaint(id));
+  assert.equal(bare.blur, 0);
+  assert.equal(bare.border.width, 0);
+  assert.equal(bare.liquid, 0);
+  assert.deepEqual(bare.shadows, []);
+  assert.ok(bare.gradient.colors.every(([color]) => color === appearance.alpha(p.accent(), .065)));
+  const base = material('hero', { color: '#224466', blur: 10, opacity: 50 });
+  p.animateGlass(() => { p.materials = [base, material('corner-tips', { follow: 'hero' })]; });
+  animations[0].onFrame(.5);
+  assert.equal(p.glassPaint(id).blur, 5);
+  assert.equal(p.glassPaint(id).liquid, .5);
+  assert.equal(p.glassBorder('corner-tips').width, .5);
+  animations[0].onFinish();
+  assert.equal(p.glassPaint(id).gradient.colors[0][0], '#80224466');
+  base.enabled = false;
+  assert.deepEqual(plain(p.glassPaint(id)), bare);
+});
+
+test('theme tint and full overrides style enabled tips without enabling bare ones', () => {
+  const { p, material } = page();
+  const light = { surface: '#FFF8EF', accent: '#995171', ink: '#543327', radius: 24 };
+  const entry = { overrideMaterials: false };
+  p.themeView = { presentation: { entry, description: { light } } };
+  p.materials = ['corner-tips', 'footer'].map(id =>
+    material(id, { mode: '液体玻璃', color: '#224466', opacity: 50, blur: 9 }));
+  for (const id of ['panel:corner-tips', 'panel:footer']) {
+    const tinted = p.glassPaint(id);
+    assert.equal(tinted.gradient.colors[0][0], '#80FFF8EF');
+    assert.equal(tinted.blur, 9);
+    assert.equal(tinted.liquid, 1);
+  }
+  entry.overrideMaterials = true;
+  for (const id of ['panel:corner-tips', 'panel:footer']) {
+    assert.deepEqual(plain(p.glassPaint(id)), plain(p.glassPaint('panel:hero')));
+    assert.equal(p.glassPaint(id).gradient.colors[0][0], '#f2FFF8EF');
+    assert.equal(p.glassPaint(id).blur, 22);
+  }
+  p.materials = [];
+  assert.equal(p.glassBorder('corner-tips').width, 0);
+  assert.equal(p.glassPaint('panel:footer').blur, 0);
 });
 
 test('solid presets track light and dark, with follow theme using the active background', () => {

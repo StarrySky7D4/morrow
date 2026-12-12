@@ -2,6 +2,7 @@ import { KeyCode } from '@kit.InputKit';
 import native from 'libmorrow.so';
 
 export type DocumentBoundary = 'start' | 'end';
+export type RestoreDocumentSelection = (text: string, anchor: number, extent: number) => void;
 
 export interface DocumentSelection {
   anchor: number;
@@ -29,6 +30,17 @@ export function selectionAtExtent(anchor: number, extent: number): DocumentSelec
   return { anchor, start: Math.min(anchor, extent), end: Math.max(anchor, extent) };
 }
 
+export function selectionExtent(selection: DocumentSelection): number {
+  return selection.anchor === selection.start ? selection.end : selection.start;
+}
+
+export function validSelectionOffset(text: string, offset: number): boolean {
+  if (!Number.isInteger(offset) || offset < 0 || offset > text.length) { return false; }
+  if (offset === 0 || offset === text.length) { return true; }
+  const before = text.charCodeAt(offset - 1), after = text.charCodeAt(offset);
+  return before < 0xD800 || before > 0xDBFF || after < 0xDC00 || after > 0xDFFF;
+}
+
 export function matchesDocumentSelection(selection: DocumentSelection, caret: number, start: number, end: number): boolean {
   if (start === -1 && end === -1) { start = caret; end = caret; }
   return selection.start === start && selection.end === end;
@@ -43,8 +55,7 @@ export function horizontalSelectionExtent(event: KeyEvent, text: string, selecti
   const left = event.keyCode === KeyCode.KEYCODE_DPAD_LEFT || keypad && event.keyCode === KeyCode.KEYCODE_NUMPAD_4;
   const right = event.keyCode === KeyCode.KEYCODE_DPAD_RIGHT || keypad && event.keyCode === KeyCode.KEYCODE_NUMPAD_6;
   if (!left && !right) { return -1; }
-  const extent = selection.anchor === selection.start ? selection.end : selection.start;
-  return native.editorSelectionBoundary(text, extent, right, !!event.getModifierKeyState?.(['Ctrl']));
+  return native.editorSelectionBoundary(text, selectionExtent(selection), right, !!event.getModifierKeyState?.(['Ctrl']));
 }
 
 export function documentSelectionKey(event: KeyEvent): DocumentBoundary | undefined {

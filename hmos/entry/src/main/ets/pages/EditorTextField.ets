@@ -1,7 +1,8 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import { alpha } from '../model/Appearance';
-import { DocumentSelection, backwardSelectionNeedsCaret, documentSelectionKey, horizontalSelectionExtent,
-  isSelectionNavigationKey, matchesDocumentSelection, selectionAtExtent, selectionToDocumentBoundary } from '../model/DocumentSelection';
+import { DocumentSelection, RestoreDocumentSelection, backwardSelectionNeedsCaret, documentSelectionKey, horizontalSelectionExtent,
+  isSelectionNavigationKey, matchesDocumentSelection, selectionAtExtent, selectionExtent, selectionToDocumentBoundary,
+  validSelectionOffset } from '../model/DocumentSelection';
 import { writeLocalPlainText } from '../model/PlainClipboard';
 import { HardwareKeyboard } from './HardwareKeyboard';
 
@@ -26,7 +27,7 @@ export struct EditorTextField {
   onReady: () => void = (): void => {};
   onText: (value: string, preview?: PreviewText) => void = (_value: string, _preview?: PreviewText): void => {};
   onRange: (start: number, end: number) => void = (_start: number, _end: number): void => {};
-  onFieldFocus: (focused: boolean) => void = (_focused: boolean): void => {};
+  onFieldFocus: (focused: boolean, restore?: RestoreDocumentSelection) => void = (_focused: boolean): void => {};
   onUncaptured: (event: string) => void = (_event: string): void => {};
   onNativeInteraction: () => void = (): void => {};
   onTextPaste: (text: string) => boolean = (_text: string): boolean => false;
@@ -152,7 +153,17 @@ export struct EditorTextField {
       if (native.start !== undefined && native.end !== undefined && native.start >= 0 && native.end > native.start) { return; }
     }
     const selection = this.documentSelection;
-    if (selection && (selection.start !== start || selection.end !== end)) { this.documentSelection = undefined; }
+    // The journal stores base/extent. ArkUI echoes an ordered range even
+    // when we put the active end at the beginning of the selection.
+    if (selection && selection.start === start && selection.end === end) {
+      this.onRange(selection.anchor, selectionExtent(selection));
+      return;
+    }
+    this.documentSelection = undefined;
+    if (start < end && caret === start && this.canSelect()) {
+      const current = this.controller.getSelection();
+      if (current.start === start && current.end === end) { this.onRange(end, start); return; }
+    }
     this.onRange(start, end);
   }
 
@@ -189,6 +200,27 @@ export struct EditorTextField {
   private canSelect(): boolean {
     return this.ready && this.editingEnabled && !this.settingText && !this.activePreview &&
       !this.controller.getPreviewText()?.value.length;
+  }
+
+  private fieldFocused(): void {
+    this.onFieldFocus(true, (text: string, anchor: number, extent: number): void => this.restoreSelection(text, anchor, extent));
+  }
+
+  private restoreSelection(text: string, anchor: number, extent: number): void {
+    if (!this.canSelect() || this.nextPreview || this.nativePastePending || this.nativePasteAccepted ||
+      this.committed !== text || this.displayed !== text || this.controller.getStyledString().getString() !== text ||
+      !validSelectionOffset(text, anchor) || !validSelectionOffset(text, extent)) { return; }
+    const selection = selectionAtExtent(anchor, extent);
+    this.extendingSelection = true;
+    try {
+      this.applyDocumentSelection(selection);
+    } finally {
+      this.extendingSelection = false;
+      const range = this.controller.getSelection();
+      if (selection.start === selection.end || range.start !== selection.start || range.end !== selection.end) {
+        this.documentSelection = undefined;
+      }
+    }
   }
 
   private applyDocumentSelection(selection: DocumentSelection): void {
@@ -299,7 +331,7 @@ export struct EditorTextField {
       })
       .onSelectionChange((range: RichEditorRange) => this.selectionChanged(range))
       .onEditingChange((editing: boolean) => { if (!editing) { this.editingEnded(); } })
-      .onFocus(() => this.onFieldFocus(true))
+      .onFocus(() => this.fieldFocused())
       .onBlur(() => {
         this.nativePastePending = false;
         this.documentSelection = undefined;

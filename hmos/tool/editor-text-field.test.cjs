@@ -204,7 +204,7 @@ test('document selection keeps the native selection anchor across opposite short
   assert.equal(field.selectDocumentBoundary(chord(KeyCode.KEYCODE_NUMPAD_7)), true);
   assert.deepEqual(native.getSelection(), { start: 0, end: 7 });
   assert.equal(native.getStyledString().getString(), original);
-  assert.deepEqual(events, [['ready'], ['range', 0, 7], ['range', 7, original.length], ['range', 0, 7]]);
+  assert.deepEqual(events, [['ready'], ['range', 7, 0], ['range', 7, original.length], ['range', 7, 0]]);
 });
 
 test('boundary shortcuts leave ordinary movement, Num Lock, IME and detached controls to the platform', () => {
@@ -249,7 +249,7 @@ test('vertical Shift navigation uses the native extent and does not publish the 
   assert.deepEqual(native.getSelection(), { start: 2, end: 4 });
   assert.equal(field.dispatchSelectionKey(event), true);
   assert.deepEqual(native.getSelection(), { start: 4, end: 4 });
-  assert.deepEqual(events, [['ready'], ['range', 0, 4], ['range', 2, 4], ['range', 4, 4]]);
+  assert.deepEqual(events, [['ready'], ['range', 4, 0], ['range', 4, 2], ['range', 4, 4]]);
   assert.equal(native.getStyledString().getString(), '🧪e\u0301 tail');
 });
 
@@ -265,7 +265,7 @@ test('horizontal Shift navigation uses complete boundary offsets on either side 
   assert.deepEqual(native.getSelection(), { start: 2, end: 4 });
   assert.equal(field.dispatchSelectionKey(chord(KeyCode.KEYCODE_DPAD_RIGHT)), true);
   assert.deepEqual(native.getSelection(), { start: 2, end: 5 });
-  assert.deepEqual(events, [['ready'], ['range', 0, 2], ['range', 2, 2], ['range', 2, 4], ['range', 2, 5]]);
+  assert.deepEqual(events, [['ready'], ['range', 2, 0], ['range', 2, 2], ['range', 2, 4], ['range', 2, 5]]);
 });
 
 test('key dispatch preserves IME, active Num Lock and a range replaced by the platform', () => {
@@ -287,5 +287,129 @@ test('key dispatch preserves IME, active Num Lock and a range replaced by the pl
   assert.equal(field.dispatchSelectionKey(arrow), false);
   assert.deepEqual(forwarded, [[keypad, { start: 0, end: 3 }], [arrow, { start: 0, end: 3 }],
     [arrow, { start: 1, end: 3 }]]);
-  assert.deepEqual(events, [['ready'], ['range', 0, 3]]);
+  assert.deepEqual(events, [['ready'], ['range', 3, 0]]);
+});
+
+// Exercise the real Index focus, deferred restore and journal callbacks. Only
+// controller delivery, the timer and draft persistence are under test control.
+const index = readFileSync(path.join(__dirname, '../entry/src/main/ets/pages/Index.ets'), 'utf8');
+const methods = ['ownsEditorView', 'editorFieldFocused', 'leaseFocusChanged', 'focusDraftField', 'blurDraftField',
+  'restoreSelection', 'leaseSelectionChanged', 'draftSelectionChanged'].map(name => {
+  const start = index.indexOf('  private ' + name + '(');
+  assert.ok(start >= 0, name);
+  const first = index.slice(start).split(/\r?\n/, 1)[0];
+  return first.endsWith('}') ? first : index.slice(start, index.indexOf('\n  }', start) + 4);
+});
+const indexCode = ts.transpileModule('export class Page {\n' + methods.join('\n') + '\n}', {
+  reportDiagnostics: true, compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS }
+});
+assert.deepEqual(indexCode.diagnostics.filter(e => e.category === ts.DiagnosticCategory.Error), []);
+
+function recovered(text, base, extent, name = 'description') {
+  const timers = [], writes = [], owner = 'current', draft = load('EditorDraft');
+  const scope = { exports: {}, ...draft, ...load('EditorPaste'), setTimeout: callback => timers.push(callback) };
+  vm.runInNewContext(indexCode.outputText, scope);
+  const values = new draft.Values();
+  const value = Object.assign(values[name], { text, selection_base: base, selection_extent: extent });
+  const page = Object.assign(new scope.exports.Page(), {
+    pageAlive: true, editorOpen: true, editorViewOwner: owner, attachmentEditorIdentity: owner,
+    editorDraft: { update: snapshot => writes.push(snapshot[name]) }, editorValues: values,
+    draftFocusedFields: new Set(), draftSelectionPending: new Set([name]), draftCaptureBlocked: new Set(),
+    draftField: field => values[field], editorFocusIntent: 0, editorInputEpoch: 0, retirementCapture: () => false,
+    captureDirectInput() {}, refreshFieldCount() {}
+  });
+  const mounted = mount(text, { singleLine: name === 'title',
+    onRange: (a, b) => page.leaseSelectionChanged(owner, name, a, b),
+    onFieldFocus: (focus, restore) => page.leaseFocusChanged(owner, name, focus, restore)
+  });
+  return { ...mounted, page, value, writes, timers, run: () => timers.splice(0).forEach(fn => fn()) };
+}
+
+test('retained Ctrl+Shift+Home resumes at the active end with no new journal generation on native echoes', () => {
+  for (const name of ['title', 'description', 'hypothesis', 'conclusion']) {
+    const first = recovered('abcdef', -1, -1, name);
+    first.field.fieldFocused();
+    first.native.setCaretOffset(3);
+    assert.equal(first.field.selectDocumentBoundary(chord(KeyCode.KEYCODE_MOVE_HOME)), true);
+    first.field.selectionChanged(first.native.getSelection());
+    assert.equal(first.writes.length, 1);
+    const kept = first.writes[0];
+    assert.deepEqual([kept.selection_base, kept.selection_extent], [3, 0]);
+    first.field.aboutToDisappear();
+    const h = recovered(kept.text, kept.selection_base, kept.selection_extent, name);
+    h.field.fieldFocused();
+    h.run();
+    assert.deepEqual(h.native.getSelection(), { start: 0, end: 3 });
+    h.field.selectionChanged(h.native.getSelection());
+    assert.equal(h.writes.length, 0);
+    assert.equal(h.page.editorInputEpoch, 0);
+    assert.equal(h.field.dispatchSelectionKey(chord(KeyCode.KEYCODE_DPAD_RIGHT, { modifiers: ['Shift'] })), true);
+    assert.deepEqual(h.native.getSelection(), { start: 1, end: 3 });
+    assert.deepEqual(h.writes.map(v => [v.selection_base, v.selection_extent]), [[3, 1]]);
+  }
+});
+
+test('native backward selection is directional only for the live range, and forward and caret restore stay unchanged', () => {
+  const { field, native, events } = mount('abcdef');
+  native.setSelection(1, 3); native.caret = 1;
+  field.selectionChanged(native.getSelection());
+  field.selectionChanged({ start: 1, end: 4 });
+  assert.deepEqual(events, [['ready'], ['range', 3, 1], ['range', 1, 4]]);
+  for (const [base, extent] of [[1, 3], [4, 4]]) {
+    const h = recovered('A😀BC', base, extent);
+    h.field.fieldFocused(); h.run();
+    assert.deepEqual(h.native.getSelection(), { start: base, end: extent });
+    h.field.selectionChanged(h.native.getSelection());
+    assert.equal(h.writes.length, 0);
+  }
+});
+
+test('delayed restoration cannot cross a lease, a draft, a focus instance or a newer user selection', () => {
+  for (const invalidate of [
+    h => { h.page.editorViewOwner = h.page.attachmentEditorIdentity = 'replacement'; },
+    h => { h.page.editorViewRevoked = true; },
+    h => { h.page.editorDraft = {}; },
+    h => { h.value.text = 'changed'; },
+    h => { h.field.onFieldFocus(false); },
+    h => { h.field.aboutToDisappear(); },
+    h => { h.field.selectionChanged({ start: 2, end: 2 }); }
+  ]) {
+    const h = recovered('abcdef', 3, 0);
+    h.field.fieldFocused(); invalidate(h); h.run();
+    assert.deepEqual(h.native.getSelection(), { start: -1, end: -1 });
+    assert.equal(h.field.documentSelection, undefined);
+  }
+  const h = recovered('abcdef', 3, 0);
+  h.field.fieldFocused();
+  const old = h.timers.shift();
+  h.field.onFieldFocus(false);
+  h.field.fieldFocused();
+  old();
+  assert.deepEqual(h.native.getSelection(), { start: -1, end: -1 });
+  h.run();
+  assert.deepEqual(h.native.getSelection(), { start: 0, end: 3 });
+});
+
+test('restoration never writes invalid offsets, a composing or mismatched buffer, or an unconfirmed anchor', () => {
+  for (const [a, b] of [[-1, 0], [3, -1], [4.5, 0], [9, 1], [3, 2], [2, 2], [NaN, 0]]) {
+    const h = recovered('A😀BC', a, b);
+    h.field.fieldFocused(); h.run();
+    assert.deepEqual(h.native.getSelection(), { start: -1, end: -1 });
+    assert.equal(h.writes.length, 0);
+  }
+  for (const prepare of [
+    h => { h.value.composing_start = 1; h.value.composing_end = 3; },
+    h => { h.native.preview = { value: '候', offset: 1 }; },
+    h => { h.field.nextPreview = { value: '候', offset: 1 }; },
+    h => { h.field.activePreview = true; },
+    h => { h.field.nativePastePending = true; },
+    h => { h.native.text = new StyledString('changed'); },
+    h => { h.native.setSelection = () => {}; }
+  ]) {
+    const h = recovered('A😀BC', 3, 1);
+    prepare(h); h.field.fieldFocused(); h.run();
+    assert.deepEqual(h.native.getSelection(), { start: -1, end: -1 });
+    assert.equal(h.field.documentSelection, undefined);
+    assert.equal(h.writes.length, 0);
+  }
 });

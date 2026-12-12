@@ -24,16 +24,104 @@ function harness(handle) {
     const compiled = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
     }).outputText;
-    vm.runInNewContext(compiled, { exports, require: load }, { filename: file });
+    vm.runInNewContext(compiled, { exports, require: load, setTimeout, clearTimeout }, { filename: file });
     return exports;
   }
   const { workbench } = load('Workbench');
-  return { workbench, calls, catalog: load('WorkspaceCatalog') };
+  return { workbench, calls, catalog: load('WorkspaceCatalog'), load };
 }
 const ok = (cards = [], workspace) => ({ ok: true, error: '', cards, workspace, effect: 'not_committed' });
 const card = (id, revision = '1', source = 'aabb') => ({ id, revision, source });
 const page = (query, rows, done) => ok(rows, { kind: 'page', ...query, done });
 const plain = value => JSON.parse(JSON.stringify(value));
+
+// Keep the Index query, coordinator and serialized Workbench queue together.
+// Only the native reply and delivery into the UI are controlled here.
+const { member } = require('./index-appearance-test-harness.cjs');
+const queryPage = ts.transpileModule('export class QueryPage {\n' + [
+  member('queries', true), member('workspaceConditionsChanged'), member('setBuiltinWritable')
+].join('\n') + '\n}', { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
+const tick = () => new Promise(resolve => setTimeout(resolve, 5));
+async function openSearch(t, handle) {
+  const scope = 'library-abc123', states = [], exports = {};
+  const h = harness(command => {
+    if (command.action === 'workspace_open') return { ...ok(), library_scope: scope };
+    if (command.action === 'workspace_page') return page(command.workspace, [], true);
+    return handle(command);
+  });
+  await h.workbench.send('{"action":"open","path":"hmos-development.sqlite"}');
+  h.calls.length = 0;
+  let operation = 0;
+  vm.runInNewContext(queryPage, { exports, ...h.load('Workbench'), ...h.load('QueryCoordinator'),
+    util: { generateRandomUUID: () => String(++operation) } });
+  const view = Object.assign(new exports.QueryPage(), {
+    ready: true, builtinWritable: false, contentGeneration: 1, libraryScope: scope, searchComposing: false,
+    section: '实验', filter: '文件', search: '实验记录.pdf', sort: '标题',
+    acceptWorkspaceQuery: state => states.push(plain(state))
+  });
+  t.after(() => view.queries.dispose());
+  return { ...h, view, states, last: () => states.at(-1), operations: () => operation };
+}
+
+test('read-only Index searches the entire workspace without captures and reports native limits and scope changes', async t => {
+  const ids = Array.from({ length: 10000 }, (_, n) => 'card-' + n);
+  let result = { ...ok(), ids };
+  const h = await openSearch(t, () => result);
+  h.view.workspaceConditionsChanged(); await tick();
+  const cmd = h.calls[0].command;
+  assert.equal(cmd.action, 'query');
+  assert.equal(cmd.operation, '');
+  assert.ok(!Object.hasOwn(cmd, 'query_scope'));
+  assert.deepEqual([cmd.section, cmd.filter, cmd.text, cmd.sort], ['实验室', '文件', '实验记录.pdf', '标题排序']);
+  assert.deepEqual(h.last().ids, ids);
+  result = { ok: false, error: 'DevelopmentCardLimit', ids: ['partial'] };
+  h.view.sort = '收藏优先'; h.view.workspaceConditionsChanged(); await tick();
+  assert.equal(h.last().phase, 'failed');
+  assert.match(h.last().error, /DevelopmentCardLimit/);
+  assert.deepEqual(h.last().ids, []);
+  result = { ...ok(), ids: ['retry'] };
+  h.view.queries.retry(); await tick();
+  assert.deepEqual(h.last().ids, ['retry']);
+  h.view.libraryScope = 'library-other1'; h.view.workspaceConditionsChanged(); await tick();
+  assert.match(h.last().error, /PluginFileLibraryChanged/);
+  assert.deepEqual(h.calls.map(c => c.command.action), ['query', 'query', 'query']);
+  assert.equal(h.operations(), 0);
+});
+
+test('permission changes retire results and operations while writable queries still require matching receipts', async t => {
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const h = await openSearch(t, cmd => {
+    if (cmd.action === 'query') return pending;
+    const operation = cmd.operation === 'query-1' ? cmd.operation : 'wrong';
+    return { ...ok(), ids: ['captured'], query: { operation } };
+  });
+  h.view.setBuiltinWritable(true); await tick();
+  assert.equal(h.calls[0].command.query_scope, h.view.libraryScope);
+  assert.deepEqual(h.last().ids, ['captured']);
+  h.view.setBuiltinWritable(false); await tick();
+  assert.deepEqual(h.last().ids, []);
+  h.view.setBuiltinWritable(true);
+  release({ ...ok(), ids: ['obsolete'] }); await tick();
+  assert.deepEqual(h.calls.map(c => c.command.action), ['workspace_query', 'query', 'workspace_query']);
+  assert.equal(h.calls[2].command.operation, 'query-2');
+  assert.ok(!h.states.some(s => s.ids.includes('obsolete')));
+  assert.match(h.last().error, /WorkspaceQueryReplyMismatch/);
+});
+
+test('revocation prevents a queued capture from reaching the native owner', async t => {
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const h = await openSearch(t, cmd => cmd.action === 'busy' ? pending : { ...ok(), ids: ['local'] });
+  const busy = h.workbench.sendRaw('{"action":"busy"}');
+  h.view.setBuiltinWritable(true); await tick();
+  assert.equal(h.operations(), 1);
+  h.view.setBuiltinWritable(false); await tick();
+  release(ok()); await busy; await tick();
+  assert.deepEqual(h.calls.map(c => c.command.action), ['busy', 'query']);
+  assert.deepEqual(h.last().ids, ['local']);
+  assert.ok(!h.states.some(s => s.phase === 'failed'));
+});
 
 test('normal Workbench open collects more than 256 ordered cards through one serialized read', async () => {
   const cards = Array.from({length: 320}, (_, index) => card('card-' + String(index).padStart(3, '0')));
