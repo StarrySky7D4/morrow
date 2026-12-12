@@ -8,6 +8,31 @@ use morrow_core::{
         proto::{ExecutionBudget, StableFault, TaskEvidence},
     },
 };
+#[cfg(windows)]
+mod cold;
+
+/// One query may prepare a fresh, unused task runner while reading its next inputs.
+/// The caller still supplies the live session and exact budget for every invocation.
+#[derive(Default)]
+pub struct ObservationPreparation {
+    #[cfg(windows)]
+    worker: Option<cold::Worker>,
+    #[cfg(windows)]
+    start_failed: bool,
+}
+
+impl ObservationPreparation {
+    fn runner(&mut self, package: &Package, limits: Limits) -> std::result::Result<Runner, Fault> {
+        #[cfg(windows)]
+        if let Some(worker) = &mut self.worker
+            && let Some(result) = worker.take(package, limits)
+        {
+            return result;
+        }
+        Runner::new_task(package.module(), limits)
+    }
+}
+
 #[derive(Debug)]
 pub enum Error {
     Core(morrow_core::Error),
@@ -96,20 +121,35 @@ fn policy_valid(l: Limits) -> bool {
 }
 impl PreparedCapture {
     pub(crate) fn new(package: &Package, input: &Invocation, limits: Limits) -> Result<Self> {
-        Self::prepare(package, input, limits, true)
+        Self::prepare(
+            package,
+            input,
+            limits,
+            true,
+            &mut ObservationPreparation::default(),
+        )
     }
     pub(crate) fn new_observation(
         package: &Package,
         input: &Invocation,
         limits: Limits,
     ) -> Result<Self> {
-        Self::prepare(package, input, limits, false)
+        Self::prepare_observation(package, input, limits, &mut Default::default())
+    }
+    pub(crate) fn prepare_observation(
+        package: &Package,
+        input: &Invocation,
+        limits: Limits,
+        preparation: &mut ObservationPreparation,
+    ) -> Result<Self> {
+        Self::prepare(package, input, limits, false, preparation)
     }
     fn prepare(
         package: &Package,
         input: &Invocation,
         limits: Limits,
         include_package: bool,
+        preparation: &mut ObservationPreparation,
     ) -> Result<Self> {
         let budget = ExecutionBudget {
             fuel: limits.fuel,
@@ -120,7 +160,10 @@ impl PreparedCapture {
         let max_output = package
             .transform_handler(input.transform().ok_or(Error::Policy)?)?
             .max_output_bytes as usize;
-        let runner = Runner::new_task(package.module(), limits).map_err(Error::Runtime)?;
+        // Consume a speculative result only here, after all live plan checks.
+        let runner = preparation
+            .runner(package, limits)
+            .map_err(Error::Runtime)?;
         Ok(Self {
             data: TaskEvidence {
                 schema_version: task_evidence::VERSION,

@@ -763,6 +763,107 @@ fn incremental_observation_retains_original_bytes_and_replays_without_host() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn cold_observations_match_synchronous_originals_and_recheck_live_authority() {
+    let mut f = Fixture::new(Mode::Success);
+    let fuel = limits().fuel;
+    let baseline = f
+        .pool
+        .record_transform_observation(&f.manager, &mut f.host, &f.session, &input(), fuel)
+        .unwrap();
+    let mut preparation = replay::ObservationPreparation::default();
+    for _ in 0..2 {
+        let package = f.pool.root(&f.session).unwrap().package();
+        preparation.prepare_next(package, fuel);
+        let observed = f
+            .pool
+            .record_transform_observation_with_preparation(
+                &f.manager,
+                &mut f.host,
+                &f.session,
+                &input(),
+                fuel,
+                &mut preparation,
+            )
+            .unwrap();
+        assert_eq!(observed.observation().raw(), baseline.observation().raw());
+        let package = f.pool.root(&f.session).unwrap().package().package();
+        assert!(
+            replay::replay_observation(package, observed.observation(), limits())
+                .unwrap()
+                .matches
+        );
+    }
+    preparation.prepare_next(f.pool.root(&f.session).unwrap().package(), fuel);
+    f.manager
+        .set_enabled(ID, baseline.package_digest(), false, f.manager.revision())
+        .unwrap();
+    assert!(matches!(
+        f.pool.record_transform_observation_with_preparation(
+            &f.manager,
+            &mut f.host,
+            &f.session,
+            &input(),
+            fuel,
+            &mut preparation,
+        ),
+        Err(PoolError::Denied)
+    ));
+    f.unchanged();
+}
+
+#[cfg(windows)]
+#[test]
+fn stopping_a_session_with_pending_preparation_prevents_execution() {
+    let mut f = Fixture::new(Mode::Success);
+    let mut preparation = replay::ObservationPreparation::default();
+    let root = f.pool.root(&f.session).unwrap();
+    preparation.prepare_next(root.package(), limits().fuel);
+    root.request_stop();
+    assert!(matches!(
+        f.pool.record_transform_observation_with_preparation(
+            &f.manager,
+            &mut f.host,
+            &f.session,
+            &input(),
+            limits().fuel,
+            &mut preparation,
+        ),
+        Err(PoolError::Denied)
+    ));
+    f.pool.close(&mut f.host, &f.session).unwrap();
+    assert_eq!(f.pool.usage().sessions, 0);
+    f.unchanged();
+}
+
+#[cfg(windows)]
+#[test]
+fn cold_observation_cannot_restore_a_larger_budget_or_mask_a_guest_fault() {
+    for (mode, fuel, expected) in [
+        (Mode::Success, 1, Fault::Limits),
+        (Mode::Trap, limits().fuel, Fault::Trap),
+        (Mode::Missing, limits().fuel, Fault::TaskProtocol),
+    ] {
+        let mut f = Fixture::new(mode);
+        let mut preparation = replay::ObservationPreparation::default();
+        preparation.prepare_next(f.pool.root(&f.session).unwrap().package(), limits().fuel);
+        let result = f.pool.record_transform_observation_with_preparation(
+            &f.manager,
+            &mut f.host,
+            &f.session,
+            &input(),
+            fuel,
+            &mut preparation,
+        );
+        assert!(
+            matches!(result, Err(PoolError::Evidence(replay::Error::Runtime(fault))) if fault == expected)
+        );
+        assert!(matches!(f.pool.root(&f.session), Err(PoolError::Denied)));
+        f.unchanged();
+    }
+}
+
 #[test]
 fn incremental_capture_rejects_failure_and_revoked_current_binding() {
     for (mode, expected) in [
