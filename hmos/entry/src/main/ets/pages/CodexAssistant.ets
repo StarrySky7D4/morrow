@@ -108,6 +108,8 @@ export struct CodexAssistant {
   private readonly references: CodexReferenceSource = new CodexReferenceSource();
   private readonly referenceScroller: Scroller = new Scroller();
   private alive: boolean = false;
+  private newSessionFocused: boolean = false;
+  private newSessionPrompt: string = '';
   private appliedInitial: string = '';
   private draftTimer: number = -1;
   private sessionDialog?: CustomDialogController;
@@ -163,6 +165,7 @@ export struct CodexAssistant {
   }
 
   aboutToDisappear(): void {
+    this.releaseNewSessionFocus();
     this.updateKeyboardLayout(false);
     this.flushDraft();
     this.closeSessionDialog();
@@ -243,6 +246,7 @@ export struct CodexAssistant {
 
   private activityChanged(): void {
     if (!this.alive) { return; }
+    if (!this.active) { this.releaseNewSessionFocus(); }
     this.updateKeyboardLayout(this.active);
     if (this.active) { this.readCurrentTurns(); this.initialChanged(); }
     else {
@@ -259,6 +263,7 @@ export struct CodexAssistant {
   }
 
   private useCurrentChat(): void {
+    this.newSessionPrompt = '';
     this.cancelDraftWrite();
     const chat = this.chat();
     this.question = chat?.draft ?? '';
@@ -417,7 +422,28 @@ export struct CodexAssistant {
     if (!this.canEditSessions() || !this.journal || !this.flushDraft()) { return; }
     const chat = newCodexChat();
     if (this.save({ version: this.journal.version, current: chat.id, chats: [chat].concat(this.journal.chats),
-      connection: this.journal.connection })) { this.useCurrentChat(); }
+      connection: this.journal.connection })) {
+      this.useCurrentChat();
+      // A touch can deliver onClick before the button receives onFocus.
+      if (!this.useSystemKeyboard()) { this.newSessionPrompt = chat.id; }
+    }
+  }
+
+  private releaseNewSessionFocus(): void {
+    this.newSessionFocused = false;
+    this.newSessionPrompt = '';
+  }
+
+  private focusNewSessionPrompt(id: string): void {
+    // Each conversation remounts the same field ID. Wait for the new field's
+    // first layout and transfer focus only while the add button still owns it.
+    if (!id || this.newSessionPrompt !== id) { return; }
+    this.newSessionPrompt = '';
+    if (!this.newSessionFocused || !this.alive || !this.canEditSessions() || this.useSystemKeyboard() ||
+      this.journal?.current !== id || this.focusedInput || this.promptComposing || this.choosing ||
+      this.sessionDialog || this.messageDialog || this.modelDialog || this.connectionDialog || this.pendingReview) { return; }
+    try { this.getUIContext().getFocusController().requestFocus('codex-prompt'); }
+    catch (_) { /* The panel can close while the field is attaching. */ }
   }
 
   private renameSession(id: string, name: string): boolean {
@@ -889,6 +915,7 @@ export struct CodexAssistant {
           this.ComposerIcon(this.softKeyboard ? 0xe359 : 0xe351, 19, this.softKeyboard ? this.accent : this.muted)
         }.id('codex-soft-keyboard').width(48).height(48).padding(0).borderRadius(24).backgroundColor(Color.Transparent)
           .accessibilityText(uiText(this.softKeyboard ? '停用软键盘' : '启用软键盘', this.locale))
+          .bindTips(uiText(this.softKeyboard ? '停用软键盘' : '启用软键盘', this.locale))
           .onClick((): void => {
             this.getUIContext().getFocusController().clearFocus();
             this.softKeyboard = !this.softKeyboard;
@@ -897,11 +924,12 @@ export struct CodexAssistant {
       }
       Button({ type: ButtonType.Normal }) { this.ComposerIcon(0xe683, 19, this.muted) }
         .id('codex-connection').width(48).height(48).padding(0).borderRadius(24).backgroundColor(Color.Transparent)
-        .accessibilityText(uiText('模型连接', this.locale)).enabled(!!this.digest && !this.requestBusy())
+        .accessibilityText(uiText('模型连接', this.locale)).bindTips(uiText('模型连接', this.locale))
+        .enabled(!!this.digest && !this.requestBusy())
         .onClick(() => this.showConnection())
       Button({ type: ButtonType.Normal }) { this.ComposerIcon(0xf08a, 19, this.muted) }
         .id('codex-close').width(48).height(48).padding(0).borderRadius(24).backgroundColor(Color.Transparent)
-        .accessibilityText(uiText('翻回外观设置', this.locale))
+        .accessibilityText(uiText('翻回外观设置', this.locale)).bindTips(uiText('翻回外观设置', this.locale))
         .onClick(() => { if (this.flushDraft()) { this.onClose(); } })
     }.width('100%')
   }
@@ -925,7 +953,7 @@ export struct CodexAssistant {
         if ((this.chat()?.links.length ?? 0) < 16) {
           Button({ type: ButtonType.Normal }) { this.ComposerIcon(0xe0b1, 18, this.accent) }
             .id('codex-add-card').width(48).height(48).padding(0).borderRadius(24).backgroundColor(Color.Transparent)
-            .accessibilityText(uiText('添加卡片引用', this.locale))
+            .accessibilityText(uiText('添加卡片引用', this.locale)).bindTips(uiText('添加卡片引用', this.locale))
             .enabled(this.canEditSessions()).onClick(() => this.toggleLinks())
         }
         if (!this.openKeyboardOnFocus && !this.chat()?.links.length && !this.choosing) {
@@ -938,12 +966,14 @@ export struct CodexAssistant {
                 .textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: 145 })
             }.id('codex-open-reference:' + link.id).height(34).padding({ left: 9, right: 1 })
               .backgroundColor(Color.Transparent).enabled(link.available && this.canEditSessions())
+              .bindTips(link.available ? uiText('打开引用卡片 · 本轮可按需读取', this.locale) : link.title)
               .onClick(() => {
                 if (this.canEditSessions() && this.currentCardTitle(link.id) !== undefined) { this.onOpenCard(link.id); }
               })
             Button({ type: ButtonType.Normal }) { this.ComposerIcon(0xe16a, 13, this.muted) }
               .id('codex-unlink:' + link.id).width(30).height(34).padding(0).backgroundColor(Color.Transparent)
               .accessibilityText(uiText('移除引用卡片', this.locale) + ' ' + link.title)
+              .bindTips(uiText('移除引用卡片', this.locale) + ' ' + link.title)
               .enabled(this.canEditSessions()).onClick(() => this.removeLink(link.id))
           }.id('codex-reference-chip:' + link.id).borderRadius(17).backgroundColor(alpha(this.accent, 0.1))
             .margin({ right: 4, bottom: 2 })
@@ -961,6 +991,11 @@ export struct CodexAssistant {
         .constraintSize({ minHeight: 42, maxHeight: 100 }).layoutWeight(1).enabled(this.canEditSessions())
         .enableKeyboardOnFocus(this.useSystemKeyboard())
         .customKeyboard(this.useSystemKeyboard() ? undefined : HardwareKeyboard)
+        .onAreaChange((): void => {
+          if (this.newSessionPrompt === id) {
+            setTimeout((): void => this.focusNewSessionPrompt(id), 32);
+          }
+        })
         .onChange((value: string, preview?: PreviewText): void => this.promptChanged(id, value, preview))
         .onKeyPreIme((event: KeyEvent): boolean => this.composerKey(id, event))
         .onKeyEvent((event: KeyEvent): boolean => this.composerKey(id, event))
@@ -968,7 +1003,8 @@ export struct CodexAssistant {
         .onBlur(() => { if (this.focusedInput === id) { this.focusedInput = ''; } })
       Button({ type: ButtonType.Normal }) { this.ComposerIcon(0xe45b, 16, this.muted) }
         .id('codex-long-edit').width(44).height(42).padding(0).borderRadius(21).backgroundColor(Color.Transparent)
-        .accessibilityText(uiText('展开输入框', this.locale)).enabled(this.canEditSessions() && !this.promptComposing)
+        .accessibilityText(uiText('展开输入框', this.locale)).bindTips(uiText('展开输入框', this.locale))
+        .enabled(this.canEditSessions() && !this.promptComposing)
         .onClick(() => this.openMessageDialog(id, this.question, true))
     }.width('100%').alignItems(VerticalAlign.Top)
   }
@@ -988,6 +1024,7 @@ export struct CodexAssistant {
           Text(this.label(this.action)).fontFamily(this.family).fontSize(12).fontColor(this.accent).margin({ left: 9 })
           Button({ type: ButtonType.Normal }) { this.ComposerIcon(0xe16a, 13, this.muted) }
             .id('codex-clear-action').accessibilityText(uiText('清除所选操作', this.locale))
+            .bindTips(uiText('清除所选操作', this.locale))
             .width(32).height(34).padding(0).backgroundColor(Color.Transparent).enabled(this.canEditSessions())
             .onClick(() => this.editPrompt(id, this.question, codexActions[0]))
         }.id('codex-selected-action').alignSelf(ItemAlign.Start).borderRadius(17).backgroundColor(alpha(this.accent, 0.1))
@@ -1002,6 +1039,7 @@ export struct CodexAssistant {
       Row() {
         Button({ type: ButtonType.Normal }) { this.ComposerIcon(0xeeab, 17, this.muted) }
           .id('codex-actions').accessibilityText(uiText('卡片操作', this.locale)).width(48).height(48).padding(0).borderRadius(24)
+          .bindTips(uiText('卡片操作', this.locale))
           .backgroundColor(Color.Transparent).enabled(this.canEditSessions() && !this.promptComposing).bindMenu(this.actionMenu(id))
         Button({ type: ButtonType.Normal }) {
           Row() {
@@ -1010,7 +1048,7 @@ export struct CodexAssistant {
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
             this.ComposerIcon(0xe098, 17, this.accent)
           }.width('100%')
-        }.id('codex-model-picker').accessibilityText(this.modelPickerLabel()).layoutWeight(1)
+        }.id('codex-model-picker').accessibilityText(this.modelPickerLabel()).bindTips(this.modelPickerLabel()).layoutWeight(1)
           .backgroundColor(Color.Transparent).height(48).padding({ left: 8, right: 8 }).enabled(!this.requestBusy())
           .onClick(() => this.openModelPicker(id))
         if (this.runningChat === id) {
@@ -1047,10 +1085,15 @@ export struct CodexAssistant {
         })
       Button({ type: ButtonType.Normal }) { this.ComposerIcon(0xe047, 20, this.muted) }
         .id('codex-new-session').width(48).height(48).padding(0).borderRadius(24).backgroundColor(Color.Transparent)
-        .accessibilityText(uiText('新建会话', this.locale)).enabled(this.canEditSessions()).onClick(() => this.createChat())
+        .accessibilityText(uiText('新建会话', this.locale)).bindTips(uiText('新建会话', this.locale))
+        .enabled(this.canEditSessions()).focusOnTouch(true)
+        .onFocus((): void => { this.newSessionFocused = true; })
+        .onBlur((): void => this.releaseNewSessionFocus())
+        .onClick(() => this.createChat())
       Button({ type: ButtonType.Normal }) { this.ComposerIcon(0xe402, 20, this.muted) }
         .id('codex-session-menu').width(48).height(48).padding(0).borderRadius(24).backgroundColor(Color.Transparent)
-        .accessibilityText(uiText('会话管理', this.locale)).enabled(this.canEditSessions()).bindMenu(this.sessionMenu())
+        .accessibilityText(uiText('会话管理', this.locale)).bindTips(uiText('会话管理', this.locale))
+        .enabled(this.canEditSessions()).bindMenu(this.sessionMenu())
     }.width('100%')
   }
 

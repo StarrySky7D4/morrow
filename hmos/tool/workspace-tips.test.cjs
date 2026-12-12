@@ -6,6 +6,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
 const { TipTexts, snapshot, plain, defaultDailyTipIds, tipCompletion, workspaceTipItems, replaceWorkspaceTips, moveTipItem,
+  maxTipTextLength, tipTextOverflow, moveTipRelative,
   decodeAppearancePreferences: decode, encodeAppearancePreferences: encode } = require('./appearance-preferences-test-harness.cjs');
 
 test('defaults use Flutter order and locale while custom tips remain literal', () => {
@@ -23,6 +24,56 @@ test('defaults use Flutter order and locale while custom tips remain literal', (
   assert.equal(workspaceTipItems(texts, 'footer', 'en')[0].text, '没有紧迫的事。给好奇心一点时间。');
   assert.equal(workspaceTipItems(texts, 'footer', 'en').length, 1);
   assert.equal(workspaceTipItems(replaceWorkspaceTips(texts, 'footer', [], ''), 'footer', 'ja').length, 10);
+});
+
+test('tip length preflight matches saved UTF-16 limits including separators, whitespace and embedded newlines', () => {
+  const defaults = new TipTexts();
+  const corner = workspaceTipItems(defaults, 'corner-tips', 'en')[0];
+  assert.match(corner.text, /\n/);
+  const atLimit = '😀'.repeat(maxTipTextLength / 2);
+  for (const scope of ['daily', 'footer', 'corner-tips']) {
+    const daily = scope === 'daily';
+    const first = daily ? '水' : corner.text;
+    const rest = 'x'.repeat(maxTipTextLength - first.length - 1);
+    for (const [lines, caption, overflow] of [
+      [[], atLimit, false],
+      [[atLimit], atLimit, false],
+      [[atLimit, ''], '', true],
+      [[first, rest], '', false],
+      [[first, rest + ' '], '', true],
+      [[' ', rest, first], '', true],
+      [['ok'], atLimit + '!', daily],
+    ]) {
+      const rows = Object.freeze(lines.map((text, i) => Object.freeze({ id: defaultDailyTipIds[i], text })));
+      assert.equal(tipTextOverflow(rows, daily, caption), overflow);
+      const save = () => replaceWorkspaceTips(defaults, scope, rows, caption);
+      if (overflow) assert.throws(save, /Invalid tip/);
+      else assert.doesNotThrow(save);
+      assert.deepEqual(rows.map(row => row.text), lines);
+    }
+  }
+});
+
+test('relative drops resolve stable IDs on both sides and preserve each row even with identical labels', () => {
+  const rows = Object.freeze(['a', 'b', 'c', 'd'].map(id => Object.freeze({ id, text: 'same' })));
+  for (const source of rows) for (const target of rows) for (const after of [false, true]) {
+    const expected = rows.slice();
+    if (source !== target) {
+      expected.splice(expected.indexOf(source), 1);
+      expected.splice(expected.indexOf(target) + Number(after), 0, source);
+    }
+    const result = moveTipRelative(rows, source.id, target.id, after);
+    assert.equal(result === rows, expected.every((row, i) => row === rows[i]));
+    assert.equal(result.length, rows.length);
+    expected.forEach((row, i) => assert.equal(result[i], row));
+  }
+  assert.equal(moveTipRelative(rows, 'old', 'a', true), rows);
+  assert.equal(moveTipRelative(rows, 'a', 'missing', false), rows);
+  assert.equal(moveTipRelative(rows, 'a', 'd', undefined), rows);
+  for (const id of ['a', 'b', 'd', '', ' ']) {
+    const invalid = [...rows, { id, text: 'stale row' }];
+    assert.equal(moveTipRelative(invalid, 'a', 'd', true), invalid);
+  }
 });
 
 test('daily row rename and reordering preserve completion identities and opaque metadata', () => {

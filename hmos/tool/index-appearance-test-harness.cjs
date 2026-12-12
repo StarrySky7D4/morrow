@@ -37,14 +37,14 @@ const fieldNames=['appearanceStatus','appearanceView','appearanceNamespace','app
   'textureRouteEpoch','texturePickerReturn','textureLinkOpen','studioClosing','studioExitFinish','settingsOpen','settingsPage','viewportWidth','showAppearance','sidebarExpanded',
   'hoveredSection','settingsTransitionBusy','settingsPaneVisible','deleteNotice','deleteNoticeTimer','codexFace','codexDropHovered',
   'locale','daily','materials','visualStyle','styleDepth','tipTexts','tipDraft','tipCaption','tipEpoch','tipSaveError','tipFocused','materialSaving',
-  'tipChanged','useDefaultTips','useDefaultCaption','materialDraft','settingsRoutes','settingsOpeners','settingsShown','tipRowAreas','draggedTip'];
+  'tipChanged','useDefaultTips','useDefaultCaption','materialDraft','settingsRoutes','settingsOpeners','settingsShown','tipRevision'];
 const methodNames=['start','setWorkspaceCards','appearanceOwner','appearanceOwned','prepareLibraryAppearance','appearanceModel','refreshAppearanceState','waitAppearanceForeground','applyAppearance','restoreAppearance',
   'appearanceUiValue','previewAppearanceInput','persistAppearance','recoverAppearance','saveAppearancePreview','revokeFontRoute','appearanceForBackup',
   'revokeTextureRoute','backgroundModeChanged','themeOverridesMaterials','textureShouldPlay','textureRouteOpen','canEditTexture','openTextureLink','applyTextureLink',
   'closeTextureLink','studioDialogsAnimate','beginStudioExit','finishStudioExit','releaseStudioInput',
   'importTexture','syncTextureCanvas','texturePlaybackFailed',
   'aboutToAppear','aboutToDisappear','clearDeleteNotice','cancelWorkspaceRestore','stopWorkspaceReveal','foregroundChanged','t','tipSettingsRoute','canEditTipDraft','canApplyTipSettings','saveTipSettings',
-  'loadTipDraft','resetTipDraft','editTipText','tipRow','updateTipDraft','moveTip','removeTip','popSettings',
+  'loadTipDraft','resetTipDraft','editTipText','tipRow','updateTipDraft','addTip','moveTip','removeTip','reorderTip','tipTooLong','popSettings',
   'animateWorkspacePanels','toggleSidebar','toggleAppearancePanel','liquidMotionEnabled','SettingsSlider',
   'appearancePaneActive','appearanceControlId',
   'languageChoice','languageName','systemLanguageChanged','selectLanguage'];
@@ -116,7 +116,7 @@ function harness(options={}) {
     return {ok:true, library_scope, library_appearance:options.readWindowsAppearance?.(),
       appearance_snapshot:options.appearanceSnapshot};
   }};
-  const globals={exports:{},...actual,preferences,accessibility,util:{generateRandomUUID(){return'appearance-page-'+(++uuid);}},MusicWorkbench,ThemeWorkbench,AttachmentFiles,AttachmentOpen,TextureFiles,
+  const globals={exports:{},...actual,preferences,accessibility,util:{generateRandomUUID(compact){return compact?(++uuid).toString(16).padStart(32,'0'):'appearance-page-'+(++uuid);}},MusicWorkbench,ThemeWorkbench,AttachmentFiles,AttachmentOpen,TextureFiles,
     readBuiltinState: options.readBuiltinState ?? (async () => ({writable:true})),
     Command,workbench,CodexHistory,CodexWorkspace,CardChangesWatch,NavPathStack:TestNavPathStack,libraryProtectionNotice:error=>error,
     applicationFontFiles:()=>({settings:{subscribe:()=>()=>{}}}),

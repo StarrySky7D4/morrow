@@ -37,7 +37,7 @@ function page(patch = {}) {
     keyboardMenuAnchor: '', businessWorking: false, section: '概览', search: '', capture: '', daily: [], showAppearance: true,
     settingsRoutes: new TestNavPathStack(), settingsOpeners: [],
     queryPhase: 'ready', queryRefreshing: false, workspaceCards: { indexOf: () => 0 },
-    cards: [], materials: [], mode: '磨砂', glassOpacity: 76, locale: 'zh', tipTexts: new TipTexts(), tipRowAreas: new Map(), tipEpoch: 0,
+    cards: [], materials: [], mode: '磨砂', glassOpacity: 76, locale: 'zh', tipTexts: new TipTexts(), tipRevision: 0, tipEpoch: 0,
     musicView: { lyricsOpen: false, canWrite: true, library: { show_lyrics: false } },
     t: name => name, label: name => name, businessPending: () => false,
     getUIContext: () => ({ getFocusController: () => ({ clearFocus: () => actions.push(['clear-focus']) }) }),

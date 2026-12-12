@@ -27,6 +27,7 @@ function chromeSource() {
   assert.deepEqual(file.parseDiagnostics, []);
   const component = file.statements.find(n => n.name?.text === 'CodexAssistant');
   const methods = ['useSystemKeyboard', 'canEditSessions', 'requestBusy', 'chat', 'activeChats', 'ComposerIcon',
+    't', 'message', 'save', 'useCurrentChat', 'createChat', 'selectChat', 'focusNewSessionPrompt', 'releaseNewSessionFocus', 'activityChanged',
     'ConversationHeader', 'referenceChips', 'removeLink', 'References', 'ComposerField', 'modelPickerLabel', 'Compose',
     'sessionLabel', 'SessionBar', 'build'];
   const bodies = methods.map(name => {
@@ -54,6 +55,7 @@ vm.runInNewContext(compile(source('model/UiStrings.ets')), { exports: translatio
 
 function mount(props = {}) {
   const nodes = [], actions = [];
+  let sequence = 0;
   const keys = new Map();
   let parent;
   function record(type, value) {
@@ -70,7 +72,10 @@ function mount(props = {}) {
     if (type === 'StyledInputFrame') chain.children(value.content);
     return chain;
   }
+  const frames = [];
   const globals = { exports: {}, ...translations, codexActions: ['ask'], alpha: color => color,
+    setTimeout: callback => frames.push(callback),
+    newCodexChat: () => ({ id: 'new-' + (++sequence), title: '', links: [], turns: [] }),
     ForEach: (items, draw, key) => items.forEach(item => {
       if (key) keys.set(item.id, key(item));
       draw(item);
@@ -82,14 +87,18 @@ function mount(props = {}) {
     'FlexWrap', 'ItemAlign', 'Alignment', 'BarState', 'MaxLinesMode']) globals[name] = {};
   vm.runInNewContext(chrome, globals);
   const view = Object.assign(new globals.exports.Chrome(), {
-    locale: 'zh', active: true, catalog: { ready: true }, digest: 'fixture', action: 'ask', cardListRevision: 0,
+    locale: 'zh', active: true, alive: true, catalog: { ready: true }, digest: 'fixture', action: 'ask', cardListRevision: 0,
     journal: { current: 'active', chats: [{ id: 'active', title: '', links: [], turns: [] }, { id: 'old', archived: true }] },
     openKeyboardOnFocus: true, question: 'draft', assistant: () => true, selectedConnection: () => undefined,
     canConfirmSend: () => true, flushDraft: () => true, onClose: () => actions.push('back'),
     sessionMenu: () => ['manage'], actionMenu: id => [id], showConnection: () => actions.push('connect'),
-    createChat: () => actions.push('new'), openModelPicker: id => actions.push(['model', id]),
-    openMessageDialog: (...args) => actions.push(args), workspace: { stop: () => actions.push('stop') },
-    getUIContext: () => ({ getFocusController: () => ({ clearFocus: () => actions.push('blur') }) }),
+    cancelDraftWrite() {}, clearSendReview() {}, closeLinkPicker() {}, readCurrentTurns() {}, initialChanged() {},
+    closeSessionDialog() {}, closeMessageDialog() {}, closeModelPicker() {}, closeConnection() {},
+    openModelPicker: id => actions.push(['model', id]), openMessageDialog: (...args) => actions.push(args),
+    workspace: { stop: () => actions.push('stop'), save: next => { view.journal = next; actions.push(['save', next.current]); } },
+    getUIContext: () => ({ getFocusController: () => ({
+      clearFocus: () => actions.push('blur'), requestFocus: id => actions.push(['focus', id])
+    }) }),
     updateKeyboardLayout: active => actions.push(['keyboard', active])
   }, props);
   const render = () => { nodes.length = 0; keys.clear(); view.build(); };
@@ -98,11 +107,12 @@ function mount(props = {}) {
   function icon(id, label, code, size) {
     const button = byId(id);
     assert.equal(button.accessibilityText, label);
+    if (id !== 'stop') assert.equal(button.bindTips, label);
     const glyph = nodes.find(n => n.fontFamily === 'MorrowIcons' && (n.parent === button || n.parent?.parent === button));
     assert.deepEqual([glyph.value.codePointAt(0), glyph.fontSize, glyph.accessibilityLevel], [code, size, 'no']);
     return button;
   }
-  return { view, nodes, actions, keys, byId, icon, render };
+  return { view, nodes, actions, keys, byId, icon, render, frame: () => frames.splice(0).forEach(run=>run()) };
 }
 
 test('the compact header uses the Flutter conversation title and a guarded flip back to appearance', () => {
@@ -135,17 +145,86 @@ test('wide keyboard control clears focus and updates the icon and label together
 test('session and composer icons keep their real targets and disable editing during composition', () => {
   const { icon, view, render, byId, actions } = mount({ selectedConnection: () => ({ model: 'chosen' }) });
   assert.equal(byId('sessions').value, '新会话');
-  icon('new-session', '新建会话', 0xe047, 20).onClick();
   assert.deepEqual(icon('session-menu', '会话管理', 0xe402, 20).bindMenu, ['manage']);
   icon('add-card', '添加卡片引用', 0xe0b1, 18);
   icon('long-edit', '展开输入框', 0xe45b, 16).onClick();
   assert.deepEqual(icon('actions', '卡片操作', 0xeeab, 17).bindMenu, ['active']);
   icon('model-picker', '选择模型 · chosen', 0xe098, 17).onClick();
-  assert.deepEqual(actions, ['new', ['active', 'draft', true], ['model', 'active']]);
+  icon('new-session', '新建会话', 0xe047, 20).onClick();
+  assert.deepEqual(actions, [['active', 'draft', true], ['model', 'active'], ['save', 'new-1']]);
   view.promptComposing = true;
   render();
   assert.equal(byId('long-edit').enabled, false);
   assert.equal(byId('actions').enabled, false);
+});
+
+test('a touch can create the session before the button receives focus, but blur still cancels delivery', () => {
+  for (const when of ['before', 'after', 'blur', 'never']) {
+    const h = mount({ openKeyboardOnFocus: false });
+    const button = h.byId('new-session');
+    button.onClick(); h.render();
+    if (when === 'before') button.onFocus();
+    h.byId('prompt').onAreaChange();
+    if (when === 'after' || when === 'blur') button.onFocus();
+    if (when === 'blur') button.onBlur();
+    h.frame();
+    assert.deepEqual(h.actions.slice(1), ['before', 'after'].includes(when) ? [['focus','codex-prompt']] : []);
+  }
+});
+
+test('new conversation hands focus to the field on its first layout only, never to the previous draft', () => {
+  const { view, byId, render, actions, frame } = mount({ openKeyboardOnFocus: false });
+  const old = byId('prompt'), button = byId('new-session');
+  assert.equal(button.focusOnTouch, true);
+  button.onFocus();
+  button.onClick();
+  assert.equal(view.question, '');
+  old.onAreaChange();
+  render();
+  assert.deepEqual(actions, [['save', 'new-1']]);
+  const first = byId('prompt');
+  first.onAreaChange(); first.onAreaChange(); frame();
+  assert.deepEqual(actions, [['save', 'new-1'], ['focus', 'codex-prompt']]);
+  button.onBlur();
+  button.onFocus();
+  button.onClick(); render();
+  const second = byId('prompt');
+  button.onClick(); render();
+  second.onAreaChange(); byId('prompt').onAreaChange(); frame();
+  assert.deepEqual(actions.slice(2), [['save', 'new-2'], ['save', 'new-3'], ['focus', 'codex-prompt']]);
+});
+
+test('new conversation never opens the system keyboard or steals focus on navigation or late layout', () => {
+  for (const [initial, change] of [
+    [{ openKeyboardOnFocus: true }], [{ softKeyboard: true }],
+    [{}, h => { h.view.softKeyboard = true; }],
+    [{}, h => { h.view.openKeyboardOnFocus = true; }],
+    [{}, h => { h.byId('new-session').onBlur(); h.byId('new-session').onFocus(); }],
+    [{}, h => { h.view.selectChat('active'); h.view.selectChat('new-1'); }],
+    [{}, h => { h.view.active = false; h.view.activityChanged(); h.view.active = true; h.view.activityChanged(); }],
+    [{}, h => { h.view.alive = false; }],
+    [{}, h => { h.view.sessionDialog = {}; }],
+    [{}, h => { h.view.focusedInput = 'reference'; }],
+    [{}, h => { h.view.promptComposing = true; }],
+  ]) {
+    const h = mount({ openKeyboardOnFocus: false, ...initial });
+    h.byId('new-session').onFocus(); h.byId('new-session').onClick(); h.render();
+    assert.equal(h.view.journal.current, 'new-1');
+    change?.(h);
+    h.byId('prompt').onAreaChange(); h.frame();
+    assert.ok(!h.actions.some(action => action[0] === 'focus'));
+  }
+});
+
+test('failed draft flush or session save leaves the previous prompt and focus untouched', () => {
+  for (const failure of [{ flushDraft: () => false }, { workspace: { save() { throw Error('write'); } } }]) {
+    const h = mount({ openKeyboardOnFocus: false, ...failure });
+    h.byId('new-session').onFocus(); h.byId('new-session').onClick(); h.render();
+    h.byId('prompt').onAreaChange(); h.frame();
+    assert.equal(h.view.journal.current, 'active');
+    assert.equal(h.view.question, 'draft');
+    assert.deepEqual(h.actions, []);
+  }
 });
 
 test('running requests keep the stop button and lock model and connection changes', () => {
@@ -173,6 +252,7 @@ test('linked chips track renames and deletion while the original consent snapsho
   const title = () => nodes.find(node => node.type === 'Text' && node.parent === button()).value;
   assert.deepEqual(lookedUp, ['one']);
   assert.equal(title(), 'Live name');
+  assert.equal(button().bindTips, '打开引用卡片 · 本轮可按需读取');
   assert.equal(button().enabled, true);
   const firstKey = keys.get('one');
   assert.ok(firstKey && !firstKey.includes(snapshot.source));
@@ -186,6 +266,7 @@ test('linked chips track renames and deletion while the original consent snapsho
   assert.notEqual(renamedKey, firstKey);
   assert.equal(title(), 'Renamed');
   assert.equal(byId('unlink:one').accessibilityText, '移除引用卡片 Renamed');
+  assert.equal(byId('unlink:one').bindTips, '移除引用卡片 Renamed');
   titles.delete('one');
   button().onClick(); // Deletion can precede the next rendered frame.
   assert.deepEqual(opened, ['one']);
@@ -193,6 +274,7 @@ test('linked chips track renames and deletion while the original consent snapsho
   render();
   assert.notEqual(keys.get('one'), renamedKey);
   assert.equal(title(), snapshot.title);
+  assert.equal(button().bindTips, snapshot.title);
   assert.equal(button().enabled, false);
   assert.equal(byId('unlink:one').enabled, true);
   assert.equal(chat.links[0], snapshot);

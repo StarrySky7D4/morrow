@@ -1,4 +1,4 @@
-import { TipItem, TipTexts, defaultDailyTipIds, normalizeTipTexts } from './Appearance';
+import { TipItem, TipTexts, defaultDailyTipIds, maxTipTextLength, normalizeTipTexts } from './Appearance';
 import { uiText } from './UiStrings';
 
 const cornerDefaults: string[] = [
@@ -45,10 +45,36 @@ export function replaceWorkspaceTips(texts: TipTexts, id: string, rows: TipItem[
   return normalizeTipTexts(next);
 }
 
+export function tipTextOverflow(rows: TipItem[], daily: boolean, caption: string): boolean {
+  // Match normalizeTipTexts before trimming. Count the separators without
+  // joining the entire draft on each edit. The closing note has its own limit.
+  if (daily && caption.length > maxTipTextLength) { return true; }
+  let length = Math.max(0, rows.length - 1);
+  for (const row of rows) {
+    length += row.text.length;
+    if (length > maxTipTextLength) { return true; }
+  }
+  return false;
+}
+
 export function moveTipItem(rows: TipItem[], id: string, to: number): TipItem[] {
   const from = rows.findIndex((row: TipItem) => row.id === id);
   if (from < 0 || to < 0 || to >= rows.length || to === from) { return rows; }
   const next = rows.slice();
   next.splice(to, 0, next.splice(from, 1)[0]);
   return next;
+}
+
+export function moveTipRelative(rows: TipItem[], source: string, target: string, after: boolean): TipItem[] {
+  if (source === target || typeof after !== 'boolean') { return rows; }
+  const positions = new Map<string, number>();
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (!row || typeof row.id !== 'string' || !row.id.trim() || positions.has(row.id)) { return rows; }
+    positions.set(row.id, i);
+  }
+  const from = positions.get(source), to = positions.get(target);
+  if (from === undefined || to === undefined) { return rows; }
+  // Removing the source shifts a later target one slot to the left.
+  return moveTipItem(rows, source, to - (from < to ? 1 : 0) + (after ? 1 : 0));
 }
