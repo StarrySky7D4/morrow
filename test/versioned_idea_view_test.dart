@@ -11,6 +11,7 @@ VersionedContentRecord _record({
   List<VersionedTask> tasks = const [],
   List<VersionedAsset> assets = const [],
   VersionedOrigin? origin,
+  List<String> retiredTaskIds = const [],
   int completeCount = 0,
   int incompleteCount = 0,
   int ambiguousCount = 0,
@@ -34,7 +35,7 @@ VersionedContentRecord _record({
   completed: completed,
   tasks: tasks,
   origin: origin,
-  retiredTaskIds: const [],
+  retiredTaskIds: retiredTaskIds,
   projectedStage: projectedStage,
   completeCount: completeCount,
   incompleteCount: incompleteCount,
@@ -51,6 +52,7 @@ void main() {
       completed: ['same'],
       completeCount: 2,
     );
+    expect(VersionedIdeaView.forWorkspace(source), isNull);
     final view = VersionedIdeaView.fromRecord(source);
     expect(view.source, same(source));
     expect(view.formatVersion, 1);
@@ -119,6 +121,13 @@ void main() {
         ambiguousCount: 2,
       );
       final view = VersionedIdeaView.fromRecord(source);
+      final workspace = VersionedIdeaView.forWorkspace(source)!;
+      expect(workspace.source, same(source));
+      expect(
+        workspace.tasks.cast<IdentifiedIdeaTaskView>().map((row) => row.taskId),
+        ['task-a', 'task-b'],
+      );
+      expect(() => workspace.tasks.clear(), throwsUnsupportedError);
       expect(view.formatVersion, 2);
       expect(view.projectedStage, source.projectedStage);
       expect(view.origin, same(origin));
@@ -136,6 +145,57 @@ void main() {
       expect(() => view.tasks.add(first), throwsUnsupportedError);
     },
   );
+
+  test('workspace and full display reject the same malformed records', () {
+    void reject(VersionedContentRecord record, String message) {
+      final error = throwsA(
+        isA<FormatException>().having((e) => e.message, 'message', message),
+      );
+      expect(() => VersionedIdeaView.forWorkspace(record), error);
+      expect(() => VersionedIdeaView.fromRecord(record), error);
+    }
+
+    const task = VersionedTask(
+      id: 'task',
+      text: 'label',
+      completion: VersionedTaskCompletion.incomplete,
+      legacyCompleted: false,
+      legacyDuplicates: 0,
+    );
+    final asset = VersionedAsset(
+      id: 'asset',
+      name: 'content.bin',
+      kind: 'file',
+      bytes: BigInt.one,
+    );
+    for (final format in [1, 2]) {
+      reject(
+        _record(formatVersion: format, completeCount: -1),
+        'Invalid versioned card display metadata',
+      );
+      reject(
+        _record(formatVersion: format, assets: [asset, asset]),
+        'Invalid versioned card asset',
+      );
+    }
+    for (final legacy in [
+      _record(formatVersion: 1, tasks: [task]),
+      _record(formatVersion: 1, retiredTaskIds: ['old']),
+      _record(formatVersion: 1, ambiguousCount: 1),
+      _record(formatVersion: 1, todos: ['uncounted']),
+    ]) {
+      reject(legacy, 'Invalid legacy card display shape');
+    }
+    reject(
+      _record(formatVersion: 2, completed: ['legacy']),
+      'Invalid TaskId card display shape',
+    );
+    reject(
+      _record(formatVersion: 2, tasks: [task, task], incompleteCount: 2),
+      'Invalid display TaskId',
+    );
+    reject(_record(formatVersion: 3), 'Unsupported card display format');
+  });
 
   test('invalid display shape and out-of-range asset length fail closed', () {
     expect(

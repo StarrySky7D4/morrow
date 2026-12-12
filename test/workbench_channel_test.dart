@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:typed_data';
+
 import 'package:capnproto_dart/capnproto_dart.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:morrow_studio/plugins/generated/host.capnp.dart' as host;
 import 'package:morrow_studio/plugins/generated/content_api.capnp.dart'
     as content;
 import 'package:morrow_studio/plugins/generated/identity.dart' as contract;
+import 'package:morrow_studio/plugins/versioned_idea_view.dart';
 import 'package:morrow_studio/plugins/workbench_channel.dart';
 import 'package:morrow_studio/plugins/workbench_native.dart';
 
@@ -20,6 +22,7 @@ final class Peer implements WorkbenchChannel {
   int reads = 0, closes = 0;
   bool failSend = false;
   bool includeCard = false, deleted = false;
+  void Function(content.CardBuilder)? configureCard;
   final actions = <host.Action>[];
   final chunks = <Uint8List>[];
   void Function(Uint8List)? onReply;
@@ -37,9 +40,8 @@ final class Peer implements WorkbenchChannel {
   Future<int> get exitCode => exited.future;
   @override
   Future<void> send(Uint8List bytes) async {
-    final request = MessageReader.deserialize(
-      bytes,
-    ).getRoot(host.requestFactory);
+    final request = MessageReader.deserialize(bytes)
+        .getRoot(host.requestFactory);
     actions.add(request.action!);
     if (failSend) throw StateError('send outcome unknown');
     final message = MessageBuilder();
@@ -77,6 +79,7 @@ final class Peer implements WorkbenchChannel {
           card.deleted = true;
           card.deletedAtBigInt = BigInt.one;
         }
+        configureCard?.call(card);
         reply.payload = inner.serialize();
       case host.Action.pluginState:
         reply.revisionBigInt = revision;
@@ -198,6 +201,88 @@ void main() {
       }
     });
   }
+
+  test('workspace retains legacy labels and switches to TaskIds', () async {
+    final peer = Peer();
+    final owner = await RustWorkbench.connect(peer);
+    try {
+      peer.includeCard = true;
+      peer.configureCard = (card) {
+        final todos = card.initTodos(3);
+        todos[0] = todos[1] = 'same';
+        todos[2] = 'pending';
+        card.initCompleted(1)[0] = 'same';
+        card.completeCount = 2;
+        card.incompleteCount = 1;
+      };
+      final legacy = (await owner.loadWorkspaceContent()).single;
+      expect(legacy.contentRevision, peer.revision);
+      expect(legacy.versioned, isNull);
+      expect(legacy.todos, ['same', 'same', 'pending']);
+      expect(legacy.completed, {'same'});
+      expect(legacy.legacyCompletedCount, 2);
+      legacy.completed.add('pending');
+      expect(legacy.legacyAllComplete, isTrue);
+      legacy.attachments.clear();
+
+      peer.revision += BigInt.one;
+      peer.configureCard = (card) {
+        card.formatVersion = 2;
+        final task = card.initTasks(1)[0];
+        task.id = 'new-id';
+        task.text = 'same';
+        task.completion = 2;
+        card.ambiguousCount = 1;
+      };
+      final modern = (await owner.loadWorkspaceContent()).single;
+      expect(modern.contentRevision, peer.revision);
+      expect(modern.todos, isEmpty);
+      expect(modern.completed, isEmpty);
+      final task = modern.versioned!.tasks.single as IdentifiedIdeaTaskView;
+      expect(task.taskId, 'new-id');
+      expect(task.needsExplicitDecision, isTrue);
+      expect(modern.attachments, isNot(same(legacy.attachments)));
+      modern.attachments.clear();
+      expect(peer.reads, 2);
+    } finally {
+      await owner.close();
+    }
+  });
+
+  test(
+    'workspace rejects invalid assets before export in both formats',
+    () async {
+      final peer = Peer();
+      final owner = await RustWorkbench.connect(peer);
+      try {
+        peer.includeCard = true;
+        for (final format in [1, 2]) {
+          peer.revision += BigInt.one;
+          peer.configureCard = (card) {
+            card.formatVersion = format;
+            final asset = card.initAssets(1)[0];
+            asset.id = 'asset';
+            asset.name = '';
+            asset.kind = 'file';
+          };
+          await expectLater(
+            owner.loadWorkspaceContent(),
+            throwsA(
+              isA<FormatException>().having(
+                (e) => e.message,
+                'message',
+                'Invalid versioned card asset',
+              ),
+            ),
+          );
+        }
+        expect(peer.reads, 2);
+        expect(peer.actions, isNot(contains(host.Action.exportFile)));
+      } finally {
+        await owner.close();
+      }
+    },
+  );
 
   test(
     'stable workspace revisions publish once and preserve tombstones',
