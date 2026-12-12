@@ -299,10 +299,13 @@ fn genuine_prepared_native_package_token_drop_and_context_drop_reconcile_origina
     let (_temp, mut runtime, mut manager, mut slot, host, digest, revisions) = ordinary();
     let binding = runtime.binding();
     let ledger = super::super::context_lifecycle::ContextLifecycleLedger::new(binding);
+    // Both preparations share the original session authority and its clock,
+    // just like successive tasks on the same WorkbenchState.
+    let start = Instant::now() - Duration::from_millis(10);
     // Dropping an unconsumed opaque package token must keep the actual connection.
     let mut preparation = AgentPreparation::with_catalog(
         &mut runtime,
-        Instant::now() - Duration::from_millis(10),
+        start,
         Some(&mut manager),
         Some(&mut slot),
         vec![],
@@ -329,6 +332,7 @@ fn genuine_prepared_native_package_token_drop_and_context_drop_reconcile_origina
     );
     assert!(preparation.debt.native_session_package.is_some());
     assert!(preparation.debt.retained_context.is_some());
+    let previous_time = preparation.now();
     let mut debt = preparation.into_debt(None);
     debt.cleanup(&mut runtime).unwrap();
     assert!(!ledger.outstanding());
@@ -341,13 +345,14 @@ fn genuine_prepared_native_package_token_drop_and_context_drop_reconcile_origina
     // cannot restore the old grant or its one-shot native factory.
     let mut preparation = AgentPreparation::with_catalog(
         &mut runtime,
-        Instant::now() - Duration::from_millis(20),
+        start,
         Some(&mut manager),
         Some(&mut slot),
         vec![],
         host,
         ledger.clone(),
     );
+    assert!(preparation.now() >= previous_time);
     let executor = prepare_executor(&mut preparation);
     let expires = preparation.expires_after(30_000).unwrap();
     let token = preparation
