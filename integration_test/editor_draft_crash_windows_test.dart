@@ -79,7 +79,15 @@ Future<WorkbenchOwnerPreview> _recoverOwner(
       .session!;
   expect(session.owner, isNotNull);
   await tapVisible(tester, _key('preview-owner-recovery'));
-  await tapVisible(tester, _key('recover-owner'));
+  final recover = _key('recover-owner');
+  await waitForUi(
+    tester,
+    () =>
+        recover.evaluate().length == 1 &&
+        tester.widget<OutlinedButton>(recover).onPressed != null,
+    reason: 'resource preview authorizes explicit owner recovery',
+  );
+  await tapVisible(tester, recover);
   final confirm = _key('confirm-owner-recovery');
   final check = find.descendant(
     of: find.byType(AlertDialog),
@@ -172,9 +180,19 @@ Future<EditorDraftRecord> _openReview(
   WidgetTester tester,
   Map<String, dynamic> seed,
 ) async {
-  await tapVisible(tester, _key('editor-recovery-open'));
-  await tapVisible(tester, _key('editor-recovery-menu-drafts'));
-  await tapVisible(tester, _key('draft-journal-${seed['draft_id']}'));
+  for (final id in [
+    'editor-recovery-open',
+    'editor-recovery-menu-drafts',
+    'draft-journal-${seed['draft_id']}',
+  ]) {
+    final target = _key(id);
+    await waitForUi(
+      tester,
+      () => target.evaluate().length == 1,
+      reason: 'original draft review control $id',
+    );
+    await tapVisible(tester, target);
+  }
   final dialog = find.byType(NewIdeaDialog);
   await waitForUi(
     tester,
