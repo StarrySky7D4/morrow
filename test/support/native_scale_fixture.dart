@@ -104,18 +104,44 @@ class NativeScaleFixture {
       }
     }
 
+    // Keep the primary failure if the original connection also fails to close.
+    Future<void> withClose(
+      RustWorkbench host,
+      String label,
+      Future<void> Function() action,
+    ) async {
+      var completed = false;
+      try {
+        await action();
+        completed = true;
+      } finally {
+        try {
+          await host.close();
+        } catch (error) {
+          result['close_failure'] = error.toString();
+          result['close_failure_type'] = error.runtimeType.toString();
+          if (completed) {
+            phase = label;
+            rethrow;
+          }
+        }
+      }
+    }
+
     try {
       await log({'library': library.path, 'requested_cards': cards});
       final writer = await timed('initial_open', () => open(library));
-      try {
+      await withClose(writer, 'writer_close', () async {
         if (!writer.writable) throw StateError('Host is not writable');
         late Idea last;
         await timed('create', () async {
           for (var i = 0; i < cards; i++) {
+            final operation = 'create-${_id(i)}';
+            result['pending_operation'] = operation;
             last = await writer.apply(
               PluginAction.create,
               _card(i),
-              operation: 'create-${_id(i)}',
+              operation: operation,
             );
             if (last.id != _id(i) ||
                 last.contentRevision != BigInt.one ||
@@ -123,6 +149,7 @@ class NativeScaleFixture {
                 !last.completed.contains('Read')) {
               throw StateError('Unexpected create result for ${_id(i)}');
             }
+            result.remove('pending_operation');
             result['created_cards'] = i + 1;
             if ((i + 1) % 1000 == 0 || i + 1 == cards) {
               await log({'created_cards': i + 1});
@@ -131,6 +158,7 @@ class NativeScaleFixture {
         });
         result['tasks'] = cards * 2;
         last.description += _marker;
+        result['pending_operation'] = 'save-last';
         final saved = await timed(
           'save',
           () => writer.apply(
@@ -145,6 +173,7 @@ class NativeScaleFixture {
             !saved.description.contains(_marker)) {
           throw StateError('Edited content was not confirmed');
         }
+        result.remove('pending_operation');
         await log({'saved': saved.id, 'revision': 2});
         if (migrations != 0) {
           await timed('migration', () async {
@@ -156,6 +185,7 @@ class NativeScaleFixture {
               if (plan.id != id || plan.sourceRevision != baseline) {
                 throw StateError('Unexpected migration source for $id');
               }
+              result['pending_operation'] = plan.operation;
               final migrated = await content.migrate(plan);
               final receipt = migrated.receipt;
               final current = migrated.current;
@@ -169,13 +199,12 @@ class NativeScaleFixture {
                   current.tasks.length != 2) {
                 throw StateError('Unconfirmed task migration for $id');
               }
+              result.remove('pending_operation');
               result['migrated_cards'] = i + 1;
             }
           });
         }
-      } finally {
-        await writer.close();
-      }
+      });
       final bytes = await db.length();
       if (bytes == 0) throw StateError('Empty fixture database');
       result['database_bytes_after_seed'] = bytes;
@@ -186,7 +215,7 @@ class NativeScaleFixture {
       // The second query has a fresh identity to avoid historical replay.
       for (final width in ['narrow', 'wide']) {
         final reader = await timed('${width}_open', () => open(library));
-        try {
+        await withClose(reader, '$width-close', () async {
           for (final pass in ['first', 'warm']) {
             phase = '$width-$pass';
             final sample = await _query(reader, width, pass);
@@ -194,9 +223,8 @@ class NativeScaleFixture {
             await log(sample);
             if (sample['status'] != 'ok') break;
           }
-        } finally {
-          await reader.close();
-        }
+        });
+        if (queries.last['status'] == 'unknown') break;
       }
       result['queries_passed'] =
           queries.length == 4 &&
@@ -204,6 +232,7 @@ class NativeScaleFixture {
       return result;
     } catch (error) {
       result['failed_phase'] = phase;
+      result['failure_type'] = error.runtimeType.toString();
       result['failure'] = error.toString();
       rethrow;
     } finally {

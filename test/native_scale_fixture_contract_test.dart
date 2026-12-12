@@ -16,6 +16,8 @@ class _Host extends Fake implements RustWorkbench {
   var closes = 0;
   Object? wideError;
   bool failSave = false;
+  bool failClose = false;
+  bool failNarrow = false;
   bool omitBroadHit = false;
 
   Future<RustWorkbench> open(Directory library) async {
@@ -37,6 +39,7 @@ class _Host extends Fake implements RustWorkbench {
   @override
   Future<void> close() async {
     closes++;
+    if (failClose) throw StateError('owner close unconfirmed');
   }
 
   @override
@@ -78,6 +81,7 @@ class _Host extends Fake implements RustWorkbench {
     String? operation,
   }) async {
     operations.add(operation!);
+    if (text.isNotEmpty && failNarrow) throw StateError('reply lost');
     if (text.isEmpty && wideError != null) throw wideError!;
     return [
       for (final row in rows.values)
@@ -263,4 +267,52 @@ void main() {
       expect(host.closes, 1);
     },
   );
+  test(
+    'a lost reply and close failure retain both errors and one operation',
+    () async {
+      final host = _Host()
+        ..failSave = true
+        ..failClose = true;
+      await expectLater(
+        run(host),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'primary error',
+            'unknown save outcome',
+          ),
+        ),
+      );
+      final result = await report();
+      expect(result['failed_phase'], 'save');
+      expect(result['failure'], contains('unknown save outcome'));
+      expect(result['close_failure'], contains('owner close unconfirmed'));
+      expect(result['pending_operation'], 'save-last');
+      expect(result['library_ready'], isFalse);
+      expect(host.operations.where((op) => op == 'save-last'), hasLength(1));
+      expect(host.closes, 1);
+    },
+  );
+
+  test(
+    'unconfirmed close after successful writes is not a failed save',
+    () async {
+      final host = _Host()..failClose = true;
+      await expectLater(run(host), throwsStateError);
+      final result = await report();
+      expect(result['failed_phase'], 'writer_close');
+      expect(result.containsKey('pending_operation'), isFalse);
+      expect(result['library_ready'], isFalse);
+      expect(host.opened, hasLength(1));
+    },
+  );
+
+  test('no second query or reopen after a lost first query reply', () async {
+    final host = _Host()..failNarrow = true;
+    final result = await run(host);
+    expect(result['queries_passed'], isFalse);
+    expect((result['queries'] as List).single['status'], 'unknown');
+    expect(host.opened, hasLength(2));
+    expect(host.operations.last, 'c10-narrow-first');
+  });
 }
