@@ -48,6 +48,7 @@ fn part_type(phase: query_plan_v2::Phase) -> &'static str {
     }
 }
 struct Capture<'a> {
+    preparation: morrow_plugin_runtime::replay::ObservationPreparation,
     host: &'a mut WorkbenchState,
     snapshot: CardReadSnapshot,
     state: State,
@@ -212,16 +213,20 @@ impl query_plan_v2::Backend for Capture<'_> {
                 input: query_v2_codec::encode_request(&request)?,
             },
         )?;
-        let result = self.host.pool.record_transform_observation(
-            self.host
-                .manager
-                .as_ref()
-                .ok_or("plugin manager unavailable")?,
-            &mut self.host.host,
-            self.host.plugin.as_ref().ok_or("plugin unavailable")?,
-            &input,
-            self.remaining,
-        );
+        let result = self
+            .host
+            .pool
+            .record_transform_observation_with_preparation(
+                self.host
+                    .manager
+                    .as_ref()
+                    .ok_or("plugin manager unavailable")?,
+                &mut self.host.host,
+                self.host.plugin.as_ref().ok_or("plugin unavailable")?,
+                &input,
+                self.remaining,
+                &mut self.preparation,
+            );
         self.host.finish_stopped_session();
         let captured = result?;
         if captured.package_digest()
@@ -259,6 +264,17 @@ impl query_plan_v2::Backend for Capture<'_> {
         let response = query_v2_codec::decode_response(&output.bytes)?;
         self.append(part_type(phase), captured.observation().raw())?;
         self.observations += 1;
+        // Start only after the successful observation is durable. A subsequent
+        // invocation still checks the live package, permissions and fuel.
+        #[cfg(windows)]
+        if phase == query_plan_v2::Phase::Filter
+            && (!self.eof || !self.pending.as_slice().is_empty())
+            && let Some(session) = &self.host.plugin
+            && let Ok(root) = self.host.pool.root(session)
+        {
+            self.preparation
+                .prepare_next(root.package(), self.remaining);
+        }
         Ok(response)
     }
 }
@@ -465,6 +481,7 @@ impl WorkbenchState {
             self.query_owner,
         )?;
         let mut capture = Capture {
+            preparation: Default::default(),
             host: self,
             snapshot,
             state,
@@ -478,6 +495,8 @@ impl WorkbenchState {
         };
         capture.append("morrow.query.package.v2", &archive)?;
         let ids = query_plan_v2::execute(conditions, &mut capture)?;
+        #[cfg(windows)]
+        drop(capture.preparation);
         let response = encode_result_v2(ids)?;
         let census = capture.snapshot.finish()?;
         let observations = capture.observations;

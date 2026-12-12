@@ -381,6 +381,25 @@ impl Pool {
         input: &Invocation,
         fuel_budget: u64,
     ) -> Result<crate::replay::CapturedObservation> {
+        self.record_transform_observation_with_preparation(
+            manager,
+            host,
+            session,
+            input,
+            fuel_budget,
+            &mut Default::default(),
+        )
+    }
+    /// As above, with optional one-shot static preparation owned by this query.
+    pub fn record_transform_observation_with_preparation(
+        &mut self,
+        manager: &Manager,
+        host: &mut HostRuntime,
+        session: &Session,
+        input: &Invocation,
+        fuel_budget: u64,
+        preparation: &mut crate::replay::ObservationPreparation,
+    ) -> Result<crate::replay::CapturedObservation> {
         use morrow_core::task_evidence;
         self.maintain(manager, host)?;
         if fuel_budget == 0 {
@@ -392,10 +411,11 @@ impl Pool {
             fuel: root.package().limits().fuel.min(fuel_budget),
             ..root.package().limits()
         };
-        let prepared = crate::replay::PreparedCapture::new_observation(
+        let prepared = crate::replay::PreparedCapture::prepare_observation(
             root.package().package(),
             input,
             limits,
+            preparation,
         )
         .map_err(Error::Evidence)?;
         let (report, completion) = prepared.execute(root.cancellation());
