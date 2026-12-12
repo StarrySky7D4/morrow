@@ -20,6 +20,7 @@ import 'package:morrow_studio/plugins/workbench_owner_management.dart';
 import 'package:morrow_studio/plugins/workbench_recovery.dart';
 import 'package:window_manager/window_manager.dart';
 
+import 'editor_reply_crash_scenario.dart';
 import 'live_ui_helpers.dart' show tapVisible, waitForUi;
 
 Finder _key(String name) => find.byKey(ValueKey(name));
@@ -230,12 +231,86 @@ Future<EditorDraftRecord> _openReview(
   return view.savedDraft!.record;
 }
 
+Future<Map<String, Object?>> _autosaveProof(
+  WidgetTester tester,
+  RustWorkbench host,
+  String title,
+  String body,
+  Map<String, dynamic>? seed,
+) async {
+  final first = seed == null;
+  final record = seed == null
+      ? await _autosave(tester, title, body)
+      : await _openReview(tester, seed);
+  final request = record.request;
+  expect(request.sourceKind, EditorDraftSourceKind.newCard);
+  expect(request.sourceRevision, BigInt.zero);
+  expect(request.values.title.text, title);
+  expect(request.values.description.text, body);
+  expect(request.operation, isNotEmpty);
+  expect(record.currentActive && record.active, isTrue);
+  expect(record.currentGeneration, record.generation);
+  final row = (await host.editorDrafts.list()).single;
+  expect(row.active, isTrue);
+  expect(row.cardId, request.cardId);
+  expect(row.draftId, request.draftId);
+  expect(row.generation, record.generation);
+  final durable = (await host.editorDrafts.read(row.cardId, row.draftId))!;
+  expect(durable.generation, row.generation);
+  expect(durable.currentActive, true);
+  expect(_requestHash(durable), _requestHash(record));
+  expect(
+    (await host.loadWorkspaceContent()).any((card) => card.id == row.cardId),
+    false,
+  );
+
+  await tester.ensureVisible(_key('idea-description'));
+  await waitForUi(
+    tester,
+    () => _key('idea-description').hitTestable().evaluate().length == 1,
+    reason: 'original editor text field visible',
+  );
+  final field = tester.widget<TextField>(_key('idea-description'));
+  final shown = field.controller!.text;
+  expect(field.readOnly, !first);
+  expect(shown, body);
+  expect(tester.widget<TextField>(_key('idea-title')).controller!.text, title);
+  final proof = {
+    'body_sha256': _hash(shown),
+    'card_id': row.cardId,
+    'draft_id': row.draftId,
+    'generation': row.generation.toString(),
+    'save_operation': request.operation,
+    'request_sha256': _requestHash(record),
+  };
+  if (seed != null) {
+    for (final entry in proof.entries) {
+      expect(entry.value, seed[entry.key], reason: entry.key);
+    }
+  }
+  if (first) {
+    final live = tester
+        .widget<NewIdeaDialog>(find.byType(NewIdeaDialog))
+        .draftOwner!;
+    expect(live.commit, isNull);
+    expect(live.session.confirmed, same(record));
+    expect(
+      live.session.dirty || live.session.saving || live.session.unknown,
+      false,
+    );
+  }
+  return proof;
+}
+
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   final phase = Platform.environment['MORROW_CRASH_PHASE'];
+  final scenario = Platform.environment['MORROW_CRASH_CASE'] ?? 'autosave';
+  final committed = scenario == 'committed';
   final nonce = Platform.environment['MORROW_CRASH_NONCE'];
   final path = Platform.environment['MORROW_CRASH_ROOT'];
-  if (!Platform.isWindows ||
+  if ((!committed && scenario != 'autosave') ||
+      !Platform.isWindows ||
       Platform.resolvedExecutable.toLowerCase().contains('flutter_tester') ||
       (phase != 'seed' && phase != 'recover') ||
       nonce == null ||
@@ -248,10 +323,12 @@ void main() {
   }
   final first = phase == 'seed';
   testWidgets(
-    'managed Windows autosave across forced UI termination ($phase)',
+    'managed Windows $scenario across forced UI termination ($phase)',
     (tester) async {
       final title = 'C3 $nonce';
-      final body = '  C3 草稿 😀\nWindows autosave $nonce\n最后一行  ';
+      final body = committed
+          ? 'C3 V2 😀  \nWindows  $nonce\n最后一行'
+          : '  C3 草稿 😀\nWindows autosave $nonce\n最后一行  ';
       final library = Directory('$path${Platform.pathSeparator}library');
       final receipt = File('$path/$phase.json');
       final original = File('$path/seed.json');
@@ -270,6 +347,7 @@ void main() {
         _requireType(original.path, FileSystemEntityType.file);
         seed = jsonDecode(original.readAsStringSync()) as Map<String, dynamic>;
         expect(seed['phase'], 'seed');
+        expect(seed['scenario'], scenario);
         expect(seed['nonce'], nonce);
         expect(seed['verified'], true);
         expect(seed['visible'], true);
@@ -304,60 +382,10 @@ void main() {
       final host = workspace.workbench! as RustWorkbench;
       final channel = host.channel as SupervisedWorkbenchChannel;
       expect(host.writable, isTrue);
-      final record = seed == null
-          ? await _autosave(tester, title, body)
-          : await _openReview(tester, seed);
-      final request = record.request;
-      expect(request.sourceKind, EditorDraftSourceKind.newCard);
-      expect(request.sourceRevision, BigInt.zero);
-      expect(request.values.title.text, title);
-      expect(request.values.description.text, body);
-      expect(request.operation, isNotEmpty);
-      expect(record.currentActive && record.active, isTrue);
-      expect(record.currentGeneration, record.generation);
-      final row = (await host.editorDrafts.list()).single;
-      expect(row.active, isTrue);
-      expect(row.cardId, request.cardId);
-      expect(row.draftId, request.draftId);
-      expect(row.generation, record.generation);
-      final durable = (await host.editorDrafts.read(row.cardId, row.draftId))!;
-      expect(durable.generation, row.generation);
-      expect(durable.currentActive, true);
-      expect(_requestHash(durable), _requestHash(record));
-      expect(
-        (await host.loadWorkspaceContent()).any(
-          (card) => card.id == row.cardId,
-        ),
-        false,
-      );
-
-      await tester.ensureVisible(_key('idea-description'));
-      await waitForUi(
-        tester,
-        () => _key('idea-description').hitTestable().evaluate().length == 1,
-        reason: 'original editor text field visible',
-      );
-      final field = tester.widget<TextField>(_key('idea-description'));
-      final shown = field.controller!.text;
-      expect(field.readOnly, !first);
-      expect(shown, body);
-      expect(
-        tester.widget<TextField>(_key('idea-title')).controller!.text,
-        title,
-      );
-      final proof = {
-        'body_sha256': _hash(shown),
-        'card_id': row.cardId,
-        'draft_id': row.draftId,
-        'generation': row.generation.toString(),
-        'save_operation': request.operation,
-        'request_sha256': _requestHash(record),
-      };
-      if (seed != null) {
-        for (final entry in proof.entries) {
-          expect(entry.value, seed[entry.key], reason: entry.key);
-        }
-      }
+      final proof = committed
+          ? await runEditorReplyCrash(tester, host, nonce, title, body, seed)
+          : await _autosaveProof(tester, host, title, body, seed);
+      expect(proof['body_sha256'], _hash(body));
       final visible = await windowManager.isVisible();
       expect(visible, isTrue);
       final status = channel.supervision.value!;
@@ -376,6 +404,8 @@ void main() {
         );
       }
       final result = <String, Object?>{
+        ...proof,
+        'scenario': scenario,
         'phase': phase,
         'nonce': nonce,
         'pid': pid,
@@ -396,26 +426,15 @@ void main() {
           'recovery_history_head': recovered.value['history_head'],
           'original_business_outcome': recovered.record['business_outcome'],
         },
-        ...proof,
       };
       if (first) {
-        final live = tester
-            .widget<NewIdeaDialog>(find.byType(NewIdeaDialog))
-            .draftOwner!;
-        expect(live.commit, isNull);
-        expect(live.session.confirmed, same(record));
-        expect(
-          live.session.dirty || live.session.saving || live.session.unknown,
-          false,
-        );
         _publish(receipt, result);
         // Leave the live editor mounted. The controller must terminate this
         // client; there is no graceful flush or fallback completion path.
         await Future<void>.delayed(const Duration(minutes: 2));
         fail('The external controller did not interrupt this test UI');
       }
-      // Only the second client, after reading the original draft without
-      // taking ownership or submitting it, performs an orderly shutdown.
+      // Recovery verifies the original record before an orderly shutdown.
       await tester.pumpWidget(const SizedBox.shrink());
       await host.close().timeout(const Duration(seconds: 30));
       expect(channel.supervision.value!.released, isTrue);

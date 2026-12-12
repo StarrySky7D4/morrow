@@ -1,4 +1,4 @@
-"""Prove autosave after an abrupt Windows UI exit in an isolated managed library.
+"""Verify autosave or a lost V2 editor reply after a Windows UI interruption.
 
 Only the seed UI, identified by a live Flutter launcher, exact image, nonce,
 parent chain and the verified supervised session, may be terminated. The host
@@ -125,15 +125,42 @@ def lineage(parents, launcher, ui, supervisor, host):
     return chain
 
 
-def validate(proof, phase, nonce):
-    require(proof['phase'] == phase and proof['nonce'] == nonce and
+IDENTITY = {
+    'autosave': ('card_id', 'body_sha256', 'draft_id', 'generation', 'save_operation',
+                 'request_sha256'),
+    'committed': ('card_id', 'body_sha256', 'operation', 'digest_sha256',
+                  'source_revision', 'committed_revision', 'task_id', 'draft_id',
+                  'draft_generation', 'draft_operation'),
+}
+
+
+def validate(proof, phase, nonce, scenario='autosave'):
+    require(scenario in IDENTITY and proof['scenario'] == scenario and
+            phase in ('seed', 'recover') and proof['phase'] == phase and proof['nonce'] == nonce and
             proof['visible'] is True and proof['verified'] is True and
             Path(proof['executable']) == UI, 'wrong UI receipt')
-    body = f'  C3 草稿 😀\nWindows autosave {nonce}\n最后一行  '
+    body = (f'C3 V2 😀  \nWindows  {nonce}\n最后一行' if scenario == 'committed'
+            else f'  C3 草稿 😀\nWindows autosave {nonce}\n最后一行  ')
     require(proof['body_sha256'] == hashlib.sha256(body.encode()).hexdigest(),
             'editor content mismatch')
-    for key in ('draft_id', 'card_id', 'save_operation'):
-        require(isinstance(proof[key], str) and proof[key], 'missing ' + key)
+    for key in IDENTITY[scenario]:
+        require(isinstance(proof.get(key), str) and proof[key], 'missing ' + key)
+    if scenario == 'committed':
+        require(proof['card_id'] == f'c3-editor-{nonce}' and
+                re.fullmatch('[0-9a-f]{64}', proof['digest_sha256']) and
+                all(re.fullmatch('[1-9][0-9]{0,19}', proof[k])
+                    for k in ('source_revision', 'committed_revision', 'draft_generation')) and
+                int(proof['committed_revision']) == int(proof['source_revision']) + 1,
+                'missing original operation digest or unexpected revision')
+        if phase == 'seed':
+            require(type(proof['business_submissions']) is int and
+                    proof['business_submissions'] == 1 and proof['reply_withheld'] is True and
+                    proof['save_error_visible'] is True, 'missing lost-reply observation')
+        else:
+            require(proof['acknowledged'] is True and
+                    type(proof['remaining_recoveries']) is int and proof['remaining_recoveries'] == 0,
+                    'original recovery was not acknowledged')
+        return
     require(re.fullmatch('[1-9][0-9]*', proof['generation']) and
             re.fullmatch('[0-9a-f]{64}', proof['request_sha256']), 'invalid autosave proof')
 
@@ -177,7 +204,7 @@ def pins():
     return [pin(path) for path in files]
 
 
-def run(output, flutter):
+def run(output, flutter, scenario):
     win = Windows()
     nonce = secrets.token_hex(16)
     env = os.environ.copy()
@@ -187,7 +214,7 @@ def run(output, flutter):
     env.update(RUSTUP_TOOLCHAIN='1.96.0', CARGO_NET_OFFLINE='true', CARGO_INCREMENTAL='0',
                CARGO_BUILD_JOBS='1', CMAKE_BUILD_PARALLEL_LEVEL='2',
                DART_DATA_HOME=str(output / 'dart-data'), MORROW_CRASH_ROOT=str(output),
-               MORROW_CRASH_NONCE=nonce)
+               MORROW_CRASH_NONCE=nonce, MORROW_CRASH_CASE=scenario)
     command = [flutter, 'test', TEST, '-d', 'windows', '--no-pub', '--reporter', 'expanded']
 
     def save(name, data):
@@ -211,7 +238,7 @@ def run(output, flutter):
                 require(time.monotonic() < deadline, f'{name} did not become ready')
                 time.sleep(0.2)
             proof = json.loads(receipt.read_bytes())
-            validate(proof, name, nonce)
+            validate(proof, name, nonce, scenario)
             require(Path(proof['library']) == output / 'library', 'library identity mismatch')
             artifacts = pins()
             save(f'{name}-artifacts.json', artifacts)
@@ -229,7 +256,8 @@ def run(output, flutter):
                     'recovery harness did not finish normally')
         return proof, artifacts
 
-    status = dict(status='INCOMPLETE', release_eligible=False, physical_input_accepted=False,
+    status = dict(status='INCOMPLETE', scenario=scenario,
+                  release_eligible=False, physical_input_accepted=False,
                   full_P3_accepted=False, managed_library=True, input='framework_injection')
     before = source_snapshot()
     save('source-before.json', before)
@@ -240,10 +268,11 @@ def run(output, flutter):
         recovered, reopened = phase('recover')
         require(first['pid'] != recovered['pid'], 'expected two independent clients')
         require(originals == reopened, 'artifacts differ across launches')
-        for key in ('draft_id', 'card_id', 'generation', 'save_operation', 'request_sha256',
-                    'body_sha256'):
+        for key in IDENTITY[scenario]:
             require(first[key] == recovered[key], f'recovered {key} differs')
-        status['status'] = 'WINDOWS_MANAGED_AUTOSAVE_UI_INTERRUPTION_SCOPED_PASS'
+        status['status'] = ('WINDOWS_MANAGED_V2_LOST_REPLY_RESTART_SCOPED_PASS'
+                            if scenario == 'committed'
+                            else 'WINDOWS_MANAGED_AUTOSAVE_UI_INTERRUPTION_SCOPED_PASS')
     except Exception as error:
         status['failure'] = str(error)
     finally:
@@ -260,6 +289,7 @@ def run(output, flutter):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', required=True, type=Path, help='Fresh evidence directory')
+    parser.add_argument('--scenario', choices=tuple(IDENTITY), default='autosave')
     args = parser.parse_args()
     flutter = shutil.which('flutter.bat')
     if os.name != 'nt' or not flutter:
@@ -269,7 +299,7 @@ def main():
         parser.error('Choose a new directory outside the checkout with no redirected parents')
     check_windows_build_cache()
     output.mkdir(parents=True)
-    return run(output, flutter)
+    return run(output, flutter, args.scenario)
 
 
 if __name__ == '__main__':
