@@ -88,6 +88,18 @@ function harness(options={}) {
   };
   class MusicWorkbench{constructor(){events.push({kind:'sibling-music-create'});}dispose(){events.push({kind:'sibling-music-dispose'});return Promise.resolve();}
     background(){return Promise.resolve();}foreground(){} }
+  // Index.start opens these library-scoped siblings after loading appearance and before marking the workspace ready.
+  class CodexHistory { constructor(_directory, scope) { this.scope = scope; } }
+  class CodexWorkspace {
+    constructor(history) { events.push({ kind: 'sibling-codex', scope: history.scope }); }
+    stop() {}
+    dispose() {}
+  }
+  class CardChangesWatch {
+    constructor(scope) { events.push({ kind: 'sibling-changes', scope }); }
+    setForeground() {}
+    dispose() {}
+  }
   class ThemeWorkbench{dispose(){} refresh(){} }
   class AttachmentFiles{previewCleanupPending(){return false;}}
   class AttachmentOpen{snapshot(){return{};}reconcile(){}}
@@ -105,7 +117,7 @@ function harness(options={}) {
       appearance_snapshot:options.appearanceSnapshot};
   }};
   const globals={exports:{},...actual,preferences,accessibility,util:{generateRandomUUID(){return'appearance-page-'+(++uuid);}},MusicWorkbench,ThemeWorkbench,AttachmentFiles,AttachmentOpen,TextureFiles,
-    Command,workbench,NavPathStack:TestNavPathStack,libraryProtectionNotice:error=>error,
+    Command,workbench,CodexHistory,CodexWorkspace,CardChangesWatch,NavPathStack:TestNavPathStack,libraryProtectionNotice:error=>error,
     applicationFontFiles:()=>({settings:{subscribe:()=>()=>{}}}),
     $rawfile:value=>value,clearTimeout(){},
     Color:{Transparent:'transparent'},ButtonType:{Normal:'normal'},HorizontalAlign:{Start:'start'},

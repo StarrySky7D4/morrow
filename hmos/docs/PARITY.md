@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+**v250 / dev239** 按 Flutter 源码将 Codex 入口移至「空间外观」。折叠屏搜索框从 148 px 加宽至 292 px。修复退出设置时快速记录框抢焦点、误唤起输入法的问题。已验证对话与原卡片之间的往返。Windows test.58 能读回四张测试卡片，尚不能直接恢复鸿蒙整库备份。[v250 验证](../reports/ui-source/v250/validation.md) · [Windows 读回](../reports/ui-source/v250/windows-readback.md)
+
 **v249 / dev238** 修复折叠屏卡片详情标题末字母单独换行和操作区占三行的问题。实测正文可滚动高度由 934 增至 1136 像素。详情和编辑器读到相同的迁移待办 ID 与状态。[v249 验证](../reports/ui-source/v249/validation.md)
 
 **v248 / dev237** Windows 旧卡迁移到格式 2 后可逐条确认同名待办。新卡写入 Flutter 默认颜色，收藏菜单显示标题，详情保留空正文。模拟器验证了导入、冷启动和折叠后切换状态，窄屏详情标题仍有孤字换行。[v248 验证](../reports/ui-source/v248/validation.md)

@@ -93,16 +93,25 @@ test('actual migrated legacy classification opens current_v2 with no raw LF reco
   assert.equal(h.page.newCardTodos(), false); assert.equal(h.page.editorMetadataReady(h.page.editorViewOwner), false);
 });
 
-test('Codex breakdown appends Markdown to the draft and preserves the original task rows', async t => {
-  const h = context(t), c = card();
-  h.page.cards = [c]; h.page.viewportWidth = 440; h.page.compactCodexOpen = true;
+function compactConversation(t, c) {
+  const h = context(t);
+  Object.assign(h.page, { cards: [c], viewportWidth: 440, settingsOpen: true, settingsPaneVisible: true,
+    settingsPage: '设置', codexFace: true, showAppearance: true, codexInitial: null });
+  assert.equal(h.page.codexVisible(), true);
+  return h;
+}
+
+test('Codex breakdown leaves compact settings, appends Markdown and preserves the original task rows', async t => {
+  const c = card(), h = compactConversation(t, c);
   routeFresh(h, c);
   await h.page.openCardEditor(c, { todos: ['Prepare the plan', 'Confirm materials'] });
   assert.equal(h.page.editorDraft.scope.source, c.source);
   assert.equal(h.page.editorDraft.current.description.text, c.description + '\n\n- [ ] Prepare the plan\n- [ ] Confirm materials');
   assert.equal(h.page.editorDraft.current.todos.text, '');
   assert.deepEqual(plain(h.page.cards[0].tasks), c.tasks);
-  assert.equal(h.page.compactCodexOpen, false);
+  assert.equal(h.page.settingsOpen, false);
+  assert.equal(h.page.codexVisible(), false);
+  assert.equal(h.page.codexFace, true, 'opening an editor keeps the saved face preference');
   assert.equal(h.page.dirty, true);
   assert.equal(h.page.editorDraft.dirty, true);
   assert.deepEqual(h.calls.map(w => JSON.parse(w).action), ['list', 'draft_list']);
@@ -114,14 +123,40 @@ test('Codex review keeps the transcript open when the native revision or active 
     [card({ source: '0a020b0c', revision: '8' }), [], 'CodexOriginalChanged'],
     [c, [{ scope: { card_id: c.id }, active: true, current_active: true, generation: '2', current_generation: '2' }], 'CodexOriginalHasDraft']
   ]) {
-    const h = context(t);
-    h.page.cards = [c]; h.page.viewportWidth = 440; h.page.compactCodexOpen = true;
+    const h = compactConversation(t, c);
     routeFresh(h, current, drafts);
     await assert.rejects(h.page.openCardEditor(c, { todos: ['Do not overwrite'] }), new RegExp(expected));
-    assert.equal(h.page.compactCodexOpen, true);
+    assert.equal(h.page.settingsOpen, true);
+    assert.equal(h.page.codexVisible(), true);
     assert.equal(h.page.editorDraft, undefined);
     assert.equal(h.page.editorOpen, false);
     assert.equal(h.page.businessWorking, false);
+  }
+});
+
+test('a late Codex review cannot open an editor or dismiss a different settings destination', async t => {
+  for (const next of [{ settingsPage: '网络与文件访问' }, { codexFace: false }, { settingsOpen: false }]) {
+    const c = card(), h = compactConversation(t, c), wait = deferred();
+    routeFresh(h, c);
+    h.setIntercept(async (_wire, request, route) => {
+      if (request.action === 'draft_list') await wait.promise;
+      return route();
+    });
+    const opening = h.page.openCardEditor(c, { body: 'Stale proposal' });
+    await settle();
+    assert.deepEqual(h.calls.map(w => JSON.parse(w).action), ['list', 'draft_list']);
+    assert.equal(h.page.businessWorking, true);
+    Object.assign(h.page, next);
+    assert.equal(h.page.codexVisible(), false);
+    wait.resolve();
+    await opening;
+    assert.equal(h.page.settingsOpen, next.settingsOpen ?? true);
+    assert.equal(h.page.settingsPage, next.settingsPage ?? '设置');
+    assert.equal(h.page.codexFace, next.codexFace ?? true);
+    assert.equal(h.page.editorOpen, false);
+    assert.equal(h.page.editorDraft, undefined);
+    assert.equal(h.page.businessWorking, false);
+    assert.deepEqual(h.calls.map(w => JSON.parse(w).action), ['list', 'draft_list']);
   }
 });
 

@@ -177,7 +177,7 @@ interface PaneFocusOrigin { id: string; library: string; route: string; keyboard
 interface AttachmentFocusOrigin { id: string; sourceCurrent: () => boolean; closedEpoch?: number; }
 type ColorCompassTarget = 'theme' | 'solid' | 'canvas' | 'material';
 interface ColorCompassSession { target: ColorCompassTarget; route: string; material: string; }
-type StudioDialogKind = '' | 'drafts' | 'editor' | 'detail' | 'codex' | 'attachment' | 'import-decisions' |
+type StudioDialogKind = '' | 'drafts' | 'editor' | 'detail' | 'attachment' | 'import-decisions' |
   'lyrics' | 'lyrics-search' | 'texture' | 'color-compass' | 'task-rename' | 'task-confirmation';
 enum StudioDialogStage { Primary, TaskRename, Attachment, ImportDecisions, Lyrics, LyricsSearch, Texture, ColorCompass }
 class AfterLayoutFrame extends FrameCallback {
@@ -373,7 +373,6 @@ struct Index {
   @State private deleteNotice: CardDeletion | null = null;
   private deleteNoticeTimer: number = -1;
   @State @Watch('revokeTextureRoute') private codexFace: boolean = false;
-  @State private compactCodexOpen: boolean = false;
   @State private codexInitial: CodexLinkRequest | null = null;
   @State private codexDropHovered: boolean = false;
   @State @Watch('updateMarkdown') editorOpen: boolean = false;
@@ -1010,7 +1009,6 @@ struct Index {
     if (this.editorOpen ? this.taskEditId : this.detailId && this.detailTaskRename) { return 'task-rename'; }
     if (this.editorOpen) { return 'editor'; }
     if (this.detailId) { return 'detail'; }
-    if (this.compactCodexOpen && this.viewportWidth < 1050 && !this.settingsOpen) { return 'codex'; }
     return '';
   }
   onBackPress(): boolean {
@@ -1032,7 +1030,6 @@ struct Index {
       case 'task-rename': this.cancelTaskRename(); return true;
       case 'editor': this.closeEditor(); return true;
       case 'detail': this.closeDetail(); return true;
-      case 'codex': this.dismissCompactCodex(); return true;
     }
     if (this.themeView?.preview) { this.themeWorkbench?.cancel(); return true; }
     if (this.settingsOpen) { this.backSettings(); return true; }
@@ -1077,6 +1074,10 @@ struct Index {
   }
   private workspaceUsesHardwareKeyboard(): boolean {
     return this.viewportWidth >= 1050 && !this.workspaceSoftKeyboard;
+  }
+  private workspaceInputAutoKeyboard(): boolean {
+    // Touch still opens the system keyboard. Restored focus must not open it mid-transition.
+    return this.viewportWidth >= 1050 && this.workspaceSoftKeyboard && !this.settingsTransitionBusy && !this.settingsOpen;
   }
   private toggleWorkspaceSoftKeyboard(buttonId: string, available: boolean): void {
     if (!available) { return; }
@@ -3853,28 +3854,46 @@ struct Index {
     return matches;
   }
   private showCodex(card?: CardView): void {
-    if (!this.workbenchShortcutAvailable() || this.busy || this.pending ||
+    // A referenced card can also be opened from the conversation in Settings.
+    const fromChat = card && this.settingsOpen && this.codexVisible() && this.foregroundSurfaceAvailable();
+    if ((!this.workbenchShortcutAvailable() && !fromChat) || this.busy || this.pending ||
       (card && (this.codexInitial !== null || !this.canChangeCard(card)))) { return; }
     if (card) { this.codexInitial = { nonce: util.generateRandomUUID(true), link: this.codexLink(card) }; }
     const saveFace = !this.codexFace || !this.showAppearance;
     this.codexFace = true;
     this.showAppearance = true;
-    this.compactCodexOpen = this.viewportWidth < 1050;
+    if (this.viewportWidth < 1050 && !this.settingsOpen) { this.openSettings('设置', 'appearance-toggle'); }
     if (saveFace) { this.persistAppearance(); }
   }
-  private dismissCompactCodex(): void { this.codexInitial = null; this.compactCodexOpen = false; }
+  private canFlipToCodex(full: boolean): boolean {
+    return !!this.codexWorkspace && !this.codexFace && !this.busy && !this.pending && !this.selectFieldMenu &&
+      !this.settingsTransitionBusy && this.settingsOpen === full && this.appearancePaneActive(full) &&
+      (full || (this.viewportWidth >= 1050 && this.showAppearance)) && this.foregroundSurfaceAvailable();
+  }
+  private flipToCodex(full: boolean): void {
+    if (!this.canFlipToCodex(full)) { return; }
+    this.getUIContext().getFocusController().clearFocus();
+    this.codexFace = true;
+    this.showAppearance = true;
+    this.persistAppearance();
+  }
+  private dismissCompactCodex(): void {
+    this.codexInitial = null;
+    if (this.settingsOpen && this.settingsPage === '设置' && this.codexFace) { this.settingsOpen = false; }
+  }
   private closeCodex(): void {
-    if (this.viewportWidth >= 1050 && this.codexFace) {
-      const focus = this.getUIContext().getFocusController();
-      focus.clearFocus();
-      try { focus.requestFocus('workspace-codex'); }
-      catch (_) { /* The launcher may be unavailable while the workbench is changing. */ }
-    }
-    this.dismissCompactCodex();
-    if (this.codexFace) { this.codexFace = false; this.persistAppearance(); }
+    if (!this.codexVisible() || !this.foregroundSurfaceAvailable()) { return; }
+    this.getUIContext().getFocusController().clearFocus();
+    this.codexInitial = null;
+    this.rememberPaneFocus('workspace-codex');
+    this.codexFace = false;
+    this.persistAppearance();
   }
   private codexVisible(): boolean {
-    return this.viewportWidth >= 1050 ? this.showAppearance && this.codexFace : this.compactCodexOpen;
+    if (this.settingsOpen || this.settingsPaneVisible) {
+      return this.settingsOpen && this.settingsPaneVisible && this.settingsPage === '设置' && this.codexFace;
+    }
+    return this.viewportWidth >= 1050 && this.showAppearance && this.codexFace;
   }
   private async readCodexCard(id: string, owner?: CodexWorkspace): Promise<CardView | undefined> {
     if (!owner || this.codexWorkspace !== owner || !this.pageAlive || !this.ready || !this.foreground) { return undefined; }
@@ -4810,6 +4829,7 @@ struct Index {
     this.selectFieldMenu = '';
     this.keyboardMenuAnchor = '';
     if (pages.length <= 1) {
+      if (this.settingsPage === '设置' && this.codexFace) { this.codexInitial = null; }
       this.settingsOpen = false;
       return;
     }
@@ -6782,6 +6802,9 @@ struct Index {
     return section === '概览' ? 0xf7c4 : section === '灵感' ? 0xf126 : section === '进行中' ? 0xf091 : section === '实验' ? 0xf33d : section === '收藏' ? 0xf5cf : 0xf696;
   }
   private navigate(section: string): void {
+    if (this.workbenchFocusedId === 'workbench-search' || this.workbenchFocusedId === 'quick-capture-input') {
+      this.getUIContext().getFocusController().clearFocus();
+    }
     this.rememberWorkspace();
     const changed = section !== this.section;
     if (changed) {
@@ -7133,8 +7156,8 @@ struct Index {
   Header() {
     Row({ space: 8 }) {
       if (this.viewportWidth < 760) {
-        Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf8b6,  21, () => this.muted()) }
-          .width(40).height(38).backgroundColor(Color.Transparent).accessibilityText(this.t('我的空间')).id('workspace-navigation')
+        Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf8b6, 24, () => this.ink()) }
+          .width(40).height(38).padding(0).backgroundColor(Color.Transparent).accessibilityText(this.t('导航')).id('workspace-navigation')
           .focusOnTouch(true).enabled(this.workbenchShortcutAvailable())
           .onClick((): void => this.openWorkbenchMenu('workbench-menu:navigation'))
           .bindMenu(this.keyboardMenuAnchor === 'workbench-menu:navigation',
@@ -7161,7 +7184,7 @@ struct Index {
           .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).placeholderFont({ size: 11 }).fontColor(this.ink())
           .caretColor(this.accent()).selectedBackgroundColor(alpha(this.accent(), .22))
           .placeholderColor(this.muted()).backgroundColor(Color.Transparent).padding(0).height(38).layoutWeight(1)
-          .id('workbench-search').enableKeyboardOnFocus(this.viewportWidth >= 1050 && this.workspaceSoftKeyboard)
+          .id('workbench-search').enableKeyboardOnFocus(this.workspaceInputAutoKeyboard())
           .customKeyboard(this.workspaceUsesHardwareKeyboard() ? HardwareKeyboard : undefined)
           .onFocus(() => this.trackWorkbenchFocus('workbench-search', true))
           .onBlur(() => this.trackWorkbenchFocus('workbench-search', false))
@@ -7170,8 +7193,8 @@ struct Index {
         if (this.search.length === 0 && !this.searchComposing) {
           Text(this.t('Ctrl K')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).fontColor(this.muted())
         } else {
-          Button('×', { type: ButtonType.Normal }).width(32).height(32).padding(0)
-            .fontSize(18).fontColor(this.muted()).backgroundColor(Color.Transparent)
+          Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xe16a, 14, () => this.muted()) }
+            .width(32).height(32).padding(0).backgroundColor(Color.Transparent)
             .id('workbench-clear-search').accessibilityText(this.t('清空搜索')).onClick(() => this.clearWorkspaceSearch())
         }
       }.padding({ left: 12, right: 12 }).height(38).width(this.viewportWidth >= 760 ? 246 : undefined)
@@ -7196,10 +7219,6 @@ struct Index {
         .width(40).height(38).backgroundColor(Color.Transparent).id('appearance-toggle')
         .accessibilityText(this.t(this.viewportWidth >= 1050 && this.showAppearance ? '收起外观设置' : '显示外观设置'))
         .onClick(() => this.toggleAppearancePanel())
-      Button('Codex', { type: ButtonType.Normal }).id('workspace-codex')
-        .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
-        .height(38).padding({ left: 5, right: 5 }).enabled(this.ready && !this.busy)
-        .onClick(() => { if (this.codexVisible()) { this.closeCodex(); } else { this.showCodex(); } })
     }.width('100%').height(40)
       .keyboardShortcut('k', [ModifierKey.CTRL], () => this.focusWorkbenchSearch())
       .keyboardShortcut('n', [ModifierKey.CTRL], () => this.newCardFromShortcut())
@@ -7530,14 +7549,15 @@ struct Index {
   WorkspaceFooter() {
     Column() {
       Row() {
-        this.Glyph(() => 0xf00d, 22, () => this.accent())
+        this.Glyph(() => 0xf030f, 22, () => this.accent())
         Blank().width(10).flexGrow(0)
         TextInput({ text: this.capture, placeholder: this.t('脑海中闪过了什么？') })
           .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).placeholderFont({ size: 11 })
           .fontColor(this.ink()).placeholderColor(this.muted()).caretColor(this.accent())
           .selectedBackgroundColor(alpha(this.accent(), .22))
-          .padding({ left: 14, right: 14 }).height(48).backgroundColor(Color.Transparent).layoutWeight(1).id('quick-capture-input')
-          .enableKeyboardOnFocus(!this.workspaceUsesHardwareKeyboard())
+          .padding(0).height(48).backgroundColor(Color.Transparent).layoutWeight(1).id('quick-capture-input')
+          .focusable(!this.settingsOpen && !this.settingsTransitionBusy)
+          .enableKeyboardOnFocus(this.workspaceInputAutoKeyboard())
           .customKeyboard(this.workspaceUsesHardwareKeyboard() ? HardwareKeyboard : undefined)
           .onFocus(() => this.trackWorkbenchFocus('quick-capture-input', true))
           .onBlur(() => this.trackWorkbenchFocus('quick-capture-input', false))
@@ -7545,7 +7565,7 @@ struct Index {
           .onChange((s: string, preview?: PreviewText) => this.captureChanged(s, preview)).onSubmit(() => { this.captureIdea(); })
         Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf57e, 18, () => this.accent()) }
           .width(48).height(48).padding(0).borderRadius(this.glassCorner(12)).backgroundColor(Color.Transparent)
-          .focusBox(this.appearanceFocusBox()).accessibilityText(this.t('记录想法'))
+          .focusBox(this.appearanceFocusBox()).accessibilityText(this.t('记录灵感'))
           .id('quick-capture-save').enabled(this.canCaptureIdea()).onClick(() => { this.captureIdea(); })
       }.padding({ left: 16, right: 9, top: 8, bottom: 8 }).width('100%').backgroundColor(this.glass())
         .backdropBlur(this.backdropRadius(this.glassPaint('panel:quick').blur)).linearGradient(this.glassPaint('panel:quick').gradient)
@@ -8070,8 +8090,20 @@ struct Index {
     Column() {
       Row({ space: 8 }) {
         Row() { this.Glyph(() => 0xf0258,  16, () => this.ink()) }.width(40).height(40).justifyContent(FlexAlign.Center)
-        Text(this.t('空间外观')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.ink()).layoutWeight(1)
-        Text(this.t('打造你的风格')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(7).letterSpacing(1).fontColor(this.muted())
+        Text(this.t('空间外观')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontWeight(600).fontColor(this.ink()).layoutWeight(1)
+        if (this.codexWorkspace) {
+          Button('Codex', { type: ButtonType.Normal }).id(this.appearanceControlId('workspace-codex', full))
+            .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
+            .width(54).height(40).padding(0).focusBox(this.appearanceFocusBox())
+            .accessibilityText(this.t('翻到 Codex 对话')).enabled(this.canFlipToCodex(full))
+            .onAppear((): void => {
+              if (this.appearancePaneActive(full) && this.paneFocusOrigin?.id === 'workspace-codex') { this.restorePaneFocus(); }
+            })
+            .onClick((): void => this.flipToCodex(full))
+        } else {
+          Text(this.t('打造你的风格')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(7).letterSpacing(1)
+            .fontColor(this.muted()).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: 100 })
+        }
         if (!full) {
           Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xe45b, 16, () => this.muted()) }
             .width(40).height(40).padding(0).backgroundColor(Color.Transparent).id('settings-expand')
@@ -9104,6 +9136,10 @@ struct Index {
         }.width('100%').padding({ top: 12, bottom: 12 })
         if (page === '组件与卡片') {
           this.MaterialList()
+        } else if (page === '设置' && this.settingsPaneVisible && this.settingsPage === page && this.codexFace) {
+          Column() {
+            this.CodexBody(this.codexWorkspace)
+          }.width('100%').layoutWeight(1).id('codex-settings-panel')
         } else {
           Scroll(page === '设置' ? this.settingsRootScroller : undefined) {
             Column({ space: 20 }) {
@@ -10691,7 +10727,7 @@ struct Index {
         }.width('100%').padding({ left: 24, right: 24, bottom: 8 })
       }
       if (this.message.length > 0) {
-        Text(this.message).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent())
+        Text(this.t(this.message)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent())
           .padding({ left: 24, right: 24, bottom: 12 }).width('100%').id('editor-footer-message')
       }
       if (this.draftStatus.length > 0) {
@@ -10806,14 +10842,16 @@ struct Index {
   }
   @Builder
   WorkspaceCodexPanel() {
-    Column() { this.CodexBody(this.codexWorkspace) }.width('100%').height('100%').id('codex-workspace-rail')
+    Column() {
+      if (!this.settingsPaneVisible) { this.CodexBody(this.codexWorkspace) }
+    }.width('100%').height('100%').id('codex-workspace-rail')
   }
   @Builder
   CodexBody(owner?: CodexWorkspace) {
     CodexAssistant({ locale: this.locale, workspace: owner, openKeyboardOnFocus: this.viewportWidth < 1050, initial: this.codexInitial,
       ink: this.ink(), muted: this.muted(), accent: this.accent(),
       surface: this.surface(), line: this.line(), family: this.fontFamily || 'HarmonyOS Sans', inputTheme: this.inputAppearance(),
-      active: this.pageAlive && this.foreground && this.ready && this.codexVisible() && !this.detailId && !this.settingsOpen &&
+      active: this.pageAlive && this.foreground && this.ready && this.codexVisible() && !this.detailId &&
         !this.draftsOpen && !this.editorOpen && !this.attachmentPreviewOpen,
       findCards: (query: string): CodexReferenceChoice[] => this.codexCards(query),
       readCard: (id: string): Promise<CardView | undefined> => this.readCodexCard(id, owner),
@@ -10825,14 +10863,9 @@ struct Index {
         if (card) { this.openDetail(card); }
       },
       onReviewDraft: (turn: CodexTurn, proposal: CodexProposal, create: boolean): Promise<void> => this.reviewCodexDraft(turn, proposal, create),
-      onSetup: (): void => { this.dismissCompactCodex(); this.openSettings('网络与文件访问'); },
+      onSetup: (): void => { this.openSettings('网络与文件访问', 'codex-connection'); },
       onLinkHandled: (nonce: string): void => { if (this.codexInitial?.nonce === nonce) { this.codexInitial = null; } },
       onClose: (): void => this.closeCodex() })
-  }
-  @Builder
-  CodexCompact() {
-    Column() { this.CodexBody(this.codexWorkspace) }.width('94%').constraintSize({ maxWidth: 480 })
-      .height('94%')
   }
 
   @Builder
@@ -10997,14 +11030,6 @@ struct Index {
   private StudioPrimaryScene() {
     Stack() {
       this.StudioUnderlay()
-      if (this.compactCodexOpen && !this.settingsOpen && this.viewportWidth < 1050) {
-        Stack() {
-          StudioDialogLayer({ animate: this.studioDialogsAnimate(), dimColor: this.studioBarrierColor(),
-            focusEnabled: this.topStudioDialog() === 'codex',
-            content: (): void => { this.CodexCompact(); }, onDismiss: (): void => this.dismissCompactCodex() }).id('codex-compact-dialog')
-        }.width('100%').height('100%')
-          .visibility(this.draftsOpen || this.editorOpen || this.detailId ? Visibility.Hidden : Visibility.Visible)
-      }
       if (this.draftsOpen) {
         StudioDialogLayer({ animate: this.studioDialogsAnimate(), closing: this.studioClosing === 'drafts',
           focusEnabled: this.topStudioDialog() === 'drafts',
@@ -11037,7 +11062,7 @@ struct Index {
           dimColor: this.studioBarrierColor(), content: (): void => { this.StudioDetailBody(); },
           onDismiss: (): void => { this.closeDetail(); },
           onExitComplete: (): void => { this.finishStudioExit('detail'); } })
-      } else if (this.ready && this.topStudioDialog() !== 'codex' && (this.message.length > 0 || this.deleteNotice)) {
+      } else if (this.ready && !(this.settingsPaneVisible && this.codexFace) && (this.message.length > 0 || this.deleteNotice)) {
         Row({ space: 8 }) {
           Text(this.t(this.message) || this.t('已删除「{title}」').replace('{title}',
             (): string => this.deleteNotice?.title || this.t('还没起名字的想法')))

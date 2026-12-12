@@ -1184,7 +1184,10 @@ const messages: Record<string, Record<string, string>> = {
     "透明浮层（默认）": "Transparent overlay (default)",
     "使用自定义材质": "Use custom material",
     "视频": "Video",
-    "查看歌词": "View lyrics"
+    "查看歌词": "View lyrics",
+    "这条快捷记录已保留在草稿中，请从草稿继续。": "This quick note is saved as a draft. Open it in Saved drafts to continue.",
+    "快捷记录尚未保存，输入仍在编辑器中。": "This quick note hasn’t been saved yet. Your text is still in the editor.",
+    "翻到 Codex 对话": "Switch to Codex chat"
   },
   "ja": {
     "加载图片 · {name}": "画像を読み込む · {name}",
@@ -2366,7 +2369,12 @@ const messages: Record<string, Record<string, string>> = {
     "透明浮层（默认）": "透明オーバーレイ（既定）",
     "使用自定义材质": "質感を個別に設定",
     "视频": "動画",
-    "查看歌词": "歌詞を表示"
+    "查看歌词": "歌詞を表示",
+    "启用软键盘": "ソフトウェアキーボードを有効にする",
+    "停用软键盘": "ソフトウェアキーボードを無効にする",
+    "这条快捷记录已保留在草稿中，请从草稿继续。": "このクイックメモは下書きに保存されています。「保存済みの下書き」から続きを書けます。",
+    "快捷记录尚未保存，输入仍在编辑器中。": "クイックメモはまだ保存されていません。入力した内容はエディターに残っています。",
+    "翻到 Codex 对话": "Codex のチャットに切り替える"
   },
   "ko": {
     "加载图片 · {name}": "이미지 불러오기 · {name}",
@@ -3545,7 +3553,12 @@ const messages: Record<string, Record<string, string>> = {
     "透明浮层（默认）": "투명 오버레이(기본값)",
     "使用自定义材质": "사용자 지정 질감 사용",
     "视频": "동영상",
-    "查看歌词": "가사 보기"
+    "查看歌词": "가사 보기",
+    "启用软键盘": "화상 키보드 켜기",
+    "停用软键盘": "화상 키보드 끄기",
+    "这条快捷记录已保留在草稿中，请从草稿继续。": "이 빠른 기록은 초안으로 저장되었습니다. 저장된 초안에서 계속 작성하세요.",
+    "快捷记录尚未保存，输入仍在编辑器中。": "빠른 기록이 아직 저장되지 않았습니다. 입력한 내용은 편집기에 남아 있습니다.",
+    "翻到 Codex 对话": "Codex 채팅으로 전환"
   },
   "de": {
     "加载图片 · {name}": "Bild laden · {name}",
@@ -4724,7 +4737,12 @@ const messages: Record<string, Record<string, string>> = {
     "透明浮层（默认）": "Transparente Einblendung (Standard)",
     "使用自定义材质": "Eigenes Material verwenden",
     "视频": "Video",
-    "查看歌词": "Liedtext ansehen"
+    "查看歌词": "Liedtext ansehen",
+    "启用软键盘": "Bildschirmtastatur aktivieren",
+    "停用软键盘": "Bildschirmtastatur deaktivieren",
+    "这条快捷记录已保留在草稿中，请从草稿继续。": "Diese Notiz ist als Entwurf gespeichert. Öffne sie unter „Gespeicherte Entwürfe“, um fortzufahren.",
+    "快捷记录尚未保存，输入仍在编辑器中。": "Die Notiz wurde noch nicht gespeichert. Dein Text steht noch im Editor.",
+    "翻到 Codex 对话": "Zum Codex-Chat wechseln"
   },
   "fr": {
     "加载图片 · {name}": "Charger l’image · {name}",
@@ -5903,7 +5921,12 @@ const messages: Record<string, Record<string, string>> = {
     "透明浮层（默认）": "Superposition transparente (par défaut)",
     "使用自定义材质": "Utiliser un matériau personnalisé",
     "视频": "Vidéo",
-    "查看歌词": "Voir les paroles"
+    "查看歌词": "Voir les paroles",
+    "启用软键盘": "Activer le clavier virtuel",
+    "停用软键盘": "Désactiver le clavier virtuel",
+    "这条快捷记录已保留在草稿中，请从草稿继续。": "Cette note rapide est enregistrée comme brouillon. Ouvrez-la dans « Brouillons enregistrés » pour continuer.",
+    "快捷记录尚未保存，输入仍在编辑器中。": "La note rapide n’est pas encore enregistrée. Votre texte est toujours dans l’éditeur.",
+    "翻到 Codex 对话": "Passer à la discussion avec Codex"
   },
   "es": {
     "加载图片 · {name}": "Cargar imagen · {name}",
@@ -7082,7 +7105,12 @@ const messages: Record<string, Record<string, string>> = {
     "透明浮层（默认）": "Superposición transparente (predeterminada)",
     "使用自定义材质": "Usar material personalizado",
     "视频": "Vídeo",
-    "查看歌词": "Ver letras"
+    "查看歌词": "Ver letras",
+    "启用软键盘": "Activar el teclado en pantalla",
+    "停用软键盘": "Desactivar el teclado en pantalla",
+    "这条快捷记录已保留在草稿中，请从草稿继续。": "Esta nota rápida se guardó como borrador. Ábrela en «Borradores guardados» para continuar.",
+    "快捷记录尚未保存，输入仍在编辑器中。": "La nota rápida aún no se ha guardado. Tu texto sigue en el editor.",
+    "翻到 Codex 对话": "Cambiar al chat de Codex"
   },
   "pt": {
     "加载图片 · {name}": "Carregar imagem · {name}",
@@ -8261,7 +8289,12 @@ const messages: Record<string, Record<string, string>> = {
     "透明浮层（默认）": "Sobreposição transparente (padrão)",
     "使用自定义材质": "Usar material personalizado",
     "视频": "Vídeo",
-    "查看歌词": "Ver letras"
+    "查看歌词": "Ver letras",
+    "启用软键盘": "Ativar o teclado virtual",
+    "停用软键盘": "Desativar o teclado virtual",
+    "这条快捷记录已保留在草稿中，请从草稿继续。": "Esta nota rápida foi salva como rascunho. Abra-a em “Rascunhos salvos” para continuar.",
+    "快捷记录尚未保存，输入仍在编辑器中。": "A nota rápida ainda não foi salva. Seu texto continua no editor.",
+    "翻到 Codex 对话": "Alternar para o chat do Codex"
   },
   "ru": {
     "加载图片 · {name}": "Загрузить изображение · {name}",
@@ -9440,7 +9473,12 @@ const messages: Record<string, Record<string, string>> = {
     "透明浮层（默认）": "Прозрачное наложение (по умолчанию)",
     "使用自定义材质": "Использовать свой материал",
     "视频": "Видео",
-    "查看歌词": "Просмотр текста песни"
+    "查看歌词": "Просмотр текста песни",
+    "启用软键盘": "Включить экранную клавиатуру",
+    "停用软键盘": "Отключить экранную клавиатуру",
+    "这条快捷记录已保留在草稿中，请从草稿继续。": "Эта быстрая запись сохранена как черновик. Чтобы продолжить, откройте её в разделе «Сохранённые черновики».",
+    "快捷记录尚未保存，输入仍在编辑器中。": "Быстрая запись ещё не сохранена. Введённый текст остался в редакторе.",
+    "翻到 Codex 对话": "Перейти к чату с Codex"
   }
 };
 export function uiText(value: string, locale: string): string { return messages[locale]?.[value] ?? value; }

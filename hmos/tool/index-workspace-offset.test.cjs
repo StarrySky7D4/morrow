@@ -79,6 +79,25 @@ function viewport() {
 const loading = { phase: 'loading', ids: [], refreshing: false };
 const ready = { phase: 'ready', ids: ['card'], refreshing: false };
 
+test('choosing a section releases workspace typing before changing category and preserves both inputs', () => {
+  for (const id of ['workbench-search', 'quick-capture-input', 'card-open:one', '']) {
+    for (const section of ['概览', '实验']) {
+      const { view } = viewport();
+      const context = view.getUIContext();
+      const released = [];
+      context.getFocusController = () => ({ clearFocus: () => released.push(view.section) });
+      view.getUIContext = () => context;
+      Object.assign(view, { workbenchFocusedId: id, search: '可继续搜索', capture: '留在输入框里', filter: '有待办' });
+      view.navigate(section);
+      assert.deepEqual(released, id === 'quick-capture-input' || id === 'workbench-search' ? ['概览'] : []);
+      assert.equal(view.section, section);
+      assert.equal(view.filter, '全部');
+      assert.equal(view.search, '可继续搜索');
+      assert.equal(view.capture, '留在输入框里');
+    }
+  }
+});
+
 test('a query remembers the last card position across pending, empty and failed layouts', () => {
   const { view, frames, scrolls } = viewport();
   view.acceptWorkspaceQuery(loading);

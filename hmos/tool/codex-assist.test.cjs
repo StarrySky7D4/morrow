@@ -726,7 +726,7 @@ function privateMethods(source, methods) {
 function detailCodexForTest(viewportWidth = 440, textureMotionReduced = false) {
   const source = readFileSync(resolve(__dirname, '../entry/src/main/ets/pages/Index.ets'), 'utf8');
   const members = privateMethods(source, ['topStudioDialog', 'foregroundSurfaceAvailable', 'settingsSurfaceVisible', 'workbenchShortcutAvailable',
-    'codexLink', 'showCodex', 'canChangeCard', 'closeDetail', 'canAskCodexFromDetail', 'askCodexFromDetail',
+    'codexLink', 'showCodex', 'codexVisible', 'openSettings', 'paneRoute', 'canChangeCard', 'closeDetail', 'canAskCodexFromDetail', 'askCodexFromDetail',
     'studioDialogsAnimate', 'beginStudioExit', 'finishStudioExit']);
   const code = ts.transpileModule(`export class Detail {\n${members}\n}`, { compilerOptions: {
     target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS
@@ -739,18 +739,25 @@ function detailCodexForTest(viewportWidth = 440, textureMotionReduced = false) {
   } } });
   const card = { id: 'shown', title: 'Identical visible title', source: 'revision-one', deleted: false };
   const other = { ...card, id: 'not-shown', source: 'other-revision' };
+  const routes = [];
   const view = Object.assign(new exported.Detail(), {
     detailId: card.id, selected: card.id, detailPluginCard: '', cards: [other, card], codexInitial: null, studioClosing: '',
     editorInputEpoch: 1, pageAlive: true, foreground: true, ready: true, busy: false, pending: '',
     musicView: { lyricsOpen: false, lyricsSearch: false }, viewportWidth, textureMotionReduced,
-    compactCodexOpen: false, showAppearance: false, codexFace: false,
+    settingsOpen: false, settingsPaneVisible: false, showAppearance: false, codexFace: false,
+    section: '概览', libraryScope: 'detail-library', rememberWorkspace() {},
+    settingsRoutes: {
+      getAllPathName: () => routes.slice(),
+      clear() { routes.length = 0; },
+      pushPath({ name }) { routes.push(name); }
+    },
     finishSavedTaskDrag() {}, updateMarkdown() {}, persistAppearance() { assert.equal(this.detailId, ''); }
   });
   return { card, other, view, requests };
 }
 
 test('Ask Codex opens after the detail exits and links the displayed card instead of a same-title card', () => {
-  for (const [width, reduced] of [[440, false], [1107, true]]) {
+  for (const [width, reduced] of [[440, false], [1049, true], [1050, false], [1107, true]]) {
     const { card, view, requests } = detailCodexForTest(width, reduced);
     assert.equal(view.canAskCodexFromDetail(card), true);
     view.askCodexFromDetail(card);
@@ -758,6 +765,7 @@ test('Ask Codex opens after the detail exits and links the displayed card instea
       assert.equal(view.detailId, card.id);
       assert.equal(view.studioClosing, 'detail');
       assert.equal(view.codexInitial, null);
+      assert.equal(view.settingsOpen, false);
       view.askCodexFromDetail(card);
       view.finishStudioExit('detail');
     }
@@ -766,9 +774,38 @@ test('Ask Codex opens after the detail exits and links the displayed card instea
     assert.equal(view.editorInputEpoch, 2);
     assert.equal(view.codexFace, true);
     assert.equal(view.showAppearance, true);
-    assert.equal(view.compactCodexOpen, width < 1050);
+    assert.equal(view.topStudioDialog(), '');
+    assert.equal(view.settingsOpen, width < 1050);
+    assert.deepEqual(view.settingsRoutes.getAllPathName(), width < 1050 ? ['设置'] : []);
+    if (width < 1050) {
+      assert.equal(view.settingsReturnFocus.id, 'appearance-toggle');
+      assert.equal(view.codexVisible(), false, 'the settings pane is still entering');
+      view.settingsPaneVisible = true;
+      assert.equal(view.workbenchShortcutAvailable(), false);
+    }
+    assert.equal(view.codexVisible(), true);
     assert.deepEqual(plain(view.codexInitial), { nonce: 'fixture-request', link: { id: card.id, title: card.title, source: card.source } });
     assert.deepEqual(requests, ['link-request']);
+  }
+});
+
+test('a card opened from compact Codex returns only to a visible Codex panel without pushing settings again', () => {
+  for (const next of [{}, { settingsPage: '网络与文件访问' }, { codexFace: false }, { settingsPaneVisible: false }]) {
+    const { card, view, requests } = detailCodexForTest();
+    Object.assign(view, { settingsOpen: true, settingsPaneVisible: true, settingsPage: '设置', codexFace: true, showAppearance: true });
+    view.settingsRoutes.pushPath({ name: '设置' });
+    view.askCodexFromDetail(card);
+    assert.equal(view.studioClosing, 'detail');
+    Object.assign(view, next);
+    view.finishStudioExit('detail');
+    assert.deepEqual(view.settingsRoutes.getAllPathName(), ['设置']);
+    if (Object.keys(next).length === 0) {
+      assert.equal(view.codexInitial.link.id, card.id);
+      assert.deepEqual(requests, ['link-request']);
+    } else {
+      assert.equal(view.codexInitial, null);
+      assert.deepEqual(requests, []);
+    }
   }
 });
 
@@ -781,6 +818,8 @@ test('a detail exit cannot queue a stale reference, and ordinary close only dism
   assert.equal(view.detailId, '');
   assert.equal(view.codexInitial, null);
   assert.deepEqual(requests, []);
+  assert.equal(view.settingsOpen, false);
+  assert.equal(view.codexFace, false);
   view.detailId = other.id;
   view.detailPluginCard = other.id;
   assert.equal(view.canAskCodexFromDetail(other), false);
@@ -788,6 +827,7 @@ test('a detail exit cannot queue a stale reference, and ordinary close only dism
   view.finishStudioExit('detail');
   assert.equal(view.detailId, '');
   assert.equal(view.codexInitial, null);
+  assert.deepEqual(view.settingsRoutes.getAllPathName(), []);
 });
 
 function composerForTest(useActualSend = false) {

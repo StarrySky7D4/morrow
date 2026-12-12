@@ -8,6 +8,8 @@ const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEc
 const methods = ['topStudioDialog', 'foregroundSurfaceAvailable', 'settingsSurfaceVisible', 'workbenchShortcutAvailable',
   'openSettings', 'popSettings', 'settingsPaneChanged', 'settingsDestinationShown', 'focusWorkbenchSearch', 'newCardFromShortcut',
   'trackWorkbenchFocus', 'rememberWorkbenchFocus', 'rememberPaneFocus', 'restorePaneFocus', 'paneRoute',
+  'canFlipToCodex', 'flipToCodex', 'closeCodex', 'codexVisible', 'appearancePaneActive',
+  'workspaceInputAutoKeyboard', 'workspaceUsesHardwareKeyboard',
   'focusFreshEditorTitle', 'escapeForegroundFromShortcut', 'onBackPress', 'closeTextureLink', 'studioDialogsAnimate',
   'beginStudioExit', 'finishStudioExit', 'requestMusicLyricsClose', 'requestMusicLyricsSearchClose', 'closeDrafts', 'closeImportDecisions',
   'draftHistorySplit', 'studioDialogWidth', 'clearDraftHistorySelection', 'selectFieldMenuChanged', 'canPickLanguage', 'canPickMaterialSource',
@@ -54,7 +56,7 @@ function page(patch = {}) {
     closeDetail() { actions.push(['close-detail']); this.detailId = ''; },
     closeColorCompass() { actions.push(['close-compass']); this.colorCompass = undefined; },
     closeEditor() { actions.push(['close-editor']); this.editorOpen = false; },
-    dismissCompactCodex() { actions.push(['close-codex']); this.compactCodexOpen = false; },
+    persistAppearance() { actions.push(['persist', this.codexFace, this.showAppearance]); },
     releaseStudioInput() {},
     t(label) { return label; },
     surface() { return '#ffffff'; },
@@ -310,13 +312,82 @@ test('Esc reaches the normal dialog close routes while the workbench is undernea
   assert.deepEqual(actions, [['close-editor'], ['close-detail']]);
 });
 
-test('Esc closes the visible compact Codex dialog and restores workbench shortcuts', () => {
-  const { view, actions } = page({ compactCodexOpen: true, viewportWidth: 440 });
-  assert.equal(view.topStudioDialog(), 'codex');
+test('only a stable wide workspace with an explicit opt-in opens the keyboard on focus', () => {
+  for (const width of [350, 1049, 1050, 1107]) {
+    for (const optedIn of [false, true]) {
+      const { view } = page({ viewportWidth: width, workspaceSoftKeyboard: optedIn });
+      assert.equal(view.workspaceUsesHardwareKeyboard(), width >= 1050 && !optedIn);
+      assert.equal(view.workspaceInputAutoKeyboard(), width >= 1050 && optedIn);
+      view.settingsOpen = true;
+      assert.equal(view.workspaceInputAutoKeyboard(), false);
+      view.settingsTransitionBusy = true;
+      view.settingsOpen = false;
+      assert.equal(view.workspaceInputAutoKeyboard(), false);
+      view.settingsTransitionBusy = false;
+      assert.equal(view.workspaceInputAutoKeyboard(), width >= 1050 && optedIn);
+    }
+  }
+});
+
+test('Esc leaves the compact Codex page without changing the saved face', () => {
+  const { view, actions } = page({ settingsOpen: true, settingsPaneVisible: true, codexFace: true, viewportWidth: 440 });
+  assert.equal(view.topStudioDialog(), '');
+  assert.equal(view.codexVisible(), true);
   view.focusWorkbenchSearch();
   view.escapeForegroundFromShortcut();
+  assert.equal(view.settingsOpen, false);
+  assert.equal(view.codexFace, true);
+  assert.equal(view.codexVisible(), false);
+  view.settingsPaneChanged(false);
   view.focusWorkbenchSearch();
-  assert.deepEqual(actions, [['close-codex'], ['focus', 'workbench-search']]);
+  assert.deepEqual(actions, [['focus', 'workbench-search']]);
+  view.openSettings('设置', 'appearance-toggle');
+  assert.equal(view.codexVisible(), false);
+  view.settingsPaneChanged(true);
+  assert.equal(view.codexVisible(), true);
+});
+
+test('Codex flips back to the same appearance pane and returns focus to its launcher', () => {
+  for (const full of [false, true]) {
+    const { view, actions, layout } = page({ settingsOpen: full, settingsPaneVisible: full, codexWorkspace: {},
+      viewportWidth: full ? 350 : 1107, codexFace: false, showAppearance: true });
+    view.flipToCodex(!full);
+    assert.deepEqual(actions, []);
+    view.flipToCodex(full);
+    assert.equal(view.codexVisible(), true);
+    view.flipToCodex(full);
+    view.closeCodex();
+    assert.equal(view.settingsOpen, full);
+    assert.equal(view.codexVisible(), false);
+    view.restorePaneFocus();
+    layout();
+    assert.deepEqual(actions, [['clear-focus'], ['persist', true, true], ['clear-focus'],
+      ['persist', false, true], ['focus', 'workspace-codex']]);
+  }
+});
+
+test('a hidden or stale appearance launcher cannot change faces or write preferences', () => {
+  for (const patch of [{ settingsTransitionBusy: true }, { foreground: false }, { busy: true }, { pending: 'check' },
+    { selectFieldMenu: 'appearance-language' }, { detailId: 'open' }, { codexWorkspace: undefined },
+    { settingsPage: '插件管理' }, { settingsPaneVisible: false }, { settingsOpen: false }]) {
+    const { view, actions } = page({ settingsOpen: true, settingsPaneVisible: true, codexWorkspace: {},
+      viewportWidth: 350, codexFace: false, showAppearance: false, ...patch });
+    view.flipToCodex(true);
+    assert.equal(view.codexFace, false);
+    assert.deepEqual(actions, []);
+  }
+});
+
+test('connection management returns to the same conversation without exposing shortcuts behind it', () => {
+  const { view, actions } = page({ settingsOpen: true, settingsPaneVisible: true, codexFace: true, viewportWidth: 350 });
+  view.openSettings('网络与文件访问', 'codex-connection');
+  assert.equal(view.codexVisible(), false);
+  view.closeCodex();
+  view.focusWorkbenchSearch();
+  assert.deepEqual(actions, []);
+  view.backSettings();
+  assert.equal(view.codexVisible(), true);
+  assert.equal(view.settingsFocus, 'codex-connection');
 });
 
 test('stacked dialogs keep the upper layer current through its exit and then return to its parent', () => {

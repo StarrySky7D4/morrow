@@ -75,7 +75,10 @@ test('an imported appearance seeds a private library and a later local edit wins
   const options = { libraryScope, namespace, readWindowsAppearance: () => profile };
   const initial = harness(options);
   await initial.boot();
-  assert.equal(initial.page.ready, true);
+  assert.equal(initial.page.ready, true, initial.page.message);
+  for (const kind of ['sibling-codex', 'sibling-changes']) {
+    assert.equal(initial.events.find(event => event.kind === kind)?.scope, libraryScope);
+  }
   assert.equal(initial.page.appearanceView.state, 'ready');
   assert.equal(initial.page.visualStyle, 'clay');
   assert.equal(initial.page.styleDepth, 0);
