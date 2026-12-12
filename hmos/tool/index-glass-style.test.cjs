@@ -51,7 +51,7 @@ const methods = ['themePalette', 'themeOverridesMaterials', 'surfaceShadow', 'su
   'materialGradient', 'hasLiquidRim', 'rimHitTest',
   'liquidMotionEnabled', 'appearancePaneActive', 'appearanceSurfaceId', 'dialogGradient', 'canvasBackgroundColorValue',
   'textureRefractionReady', 'canvasRefractionKey',
-  'studioDialogHeight', 'studioDialogWidth',
+  'studioDialogHeight', 'studioDialogWidth', 'compactStudioDialog', 'studioActionPadding',
   'studioBarrierColor', 'inputAppearanceTarget', 'inputAppearance', 'editorFieldFocused', 'leaseFocusChanged', 'glassPaintTarget',
   'captureGlassPaint', 'finishGlassPaint', 'animateGlass', 'glassPaint', 'glassCorner'];
 const builders = ['Rim', 'DraftRim', 'MusicPanel', 'CanvasGlass', 'Editor'];
@@ -539,6 +539,27 @@ test('readable dialogs inherit the solid canvas color and preserve per-mode opac
   const local = material('sample', { opacity: 15, color: '#123456' });
   assert.deepEqual(plain(p.materialGradient(local, '超透', true).colors), [['#cc123456', 0], ['#cc123456', .5], ['#cc123456', 1]]);
   assert.deepEqual(plain(p.materialGradient(local, '超透').colors), [['#26123456', 0], ['#26123456', .5], ['#26123456', 1]]);
+});
+
+test('folding makes room for four detail actions without shrinking their hit areas', () => {
+  const { p } = page();
+  p.viewportWidth = 1008 / (460 / 160);
+  assert.equal(p.compactStudioDialog(), true);
+  const compact = plain(p.studioActionPadding());
+  assert.deepEqual(compact, { left: 10, right: 10 });
+  assert.deepEqual(plain(p.studioActionPadding(22)), compact);
+  // Native button text widths in vp on the folded Chinese fixture, rounded up.
+  const required = (widths, padding) => widths.reduce(
+    (total, width) => total + Math.max(48, width + padding.left + padding.right), 8 * (widths.length - 1));
+  const available = p.studioDialogWidth(460) - 2 * (24 + 1);
+  assert.ok(required([51, 24, 24, 24], compact) <= available);
+  assert.ok(required([40, 48, 48], compact) <= available);
+  p.viewportWidth = 400;
+  assert.equal(p.compactStudioDialog(), false);
+  assert.deepEqual(plain(p.studioActionPadding()), { left: 16, right: 16 });
+  assert.deepEqual(plain(p.studioActionPadding(22)), { left: 22, right: 22 });
+  assert.ok(required([51, 24, 24, 24], p.studioActionPadding()) > available);
+  assert.ok(required([51, 24, 24, 24], p.studioActionPadding()) <= p.studioDialogWidth(460) - 50);
 });
 
 test('studio dialogs use the reference viewport insets and dim texture backgrounds less', () => {

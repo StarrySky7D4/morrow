@@ -9166,6 +9166,11 @@ struct Index {
 
   private studioDialogHeight(): number { return Math.max(160, Math.min(760, this.viewportHeight - 40)); }
   private studioDialogWidth(cap: number): number { return Math.min(cap, Math.max(1, this.viewportWidth - 40)); }
+  private compactStudioDialog(): boolean { return this.studioDialogWidth(460) < 360; }
+  private studioActionPadding(preferred: number = 16): Padding {
+    const inset = this.compactStudioDialog() ? 10 : preferred;
+    return { left: inset, right: inset };
+  }
   private studioBarrierColor(): string { return alpha('#000000', this.canvasBackground === '纹理' ? .12 : .20); }
   private studioDialogsAnimate(): boolean { return this.pageAlive && this.foreground && !this.textureMotionReduced; }
   private dialogRefractionChanged(stage: StudioDialogStage): void {
@@ -9326,13 +9331,14 @@ struct Index {
   @Builder
   StudioHeader(icon: number, title: string, titleId: string, closeId: string, closeText: () => string,
     canClose: () => boolean, close: () => void, keyboardId: string = '') {
-    Row({ space: 12 }) {
+    Row({ space: this.compactStudioDialog() ? 6 : 12 }) {
       Row() { this.Glyph(() => icon, 21, () => this.accent()) }.width(38).height(38).justifyContent(FlexAlign.Center)
         .backgroundColor(alpha(this.accent(), .15)).borderRadius(this.round(13))
       Column({ space: 5 }) {
-        Text(this.t('MORROW / A LITTLE POSSIBILITY')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(8).letterSpacing(1).fontColor(this.muted())
+        Text(this.t('MORROW / A LITTLE POSSIBILITY')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(8)
+          .letterSpacing(this.compactStudioDialog() ? 0.5 : 1).fontColor(this.muted())
         Text(title).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(20).fontWeight(600).fontColor(this.ink())
-          .maxLines(3).width('100%').textOverflow({ overflow: TextOverflow.Ellipsis }).id(titleId)
+          .lineBreakStrategy(LineBreakStrategy.BALANCED).maxLines(3).width('100%').textOverflow({ overflow: TextOverflow.Ellipsis }).id(titleId)
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       this.WorkspaceKeyboardToggle(keyboardId, () => this.foreground && !this.studioClosing && canClose())
       Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf647, 18, () => this.muted()) }
@@ -9520,10 +9526,14 @@ struct Index {
       }.width('100%')
     }
   }
+  @Styles
+  studioAction() {
+    .height(40).constraintSize({ minWidth: 48 }).padding(this.studioActionPadding())
+  }
   @Builder
   private DetailCopy(card: CardView) {
     Button(this.t('复制'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
-      .height(40).borderRadius(this.round(10)).onClick(() => this.copyCard(card)).id('detail-copy')
+      .studioAction().borderRadius(this.round(10)).onClick(() => this.copyCard(card)).id('detail-copy')
   }
   private canSelectDetailText(): boolean {
     return this.foreground && this.topStudioDialog() === 'detail' && !this.studioClosing;
@@ -9635,11 +9645,11 @@ struct Index {
           space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
           this.DetailCopy(c)
           Button(this.t('插件任务'), { type: ButtonType.Normal })
-            .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40).borderRadius(this.round(10))
+            .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).studioAction().borderRadius(this.round(10))
             .id('detail-plugin-tasks').enabled(this.canChangeCard(c)).onClick(() => this.toggleDetailPlugin(c))
           Button(this.t(c.favorite ? '取消收藏' : '收藏'), { type: ButtonType.Normal })
             .id('detail-favorite').accessibilityText(this.cardFavoriteLabel(c)).accessibilitySelected(c.favorite)
-            .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40).borderRadius(this.round(10))
+            .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).studioAction().borderRadius(this.round(10))
             .enabled(this.canChangeCard(c)).onClick(() => this.favoriteCard(c))
         }.width('100%').margin({ bottom: 8 }).id('detail-utility-actions')
       }
@@ -9648,26 +9658,26 @@ struct Index {
         if (this.detailPluginCard === c.id) {
           this.DetailCopy(c)
           Button(this.t('返回详情'), { type: ButtonType.Normal })
-            .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40).borderRadius(this.round(10))
+            .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).studioAction().borderRadius(this.round(10))
             .id('detail-plugin-tasks-back').enabled(this.canChangeCard(c)).onClick(() => this.toggleDetailPlugin(c))
         } else if (c.deleted) {
           this.DetailCopy(c)
           Button(this.t('撤销删除（8秒内）'), { type: ButtonType.Normal })
-            .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40).borderRadius(this.round(10))
+            .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).studioAction().borderRadius(this.round(10))
             .enabled(!this.busy && !this.pending).onClick(() => this.restoreDeleted(c))
         } else {
           Button(this.locale.startsWith('zh') ? '问 Codex' : 'Ask Codex', { type: ButtonType.Normal }).id('detail-codex')
-            .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40).borderRadius(this.round(10))
+            .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).studioAction().borderRadius(this.round(10))
             .enabled(this.canAskCodexFromDetail(c)).onClick(() => this.askCodexFromDetail(c))
           Button(this.t('删除'), { type: ButtonType.Normal }).id('detail-delete')
-            .fontSize(12).fontColor(this.dark ? '#FFB4AB' : '#BA1A1A').backgroundColor(Color.Transparent).height(40).borderRadius(this.round(10))
+            .fontSize(12).fontColor(this.dark ? '#FFB4AB' : '#BA1A1A').backgroundColor(Color.Transparent).studioAction().borderRadius(this.round(10))
             .enabled(this.canChangeCard(c)).onClick(() => this.deleteCard(c))
           Button(this.t('编辑'), { type: ButtonType.Normal })
-            .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40).borderRadius(this.round(10))
+            .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).studioAction().borderRadius(this.round(10))
             .enabled(this.canChangeCard(c)).id('detail-edit').onClick(() => this.select(c))
         }
         Button(this.t('完成'), { type: ButtonType.Normal }).id('detail-done').fontSize(12).fontColor(this.ink())
-          .backgroundColor(alpha(this.accent(), .12)).height(40).borderRadius(this.round(12))
+          .backgroundColor(alpha(this.accent(), .12)).studioAction().borderRadius(this.round(12))
           .enabled(!this.busy).onClick(() => this.closeDetail())
       }.width('100%').id('detail-primary-actions')
     }.width('100%').flexShrink(0)
@@ -10720,11 +10730,12 @@ struct Index {
       Divider().color(this.line())
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End,
         space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
-        Button(this.t('放弃草稿'), { type: ButtonType.Normal }).fontSize(10).fontColor(this.muted()).backgroundColor(Color.Transparent)
+        Button(this.t('放弃草稿'), { type: ButtonType.Normal }).fontSize(10).studioAction().fontColor(this.muted()).backgroundColor(Color.Transparent)
           .enabled(!this.businessWorking && !this.businessPending() && !this.pasteWorking && !this.attachmentWorking && !this.busy && !this.draftWorking && !this.draftRetirementUnknown && !this.editorDraft?.unknown && this.pending.length === 0).onClick(() => this.discardDraft())
-        Button(this.t('保留草稿'), { type: ButtonType.Normal }).fontSize(12).height(38).fontColor(this.accent()).backgroundColor(Color.Transparent)
+        Button(this.t('保留草稿'), { type: ButtonType.Normal }).fontSize(12).studioAction().fontColor(this.accent()).backgroundColor(Color.Transparent)
           .enabled(!this.pasteWorking && !this.attachmentWorking).onClick(() => this.closeEditor())
-        Button(this.t(this.busy ? '正在保存…' : '保存灵感'), { type: ButtonType.Normal }).fontSize(12).height(38).padding({ left: 22, right: 22 })
+        Button(this.t(this.busy ? '正在保存…' : '保存灵感'), { type: ButtonType.Normal }).fontSize(12).height(40)
+          .constraintSize({ minWidth: 48 }).padding(this.studioActionPadding(22))
           .fontColor(onAccent(this.accent())).backgroundColor(this.accent()).borderRadius(this.round(10))
           .enabled(this.ready && !this.businessWorking && !this.businessPending() && !this.pasteWorking && !this.attachmentWorking && !this.fieldValidationWorking && !this.busy && !this.draftWorking && !this.draftConflict && !this.draftCaptureIncomplete && !this.draftRetirementUnknown && !this.editorDraft?.unknown && this.pending.length === 0 && !this.current()?.deleted && this.inputReadyFor(this.selected ? 'edit' : 'create')).onClick(() => this.save())
       }.padding({ left: 24, right: 24, top: 14, bottom: 14 }).width('100%').id('editor-actions')

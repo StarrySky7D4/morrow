@@ -179,6 +179,7 @@ function attachment() {
     attachmentPreviewClosing: false, attachmentPreviewFailure: '', attachmentPreviewKind: 'video',
     attachmentPreviewFrameHeight: -1,
     attachmentPreview: preview, attachmentFiles: {}, mediaFullscreen: false,
+    fileOpenState: { retained: false, busy: false, can_open_default: true },
     mediaView: { phase: 'paused', keepScreenOn: false }, fullscreenState: { phase: 'idle' },
     attachmentScreen: { set: enabled => screen.push(enabled) },
     glassBorder: () => ({ width: 1 }),
@@ -332,7 +333,6 @@ test('media fallback waits for dialog exit and verified preview release before o
   const { page, events, preview } = attachment();
   page.attachmentWorking = false;
   page.mediaView = { token: preview.token, phase: 'failed' };
-  page.fileOpenState = { retained: false, busy: false };
   page.attachmentPreviewFallback = async () => { events.push('open-system'); };
   let allowRelease;
   const releasing = new Promise(resolve => { allowRelease = resolve; });
@@ -357,11 +357,15 @@ test('verified PDF and DOCX previews keep the default application route availabl
     page.attachmentWorking = false;
     page.attachmentPreviewKind = kind;
     page.mediaView = { phase: 'idle' };
-    page.fileOpenState = { retained: false, busy: false };
     page.attachmentPreviewFallback = async () => {};
     assert.equal(page.canOpenPreviewExternally(), true);
+    // AttachmentOpen.snapshot() allows independent external readers while slots remain.
     page.fileOpenState.retained = true;
+    assert.equal(page.canOpenPreviewExternally(), true);
+    page.fileOpenState.can_open_default = false;
     assert.equal(page.canOpenPreviewExternally(), false);
+    page.requestAttachmentFallback();
+    assert.equal(page.studioClosing, '');
   }
 });
 
@@ -370,7 +374,6 @@ test('media fallback does not carry an ambiguous or stale preview through to ano
     const { page, events, preview } = attachment();
     page.attachmentWorking = false;
     page.mediaView = { token: 'stale', phase: 'failed' };
-    page.fileOpenState = { retained: false, busy: false };
     page.attachmentPreviewFallback = async () => { events.push('open-system'); };
     page.requestAttachmentFallback();
     assert.equal(page.studioClosing, '');
@@ -381,6 +384,7 @@ test('media fallback does not carry an ambiguous or stale preview through to ano
       if (outcome === 'background') { page.foreground = false; }
     };
     page.requestAttachmentFallback();
+    assert.equal(page.studioClosing, 'attachment', outcome);
     page.finishStudioExit('attachment');
     await new Promise(setImmediate);
     assert.ok(!events.includes('open-system'), outcome);
