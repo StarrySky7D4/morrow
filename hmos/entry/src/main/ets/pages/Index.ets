@@ -24,7 +24,8 @@ import { AttachmentFullscreen, AttachmentScreenAwake, AttachmentScreenWriter, Fu
 import { AttachmentImportSelection, AttachmentImportBoundary, AttachmentImportIdentity, AttachmentImportReceipt,
   AttachmentImportSelectionState, attachmentImportTitle } from '../model/AttachmentImportSelection';
 import { ImageReadTarget, ImageLease, VerifiedImageView, VerifiedImages } from '../model/VerifiedImages';
-import { samePasteTarget } from '../model/EditorPaste';
+import { insertPasteChecked, samePasteTarget } from '../model/EditorPaste';
+import { draftImageLink, rebindDraftImages } from '../model/DraftImageReferences';
 import { EditorFieldPolicy, editorFieldLimit } from '../model/EditorFieldPolicy';
 import { EditorInputPolicy } from '../model/EditorInputPolicy';
 import { editorInputHash } from '../model/EditorInputHash';
@@ -2326,15 +2327,20 @@ struct Index {
     const enabled = this.pageAlive && (!!review || !!card || this.editorOpen && this.previewBody);
     const assets: AssetView[] = !enabled ? [] : review ?
       review.assets.map((pin: StoredAsset): AssetView => storedAssetView(pin)) : card?.assets ?? this.editorAssets;
+    const pins = review?.assets ?? (this.editorOpen ? this.editorDraft?.confirmed?.assets : undefined);
     this.markdownAssets = assets.map((asset: AssetView): MarkdownAttachment => {
-      const value = new MarkdownAttachment(); value.id = asset.id; value.name = asset.name; value.kind = asset.kind; return value;
+      const value = new MarkdownAttachment(); value.id = asset.id; value.name = asset.name; value.kind = asset.kind;
+      const pin = pins?.find((item: StoredAsset): boolean => item.selection.asset_id === asset.id &&
+        item.display_name === asset.name && item.sha256 === asset.sha256 && item.byte_length === asset.byte_length);
+      if (pin) { value.aliases = pin.selection.aliases.slice(); }
+      return value;
     });
     const targets: ImageReadTarget[] = [];
     if (enabled) {
       for (const href of collectMarkdownImages(this.markdownDoc)) {
         const resolved = resolveMarkdownImage(href, this.markdownAssets);
         const asset = assets.find((value: AssetView): boolean => value.id === resolved.attachment_id);
-        if (resolved.kind !== 'attachment' || !asset) { continue; }
+        if (resolved.kind !== 'attachment' || !asset || targets.some((target: ImageReadTarget): boolean => target.id === asset.id)) { continue; }
         try {
           const target = new ImageReadTarget(); target.id = asset.id; target.name = asset.name; target.byte_length = asset.byte_length;
           target.sha256 = asset.sha256;
@@ -2691,9 +2697,12 @@ struct Index {
   private async openMarkdownLink(href: string, fromCodex: boolean = false, review?: DraftRecord): Promise<void> {
     // Only the validated native projection supplies these URLs. Attachment
     // handles stay inside the library and are never opened as external paths.
-    const value = href.toLowerCase();
+    const value = href.toLowerCase(), assistant = this.codexWorkspace;
+    const chatVisible = (): boolean => this.pageAlive && this.foreground && this.ready && this.codexVisible() &&
+      !!assistant && this.codexWorkspace === assistant && !this.editorOpen && !this.draftsOpen &&
+      !this.detailId && !this.attachmentPreviewOpen;
     const available = review ? this.previewReviewBody && this.canUseReviewBody(review) :
-      fromCodex ? this.codexVisible() : !this.draftsOpen && (this.editorOpen || !!this.detailId);
+      fromCodex ? chatVisible() : !this.draftsOpen && (this.editorOpen || !!this.detailId);
     if (!this.pageAlive || !available ||
       (!value.startsWith('https://') && !value.startsWith('http://') && !value.startsWith('mailto:'))) { return; }
     try {
@@ -2707,6 +2716,8 @@ struct Index {
       const error = '链接无法打开，请检查可用的浏览器或邮件应用。';
       if (review) {
         if (this.previewReviewBody && this.canUseReviewBody(review)) { this.draftDrawerStatus = error; }
+      } else if (fromCodex) {
+        if (chatVisible()) { this.getUIContext().getPromptAction().showToast({ message: this.t(error) }); }
       } else if (this.pageAlive) { this.message = error; }
     }
   }
@@ -4378,6 +4389,18 @@ struct Index {
       if (closeDeletedDetail && this.pageAlive && this.detailId === detail) { this.closeDetail(); }
     }
   }
+  private async prepareDraftImages(record: DraftRecord, current: () => boolean): Promise<DraftTextValue | undefined> {
+    const body = record.values.description;
+    const command = new Command(); command.action = 'markdown_image_spans'; command.text = body.text;
+    const reply = await workbench.send(JSON.stringify(command));
+    if (!current() || !reply.ok || reply.effect !== 'not_committed' || !reply.markdown_image_spans) {
+      throw new Error('DraftImageSnapshot');
+    }
+    const next = rebindDraftImages(body, record.assets, reply.markdown_image_spans);
+    if (next.text === body.text) { return undefined; }
+    await this.fieldPolicy.requireTextValue('description', next, current);
+    return next;
+  }
   private async save(): Promise<void> {
     if (!this.builtinWritable) { this.message = '改动尚未保存。请在“插件与服务”中启用工作台插件，然后重试。'; return; }
     if (this.attachmentWorking || this.pasteWorking || !this.businessImportsReady()) { this.message = '请先确认文件或粘贴操作，完整输入仍保留。'; return; }
@@ -4388,7 +4411,8 @@ struct Index {
     if (this.title.trim().length === 0) { this.showRequiredEditorTitle(); return; }
     const draft = this.editorDraft;
     if (!draft || draft.unknown || draft.conflicted || draft.disposed || draft.writesPaused) { return; }
-    const owner = this.editorViewOwner, identity = this.attachmentEditorIdentity, epoch = this.editorInputEpoch, values = draft.current;
+    const owner = this.editorViewOwner, identity = this.attachmentEditorIdentity;
+    let epoch = this.editorInputEpoch, values = draft.current;
     const mode = this.ownedTodosBaseline ? 'continued_todos' : draft.scope.source_kind === 1 ? 'create' : this.editorBusinessMode;
     if (mode !== 'create' && mode !== 'continued_todos' && mode !== 'current_v2' && mode !== 'edit') {
       this.message = '当前完整版本来源尚未确认，请保留草稿并重新读取卡片。'; return;
@@ -4403,10 +4427,35 @@ struct Index {
     try {
       // An unchanged source0 editor still needs an actual publication. Opening
       // alone is read-only; this is the user's explicit Save action.
-      const publication = await draft.ensureConfirmed();
-      if (!this.ownsEditorView(owner) || this.editorDraft !== draft || identity !== this.attachmentEditorIdentity ||
-        epoch !== this.editorInputEpoch || this.draftCaptureIncomplete || !sameValues(values, draft.current) ||
-        !sameValues(publication.values, values) || !this.businessImportsReady()) { throw new Error('保存前输入已变化，完整草稿仍保留。'); }
+      let publication = await draft.ensureConfirmed();
+      const current = (): boolean => this.ownsEditorView(owner) && this.editorDraft === draft &&
+        identity === this.attachmentEditorIdentity && epoch === this.editorInputEpoch && !this.draftCaptureIncomplete &&
+        sameValues(values, draft.current) && sameValues(publication.values, values) && this.businessImportsReady();
+      if (!current()) { throw new Error('保存前输入已变化，完整草稿仍保留。'); }
+      // Published cards keep IDs and display names only. Rebind confirmed
+      // Windows image aliases in the journal before freezing the save intent.
+      if (/attachment:/i.test(values.description.text) &&
+        values.assets.some((item: AssetSelection): boolean => item.aliases.length > 0)) {
+        let rebound: DraftTextValue | undefined;
+        try { rebound = await this.prepareDraftImages(publication, current); }
+        catch (error) {
+          if (current()) {
+            this.message = (error as Error).message === 'DraftImageAmbiguous' ?
+              '多张图片使用了相同的旧引用，请重新插入对应图片。' : '无法核对正文中的图片引用，请检查后再保存。';
+          }
+          return;
+        }
+        if (!current() || !sameValues(this.editorValues, values)) { throw new Error('保存前输入已变化，完整草稿仍保留。'); }
+        if (rebound) {
+          this.adoptExternalInput('description', rebound);
+          this.draftSelectionPending.add('description'); this.updateMarkdown();
+          epoch = this.editorInputEpoch; values = draft.current;
+          publication = await draft.ensureConfirmed();
+          if (!current() || !samePasteTarget(values.description, rebound)) {
+            throw new Error('保存前输入已变化，完整草稿仍保留。');
+          }
+        }
+      }
       if ((mode === 'create' || mode === 'continued_todos') && values.todos.text.split('\n').length > 100) {
         throw new Error('待办超过 100 行，完整草稿已保留，请调整后再保存');
       }
@@ -6480,6 +6529,7 @@ struct Index {
             Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf6e3, 19, () => this.muted()) }
               .width(36).height(40).padding(0).backgroundColor(Color.Transparent)
               .id(this.savedTaskControlId(owner, 'drag', task.id)).accessibilityText(this.t('拖拽排序') + '：' + task.text)
+              .bindTips(this.t('拖拽排序'))
               .tabIndex(-1)
               .enabled(c.tasks.length > 1 && this.canTaskAction(c, task, owner, this.editorInputEpoch))
               .draggable(c.tasks.length > 1 && this.canTaskAction(c, task, owner, this.editorInputEpoch))
@@ -6517,7 +6567,7 @@ struct Index {
     Button({ type: ButtonType.Normal }) { this.Glyph(() => icon, 19, () => this.muted()) }
       .width(36).height(36).padding(0).backgroundColor(Color.Transparent).borderRadius(this.round(8))
       .id(this.savedTaskControlId(owner, action, task.id))
-      .accessibilityText(this.t(label) + '：' + task.text).enabled(enabled())
+      .accessibilityText(this.t(label) + '：' + task.text).bindTips(this.t(label)).enabled(enabled())
       .nextFocus(tabOrder())
       .focusBox(this.appearanceFocusBox()).onClick(run)
   }
@@ -6544,6 +6594,7 @@ struct Index {
         .width(36).height(36).padding(0)
         .backgroundColor(Color.Transparent).borderRadius(this.round(8)).focusBox(this.appearanceFocusBox())
         .id(this.savedTaskControlId(owner, 'menu', task.id)).accessibilityText(this.t('待办操作') + '：' + task.text)
+        .bindTips(this.t('待办操作'))
         .enabled(this.taskContextCurrent(c, task, owner, this.renderedTaskEpoch(owner, epoch)))
         .nextFocus(this.savedTaskTabOrder(c, task, owner, epoch, 'menu'))
         .onClick((): void => { this.openSavedTaskMenu(c, task, owner, epoch); })
@@ -10082,12 +10133,42 @@ struct Index {
     if (operation === 'default' || operation === 'system') {
       if (!this.fileOpen || attachmentOpenBlocked(asset.name) ||
         !(operation === 'default' ? this.fileOpenState.can_open_default : this.fileOpenState.can_open_preview)) { return false; }
+    } else if (operation === 'insert') {
+      if (card || review || this.fieldValidationWorking || this.draftRestoreInput ||
+        (asset.kind !== 'image' && asset.kind !== 'gif')) { return false; }
     } else if (operation !== 'save' && !(operation === 'preview' && attachmentPreviewable(asset))) {
       return false;
     }
     // Validate the same source as the native read without serializing the card for each button.
     try { this.attachmentReadCommand(asset, card, review); return true; }
     catch (_) { return false; }
+  }
+  private async insertDraftImage(asset: AssetView, owner: string): Promise<void> {
+    const draft = this.editorDraft;
+    if (!draft || !this.canUseAttachmentActions(asset, undefined, undefined, 'insert', owner)) { return; }
+    const epoch = this.editorInputEpoch, values = draft.current;
+    const current = (): boolean => this.pageAlive && this.foreground && this.ownsEditorView(owner) &&
+      this.editorDraft === draft && !draft.disposed && this.editorInputEpoch === epoch &&
+      this.canImportAttachment() && this.topStudioDialog() === 'editor' &&
+      sameValues(values, draft.current) && sameValues(values, this.editorValues);
+    if (!current()) { return; }
+    this.fieldValidationWorking = true;
+    try {
+      const link = draftImageLink(asset.id, this.editorAssets, this.t('图片'));
+      const next = await insertPasteChecked(values.description, link, 'description', this.fieldPolicy, current);
+      if (!current()) { return; }
+      this.attachmentReadCommand(asset);
+      this.message = '';
+      this.adoptExternalInput('description', next); this.draftSelectionPending.add('description');
+      this.setBodyPreview(true); this.updateMarkdown();
+      if (this.bodyInputVisible()) { this.restoreSelection('description'); }
+      await draft.flush();
+    } catch (error) {
+      if (this.editorDraft === draft && this.ownsEditorView(owner)) {
+        this.message = (error as Error).message === 'DraftImageIdentity' ?
+          '图片附件尚未得到准确保存回执，正文未插入。' : (error as Error).message;
+      }
+    } finally { this.fieldValidationWorking = false; }
   }
   private async activateAttachment(asset: AssetView, card?: CardView, review?: DraftRecord, action: string = 'primary',
     owner: string = ''): Promise<void> {
@@ -10121,7 +10202,8 @@ struct Index {
   private stackAttachmentActions(asset: AssetView, card?: CardView, review?: DraftRecord): boolean {
     const cap = card ? (this.detailPluginCard === card.id ? 668 : 460) : 820;
     const content = this.studioDialogWidth(cap) - 48 - 2;
-    const count = 1 + (this.attachmentSystemPreview(asset) ? 1 : 0) + (!card && !review ? 1 : 0);
+    const count = 1 + (this.attachmentSystemPreview(asset) ? 1 : 0) +
+      (!card && !review ? (asset.kind === 'image' || asset.kind === 'gif' ? 2 : 1) : 0);
     const context = this.getUIContext();
     // Reserve space for the icon, label insets and 44 vp action targets before laying out text.
     const textWidth = content - (10 + 24 + 12 + 6) - count * (44 + 2) - 4;
@@ -10152,6 +10234,13 @@ struct Index {
 
   @Builder
   private AttachmentControls(asset: AssetView, card?: CardView, review?: DraftRecord, owner: string = '') {
+    if (!card && !review && (asset.kind === 'image' || asset.kind === 'gif')) {
+      Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf120, 18, () => this.accent()) }
+        .backgroundColor(Color.Transparent).padding(0).width(44).height(44).borderRadius(this.round(10))
+        .id('draft-asset-insert:' + asset.id).accessibilityText(this.t('插入正文') + ' · ' + this.attachmentName(asset))
+        .bindTips(this.t('插入正文')).enabled(this.canUseAttachmentActions(asset, card, review, 'insert', owner))
+        .onClick(() => { this.insertDraftImage(asset, owner); })
+    }
     if (this.attachmentSystemPreview(asset)) {
       Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf4a1, 18, () => this.accent()) }
         .backgroundColor(Color.Transparent).padding(0).width(44).height(44).borderRadius(this.round(10))
@@ -10258,8 +10347,9 @@ struct Index {
             if (this.markdownError) {
               Text(this.t('预览暂不可用') + ' · ' + this.t(this.markdownError)).fontSize(12).fontColor(this.muted())
               Button(this.t('重新生成预览'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).onClick(() => this.markdown.retry())
+              this.MarkdownSource(c.description, this.canSelectDetailText(), 'detail-markdown-source')
             }
-            MarkdownPreview({ document: this.markdownDoc, ink: this.ink(), muted: this.muted(), accent: this.accent(),
+            MarkdownPreview({ document: this.markdownDoc, codeRadius: this.round(12), ink: this.ink(), muted: this.muted(), accent: this.accent(),
               line: this.line(), family: this.fontFamily || 'HarmonyOS Sans', locale: this.locale,
               selectionEnabled: this.canSelectDetailText(),
               attachments: this.markdownAssets, images: this.markdownImages,
@@ -10373,6 +10463,12 @@ struct Index {
     }.width('100%').flexShrink(0)
   }
   @Builder
+  private MarkdownSource(source: string, selectable: boolean, fieldId: string) {
+    Text(source).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).lineHeight(23.4)
+      .fontColor(this.ink()).width('100%').wordBreak(WordBreak.BREAK_WORD)
+      .copyOption(selectable ? CopyOptions.LocalDevice : CopyOptions.None).id(fieldId)
+  }
+  @Builder
   BodyPreview(review?: DraftRecord) {
     Scroll() {
       Column({ space: 7 }) {
@@ -10383,8 +10479,11 @@ struct Index {
         if (this.markdownError) {
           Text(this.t('预览暂不可用') + ' · ' + this.t(this.markdownError)).fontSize(12).fontColor(this.muted())
           Button(this.t('重新生成预览'), { type: ButtonType.Normal }).fontSize(12).backgroundColor(Color.Transparent).fontColor(this.accent()).onClick(() => this.markdown.retry())
+          this.MarkdownSource(review ? review.values.description.text : this.description,
+            review ? this.canUseReviewBody(review) : this.foreground && this.topStudioDialog() === 'editor' && !this.studioClosing,
+            review ? 'draft-review-markdown-source' : 'editor-markdown-source')
         }
-        MarkdownPreview({ document: this.markdownDoc, ink: this.ink(), muted: this.muted(), accent: this.accent(),
+        MarkdownPreview({ document: this.markdownDoc, codeRadius: this.round(12), ink: this.ink(), muted: this.muted(), accent: this.accent(),
           line: this.line(), family: this.fontFamily || 'HarmonyOS Sans', locale: this.locale,
           selectionEnabled: review ? this.canUseReviewBody(review) :
             this.foreground && this.topStudioDialog() === 'editor' && !this.studioClosing,
@@ -10978,6 +11077,7 @@ struct Index {
           this.Glyph(() => 0xf4a1, 19, () => this.previewReviewBody ? this.accent() : this.muted())
         }.width(32).height(32).padding(0).backgroundColor(Color.Transparent).id('draft-review-preview-toggle')
           .accessibilityText(this.t(this.previewReviewBody ? '隐藏预览' : '实时预览')).accessibilitySelected(this.previewReviewBody)
+          .bindTips(this.t(this.previewReviewBody ? '隐藏预览' : '实时预览'))
           .enabled(this.canUseReviewBody(record)).onClick(() => this.toggleReviewBody(record))
       }.width('100%').constraintSize({ minHeight: 32 })
       Divider().color(this.line())
@@ -11362,7 +11462,7 @@ struct Index {
             this.ExperimentField(owner, 'conclusion', '观察、过程与结论', 5)
           }
           if (this.newCardTodos()) {
-            EditorTodos({ ownerKey: owner, revision: this.todoInputRevision, source: this.todoInputValue, focusIntent: this.editorFocusIntent,
+            EditorTodos({ ownerKey: owner, dark: this.dark, revision: this.todoInputRevision, source: this.todoInputValue, focusIntent: this.editorFocusIntent,
               editingEnabled: this.editorTextEnabled('todos') && !this.draftRestoreInput, hardwareKeyboard: this.workspaceUsesHardwareKeyboard(),
               dragViewportId: 'editor-scroll', dragEnabled: this.foreground, previewSurface: this.surface(),
               title: this.t('待办事项'), ink: this.ink(), muted: this.muted(), accent: this.accent(), surface: this.glass(),
@@ -11629,7 +11729,7 @@ struct Index {
   }
   @Builder
   CodexBody(owner?: CodexWorkspace) {
-    CodexAssistant({ locale: this.locale, workspace: owner, openKeyboardOnFocus: this.viewportWidth < 1050, initial: this.codexInitial,
+    CodexAssistant({ locale: this.locale, codeRadius: this.round(12), workspace: owner, openKeyboardOnFocus: this.viewportWidth < 1050, initial: this.codexInitial,
       ink: this.ink(), muted: this.muted(), accent: this.accent(),
       surface: this.surface(), line: this.line(), family: this.fontFamily || 'HarmonyOS Sans', inputTheme: this.inputAppearance(),
       active: this.pageAlive && this.foreground && this.ready && this.codexVisible() && !this.detailId &&

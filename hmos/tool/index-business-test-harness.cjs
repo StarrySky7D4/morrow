@@ -33,7 +33,7 @@ function actualMethod(name, required = true) {
   const result = source.slice(match.index, match.index + node.end - prefix.length);
   assert.equal((result.match(re) || []).length, 1); return result;
 }
-const names = ['save', 'businessPending', 'businessImportsReady', 'businessCurrent', 'businessParentMatches',
+const names = ['save', 'prepareDraftImages', 'businessPending', 'businessImportsReady', 'businessCurrent', 'businessParentMatches',
   'businessExact', 'businessHooks', 'businessChanged', 'loadBusinessIntents', 'restoreBusinessIntent',
   'reconcileBusiness', 'resumeBusinessEditor', 'submit', 'retry', 'command', 'discardDraft',
   'discardDraftConfirmed', 'closeEditor', 'keepDraftAndClose', 'beginRawFork', 'retryRawFork',
@@ -118,7 +118,7 @@ function harness(options = {}) {
   }
   const m = { ...load('CardDefaults'), ...load('EditorDraft'), ...load('EditorFieldPolicy'), ...load('EditorBusiness'), ...load('EditorBusinessSession'),
     ...load('EditorDraftFork'), ...load('EditorPaste'), ...load('EditorBusinessHandoff'), ...load('EditorBusinessRecovery'),
-    ...load('WorkspaceCatalog'), ...load('CardOrder'), ...load('CardDeletion') };
+    ...load('WorkspaceCatalog'), ...load('CardOrder'), ...load('CardDeletion'), ...load('DraftImageReferences') };
   const wb = load('Workbench'), actualSend = wb.workbench.send.bind(wb.workbench);
   wb.workbench.send = wire => {
     const action = JSON.parse(wire).action; calls.push(wire); events.push({ kind: 'admit', action, wire }); return actualSend(wire);

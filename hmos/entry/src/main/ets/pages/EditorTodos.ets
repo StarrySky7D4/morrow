@@ -1,4 +1,5 @@
 import { util } from '@kit.ArkTS';
+import { LengthMetrics } from '@kit.ArkUI';
 import { alpha } from '../model/Appearance';
 import { TextValue, copyText } from '../model/EditorDraft';
 import { samePasteTarget } from '../model/EditorPaste';
@@ -58,6 +59,7 @@ export struct EditorTodos {
   @Prop accent: string = '#7662BA';
   @Prop surface: string = '#FFFFFF';
   @Prop previewSurface: string = '#FFFFFF';
+  @Prop dark: boolean = false;
   @Prop line: string = '#DDD8E8';
   @Prop radius: number = 18;
   @Prop family: string = 'HarmonyOS Sans';
@@ -331,19 +333,20 @@ export struct EditorTodos {
     const result = new TodoRowArea(); result.incarnation = ticket.incarnation; result.top = area.globalPosition.y; result.height = area.height;
     this.areas.set(ticket.id, result);
   }
-  private actionPath(action: string): string {
-    if (action === 'up') { return 'M4.6 11.3Q4 12 4.7 12.7Q5.4 13.4 6.1 12.7L11 7.8V20H13V7.8L17.9 12.7Q18.6 13.4 19.3 12.7Q20 12 19.4 11.3L12 4Z'; }
-    if (action === 'down') { return 'M4.6 12.7Q4 12 4.7 11.3Q5.4 10.6 6.1 11.3L11 16.2V4H13V16.2L17.9 11.3Q18.6 10.6 19.3 11.3Q20 12 19.4 12.7L12 20Z'; }
-    return 'M5.3 5.3Q6 4.6 6.7 5.3L12 10.6L17.3 5.3Q18 4.6 18.7 5.3Q19.4 6 18.7 6.7L13.4 12L18.7 17.3Q19.4 18 18.7 18.7Q18 19.4 17.3 18.7L12 13.4L6.7 18.7Q6 19.4 5.3 18.7Q4.6 18 5.3 17.3L10.6 12L5.3 6.7Q4.6 6 5.3 5.3Z';
+  private actionId(action: string, ticket: EditorTodoTicket): string {
+    return 'editor-todo-' + action + ':' + encodeURIComponent(ticket.owner) + ':' + ticket.id;
   }
-
   @Builder
-  private action(icon: string, description: string, allowed: boolean, run: () => void) {
-    Button({ type: ButtonType.Normal }) {
-      Shape() { Path().commands(this.actionPath(icon)).fill(this.controlInk || this.muted) }
-        .viewPort({ x: 0, y: 0, width: 24, height: 24 }).width(17).height(17)
-    }.backgroundColor(Color.Transparent).padding(8).borderRadius(12).height(40).width(40)
-      .enabled(this.editingEnabled && allowed).accessibilityText(this.t(description)).onClick(run)
+  private icon(code: number, size: number, color: string) {
+    Text(String.fromCodePoint(code)).fontFamily('MorrowIcons').fontSize(size).fontColor(color)
+      .width(size).height(size).textAlign(TextAlign.Center).accessibilityLevel('no')
+  }
+  @Builder
+  private action(id: string, code: number, description: string, allowed: boolean, run: () => void) {
+    Button({ type: ButtonType.Normal }) { this.icon(code, 17, this.controlInk || this.muted) }
+      .backgroundColor(Color.Transparent).padding(0).borderRadius(12).height(40).width(40)
+      .id(id).accessibilityText(this.t(description)).bindTips(this.t(description))
+      .enabled(this.editingEnabled && allowed).onClick(run)
   }
   @Builder
   private TodoDragPreview(label: string) {
@@ -351,14 +354,10 @@ export struct EditorTodos {
   }
   @Builder
   private dragHandle(ticket: EditorTodoTicket) {
-    Button({ type: ButtonType.Normal }) {
-      Shape() {
-        Path().commands('M8 3A2 2 0 1 1 8 7A2 2 0 1 1 8 3ZM16 3A2 2 0 1 1 16 7A2 2 0 1 1 16 3ZM8 10A2 2 0 1 1 8 14A2 2 0 1 1 8 10ZM16 10A2 2 0 1 1 16 14A2 2 0 1 1 16 10ZM8 17A2 2 0 1 1 8 21A2 2 0 1 1 8 17ZM16 17A2 2 0 1 1 16 21A2 2 0 1 1 16 17Z').fill(this.muted)
-      }.viewPort({ x: 0, y: 0, width: 24, height: 24 }).width(19).height(19)
-        .opacity(this.canDragRows() ? 1 : 0.3)
-    }.backgroundColor(Color.Transparent).padding(0).borderRadius(12).height(40).width(36)
-      .id('editor-todo-drag:' + encodeURIComponent(ticket.owner) + ':' + ticket.id)
-      .accessibilityText(this.t('拖拽排序')).enabled(this.canDragRows())
+    Button({ type: ButtonType.Normal }) { this.icon(0xf6e3, 18, this.muted) }
+      .backgroundColor(Color.Transparent).padding(0).borderRadius(12).height(40).width(36)
+      .id(this.actionId('drag', ticket)).accessibilityText(this.t('拖拽排序')).bindTips(this.t('拖拽排序'))
+      .enabled(this.canDragRows())
       .draggable(this.canDragRows()).onDragStart((): DragItemInfo => this.startDrag(ticket))
       .onDragEnd((): void => this.finishDrag())
   }
@@ -368,12 +367,14 @@ export struct EditorTodos {
       Column() {
         Row() {
           Text(this.t('提示') + ' ' + (this.rowIndex(row.id) + 1).toString().padStart(2, '0'))
-            .fontSize(11).fontColor(this.accent).fontWeight(600).layoutWeight(1)
+            .fontFamily(this.family).fontSize(11).fontColor(this.accent).fontWeight(600).layoutWeight(1)
+            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).id(this.actionId('label', ticket))
           this.dragHandle(ticket)
-          this.action('up', '上移', this.model.canChangeRows() && this.rowIndex(row.id) > 0, (): void => this.moveFor(ticket, -1))
-          this.action('down', '下移', this.model.canChangeRows() && this.rowIndex(row.id) < this.state.rows.length - 1,
-            (): void => this.moveFor(ticket, 1))
-          this.action('delete', '删除', this.model.canChangeRows(), (): void => this.removeFor(ticket))
+          this.action(this.actionId('up', ticket), 0xf57e, '上移', this.model.canChangeRows() && this.rowIndex(row.id) > 0,
+            (): void => this.moveFor(ticket, -1))
+          this.action(this.actionId('down', ticket), 0xf575, '下移',
+            this.model.canChangeRows() && this.rowIndex(row.id) < this.state.rows.length - 1, (): void => this.moveFor(ticket, 1))
+          this.action(this.actionId('remove', ticket), 0xf647, '删除此条', this.model.canChangeRows(), (): void => this.removeFor(ticket))
         }.width('100%')
         EditorTodoRowInput({ row: this.rowSnapshot(row), owner: ticket.owner, elementId: this.element(row.id),
           editingEnabled: this.editingEnabled && this.model.canEdit(row.id), ink: this.ink, muted: this.muted, accent: this.accent, family: this.family, locale: this.locale,
@@ -392,7 +393,7 @@ export struct EditorTodos {
             .enabled(this.editingEnabled && this.model.canRetry(ticket)).onClick((): void => { this.retryFor(ticket); })
         }
       }.width('100%').padding({ left: 16, right: 12, top: 6, bottom: 14 }).alignItems(HorizontalAlign.Start)
-        .backgroundColor(this.surface).border({ width: 1, color: this.line, radius: this.radius })
+        .backgroundColor(alpha(this.previewSurface, this.dark ? .3 : .58)).border({ width: 1, color: this.line, radius: this.radius })
       if (this.insertion?.target === row.id) {
         ReorderLine('editor-todo-insert:' + this.insertion!.side + ':' + row.id, this.insertion!.side, this.accent)
       }
@@ -404,24 +405,34 @@ export struct EditorTodos {
   build() {
     Column({ space: 12 }) {
       Row({ space: 12 }) {
-        Text('“').fontSize(28).fontColor(this.accent).padding(10).borderRadius(14).backgroundColor(this.surface)
-        Text(this.title).fontSize(18).fontWeight(600).fontColor(this.ink).layoutWeight(1)
-        Text(this.state.rows.length + ' / 100').fontSize(12).fontColor(this.muted)
+        Row() { this.icon(0xf796, 23, this.accent) }
+          .padding(10).backgroundColor(alpha(this.accent, .12)).borderRadius(this.radius * 14 / 18)
+        Text(this.title).fontFamily(this.family).fontSize(18).fontWeight(600).fontColor(this.ink).layoutWeight(1)
+        Text(this.state.rows.length + ' / 100').fontFamily(this.family).fontSize(12).fontColor(this.muted).id('editor-todo-count')
       }.width('100%')
-      Text(this.t('一条一张卡片，可添加、删除或拖拽排序。随当前卡片一起保存。')).fontSize(12).fontColor(this.muted).lineHeight(19).width('100%')
-      Row({ space: 10 }) {
-        Button(this.t('＋ 添加一条'), { type: ButtonType.Normal }).fontSize(14).fontColor(this.accent).backgroundColor(this.surface).borderRadius(12)
+      Text(this.t('一条一张卡片，可添加、删除或拖拽排序。随当前卡片一起保存。'))
+        .fontFamily(this.family).fontSize(12).fontColor(this.muted).lineHeight(19.2).width('100%')
+      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
+        Button({ type: ButtonType.Capsule }) {
+          Row({ space: 8 }) {
+            this.icon(0xf537, 18, this.accent)
+            Text(this.t('添加一条')).fontFamily(this.family).fontSize(13).fontColor(this.accent)
+          }
+        }.id('editor-todo-add').height(40).padding({ left: 16, right: 16 }).backgroundColor(alpha(this.accent, .12))
+          .accessibilityText(this.t('添加一条'))
           .enabled(this.editingEnabled && this.model.canChangeRows() && this.state.rows.length < 100 && this.state.count >= 0 && this.state.count < 1000)
           .onClick((): void => { this.addRow(); })
         Text((this.state.counting ? this.t('计数中…') : this.state.count >= 0 ? this.state.count + ' / 1000' : this.t('字数未确认')))
-          .fontSize(12).fontColor(this.muted)
+          .fontFamily(this.family).fontSize(12).fontColor(this.muted).id('editor-todo-length')
       }.width('100%')
-      if (!this.state.rows.length) { Text(this.t('还没有文案。添加一条，或直接保存以恢复默认。')).fontSize(13).fontColor(this.muted).padding(16).width('100%') }
+      if (!this.state.rows.length) {
+        Text(this.t('还没有文案。添加一条，或直接保存以恢复默认。')).fontFamily(this.family).fontSize(12).fontColor(this.muted).padding(20)
+      }
       ForEach(this.state.rows, (row: EditorTodoRow): void => { this.rowEditor(row, this.ticket(row)); },
         (row: EditorTodoRow): string => this.state.owner + ':' + row.id + ':' + row.incarnation.toString())
-      if (this.state.notice) { Text(this.t(this.state.notice)).fontSize(12).fontColor(this.muted).width('100%') }
-      if (this.state.error) { Text(this.t(this.state.error)).fontSize(12).fontColor(this.accent).width('100%') }
-      Text(this.t('空白条目会忽略 · 保存后生效')).fontSize(11).fontColor(this.muted).width('100%')
+      if (this.state.notice) { Text(this.t(this.state.notice)).fontFamily(this.family).fontSize(12).fontColor(this.muted).width('100%') }
+      if (this.state.error) { Text(this.t(this.state.error)).fontFamily(this.family).fontSize(12).fontColor(this.accent).width('100%') }
+      Text(this.t('空白条目会忽略 · 保存后生效')).fontFamily(this.family).fontSize(11).fontColor(this.muted).width('100%')
     }.width('100%').alignItems(HorizontalAlign.Start).id(this.listId())
       .onDragEnter((event: DragEvent, extra?: string): void => this.hoverRows(event, extra))
       .onDragMove((event: DragEvent, extra?: string): void => this.hoverRows(event, extra))

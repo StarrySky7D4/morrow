@@ -1,6 +1,9 @@
 // Generated from the active Flutter ARB catalogs; protocol values remain Chinese.
 const messages: Record<string, Record<string, string>> = {
   "en": {
+    "无法核对正文中的图片引用，请检查后再保存。": "Couldn’t verify the image references in the body. Check them before saving.",
+    "多张图片使用了相同的旧引用，请重新插入对应图片。": "Several images share the same old reference. Reinsert the affected images.",
+    "插入正文": "Insert into body",
     "已核对，原记录尚未归档。": "Checked. The original record hasn’t been archived yet.",
     "原记录已由其他操作归档。": "Another operation archived the original record.",
     "核对归档结果": "Check archive status",
@@ -1457,6 +1460,9 @@ const messages: Record<string, Record<string, string>> = {
     "拖入卡片作为引用": "Drop a card to reference it"
   },
   "ja": {
+    "无法核对正文中的图片引用，请检查后再保存。": "本文中の画像の参照先を確認できませんでした。参照先を確認してから保存してください。",
+    "多张图片使用了相同的旧引用，请重新插入对应图片。": "複数の画像で同じ古い参照先が使われています。該当する画像を挿入し直してください。",
+    "插入正文": "本文に挿入",
     "已核对，原记录尚未归档。": "確認しました。元の記録はまだアーカイブされていません。",
     "原记录已由其他操作归档。": "元の記録は別の操作でアーカイブされました。",
     "核对归档结果": "アーカイブ結果を確認",
@@ -2911,6 +2917,9 @@ const messages: Record<string, Record<string, string>> = {
     "拖入卡片作为引用": "カードをドロップして参照に追加"
   },
   "ko": {
+    "无法核对正文中的图片引用，请检查后再保存。": "본문의 이미지 참조를 확인할 수 없습니다. 참조를 확인한 후 저장하세요.",
+    "多张图片使用了相同的旧引用，请重新插入对应图片。": "여러 이미지가 동일한 이전 참조를 사용합니다. 해당 이미지를 다시 삽입하세요.",
+    "插入正文": "본문에 삽입",
     "已核对，原记录尚未归档。": "확인했습니다. 원래 기록은 아직 보관되지 않았습니다.",
     "原记录已由其他操作归档。": "다른 작업으로 원래 기록이 보관되었습니다.",
     "核对归档结果": "보관 결과 확인",
@@ -4365,6 +4374,9 @@ const messages: Record<string, Record<string, string>> = {
     "拖入卡片作为引用": "카드를 여기에 놓아 참조 추가"
   },
   "de": {
+    "无法核对正文中的图片引用，请检查后再保存。": "Die Bildverweise im Text konnten nicht überprüft werden. Bitte prüfen Sie sie vor dem Speichern.",
+    "多张图片使用了相同的旧引用，请重新插入对应图片。": "Mehrere Bilder verwenden denselben alten Verweis. Fügen Sie die betroffenen Bilder erneut ein.",
+    "插入正文": "In den Text einfügen",
     "已核对，原记录尚未归档。": "Prüfung abgeschlossen. Der Originaleintrag wurde noch nicht archiviert.",
     "原记录已由其他操作归档。": "Der Originaleintrag wurde durch einen anderen Vorgang archiviert.",
     "核对归档结果": "Archivstatus prüfen",
@@ -5819,6 +5831,9 @@ const messages: Record<string, Record<string, string>> = {
     "拖入卡片作为引用": "Karte hier ablegen, um sie zu verknüpfen"
   },
   "fr": {
+    "无法核对正文中的图片引用，请检查后再保存。": "Impossible de vérifier les références aux images dans le texte. Vérifiez-les avant d’enregistrer.",
+    "多张图片使用了相同的旧引用，请重新插入对应图片。": "Plusieurs images utilisent la même ancienne référence. Réinsérez les images concernées.",
+    "插入正文": "Insérer dans le texte",
     "已核对，原记录尚未归档。": "Vérification terminée. L’enregistrement original n’a pas encore été archivé.",
     "原记录已由其他操作归档。": "Une autre opération a archivé l’enregistrement original.",
     "核对归档结果": "Vérifier l’archivage",
@@ -7273,6 +7288,9 @@ const messages: Record<string, Record<string, string>> = {
     "拖入卡片作为引用": "Déposez une carte ici pour y faire référence"
   },
   "es": {
+    "无法核对正文中的图片引用，请检查后再保存。": "No se pudieron verificar las referencias a las imágenes en el texto. Revísalas antes de guardar.",
+    "多张图片使用了相同的旧引用，请重新插入对应图片。": "Varias imágenes usan la misma referencia anterior. Vuelve a insertar las imágenes afectadas.",
+    "插入正文": "Insertar en el texto",
     "已核对，原记录尚未归档。": "Comprobación completada. El registro original aún no se ha archivado.",
     "原记录已由其他操作归档。": "El registro original se archivó en otra operación.",
     "核对归档结果": "Comprobar archivado",
@@ -8727,6 +8745,9 @@ const messages: Record<string, Record<string, string>> = {
     "拖入卡片作为引用": "Suelta una tarjeta para hacer referencia a ella"
   },
   "pt": {
+    "无法核对正文中的图片引用，请检查后再保存。": "Não foi possível verificar as referências às imagens no texto. Verifique-as antes de guardar.",
+    "多张图片使用了相同的旧引用，请重新插入对应图片。": "Várias imagens usam a mesma referência anterior. Volte a inserir as imagens afetadas.",
+    "插入正文": "Inserir no texto",
     "已核对，原记录尚未归档。": "Verificação concluída. O registo original ainda não foi arquivado.",
     "原记录已由其他操作归档。": "O registo original foi arquivado noutra operação.",
     "核对归档结果": "Verificar arquivamento",
@@ -10181,6 +10202,9 @@ const messages: Record<string, Record<string, string>> = {
     "拖入卡片作为引用": "Solte um cartão aqui para referenciá-lo"
   },
   "ru": {
+    "无法核对正文中的图片引用，请检查后再保存。": "Не удалось проверить ссылки на изображения в тексте. Проверьте их перед сохранением.",
+    "多张图片使用了相同的旧引用，请重新插入对应图片。": "У нескольких изображений одна и та же старая ссылка. Вставьте эти изображения заново.",
+    "插入正文": "Вставить в текст",
     "已核对，原记录尚未归档。": "Проверка завершена. Исходная запись ещё не архивирована.",
     "原记录已由其他操作归档。": "Исходная запись архивирована в ходе другой операции.",
     "核对归档结果": "Проверить архивацию",

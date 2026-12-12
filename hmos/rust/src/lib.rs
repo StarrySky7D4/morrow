@@ -224,6 +224,8 @@ pub struct Reply {
     ids: Vec<String>,
     drafts: Vec<draft_bridge::View>,
     markdown: markdown::MarkdownDoc,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    markdown_image_spans: Option<Vec<markdown::AttachmentImageSpan>>,
     paste_text: String,
     receipt_revision: String,
     profile: &'static str,
@@ -293,6 +295,7 @@ impl Reply {
             ids: vec![],
             drafts: vec![],
             markdown: markdown::MarkdownDoc::default(),
+            markdown_image_spans: None,
             paste_text: String::new(),
             receipt_revision: String::new(),
             profile: "development-unsealed",
@@ -759,6 +762,12 @@ impl Engine {
                 _ => return Err("FileDescriptorRequired".into()),
             };
             return Ok(self.import_reply(imports));
+        }
+        if r.action == "markdown_image_spans" {
+            return Ok(Reply {
+                markdown_image_spans: Some(markdown::attachment_image_spans(&r.text)?),
+                ..Reply::empty(self.effect)
+            });
         }
         if matches!(r.action.as_str(), "markdown" | "codex_reply_markdown" | "paste_plain") {
             // Inert, bounded projection only. No Store lookup, host grant,

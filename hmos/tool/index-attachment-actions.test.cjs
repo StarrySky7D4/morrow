@@ -20,12 +20,17 @@ const model = name => fs.readFileSync(path.resolve(__dirname, '../entry/src/main
 const draftModel = compile(model('EditorDraft'));
 const attachments = compile(model('Attachments'), { require(name) { assert.equal(name, './EditorDraft'); return draftModel; } });
 const openModel = compile(model('AttachmentOpen'), { require: () => ({}) });
+const markdown = compile(model('Markdown'));
+const draftImages = compile(model('DraftImageReferences'), { require: name =>
+  ({ './Markdown': markdown, './EditorDraft': draftModel, './Attachments': attachments })[name] });
+const paste = compile(model('EditorPaste'), { require: () => draftModel });
 const methods = ['topStudioDialog', 'current', 'canImportAttachment', 'ownsEditorView', 'draftActionsAvailable',
   'sameDraftSnapshot', 'activeDraftSnapshot', 'sameAttachment', 'attachmentReadCommand', 'attachmentReadRequest',
   'attachmentSourceCheck', 'attachmentOperation', 'canUseAttachmentActions', 'activateAttachment', 'removeEditorAsset',
   'saveAttachmentCopy', 'openSystemAttachment', 'previewAttachment', 'attachmentTileActionId', 'restoreAttachmentFocus',
   'canOpenPreviewExternally', 'attachmentPreviewIsDocument', 'attachmentPreviewExiting', 'attachmentName',
-  'attachmentCaption', 'attachmentSystemPreview', 'stackAttachmentActions', 'studioDialogWidth', 'attachmentOpenMessage'];
+  'attachmentCaption', 'attachmentSystemPreview', 'stackAttachmentActions', 'studioDialogWidth', 'attachmentOpenMessage',
+  'insertDraftImage', 'openMarkdownLink'];
 const source = 'export class Page {\n' + methods.map(name => member(name)).join('\n') + '\n}';
 class ExportDestinationError extends Error {}
 
@@ -47,7 +52,8 @@ function fixture(mode = 'detail', name = 'sample.bin') {
     calls.push(['native', JSON.parse(wire)]);
     return JSON.stringify({ ok: true, byte_length: asset.byte_length, sha256: asset.sha256 });
   } };
-  const { Page } = compile(source, { ...draftModel, ...attachments, ...openModel, ExportDestinationError, Command: class {}, workbench });
+  const { Page } = compile(source, { ...draftModel, ...attachments, ...openModel, ...draftImages, ...paste,
+    ExportDestinationError, Command: class {}, workbench });
   const page = Object.assign(new Page(), {
     pageAlive: true, foreground: true, ready: true, builtinWritable: false, pending: '', musicView: {},
     detailId: mode === 'detail' ? card.id : '', selected: card.id, cards: [card], libraryScope: 'library',
@@ -115,13 +121,77 @@ test('narrow and large-text attachment layouts keep space for names and separate
   page.viewportWidth = 432;
   assert.equal(page.stackAttachmentActions(asset, card), false);
   assert.equal(page.stackAttachmentActions(asset), true);
-  assert.equal(page.stackAttachmentActions({ ...asset, kind: 'image' }), false);
+  assert.equal(page.stackAttachmentActions({ ...asset, kind: 'image' }), true);
+  assert.equal(page.stackAttachmentActions({ ...asset, kind: 'image' }, card), false);
   page.viewportWidth = 1108;
   assert.equal(page.stackAttachmentActions(asset), false);
   assert.equal(page.stackAttachmentActions(asset, card), false);
   scale = 2;
   assert.equal(page.stackAttachmentActions(asset, card), true);
   assert.equal(page.stackAttachmentActions(asset), false);
+});
+
+test('inserting an image is restricted to readable selected images in an idle editor', () => {
+  for (const name of ['image.png', 'animation.gif']) {
+    const f = fixture('editor', name);
+    assert.equal(f.allowed('insert'), true);
+    f.page.fieldValidationWorking = true;
+    assert.equal(f.allowed('insert'), false);
+    f.page.fieldValidationWorking = false; f.page.editorAssets = [];
+    assert.equal(f.allowed('insert'), false);
+    for (const mode of ['detail', 'review']) assert.equal(fixture(mode, name).allowed('insert'), false);
+  }
+  assert.equal(fixture('editor', 'paper.pdf').allowed('insert'), false);
+});
+
+test('image insertion preflights the complete body and only edits the still selected draft', async () => {
+  for (const variant of ['ok', 'limit', 'newer', 'hidden', 'stale-pin']) {
+    const { page, asset, record, calls } = fixture('editor', 'photo.png');
+    Object.assign(record.values.description, { text: '🧪 selected tail', selection_base: 11, selection_extent: 3 });
+    const expected = '🧪 ![[图片]](attachment:a) tail';
+    Object.assign(page, {
+      editorInputEpoch: 1, editorValues: draftModel.copyValues(record.values), draftSelectionPending: new Set(),
+      fieldPolicy: { async requireTextValue(field, next) {
+        calls.push([field, next.text]);
+        if (variant === 'limit') throw new Error('limit');
+        if (variant === 'newer') page.editorInputEpoch++;
+        if (variant === 'hidden') page.foreground = false;
+        if (variant === 'stale-pin') record.assets[0].sha256 = 'b'.repeat(64);
+      } },
+      adoptExternalInput(key, next) { calls.push(['adopt', key, next.text, next.selection_extent]); },
+      setBodyPreview(visible) { this.previewBody = visible; }, updateMarkdown() {}, bodyInputVisible() { return false; }
+    });
+    page.editorDraft.flush = async () => { calls.push(['flush']); };
+    await page.insertDraftImage(asset, 'owner');
+    assert.deepEqual(calls[0], ['description', expected]);
+    assert.equal(page.fieldValidationWorking, false);
+    if (variant === 'ok') {
+      assert.deepEqual(calls.slice(1), [['adopt', 'description', expected, expected.indexOf(' tail')], ['flush']]);
+      assert.equal(page.previewBody, true);
+    } else assert.equal(calls.length, 1);
+  }
+});
+
+test('assistant link failure is visible only to the same foreground workspace and cannot overwrite editor text', async () => {
+  for (const event of ['current', 'background', 'changed', 'inert']) {
+    const { page } = fixture();
+    const toasts = [], opened = [];
+    Object.assign(page, { detailId: '', codexWorkspace: {}, codexVisible: () => true, message: 'existing',
+      getUIContext: () => ({
+        getPromptAction: () => ({ showToast: options => toasts.push(options.message) }),
+        getHostContext: () => ({ async openLink(url) {
+          opened.push(url);
+          if (event === 'background') page.foreground = false;
+          if (event === 'changed') page.codexWorkspace = {};
+          throw new Error('offline');
+        } })
+      })
+    });
+    await page.openMarkdownLink(event === 'inert' ? 'attachment:test' : 'https://example.test', true);
+    assert.equal(opened.length, event === 'inert' ? 0 : 1);
+    assert.equal(toasts.length, event === 'current' ? 1 : 0);
+    assert.equal(page.message, 'existing');
+  }
 });
 
 test('captions distinguish preview, external opening, export and missing metadata without translating user filenames', () => {

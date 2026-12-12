@@ -67,6 +67,7 @@ export struct CodexAssistant {
   @Prop surface: string = '#F8F7FC';
   @Prop line: string = '#237662BA';
   @Prop family: string = 'HarmonyOS Sans';
+  @Prop codeRadius: number = 12;
   @Prop inputTheme: InputAppearance = defaultInputAppearance;
   workspace?: CodexWorkspace;
   findCards: (query: string) => CodexReferenceChoice[] = (): CodexReferenceChoice[] => [];
@@ -1113,7 +1114,7 @@ export struct CodexAssistant {
         ForEach([this.chat()!], (chat: CodexChat) => {
           if (this.chat()?.turns) {
             CodexTranscript({ turns: this.chat()?.turns ?? [], preview: this.runningChat === chat.id ? this.preview : '',
-              busy: this.requestBusy(), locale: this.locale,
+              busy: this.requestBusy(), locale: this.locale, codeRadius: this.codeRadius,
               family: this.family, ink: this.ink, muted: this.muted, accent: this.accent, line: this.line,
               onReadQuestion: (turn: CodexTurn): void => this.openMessageDialog(chat.id, turn.question, false),
               onCopyAnswer: (text: string): void => { this.copyAnswer(text); }, onOpenLink: this.onOpenLink,

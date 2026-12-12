@@ -107,6 +107,33 @@ function imageDocument() {
   return { blocks: [block] };
 }
 
+test('review and restored editor resolve a Windows image path once through the same confirmed pin', t => {
+  const { page, targets } = previewPage(t, async () => imageDocument());
+  const saved = page.draftReview;
+  const local = 'C:\\pictures\\草稿 🧪.png';
+  saved.assets[0].selection.aliases = [local, 'fixture.png'];
+  const href = 'attachment:' + encodeURIComponent(local);
+  page.markdownDoc = imageDocument();
+  page.markdownDoc.blocks[0].runs.push({ image: true, text: 'second', href });
+  page.previewReviewBody = true;
+  for (const editor of [false, true]) {
+    if (editor) {
+      page.draftsOpen = false; page.editorOpen = true; page.previewBody = true;
+      page.editorAssets = [storedAssetView(saved.assets[0])];
+      page.editorDraft = { current: saved.values, scope: saved.scope, confirmed: saved };
+    }
+    page.updateInlineImages();
+    assert.equal(markdown.resolveMarkdownImage(href, page.markdownAssets).attachment_id, 'asset-1');
+    assert.equal(targets.at(-1).length, 1);
+    assert.deepEqual(JSON.parse(targets.at(-1)[0].request), { action: 'draft_asset_export', id: 'card-1',
+      draft_id: 'draft-1', generation: '3', attachment_id: 'asset-1' });
+  }
+  page.editorAssets[0].sha256 = '0'.repeat(64);
+  page.updateInlineImages();
+  assert.equal(markdown.resolveMarkdownImage(href, page.markdownAssets).kind, 'not_imported');
+  assert.deepEqual(targets.at(-1), []);
+});
+
 test('review renders only its pinned image and never acquires an editor or changes the saved input', async t => {
   const calls = [];
   const { page, targets, opened } = previewPage(t, async text => { calls.push(text); return imageDocument(); });

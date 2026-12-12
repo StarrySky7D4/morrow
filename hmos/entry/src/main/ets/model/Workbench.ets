@@ -4,7 +4,7 @@ import { DraftRecord } from './EditorDraft';
 import { DraftHistoryReply } from './DraftHistory';
 import { HandoffReply } from './DraftHandoffRecovery';
 import { SaveRecoveryReply } from './EditorSaveRecovery';
-import { MarkdownDoc } from './Markdown';
+import { MarkdownDoc, MarkdownImageSpan } from './Markdown';
 import { AssetView, ImportRequest, ImportRecord, ImportDecision } from './Attachments';
 import { readWorkspace, WorkspaceProjection } from './WorkspaceCatalog';
 import { LibraryBackupAppearance, SavedAppearanceSnapshot, WindowsAppearanceProfile } from './LibraryAppearance';
@@ -37,6 +37,7 @@ export interface WorkspaceQueryReply {
 export interface Reply {
   ok: boolean; error: string; cards: CardView[]; ids: string[]; drafts: DraftRecord[]; receipt_revision: string; profile: string; effect: string;
   markdown: MarkdownDoc; paste_text: string;
+  markdown_image_spans?: MarkdownImageSpan[];
   imports: ImportRecord[];
   draft_history?: DraftHistoryReply;
   handoff_recovery?: HandoffReply;

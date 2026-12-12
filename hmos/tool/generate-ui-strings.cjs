@@ -2518,6 +2518,36 @@ const tipEditor = {
 };
 // Workspace actions and draft recovery prompts with no Flutter ARB keys.
 const workbenchInput = {
+  '无法核对正文中的图片引用，请检查后再保存。': {
+    en: 'Couldn’t verify the image references in the body. Check them before saving.',
+    ja: '本文中の画像の参照先を確認できませんでした。参照先を確認してから保存してください。',
+    ko: '본문의 이미지 참조를 확인할 수 없습니다. 참조를 확인한 후 저장하세요.',
+    de: 'Die Bildverweise im Text konnten nicht überprüft werden. Bitte prüfen Sie sie vor dem Speichern.',
+    fr: 'Impossible de vérifier les références aux images dans le texte. Vérifiez-les avant d’enregistrer.',
+    es: 'No se pudieron verificar las referencias a las imágenes en el texto. Revísalas antes de guardar.',
+    pt: 'Não foi possível verificar as referências às imagens no texto. Verifique-as antes de guardar.',
+    ru: 'Не удалось проверить ссылки на изображения в тексте. Проверьте их перед сохранением.',
+  },
+  '多张图片使用了相同的旧引用，请重新插入对应图片。': {
+    en: 'Several images share the same old reference. Reinsert the affected images.',
+    ja: '複数の画像で同じ古い参照先が使われています。該当する画像を挿入し直してください。',
+    ko: '여러 이미지가 동일한 이전 참조를 사용합니다. 해당 이미지를 다시 삽입하세요.',
+    de: 'Mehrere Bilder verwenden denselben alten Verweis. Fügen Sie die betroffenen Bilder erneut ein.',
+    fr: 'Plusieurs images utilisent la même ancienne référence. Réinsérez les images concernées.',
+    es: 'Varias imágenes usan la misma referencia anterior. Vuelve a insertar las imágenes afectadas.',
+    pt: 'Várias imagens usam a mesma referência anterior. Volte a inserir as imagens afetadas.',
+    ru: 'У нескольких изображений одна и та же старая ссылка. Вставьте эти изображения заново.',
+  },
+  '插入正文': {
+    en: 'Insert into body',
+    ja: '本文に挿入',
+    ko: '본문에 삽입',
+    de: 'In den Text einfügen',
+    fr: 'Insérer dans le texte',
+    es: 'Insertar en el texto',
+    pt: 'Inserir no texto',
+    ru: 'Вставить в текст',
+  },
   '已核对，原记录尚未归档。': {
     en: 'Checked. The original record hasn’t been archived yet.',
     ja: '確認しました。元の記録はまだアーカイブされていません。',

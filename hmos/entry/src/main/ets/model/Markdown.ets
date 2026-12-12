@@ -72,10 +72,17 @@ export class MarkdownAttachment {
   id: string = '';
   name: string = '';
   location: string = '';
+  aliases: string[] = [];
   kind: string = 'file';
+}
+export interface MarkdownImageSpan {
+  start: number;
+  end: number;
+  href: string;
 }
 export class MarkdownImageResolution {
   kind: string = 'not_imported';
+  matched_alias: boolean = false;
   attachment_id: string = '';
   name: string = '';
   href: string = '';
@@ -149,15 +156,27 @@ export function resolveMarkdownImage(href: string, attachments: MarkdownAttachme
     try {
       result.name = segmented.split('/').map((part: string): string => decodeURIComponent(part)).join('/');
     } catch (_) { return invalidMarkdownImage(href, 'invalid_encoding'); }
-    if (!result.name) { return result; }
+    if (!result.name || /[\x00-\x1f\x7f-\x9f]/.test(result.name)) { return result; }
+    let aliasOwner: MarkdownAttachment | undefined = undefined;
+    let ambiguous = false;
     for (const asset of attachments) {
-      if (asset && typeof asset.id === 'string' && asset.id.length > 0 &&
-        typeof asset.name === 'string' && typeof asset.location === 'string' &&
-        (asset.kind === 'image' || asset.kind === 'gif') &&
-        (asset.name === result.name || asset.location === result.name || asset.id === result.name)) {
+      if (!asset || typeof asset.id !== 'string' || !asset.id || typeof asset.name !== 'string' ||
+        typeof asset.location !== 'string' || (asset.kind !== 'image' && asset.kind !== 'gif')) { continue; }
+      if (asset.name === result.name || asset.location === result.name || asset.id === result.name) {
         result.kind = 'attachment'; result.attachment_id = asset.id; result.name = asset.name;
         return result;
       }
+      // A retired Windows path is an alternate lookup key only. Never let it
+      // shadow a current ID/name, or guess when two pins claim the same key.
+      if (Array.isArray(asset.aliases) && asset.aliases.includes(result.name)) {
+        if (aliasOwner && aliasOwner.id !== asset.id) { ambiguous = true; }
+        aliasOwner = asset;
+      }
+    }
+    if (ambiguous) { result.kind = 'ambiguous'; }
+    else if (aliasOwner) {
+      result.kind = 'attachment'; result.matched_alias = true;
+      result.attachment_id = aliasOwner.id; result.name = aliasOwner.name;
     }
     return result;
   }

@@ -6,6 +6,9 @@ use regex::Regex;
 use serde::Serialize;
 use std::sync::LazyLock;
 
+mod attachment_spans;
+pub(crate) use attachment_spans::{AttachmentImageSpan, attachment_image_spans};
+
 pub const MAX_GRAPHEMES: usize = 20_000;
 const MAX_INPUT_BYTES: usize = 512 * 1024;
 const MAX_CODEX_REPLY_BYTES: usize = 64 * 1024;
@@ -135,7 +138,14 @@ fn safe_href(value: &str, image: bool) -> String {
     let Ok(decoded) = std::str::from_utf8(&decoded) else {
         return String::new();
     };
-    if decoded.chars().any(char::is_control) || decoded.contains('\\') {
+    // A Windows image alias may contain encoded path separators. Keep the
+    // opaque URI for exact matching against a selected pin, never a file URL.
+    let encoded_alias = image
+        && !value.contains('\\')
+        && value.trim().split_once(':').is_some_and(|(scheme, key)| {
+            scheme.eq_ignore_ascii_case("attachment") && !key.starts_with("//")
+        });
+    if decoded.chars().any(char::is_control) || (decoded.contains('\\') && !encoded_alias) {
         return String::new();
     }
     let trimmed = value.trim();
@@ -630,12 +640,17 @@ fn project_with_link_fallback(input: &str) -> Result<MarkdownDoc> {
     }
 }
 
+fn parser(input: &str) -> Parser<'_> {
+    Parser::new_ext(
+        input,
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS,
+    )
+}
+
 fn project_document(input: &str, autolinks: bool) -> Result<MarkdownDoc> {
-    let options =
-        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut out = Projector::default();
     let mut plain = String::new();
-    for (i, event) in Parser::new_ext(input, options).enumerate() {
+    for (i, event) in parser(input).enumerate() {
         limit(i < MAX_EVENTS, "Events")?;
         if autolinks && let Event::Text(text) = event {
             plain.push_str(&text);

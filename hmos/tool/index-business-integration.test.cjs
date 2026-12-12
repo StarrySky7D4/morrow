@@ -9,6 +9,63 @@ const { harness, plain, sha, settle, deferred, actualMethod, sourceSHA, modelPat
   modelIdentities } = require('./index-business-test-harness.cjs');
 const action = wire => JSON.parse(wire).action;
 const count = (h, type) => h.calls.filter(wire => action(wire) === type).length;
+function windowsImageRecord() {
+  const alias = 'C:\\旧文件\\照片 🧪.png';
+  const href = 'attachment:' + encodeURIComponent(alias);
+  const body = '🧪 ![photo](' + href + ')\n`' + href + '`';
+  const text = text => ({ text, selection_base: text.length, selection_extent: text.length, affinity: 0, directional: false,
+    composing_start: -1, composing_end: -1 });
+  const selection = { origin: 3, asset_id: 'image-pinned', aliases: [alias, 'photo.png'] };
+  const values = { title: text('Migrated'), description: text(body), hypothesis: text(''), conclusion: text(''), todos: text(''),
+    category: '灵感', stage: '待整理', assets: [selection] };
+  const record = { values, scope: { card_id: 'card-migrated', draft_id: 'draft-migrated', source_kind: 1,
+    source_revision: '0', source: '' }, generation: '1', current_generation: '1', active: true, current_active: true, repeated: false,
+    operation_id: 'original-fixture-raw', request_sha256: 'b'.repeat(64), consumed_imports: [], fork_link: null, fork_retirement: null,
+    business_link: null, business_retirement: null, assets: [{ selection, pin_id: 'draft-asset-0', display_name: 'photo.png',
+      media_type: 'image/png', byte_length: '8', sha256: 'a'.repeat(64) }] };
+  const ranges = { ok: true, effect: 'not_committed', markdown_image_spans: [
+    { start: body.indexOf(href), end: body.indexOf(href) + href.length, href }
+  ] };
+  return { record, ranges, body, expected: body.replace(href, 'attachment:image-pinned') };
+}
+
+test('explicit Save checkpoints a migrated image link before preparing the business request, leaving code untouched', async t => {
+  const { record, ranges, body, expected } = windowsImageRecord();
+  const h = harness({ record });
+  t.after(() => h.dispose());
+  h.setIntercept((_wire, cmd, route) => cmd.action === 'markdown_image_spans' ? ranges : route());
+  assert.equal(h.draft.current.description.text, body);
+  await h.page.save();
+  assert.equal(count(h, 'markdown_image_spans'), 1);
+  assert.equal(h.page.description, expected, h.page.message);
+  assert.equal(h.draft.current.description.selection_extent, expected.length);
+  assert.equal(h.state.publication?.generation, '2', h.page.message);
+  assert.equal(h.state.publication.values.description.text, expected);
+  assert.equal(JSON.parse(h.state.submission).business.description, expected);
+  assert.equal(JSON.parse(h.state.submission).publication.generation, h.state.publication.generation);
+  assert.equal(record.values.description.text, body);
+});
+
+test('invalid image spans, unavailable checks and an intervening edit never admit the stale publication', async t => {
+  for (const reason of ['offset', 'missing', 'changed', 'excess']) {
+    const { record, ranges, body } = windowsImageRecord();
+    const h = harness({ record });
+    t.after(() => h.dispose());
+    h.setIntercept((_wire, cmd, route) => {
+      if (cmd.action !== 'markdown_image_spans') return route();
+      if (reason === 'changed') h.adopt('description', 'replacement');
+      if (reason === 'offset') ranges.markdown_image_spans[0].start++;
+      if (reason === 'excess') ranges.effect = 'committed';
+      return reason === 'missing' ? { ok: false } : ranges;
+    });
+    await h.page.save();
+    assert.equal(count(h, 'markdown_image_spans'), 1);
+    assert.equal(h.state.submission, '');
+    assert.equal(h.draft.current.description.text, reason === 'changed' ? 'replacement' : body);
+    assert.equal(h.draft.confirmed.generation, '1');
+    assert.equal(h.page.businessWorking, false);
+  }
+});
 after(() => { assertSourceUnchanged(); console.log('ACTUAL_INDEX_SOURCE_FREEZE=' + JSON.stringify(modelIdentities())); });
 
 test('fresh actual Index/ETS source identities; controlled receiver boundaries are explicit', () => {

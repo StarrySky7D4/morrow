@@ -45,6 +45,7 @@ struct CodexCompletedReply {
   @Prop muted: string = '#6C667A';
   @Prop accent: string = '#7662BA';
   @Prop line: string = '#237662BA';
+  @Prop codeRadius: number = 12;
   onOpenLink: (url: string) => void = (): void => {};
   @State private document: MarkdownDoc | null = null;
   private generation: number = 0;
@@ -68,7 +69,7 @@ struct CodexCompletedReply {
     if (this.document) {
       Column() {
         MarkdownPreview({ document: this.document, ink: this.ink, muted: this.muted, accent: this.accent,
-          line: this.line, family: this.family, locale: this.locale, openLink: this.onOpenLink })
+          line: this.line, family: this.family, locale: this.locale, codeRadius: this.codeRadius, openLink: this.onOpenLink })
       }.id('codex-answer:' + this.turn).width('100%')
     } else {
       Text(this.text).id('codex-answer:' + this.turn).copyOption(CopyOptions.LocalDevice).wordBreak(WordBreak.BREAK_WORD)
@@ -88,6 +89,7 @@ export struct CodexTranscript {
   @Prop muted: string = '#6C667A';
   @Prop accent: string = '#7662BA';
   @Prop line: string = '#237662BA';
+  @Prop codeRadius: number = 12;
   onReadQuestion: (turn: CodexTurn) => void = (): void => {};
   onCopyAnswer: (text: string) => void = (): void => {};
   onOpenLink: (url: string) => void = (): void => {};
@@ -173,7 +175,8 @@ export struct CodexTranscript {
       }
       if (turn.state === 'complete' && turn.answer) {
         CodexCompletedReply({ text: turn.answer, turn: turn.number, locale: this.locale, family: this.family,
-          ink: this.ink, muted: this.muted, accent: this.accent, line: this.line, onOpenLink: this.onOpenLink })
+          ink: this.ink, muted: this.muted, accent: this.accent, line: this.line, codeRadius: this.codeRadius,
+          onOpenLink: this.onOpenLink })
       } else if (this.answer(turn)) {
         Text(this.answer(turn)).id('codex-answer:' + turn.number).copyOption(CopyOptions.LocalDevice)
           .wordBreak(WordBreak.BREAK_WORD).fontFamily(this.family).fontSize(14).fontColor(this.ink).width('100%')

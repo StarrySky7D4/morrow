@@ -49,6 +49,56 @@ test('code uses a monospace strut and drops only the fence newline without mutat
   assert.equal(styles.markdownCodeText([]), '');
 });
 
+test('code blocks follow live corner changes, including square themes, without rounding quote borders', () => {
+  const block = preview.slice(preview.indexOf('  private Block('), preview.indexOf('  private Quote('));
+  const modifier = block.match(/\.borderRadius\(([^\n]+)\)/);
+  assert.ok(modifier);
+  const { Preview } = compile('export class Preview { radius(block) { return ' + modifier[1] + '; } }');
+  const view = new Preview();
+  for (const value of [12, 0, 5.25, 19.2]) {
+    view.codeRadius = value;
+    assert.equal(view.radius({ kind: 'code' }), value);
+    assert.equal(view.radius({ kind: 'paragraph', quote: 1 }), 0);
+    assert.equal(view.radius({ kind: 'table' }), 0);
+  }
+});
+
+test('completed assistant replies carry the same code radius to the shared Markdown component', () => {
+  const assistant = read('pages/CodexAssistant.ets');
+  const transcript = read('pages/CodexTranscript.ets');
+  assert.match(assistant, /CodexTranscript\(\{[^}]*codeRadius: this\.codeRadius/);
+  assert.match(transcript, /CodexCompletedReply\(\{[^}]*codeRadius: this\.codeRadius/);
+  assert.match(transcript, /MarkdownPreview\(\{[^}]*codeRadius: this\.codeRadius/);
+});
+
+test('each inline image retains only its own measured space through a verified draft reread', () => {
+  const start = preview.indexOf('  private remember(view: VerifiedImageView');
+  const end = preview.indexOf('  build() {', start);
+  assert.ok(start > 0 && end > start);
+  const { Frame } = compile('export class Frame { measuredId = ""; measuredHeight = 0;\n' + preview.slice(start, end) + '}');
+  const frame = new Frame();
+  const original = { id: 'image', phase: 'ready', path: 'lease-1' };
+  frame.view = original;
+  assert.equal(frame.reserved(), 0);
+  frame.remember(original, 245);
+  frame.view = { id: original.id, phase: 'reading', path: '' };
+  frame.remember(original, 1);
+  assert.equal(frame.reserved(), 245);
+  frame.view = { ...original, path: 'lease-2' };
+  for (const height of [0, -2, NaN, Infinity]) frame.remember(frame.view, height);
+  frame.remember(original, 7);
+  assert.equal(frame.reserved(), 245);
+  frame.remember(frame.view, 330);
+  assert.equal(frame.reserved(), 300);
+  frame.remember(frame.view, 100);
+  assert.equal(frame.reserved(), 100);
+  for (const other of [{ ...original, phase: 'failed' }, { ...original, id: 'other' }, undefined]) {
+    frame.view = other;
+    assert.equal(frame.reserved(), 0);
+  }
+  assert.match(preview, /minHeight: this\.reserved\(\)/);
+});
+
 test('Runs keeps one line height across emphasis, inline code, and guarded links', () => {
   // Convert the Text child block to a callback. Record the actual modifiers
   // passed to Text/Span rather than simulating glyph layout or selection.

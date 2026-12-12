@@ -93,6 +93,54 @@ struct MarkdownLinkedImage {
   }
 }
 
+// A new draft generation requires a fresh read. Keep only the measured height
+// of this occurrence while the old lease is released and the next image loads.
+@Component
+struct MarkdownPinnedImage {
+  @Prop view: VerifiedImageView | undefined = undefined;
+  @Prop assetId: string = '';
+  @Prop label: string = '';
+  @Prop locale: string = 'zh';
+  @Prop muted: string = '#81798F';
+  openImage: (id: string) => void = (): void => {};
+  retryImage: (id: string) => void = (): void => {};
+  imageError: (id: string, path: string) => void = (): void => {};
+  @State private measuredId: string = '';
+  @State private measuredHeight: number = 0;
+
+  private remember(view: VerifiedImageView, height: number): void {
+    if (this.view?.phase !== 'ready' || view.id !== this.view.id || view.path !== this.view.path ||
+      !Number.isFinite(height) || height <= 0) { return; }
+    this.measuredId = view.id;
+    this.measuredHeight = Math.min(height, 300);
+  }
+  private reserved(): number {
+    return this.view && this.view.id === this.measuredId && this.view.phase !== 'failed' ? this.measuredHeight : 0;
+  }
+  build() {
+    Column() {
+      if (this.view?.phase === 'ready') {
+        ForEach([this.view!], (image: VerifiedImageView) => {
+          Image(image.uri).objectFit(ImageFit.Contain).constraintSize({ maxHeight: 300 }).width('100%')
+            .accessibilityText(this.label).id('markdown-attachment-image:' + image.id)
+            .onAreaChange((_, area: Area): void => this.remember(image, Number(area.height)))
+            .onError(() => this.imageError(image.id, image.path)).onClick(() => this.openImage(image.id))
+        }, (image: VerifiedImageView): string => image.path)
+      } else {
+        Button(this.view?.phase === 'failed' ? uiText('图片读取失败', this.locale) + ' · ' + this.label :
+          this.view ? uiText('正在读取图片…', this.locale) : uiText('图片未导入', this.locale) + ' · ' + this.label,
+          { type: ButtonType.Normal })
+          .fontSize(12).fontColor(this.muted).backgroundColor(Color.Transparent).padding(10).borderRadius(8)
+          .id('markdown-attachment-status:' + this.assetId)
+          .enabled(this.view?.phase === 'failed').onClick(() => { if (this.view) { this.retryImage(this.view.id); } })
+        if (this.view?.error) {
+          Text(this.view.error).fontSize(11).fontColor(this.muted).copyOption(CopyOptions.None)
+        }
+      }
+    }.width('100%').constraintSize({ minHeight: this.reserved() }).justifyContent(FlexAlign.Center)
+  }
+}
+
 @Component
 export struct MarkdownPreview {
   @Prop @Watch('documentChanged') document: MarkdownDoc = new MarkdownDoc();
@@ -102,6 +150,7 @@ export struct MarkdownPreview {
   @Prop line: string = '#227662BA';
   @Prop family: string = 'HarmonyOS Sans';
   @Prop locale: string = 'zh';
+  @Prop codeRadius: number = 12;
   @Prop @Watch('selectionVisibilityChanged') selectionEnabled: boolean = true;
   openLink: (href: string) => void = (): void => {};
   @Prop attachments: MarkdownAttachment[] = [];
@@ -146,7 +195,6 @@ export struct MarkdownPreview {
   private imageView(run: MarkdownRun): VerifiedImageView | undefined {
     return this.images.find((value: VerifiedImageView): boolean => value.id === this.attachmentId(run));
   }
-  private localImageFailure(id: string, path: string): () => void { return (): void => this.imageError(id, path); }
   private cellAlign(value: string): TextAlign { return value === 'right' ? TextAlign.End : value === 'center' ? TextAlign.Center : TextAlign.Start; }
   private measureTable(index: number, area: Area): void {
     const width = Math.floor(Number(area.width));
@@ -174,22 +222,9 @@ export struct MarkdownPreview {
   @Builder
   ImageRun(run: MarkdownRun) {
     if (this.attachmentId(run)) {
-      if (this.imageView(run)?.phase === 'ready') {
-        ForEach([this.imageView(run)!], (view: VerifiedImageView) => {
-          Image(view.uri).objectFit(ImageFit.Contain).constraintSize({ maxHeight: 300 }).width('100%')
-            .accessibilityText(run.text || this.t('图片')).id('markdown-attachment-image:' + view.id)
-            .onError(this.localImageFailure(view.id, view.path)).onClick(() => this.openImage(view.id))
-        }, (view: VerifiedImageView): string => view.path)
-      } else {
-        Button(this.imageView(run)?.phase === 'failed' ? this.t('图片读取失败') + ' · ' + (run.text || this.t('图片')) :
-          this.imageView(run) ? this.t('正在读取图片…') : this.t('图片未导入') + ' · ' + (run.text || this.t('图片')), { type: ButtonType.Normal })
-          .fontSize(12).fontColor(this.muted).backgroundColor(Color.Transparent).padding(10).borderRadius(8)
-          .id('markdown-attachment-status:' + this.attachmentId(run))
-          .enabled(this.imageView(run)?.phase === 'failed').onClick(() => this.retryImage(this.attachmentId(run)))
-        if (this.imageView(run)?.error) {
-          Text(this.imageView(run)!.error).fontSize(11).fontColor(this.muted).copyOption(CopyOptions.None)
-        }
-      }
+      MarkdownPinnedImage({ view: this.imageView(run), assetId: this.attachmentId(run),
+        label: run.text || this.t('图片'), locale: this.locale, muted: this.muted,
+        openImage: this.openImage, retryImage: this.retryImage, imageError: this.imageError })
     } else {
       MarkdownLinkedImage({ href: this.remoteImageHref(run), alt: run.text, locale: this.locale, family: this.family,
         ink: this.ink, muted: this.muted, accent: this.accent, line: this.line })
@@ -275,7 +310,7 @@ export struct MarkdownPreview {
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         .padding(block.kind === 'code' ? 8 : legacyQuote > 0 ? this.quotePadding(legacyQuote - 1) : 0)
         .backgroundColor(block.kind === 'code' ? alpha(this.ink, .045) : legacyQuote > 0 ? alpha(this.accent, .065) : Color.Transparent)
-        .borderRadius(block.kind === 'code' ? 12 : 0)
+        .borderRadius(block.kind === 'code' ? this.codeRadius : 0)
         .border({ width: { left: legacyQuote > 0 ? 3 : 0 }, color: this.accent })
     }.width('100%').alignItems(VerticalAlign.Top).padding({ left: this.listInset(indent) + Math.max(0, legacyQuote - 1) * 12 })
       .id('markdown-block:' + index.toString() + ':' + block.kind)

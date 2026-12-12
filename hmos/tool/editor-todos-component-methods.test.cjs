@@ -552,10 +552,36 @@ test('actual builder uses SDK adaptive1..3 SCROLL lines with full source and Flu
   assert.match(source, /\.minLines\(1\)\.maxLines\(3,\s*\{\s*overflowMode:\s*MaxLinesMode\.SCROLL\s*\}\)\.textOverflow\(TextOverflow\.None\)/);
   assert.match(source, /\.lineHeight\('23\.1fp'\)/); assert.doesNotMatch(source, /\.height\(76\)|onContentSizeChange|\.maxLength\(/);
   assert.match(source, /fontSize\(11\).*fontWeight\(600\)/);
-  assert.match(source, /\.width\(17\)\.height\(17\)/); assert.match(source, /\.height\(40\)\.width\(40\)/);
-  assert.match(source, /\.width\(19\)\.height\(19\)/); assert.match(source, /\.height\(40\)\.width\(36\)/);
-  assert.match(source, /fill\(this\.controlInk \|\| this\.muted\)/); assert.match(source, /fill\(this\.muted\)/);
+  assert.match(source, /this\.icon\(code, 17, this\.controlInk \|\| this\.muted\)/);
+  assert.match(source, /this\.icon\(0xf6e3, 18, this\.muted\)/);
+  assert.match(source, /\.height\(40\)\.width\(40\)/); assert.match(source, /\.height\(40\)\.width\(36\)/);
   assert.match(source, /borderWidth\(\{ bottom: this\.focused \? 1 : 0 \}\)/);
+});
+
+test('new card todos use the same material glyphs and translated control hints as the Flutter tip editor', () => {
+  assert.match(source, /String\.fromCodePoint\(code\)\)\.fontFamily\('MorrowIcons'\)/);
+  assert.match(source, /this\.icon\(0xf796, 23, this\.accent\)/);
+  assert.match(source, /ButtonType\.Capsule[\s\S]*?this\.icon\(0xf537, 18, this\.accent\)\s+Text\(this\.t\('添加一条'\)\)/);
+  assert.match(source, /\.id\('editor-todo-add'\)[\s\S]*?this\.state\.rows\.length < 100[\s\S]*?this\.state\.count < 1000[\s\S]*?this\.addRow\(\)/);
+  assert.match(source, /accessibilityText\(this\.t\(description\)\)\.bindTips\(this\.t\(description\)\)/);
+  assert.match(source, /accessibilityText\(this\.t\('拖拽排序'\)\)\.bindTips\(this\.t\('拖拽排序'\)\)/);
+  assert.match(source, /alpha\(this\.previewSurface, this\.dark \? \.3 : \.58\)/);
+  for (const [id, code, label] of [['up', '0xf57e', '上移'], ['down', '0xf575', '下移'], ['remove', '0xf647', '删除此条']]) {
+    assert.ok(source.includes("this.action(this.actionId('" + id + "', ticket), " + code + ", '" + label + "'"));
+  }
+});
+
+test('todo action IDs follow the row on move and distinguish a new editor with the same row ID', async () => {
+  const f = fixture('one\ntwo'); await tick();
+  const first = f.ticket(), second = f.ticket(1);
+  const ids = ticket => ['drag', 'up', 'down', 'remove'].map(action => f.view.actionId(action, ticket));
+  const initial = ids(first);
+  assert.equal(initial[0], 'editor-todo-drag:' + encodeURIComponent(first.owner) + ':' + first.id);
+  assert.equal(new Set([...initial, ...ids(second)]).size, 8);
+  f.view.moveFor(first, 1);
+  assert.equal(f.raw.text, 'two\none');
+  assert.deepEqual(ids(f.ticket(1)), initial);
+  assert.equal(ids({ ...first, owner: 'draft:two' })[2], 'editor-todo-down:draft%3Atwo:' + first.id);
 });
 
 test('parent Unknown status keeps complete raw retain permission and separately blocks business readiness', async () => {
