@@ -389,17 +389,22 @@ pub fn decode_observation(package: &Package, raw: &[u8]) -> Result<ObservationRe
         data,
     })
 }
-fn validate(data: &proto::TaskEvidence) -> Result<()> {
+fn validate(data: &proto::TaskEvidence, previous: &mut Option<Package>) -> Result<()> {
     raw_limit(data.schema_version)?;
     if data.package_archive.len() > MAX_PACKAGE_BYTES {
         return Err(Error::Limit);
     }
-    let package = Package::decode(&data.package_archive)?;
+    // Reuse only the pure package parse. Every observation, budget, and completion
+    // is checked below even if two evidence records use byte-identical archives.
+    let package = match previous {
+        Some(cached) if cached.archive() == data.package_archive.as_slice() => cached,
+        slot => slot.insert(Package::decode(&data.package_archive)?),
+    };
     if data.schema_version == VERSION {
         if data.batch.is_some() {
             return Err(Error::Invalid("batch in single evidence"));
         }
-        return validate_observation_inner(&package, data.into(), false);
+        return validate_observation_inner(package, data.into(), false);
     }
     if !data.invocation.is_empty()
         || data.budget.is_some()
@@ -416,18 +421,13 @@ fn validate(data: &proto::TaskEvidence) -> Result<()> {
         .batch
         .as_ref()
         .ok_or(Error::Invalid("missing evidence batch"))?;
-    validate_batch_plan(
-        &package,
-        &batch.intent_type,
-        &batch.intent,
-        batch.total_fuel,
-    )?;
+    validate_batch_plan(package, &batch.intent_type, &batch.intent, batch.total_fuel)?;
     if batch.observations.is_empty() || batch.observations.len() > MAX_BATCH_OBSERVATIONS {
         return Err(Error::Limit);
     }
     let mut remaining = batch.total_fuel;
     for observation in &batch.observations {
-        validate_observation(&package, observation)?;
+        validate_observation(package, observation)?;
         let budget = observation
             .budget
             .as_ref()
@@ -446,7 +446,7 @@ pub fn encode(data: proto::TaskEvidence) -> Result<Evidence> {
     if data.encoded_len() > limit {
         return Err(Error::Limit);
     }
-    validate(&data)?;
+    validate(&data, &mut None)?;
     let raw = data.encode_to_vec();
     let digest = Sha256::digest(&raw).into();
     let container = envelope::pack(MAGIC, &raw, limit)?;
@@ -460,24 +460,39 @@ pub fn encode(data: proto::TaskEvidence) -> Result<Evidence> {
 /// `expected_digest` must come from the trusted evidence reference, not its untrusted container.
 /// This checks byte integrity only; callers separately decide whether to execute a replay.
 pub fn decode(container: &[u8], expected_digest: [u8; 32]) -> Result<Evidence> {
-    let raw = envelope::unpack(MAGIC, container, MAX_RAW_BYTES)?;
-    let digest: [u8; 32] = Sha256::digest(&raw).into();
-    if digest != expected_digest {
-        return Err(Error::Integrity);
+    EvidenceDecoder::default().decode(container, expected_digest)
+}
+
+/// Scoped to one scan lane. This carries no approvals or observation results.
+#[derive(Default)]
+pub(crate) struct EvidenceDecoder {
+    previous: Option<Package>,
+}
+
+impl EvidenceDecoder {
+    pub(crate) fn decode(
+        &mut self,
+        container: &[u8],
+        expected_digest: [u8; 32],
+    ) -> Result<Evidence> {
+        let (raw, digest) = envelope::unpack_with_digest(MAGIC, container, MAX_RAW_BYTES)?;
+        if digest != expected_digest {
+            return Err(Error::Integrity);
+        }
+        let mut fields = MAX_BATCH_FIELDS;
+        let version = preflight(&raw, Kind::Evidence, &mut fields)?.unwrap_or_default();
+        if raw.len() > raw_limit(version)?
+            || (version == VERSION && MAX_BATCH_FIELDS - fields > MAX_FIELDS)
+        {
+            return Err(Error::Limit);
+        }
+        let data = proto::TaskEvidence::decode(raw.as_slice()).map_err(invalid)?;
+        validate(&data, &mut self.previous)?;
+        Ok(Evidence {
+            raw,
+            digest,
+            container: container.to_vec(),
+            data,
+        })
     }
-    let mut fields = MAX_BATCH_FIELDS;
-    let version = preflight(&raw, Kind::Evidence, &mut fields)?.unwrap_or_default();
-    if raw.len() > raw_limit(version)?
-        || (version == VERSION && MAX_BATCH_FIELDS - fields > MAX_FIELDS)
-    {
-        return Err(Error::Limit);
-    }
-    let data = proto::TaskEvidence::decode(raw.as_slice()).map_err(invalid)?;
-    validate(&data)?;
-    Ok(Evidence {
-        raw,
-        digest,
-        container: container.to_vec(),
-        data,
-    })
 }

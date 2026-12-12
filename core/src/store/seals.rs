@@ -104,14 +104,22 @@ pub(super) fn verify(connection: &Connection, trust: Option<&TrustedLog>) -> Res
     }
     let trust = trust.ok_or(Error::Invalid("audit trust required"))?;
     let mut chain = checked(ChainVerifier::new(trust.clone(), None))?;
-    let mut statement = sql(
-        connection.prepare("SELECT segment_index FROM sealed_segments ORDER BY segment_index")
-    )?;
+    let mut statement = sql(connection
+        .prepare("SELECT segment_index,payload FROM sealed_segments ORDER BY segment_index"))?;
     let mut rows = sql(statement.query([]))?;
     while let Some(row) = sql(rows.next())? {
         let index: i64 = sql(row.get(0))?;
-        let segment = stored(connection, index, trust)?.ok_or(Error::Integrity)?;
-        checked(chain.accept(segment.container()))?;
+        let bytes = sql(row.get_ref(1))?
+            .as_blob()
+            .map_err(|_| Error::Integrity)?;
+        if bytes.len() > audit::MAX_CONTAINER_BYTES {
+            return Err(Error::Limit);
+        }
+        // accept verifies these exact signed bytes and the chain in one pass.
+        let segment = checked(chain.accept(bytes))?;
+        if segment.segment().index != index as u64 {
+            return Err(Error::Integrity);
+        }
         match_events(connection, &segment, true)?;
     }
     let (_, events) = checked(chain.finish())?;

@@ -28,6 +28,16 @@ pub fn decode(bytes: &[u8]) -> Result<CardRecord> {
     CardRecord::decode(&unpack(MAGIC, bytes, MAX_RECORD_BYTES)?)
 }
 pub(crate) fn unpack(magic: &[u8; 8], bytes: &[u8], limit: usize) -> Result<Vec<u8>> {
+    unpack_with_digest(magic, bytes, limit).map(|(raw, _)| raw)
+}
+
+/// Return the computed digest only after comparing it with the envelope header.
+/// Callers with an independent trusted reference must still compare against it.
+pub(crate) fn unpack_with_digest(
+    magic: &[u8; 8],
+    bytes: &[u8],
+    limit: usize,
+) -> Result<(Vec<u8>, [u8; 32])> {
     if bytes.len() > limit + limit / 255 + 128 {
         return Err(Error::Limit);
     }
@@ -51,8 +61,9 @@ pub(crate) fn unpack(magic: &[u8; 8], bytes: &[u8], limit: usize) -> Result<Vec<
     if written != raw_len {
         return Err(Error::Invalid("decoded length"));
     }
-    if Sha256::digest(&raw)[..] != bytes[18..HEADER] {
+    let digest: [u8; 32] = Sha256::digest(&raw).into();
+    if digest[..] != bytes[18..HEADER] {
         return Err(Error::Integrity);
     }
-    Ok(raw)
+    Ok((raw, digest))
 }

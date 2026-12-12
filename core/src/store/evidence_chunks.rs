@@ -3,7 +3,7 @@
 use super::{boundary, sql};
 use crate::{
     Error, Result, envelope,
-    task_evidence::{self, Evidence},
+    task_evidence::{self, Evidence, EvidenceDecoder},
 };
 use prost::{
     Message,
@@ -188,15 +188,39 @@ fn recipe(bytes: &[u8], id: [u8; 32]) -> Result<proto::Recipe> {
     Ok(value)
 }
 pub(super) fn read(connection: &Connection, id: [u8; 32]) -> Result<Option<Evidence>> {
-    let Some(container) = read_container(connection, id)? else {
+    let Some(container) = read_container(connection, id, None)? else {
         return Ok(None);
     };
     let version: i64 = sql(connection.query_row("PRAGMA user_version", [], |r| r.get(0)))?;
-    decode_container(&container, id, version).map(Some)
+    decode_container(&container, id, version, &mut EvidenceDecoder::default()).map(Some)
 }
+// Retain at most 2 MiB of verified payloads in a single read transaction.
+// Every recipe still checks the ordinal, expected digest and length of each
+// position and the digest of its complete reconstructed container.
+const MAX_VERIFIED_CHUNKS: usize = 64;
+type VerifiedChunks = std::collections::HashMap<[u8; 32], Box<[u8]>>;
+
+fn stable_chunks(connection: &Connection) -> bool {
+    // Do not memoize rows from views, virtual tables or shadowing temp objects.
+    !connection.is_autocommit()
+        && connection
+            .query_row(
+                "SELECT count(*)=1 AND min(schema='main' AND type='table' AND strict=1)
+             FROM pragma_table_list WHERE schema IN ('main','temp')
+             AND name COLLATE NOCASE='evidence_chunks'",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap_or(false)
+}
+
 // The database owner alone reads and verifies physical chunks in its transaction.
 // Only the resulting owned bytes can be handed to a computation worker.
-fn read_container(connection: &Connection, id: [u8; 32]) -> Result<Option<Vec<u8>>> {
+fn read_container(
+    connection: &Connection,
+    id: [u8; 32],
+    mut verified: Option<&mut VerifiedChunks>,
+) -> Result<Option<Vec<u8>>> {
     let Some(raw) = bounded_payload(
         connection,
         "SELECT CASE WHEN length(payload)<=?2 THEN payload ELSE NULL END FROM task_evidence WHERE digest=?1",
@@ -224,12 +248,26 @@ fn read_container(connection: &Connection, id: [u8; 32]) -> Result<Option<Vec<u8
         {
             return Err(Error::Integrity);
         }
-        let bytes = chunk(connection, digest(id)?)?.ok_or(Error::Integrity)?;
+        let key = digest(id)?;
         let expected = (recipe.container_length as usize - container.len()).min(CHUNK_BYTES);
+        if let Some(bytes) = verified.as_deref().and_then(|cache| cache.get(&key)) {
+            if bytes.len() != expected {
+                return Err(Error::Integrity);
+            }
+            container.extend_from_slice(bytes);
+            count += 1;
+            continue;
+        }
+        let bytes = chunk(connection, key)?.ok_or(Error::Integrity)?;
         if bytes.len() != expected {
             return Err(Error::Integrity);
         }
         container.extend_from_slice(&bytes);
+        if let Some(cache) = verified.as_deref_mut()
+            && cache.len() < MAX_VERIFIED_CHUNKS
+        {
+            cache.insert(key, bytes.into_boxed_slice());
+        }
         count += 1;
     }
     if count != recipe.chunk_sha256.len()
@@ -240,8 +278,13 @@ fn read_container(connection: &Connection, id: [u8; 32]) -> Result<Option<Vec<u8
     }
     Ok(Some(container))
 }
-fn decode_container(container: &[u8], id: [u8; 32], version: i64) -> Result<Evidence> {
-    let evidence = task_evidence::decode(container, id)?;
+fn decode_container(
+    container: &[u8],
+    id: [u8; 32],
+    version: i64,
+    decoder: &mut EvidenceDecoder,
+) -> Result<Evidence> {
+    let evidence = decoder.decode(container, id)?;
     if version < 9 && evidence.data().schema_version != task_evidence::VERSION {
         return Err(Error::UnsupportedVersion);
     }
@@ -363,6 +406,10 @@ pub(super) fn verify(
     #[cfg(target_arch = "wasm32")]
     let batch_size = 1;
     let mut batch = Vec::with_capacity(batch_size);
+    let mut decoders = [EvidenceDecoder::default(), EvidenceDecoder::default()];
+    let mut verified = VerifiedChunks::new();
+    let changes = connection.total_changes();
+    let memoize = stable_chunks(connection);
     let mut statement = sql(connection.prepare("SELECT digest FROM task_evidence"))?;
     let mut rows = sql(statement.query([]))?;
     while let Some(row) = sql(rows.next())? {
@@ -371,48 +418,66 @@ pub(super) fn verify(
                 .as_blob()
                 .map_err(|_| Error::Integrity)?,
         )?;
-        let container = read_container(connection, id)?.ok_or(Error::Integrity)?;
+        if memoize && (connection.is_autocommit() || connection.total_changes() != changes) {
+            return Err(Error::Integrity);
+        }
+        let cache = memoize.then_some(&mut verified);
+        let container = read_container(connection, id, cache)?.ok_or(Error::Integrity)?;
         batch.push((id, container));
         if batch.len() == batch_size {
-            for ((id, _), cost) in batch.iter().zip(verify_batch(&batch, version)?) {
+            for ((id, _), cost) in batch
+                .iter()
+                .zip(verify_batch(&batch, version, &mut decoders)?)
+            {
                 visit(*id, cost);
             }
             batch.clear();
         }
     }
-    for ((id, _), cost) in batch.iter().zip(verify_batch(&batch, version)?) {
+    for ((id, _), cost) in batch
+        .iter()
+        .zip(verify_batch(&batch, version, &mut decoders)?)
+    {
         visit(*id, cost);
+    }
+    if memoize && (connection.is_autocommit() || connection.total_changes() != changes) {
+        return Err(Error::Integrity);
     }
     Ok(())
 }
-fn verify_batch(batch: &[([u8; 32], Vec<u8>)], version: i64) -> Result<Vec<usize>> {
+fn verify_batch(
+    batch: &[([u8; 32], Vec<u8>)],
+    version: i64,
+    decoders: &mut [EvidenceDecoder; 2],
+) -> Result<Vec<usize>> {
     fn cost(e: Evidence) -> usize {
         e.raw().len() + e.container().len()
     }
     #[cfg(not(target_arch = "wasm32"))]
     if let [first, second] = batch {
+        let [left, right] = decoders;
         return std::thread::scope(|scope| {
             // A failed thread creation falls back to the same verification.
             // Joining also happens when the owner's computation rejects data.
             let worker = std::thread::Builder::new()
                 .name("evidence-check".into())
                 .spawn_scoped(scope, || {
-                    decode_container(&first.1, first.0, version).map(cost)
+                    decode_container(&first.1, first.0, version, left).map(cost)
                 });
             let Ok(worker) = worker else {
                 return batch
                     .iter()
-                    .map(|(id, bytes)| decode_container(bytes, *id, version).map(cost))
+                    .map(|(id, bytes)| decode_container(bytes, *id, version, right).map(cost))
                     .collect();
             };
-            let second_result = decode_container(&second.1, second.0, version).map(cost);
+            let second_result = decode_container(&second.1, second.0, version, right).map(cost);
             let first_cost = worker.join().map_err(|_| Error::Integrity)??;
             Ok(vec![first_cost, second_result?])
         });
     }
     batch
         .iter()
-        .map(|(id, bytes)| decode_container(bytes, *id, version).map(cost))
+        .map(|(id, bytes)| decode_container(bytes, *id, version, &mut decoders[0]).map(cost))
         .collect()
 }
 
@@ -508,6 +573,122 @@ pub(super) mod parallel_tests {
         (evidence.digest(), evidence.container().to_vec())
     }
 
+    fn verify_batch(batch: &[([u8; 32], Vec<u8>)], version: i64) -> Result<Vec<usize>> {
+        super::verify_batch(batch, version, &mut Default::default())
+    }
+
+    #[test]
+    fn same_package_never_reuses_observations_or_accepts_unverified_bytes() {
+        let (id, container) = fixture();
+        let mut decoder = EvidenceDecoder::default();
+        let first = decoder.decode(&container, id).unwrap();
+        let mut data = first.data().clone();
+        data.fuel_remaining -= 1;
+        let second = task_evidence::encode(data.clone()).unwrap();
+        assert_ne!(second.digest(), id);
+        let decoded = decoder.decode(second.container(), second.digest()).unwrap();
+        assert_eq!(decoded.raw(), second.raw());
+        assert_eq!(decoded.data().fuel_remaining, data.fuel_remaining);
+        assert_eq!(
+            decoder.decode(second.container(), id).unwrap_err(),
+            Error::Integrity
+        );
+        let mut bad_header = second.container().to_vec();
+        bad_header[18] ^= 1;
+        assert_eq!(
+            decoder.decode(&bad_header, second.digest()).unwrap_err(),
+            Error::Integrity
+        );
+        for damage_package in [false, true] {
+            let mut bad = data.clone();
+            if damage_package {
+                *bad.package_archive.last_mut().unwrap() ^= 1;
+            } else {
+                bad.fuel_remaining = bad.budget.as_ref().unwrap().fuel + 1;
+            }
+            let raw = bad.encode_to_vec();
+            let bytes = envelope::pack(b"MORROWE1", &raw, task_evidence::MAX_RAW_BYTES).unwrap();
+            let digest = Sha256::digest(&raw).into();
+            assert_eq!(
+                decoder.decode(&bytes, digest).unwrap_err(),
+                task_evidence::decode(&bytes, digest).unwrap_err()
+            );
+        }
+        assert!(decoder.decode(&container, id).is_ok());
+    }
+
+    #[test]
+    fn retained_chunks_are_bounded_and_every_position_is_still_checked() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(super::super::evidence::SCHEMA).unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        assert!(!stable_chunks(&db));
+        let tx = db.transaction().unwrap();
+        assert!(stable_chunks(&tx));
+        let (id, bytes) = fixture();
+        let original = task_evidence::decode(&bytes, id).unwrap();
+        write(&tx, &original, false).unwrap();
+        let mut cache = VerifiedChunks::new();
+        for _ in 0..2 {
+            assert_eq!(
+                read_container(&tx, id, Some(&mut cache)).unwrap().unwrap(),
+                bytes
+            );
+        }
+        assert_eq!(cache.len(), 1);
+        let key: [u8; 32] = Sha256::digest(&bytes).into();
+        assert_eq!(&*cache[&key], bytes.as_slice());
+        cache.insert(key, bytes[..bytes.len() - 1].into());
+        assert_eq!(
+            read_container(&tx, id, Some(&mut cache)),
+            Err(Error::Integrity)
+        );
+        cache.insert(key, vec![0; bytes.len()].into_boxed_slice());
+        assert_eq!(
+            read_container(&tx, id, Some(&mut cache)),
+            Err(Error::Integrity)
+        );
+        cache.clear();
+        for i in 0..MAX_VERIFIED_CHUNKS {
+            cache.insert([i as u8; 32], Box::new([0]));
+        }
+        assert_eq!(
+            read_container(&tx, id, Some(&mut cache)).unwrap().unwrap(),
+            bytes
+        );
+        assert_eq!(cache.len(), MAX_VERIFIED_CHUNKS);
+        tx.execute("UPDATE evidence_chunks SET payload=x'00'", [])
+            .unwrap();
+        assert!(read_container(&tx, id, Some(&mut cache)).is_err());
+        assert!(verify(&tx, |_, _| {}).is_err());
+    }
+
+    #[test]
+    fn physical_scan_fails_on_a_visitor_write_and_never_reuses_an_older_transaction() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(super::super::evidence::SCHEMA).unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        let (id, bytes) = fixture();
+        let tx = db.transaction().unwrap();
+        write(&tx, &task_evidence::decode(&bytes, id).unwrap(), false).unwrap();
+        verify(&tx, |_, _| {}).unwrap();
+        tx.commit().unwrap();
+        let tx = db.transaction().unwrap();
+        assert_eq!(
+            verify(&tx, |_, _| {
+                tx.execute("UPDATE evidence_chunks SET payload=x'00'", [])
+                    .unwrap();
+            }),
+            Err(Error::Integrity)
+        );
+        tx.commit().unwrap();
+        let tx = db.transaction().unwrap();
+        assert!(verify(&tx, |_, _| {}).is_err());
+        tx.execute_batch("CREATE TEMP VIEW evidence_chunks AS SELECT * FROM main.evidence_chunks")
+            .unwrap();
+        assert!(!stable_chunks(&tx));
+    }
+
     #[test]
     fn parallel_batch_matches_serial_and_rejects_errors_on_either_lane() {
         let valid = fixture();
@@ -532,6 +713,7 @@ pub(super) mod parallel_tests {
                     &batch[index].1,
                     batch[index].0,
                     super::super::SCHEMA_VERSION,
+                    &mut EvidenceDecoder::default(),
                 )
                 .err()
                 .unwrap();

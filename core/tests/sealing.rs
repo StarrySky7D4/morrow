@@ -195,6 +195,103 @@ fn tampered_confirmation_and_missing_local_signed_original_block_reopen() {
     .unwrap();
     assert!(Store::open_audited(&p, EventBudget::default(), false, trust).is_err());
 }
+
+#[test]
+fn reopen_checks_each_signed_row_against_the_chain_and_original_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    let (key, trust) = trust();
+    let mut store = Store::open_audited(&path, Default::default(), true, trust.clone()).unwrap();
+    for id in ["first", "second", "pending"] {
+        store.create_local(id, &card(id)).unwrap();
+    }
+    let first = signed(&store, 1, [0; 32], 1);
+    store.seal_pending(&first).unwrap();
+    let previous = audit::verify(&first, &trust).unwrap().digest();
+    let second = signed(&store, 2, previous, 1);
+    store.seal_pending(&second).unwrap();
+    let tail = store.pending(0, 10).unwrap();
+    assert_eq!(tail.len(), 1);
+    drop(store);
+
+    let reopen = || Store::open_audited(&path, Default::default(), false, trust.clone());
+    let clean = reopen().unwrap();
+    assert_eq!(clean.pending(0, 10).unwrap(), tail);
+    assert_eq!(clean.sealed_segment(2).unwrap().unwrap(), second);
+    drop(clean);
+
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("PRAGMA foreign_keys=OFF; DROP TRIGGER sealed_no_update;")
+        .unwrap();
+    let replace = |payload: &[u8]| {
+        assert_eq!(
+            db.execute(
+                "UPDATE sealed_segments SET payload=?1 WHERE segment_index=2",
+                [payload],
+            )
+            .unwrap(),
+            1
+        );
+    };
+    let mut damaged = second.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    replace(&damaged);
+    assert!(matches!(reopen(), Err(Error::Integrity)));
+
+    // A valid signature alone cannot establish continuity.
+    let original = audit::verify(&second, &trust).unwrap();
+    let mut disconnected = original.segment().clone();
+    disconnected.previous_sha256[0] ^= 1;
+    replace(&audit::sign(&disconnected, &trust, &key).unwrap());
+    assert!(matches!(reopen(), Err(Error::Integrity)));
+
+    // Retain the operation ID and sequence, but sign a different original commit.
+    let mut other = Store::open(&dir.path().join("other"), Default::default()).unwrap();
+    other.create_local("second", &card("other")).unwrap();
+    let mut changed = original.segment().clone();
+    changed.events[0].original_commit = other.pending(0, 1).unwrap().pop().unwrap().1;
+    replace(&audit::sign(&changed, &trust, &key).unwrap());
+    assert!(matches!(reopen(), Err(Error::Integrity)));
+
+    replace(&second);
+    drop(reopen().unwrap());
+    // Move the intact, correctly chained bytes and their reference together.
+    db.execute_batch(
+        "UPDATE sealed_segments SET segment_index=3 WHERE segment_index=2;
+         UPDATE operation_events SET seal_index=3 WHERE seal_index=2;",
+    )
+    .unwrap();
+    assert!(matches!(reopen(), Err(Error::Integrity)));
+}
+
+#[test]
+fn reopen_checks_segment_size_before_signature_verification() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    let (_, trust) = trust();
+    let mut store = Store::open_audited(&path, Default::default(), true, trust.clone()).unwrap();
+    store.create_local("first", &card("first")).unwrap();
+    store.seal_pending(&signed(&store, 1, [0; 32], 1)).unwrap();
+    drop(store);
+
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("DROP TRIGGER sealed_no_update").unwrap();
+    for (size, expected) in [
+        (audit::MAX_CONTAINER_BYTES, Error::Integrity),
+        (audit::MAX_CONTAINER_BYTES + 1, Error::Limit),
+    ] {
+        db.execute(
+            "UPDATE sealed_segments SET payload=zeroblob(?1) WHERE segment_index=1",
+            [size as i64],
+        )
+        .unwrap();
+        assert_eq!(
+            Store::open_read_only_audited(&path, trust.clone()).err(),
+            Some(expected)
+        );
+    }
+}
+
 #[cfg(feature = "fault-injection")]
 #[test]
 fn seal_child() {
