@@ -2901,6 +2901,389 @@ const codexConversations = {
   },
 };
 // HMOS workspace labels and prompts without matching Flutter ARB keys.
+const codexConnections = {
+  "新建连接": {
+    "en": "New connection",
+    "ja": "新しい接続",
+    "ko": "새 연결",
+    "de": "Neue Verbindung",
+    "fr": "Nouvelle connexion",
+    "es": "Nueva conexión",
+    "pt": "Nova conexão",
+    "ru": "Новое подключение"
+  },
+  "请输入服务基础地址或完整接口地址。": {
+    "en": "Enter a base URL or a complete API endpoint.",
+    "ja": "ベース URL または API エンドポイントの完全な URL を入力してください。",
+    "ko": "기본 URL 또는 전체 API 엔드포인트 주소를 입력하세요.",
+    "de": "Geben Sie die Basis-URL oder die vollständige URL des API-Endpunkts ein.",
+    "fr": "Saisissez l’URL de base ou l’URL complète du point d’accès à l’API.",
+    "es": "Introduce la URL base o la URL completa del punto de acceso a la API.",
+    "pt": "Informe a URL base ou a URL completa do endpoint da API.",
+    "ru": "Введите базовый URL или полный адрес конечной точки API."
+  },
+  "公网服务使用 HTTPS，本机服务可使用 HTTP。": {
+    "en": "Use HTTPS for online services. Local services can use HTTP.",
+    "ja": "インターネット上のサービスには HTTPS を使用してください。ローカルでは HTTP も使えます。",
+    "ko": "온라인 서비스에는 HTTPS를 사용하세요. 로컬 서비스에는 HTTP도 사용할 수 있습니다.",
+    "de": "Verwenden Sie für Onlinedienste HTTPS. Lokal ist auch HTTP möglich.",
+    "fr": "Utilisez HTTPS pour les services en ligne. HTTP est aussi possible en local.",
+    "es": "Usa HTTPS para servicios en línea. Los servicios locales también admiten HTTP.",
+    "pt": "Use HTTPS para serviços online. Serviços locais também aceitam HTTP.",
+    "ru": "Для онлайн-сервисов используйте HTTPS. Для локальных сервисов доступен и HTTP."
+  },
+  "请填写服务提供的模型名称。": {
+    "en": "Enter the model name from your provider.",
+    "ja": "プロバイダーが指定したモデル名を入力してください。",
+    "ko": "제공업체에서 지정한 모델 이름을 입력하세요.",
+    "de": "Geben Sie den Modellnamen Ihres Anbieters ein.",
+    "fr": "Saisissez le nom du modèle indiqué par votre fournisseur.",
+    "es": "Introduce el nombre del modelo que indica tu proveedor.",
+    "pt": "Informe o nome do modelo indicado pelo provedor.",
+    "ru": "Введите название модели, указанное поставщиком."
+  },
+  "请填入 API Key 本身。": {
+    "en": "Enter the API key without a prefix.",
+    "ja": "API キーのみを入力してください。",
+    "ko": "접두사 없이 API 키만 입력하세요.",
+    "de": "Geben Sie den API-Schlüssel ohne Präfix ein.",
+    "fr": "Saisissez la clé API sans préfixe.",
+    "es": "Introduce la clave de API sin prefijo.",
+    "pt": "Insira a chave de API sem prefixo.",
+    "ru": "Введите ключ API без префикса."
+  },
+  "所选端点已变更。请选择「新建连接」，或重新打开此窗口。": {
+    "en": "The approved endpoint changed. Choose New connection or reopen this dialog.",
+    "ja": "承認済みのエンドポイントが変更されました。「新しい接続」を選ぶか、この画面を開き直してください。",
+    "ko": "승인된 엔드포인트가 변경되었습니다. ‘새 연결’을 선택하거나 이 창을 다시 여세요.",
+    "de": "Der genehmigte Endpunkt hat sich geändert. Wählen Sie „Neue Verbindung“ oder öffnen Sie diesen Dialog erneut.",
+    "fr": "Le point d’accès autorisé a changé. Sélectionnez « Nouvelle connexion » ou rouvrez cette fenêtre.",
+    "es": "El punto de acceso aprobado ha cambiado. Elige «Nueva conexión» o vuelve a abrir esta ventana.",
+    "pt": "O endpoint aprovado mudou. Selecione “Nova conexão” ou abra esta janela novamente.",
+    "ru": "Одобренная конечная точка изменилась. Выберите «Новое подключение» или снова откройте это окно."
+  },
+  "系统密钥库未能保存 API Key。": {
+    "en": "The system key store could not save the API key.",
+    "ja": "システムのキーストアに API キーを保存できませんでした。",
+    "ko": "시스템 키 저장소에 API 키를 저장하지 못했습니다.",
+    "de": "Der API-Schlüssel konnte nicht im Schlüsselspeicher des Systems gespeichert werden.",
+    "fr": "Impossible d’enregistrer la clé API dans le magasin de clés du système.",
+    "es": "No se pudo guardar la clave de API en el almacén de claves del sistema.",
+    "pt": "Não foi possível salvar a chave de API no repositório de chaves do sistema.",
+    "ru": "Не удалось сохранить ключ API в системном хранилище ключей."
+  },
+  "请在端点管理中检查 HTTP 转发插件及其权限。": {
+    "en": "Check the HTTP forward plugin and its permissions in Manage endpoints.",
+    "ja": "「エンドポイントを管理」で HTTP 転送プラグインとその権限を確認してください。",
+    "ko": "‘엔드포인트 관리’에서 HTTP 전달 플러그인과 권한을 확인하세요.",
+    "de": "Prüfen Sie unter „Endpunkte verwalten“ das HTTP-Weiterleitungs-Plugin und seine Berechtigungen.",
+    "fr": "Dans « Gérer les points d’accès », vérifiez l’extension de transfert HTTP et ses autorisations.",
+    "es": "En «Gestionar puntos de acceso», revisa el complemento de reenvío HTTP y sus permisos.",
+    "pt": "Em “Gerenciar endpoints”, verifique o plugin de encaminhamento HTTP e as permissões dele.",
+    "ru": "Проверьте плагин пересылки HTTP и его разрешения в разделе «Управление конечными точками»."
+  },
+  "批准结果待核对。请打开端点管理查看。": {
+    "en": "Open Manage endpoints to check the approval result.",
+    "ja": "「エンドポイントを管理」で承認結果を確認してください。",
+    "ko": "‘엔드포인트 관리’에서 승인 결과를 확인하세요.",
+    "de": "Prüfen Sie unter „Endpunkte verwalten“, ob die Genehmigung erteilt wurde.",
+    "fr": "Vérifiez l’état de l’autorisation dans « Gérer les points d’accès ».",
+    "es": "Comprueba el estado de la aprobación en «Gestionar puntos de acceso».",
+    "pt": "Confira o resultado da aprovação em “Gerenciar endpoints”.",
+    "ru": "Проверьте результат одобрения в разделе «Управление конечными точками»."
+  },
+  "连接设置未能写入会话，请重试保存。": {
+    "en": "Could not write the connection to the conversation. Retry saving.",
+    "ja": "この会話の接続設定を保存できませんでした。もう一度保存してください。",
+    "ko": "이 대화의 연결 설정을 저장하지 못했습니다. 다시 저장해 보세요.",
+    "de": "Die Verbindung für diese Unterhaltung konnte nicht gespeichert werden. Versuchen Sie es erneut.",
+    "fr": "Impossible d’enregistrer la connexion pour cette conversation. Réessayez.",
+    "es": "No se pudo guardar la conexión para esta conversación. Vuelve a intentarlo.",
+    "pt": "Não foi possível salvar a conexão desta conversa. Tente salvar novamente.",
+    "ru": "Не удалось сохранить настройки подключения для этого диалога. Повторите сохранение."
+  },
+  "连接保存失败，请检查服务地址和端点权限。": {
+    "en": "Could not save the connection. Check the service URL and endpoint approval.",
+    "ja": "接続を保存できませんでした。サービスの URL とエンドポイントの承認状況を確認してください。",
+    "ko": "연결을 저장하지 못했습니다. 서비스 URL과 엔드포인트 승인 상태를 확인하세요.",
+    "de": "Die Verbindung konnte nicht gespeichert werden. Prüfen Sie die Dienst-URL und die Genehmigung für den Endpunkt.",
+    "fr": "Impossible d’enregistrer la connexion. Vérifiez l’URL du service et l’autorisation du point d’accès.",
+    "es": "No se pudo guardar la conexión. Revisa la URL del servicio y la aprobación del punto de acceso.",
+    "pt": "Não foi possível salvar a conexão. Confira a URL do serviço e a aprovação do endpoint.",
+    "ru": "Не удалось сохранить подключение. Проверьте URL сервиса и разрешение на доступ к конечной точке."
+  },
+  "已批准的连接": {
+    "en": "Approved connection",
+    "ja": "承認済みの接続",
+    "ko": "승인된 연결",
+    "de": "Genehmigte Verbindung",
+    "fr": "Connexion autorisée",
+    "es": "Conexión aprobada",
+    "pt": "Conexão aprovada",
+    "ru": "Одобренное подключение"
+  },
+  "服务地址": {
+    "en": "Service URL",
+    "ja": "サービスの URL",
+    "ko": "서비스 URL",
+    "de": "Dienst-URL",
+    "fr": "URL du service",
+    "es": "URL del servicio",
+    "pt": "URL do serviço",
+    "ru": "URL сервиса"
+  },
+  "按完整请求路径发送": {
+    "en": "Use this exact request path",
+    "ja": "リクエストパスをそのまま使用",
+    "ko": "요청 경로 그대로 사용",
+    "de": "Anfragepfad unverändert verwenden",
+    "fr": "Utiliser le chemin exact de la requête",
+    "es": "Usar la ruta exacta de la solicitud",
+    "pt": "Usar o caminho exato da solicitação",
+    "ru": "Использовать точный путь запроса"
+  },
+  "接口格式": {
+    "en": "API format",
+    "ja": "API 形式",
+    "ko": "API 형식",
+    "de": "API-Format",
+    "fr": "Format de l’API",
+    "es": "Formato de la API",
+    "pt": "Formato da API",
+    "ru": "Формат API"
+  },
+  "模型名": {
+    "en": "Model name",
+    "ja": "モデル名",
+    "ko": "모델 이름",
+    "de": "Modellname",
+    "fr": "Nom du modèle",
+    "es": "Nombre del modelo",
+    "pt": "Nome do modelo",
+    "ru": "Название модели"
+  },
+  "服务提供的模型 ID": {
+    "en": "Model ID from your provider",
+    "ja": "プロバイダー指定のモデル ID",
+    "ko": "제공업체의 모델 ID",
+    "de": "Modell-ID des Anbieters",
+    "fr": "ID du modèle indiqué par votre fournisseur",
+    "es": "ID del modelo de tu proveedor",
+    "pt": "ID do modelo do provedor",
+    "ru": "ID модели у поставщика"
+  },
+  "留空沿用已批准的凭据": {
+    "en": "Leave blank to keep the approved credential",
+    "ja": "空欄で承認済みの認証情報を使用",
+    "ko": "비워 두면 승인된 인증 정보 사용",
+    "de": "Leer lassen, um genehmigte Zugangsdaten zu behalten",
+    "fr": "Laisser vide pour conserver les identifiants autorisés",
+    "es": "Deja en blanco para conservar la credencial aprobada",
+    "pt": "Deixe em branco para manter a credencial aprovada",
+    "ru": "Оставьте пустым, чтобы сохранить одобренные учётные данные"
+  },
+  "免密服务可留空": {
+    "en": "Optional for services without authentication",
+    "ja": "認証不要の場合は空欄で可",
+    "ko": "인증이 필요 없으면 생략 가능",
+    "de": "Ohne Authentifizierung optional",
+    "fr": "Facultatif si l’authentification n’est pas requise",
+    "es": "Opcional si no se requiere autenticación",
+    "pt": "Opcional se não houver autenticação",
+    "ru": "Можно оставить пустым, если вход не требуется"
+  },
+  "授权 HTTP 转发插件访问此端点": {
+    "en": "Approve the HTTP forward plugin for this endpoint",
+    "ja": "HTTP 転送プラグインにこのエンドポイントへのアクセスを許可",
+    "ko": "HTTP 전달 플러그인에 이 엔드포인트 접근 허용",
+    "de": "HTTP-Weiterleitungs-Plugin für diesen Endpunkt zulassen",
+    "fr": "Autoriser l’extension de transfert HTTP à accéder à ce point d’accès",
+    "es": "Permitir al complemento de reenvío HTTP acceder a este punto de acceso",
+    "pt": "Permitir que o plugin de encaminhamento HTTP acesse este endpoint",
+    "ru": "Разрешить плагину пересылки HTTP доступ к этой конечной точке"
+  },
+  "API Key 由系统密钥库保护，并用于此端点。": {
+    "en": "The system key store protects the API key for this endpoint.",
+    "ja": "このエンドポイントで使う API キーはシステムのキーストアで保護されます。",
+    "ko": "이 엔드포인트에 사용하는 API 키는 시스템 키 저장소에서 보호합니다.",
+    "de": "Der Schlüsselspeicher des Systems schützt den API-Schlüssel für diesen Endpunkt.",
+    "fr": "Le magasin de clés du système protège la clé API utilisée pour ce point d’accès.",
+    "es": "El almacén de claves del sistema protege la clave de API que se usa en este punto de acceso.",
+    "pt": "O repositório de chaves do sistema protege a chave de API usada neste endpoint.",
+    "ru": "Системное хранилище ключей защищает ключ API для этой конечной точки."
+  },
+  "批准模型连接": {
+    "en": "Approve model connection",
+    "ja": "モデル接続を承認",
+    "ko": "모델 연결 승인",
+    "de": "Modellverbindung genehmigen",
+    "fr": "Autoriser la connexion au modèle",
+    "es": "Aprobar conexión del modelo",
+    "pt": "Aprovar conexão do modelo",
+    "ru": "Одобрить подключение модели"
+  },
+  "管理端点": {
+    "en": "Manage endpoints",
+    "ja": "エンドポイントを管理",
+    "ko": "엔드포인트 관리",
+    "de": "Endpunkte verwalten",
+    "fr": "Gérer les points d’accès",
+    "es": "Gestionar puntos de acceso",
+    "pt": "Gerenciar endpoints",
+    "ru": "Управление конечными точками"
+  },
+  "返回修改": {
+    "en": "Edit",
+    "ja": "編集に戻る",
+    "ko": "수정",
+    "de": "Bearbeiten",
+    "fr": "Modifier",
+    "es": "Editar",
+    "pt": "Editar",
+    "ru": "Изменить"
+  },
+  "批准并保存": {
+    "en": "Approve and save",
+    "ja": "承認して保存",
+    "ko": "승인 후 저장",
+    "de": "Genehmigen und speichern",
+    "fr": "Autoriser et enregistrer",
+    "es": "Aprobar y guardar",
+    "pt": "Aprovar e salvar",
+    "ru": "Одобрить и сохранить"
+  },
+  "保存连接": {
+    "en": "Save connection",
+    "ja": "接続を保存",
+    "ko": "연결 저장",
+    "de": "Verbindung speichern",
+    "fr": "Enregistrer la connexion",
+    "es": "Guardar conexión",
+    "pt": "Salvar conexão",
+    "ru": "Сохранить подключение"
+  },
+  "{days} 天": {
+    "en": "{days} days",
+    "ja": "{days} 日間",
+    "ko": "{days}일",
+    "de": "{days} Tage",
+    "fr": "{days} jours",
+    "es": "{days} días",
+    "pt": "{days} dias",
+    "ru": "{days} дней"
+  },
+  "此连接用于选择模型，并在你发送时提交问题和引用。": {
+    "en": "This connection is used to choose a model and send the questions and references you submit.",
+    "ja": "この接続はモデルの選択に使われます。送信時に質問と参照情報もこの接続で送られます。",
+    "ko": "이 연결로 모델을 선택합니다. 전송을 누르면 질문과 참조 정보가 함께 전송됩니다.",
+    "de": "Über diese Verbindung wählen Sie das Modell aus. Beim Senden werden Ihre Fragen und Kartenverweise darüber übermittelt.",
+    "fr": "Cette connexion permet de choisir un modèle. Lors de l’envoi, elle transmet vos questions et les références aux cartes.",
+    "es": "Esta conexión permite elegir un modelo. Al pulsar Enviar, se transmiten tus preguntas y las referencias a las tarjetas.",
+    "pt": "Esta conexão permite escolher o modelo. Ao tocar em Enviar, você envia suas perguntas e as referências aos cartões.",
+    "ru": "Это подключение используется для выбора модели. Когда вы нажимаете «Отправить», по нему передаются вопросы и ссылки на карточки."
+  },
+  "其他模型 ID": {
+    "en": "Other model ID",
+    "ja": "その他のモデル ID",
+    "ko": "다른 모델 ID",
+    "de": "Andere Modell-ID",
+    "fr": "Autre ID de modèle",
+    "es": "Otro ID de modelo",
+    "pt": "Outro ID de modelo",
+    "ru": "ID другой модели"
+  },
+  "正在读取模型…": {
+    "en": "Loading models…",
+    "ja": "モデルを読み込み中…",
+    "ko": "모델 불러오는 중…",
+    "de": "Modelle werden geladen…",
+    "fr": "Chargement des modèles…",
+    "es": "Cargando modelos…",
+    "pt": "Carregando modelos…",
+    "ru": "Загрузка моделей…"
+  },
+  "暂时无法读取模型列表。": {
+    "en": "The model list is temporarily unavailable.",
+    "ja": "現在モデル一覧を取得できません。",
+    "ko": "지금은 모델 목록을 불러올 수 없습니다.",
+    "de": "Die Modellliste ist derzeit nicht verfügbar.",
+    "fr": "La liste des modèles est indisponible pour le moment.",
+    "es": "La lista de modelos no está disponible por ahora.",
+    "pt": "A lista de modelos está indisponível no momento.",
+    "ru": "Список моделей временно недоступен."
+  },
+  "未能保存模型选择，请重试。": {
+    "en": "Could not save the model selection. Try again.",
+    "ja": "モデルの選択を保存できませんでした。もう一度お試しください。",
+    "ko": "선택한 모델을 저장하지 못했습니다. 다시 시도하세요.",
+    "de": "Modellauswahl konnte nicht gespeichert werden. Bitte erneut versuchen.",
+    "fr": "Impossible d’enregistrer le modèle choisi. Réessayez.",
+    "es": "No se pudo guardar la selección del modelo. Inténtalo de nuevo.",
+    "pt": "Não foi possível salvar a seleção do modelo. Tente novamente.",
+    "ru": "Не удалось сохранить выбор модели. Повторите попытку."
+  },
+  "使用此模型": {
+    "en": "Use model",
+    "ja": "このモデルを使う",
+    "ko": "이 모델 사용",
+    "de": "Modell verwenden",
+    "fr": "Utiliser ce modèle",
+    "es": "Usar modelo",
+    "pt": "Usar modelo",
+    "ru": "Выбрать модель"
+  },
+  "身份验证失败，请在「模型连接」中检查 API Key。": {
+    "en": "Authentication failed. Check the API key in Model connection.",
+    "ja": "認証に失敗しました。「モデル接続」で API キーを確認してください。",
+    "ko": "인증에 실패했습니다. 모델 연결에서 API 키를 확인하세요.",
+    "de": "Anmeldung fehlgeschlagen. Prüfen Sie den API-Schlüssel unter „Modellverbindung“.",
+    "fr": "Échec de l’authentification. Vérifiez la clé API dans la connexion au modèle.",
+    "es": "Error de autenticación. Revisa la clave API en la conexión del modelo.",
+    "pt": "Falha na autenticação. Verifique a chave de API na conexão do modelo.",
+    "ru": "Ошибка авторизации. Проверьте ключ API в настройках подключения модели."
+  },
+  "找不到接口或模型，请检查地址、接口格式和模型名。": {
+    "en": "Endpoint or model not found. Check the URL, API format and model name.",
+    "ja": "エンドポイントまたはモデルが見つかりません。URL、API 形式、モデル名を確認してください。",
+    "ko": "엔드포인트 또는 모델을 찾지 못했습니다. 주소, API 형식과 모델 이름을 확인하세요.",
+    "de": "Endpunkt oder Modell nicht gefunden. Prüfen Sie URL, API-Format und Modellnamen.",
+    "fr": "Point d’accès ou modèle introuvable. Vérifiez l’URL, le format d’API et le nom du modèle.",
+    "es": "No se encontró el servicio o modelo. Revisa la URL, el formato de la API y el nombre del modelo.",
+    "pt": "Endpoint ou modelo não encontrado. Verifique a URL, o formato da API e o nome do modelo.",
+    "ru": "Адрес API или модель не найдены. Проверьте URL, формат API и имя модели."
+  },
+  "服务已限流或额度不足，请查看服务用量。": {
+    "en": "The service reported a rate or usage limit. Check your usage.",
+    "ja": "リクエスト数または利用量が上限に達しました。利用状況を確認してください。",
+    "ko": "요청 또는 사용량 한도에 도달했습니다. 사용량을 확인하세요.",
+    "de": "Das Anfrage- oder Nutzungslimit ist erreicht. Prüfen Sie Ihre Nutzung.",
+    "fr": "Limite de requêtes ou quota atteint. Vérifiez votre consommation.",
+    "es": "Se alcanzó el límite de solicitudes o de uso. Revisa tu consumo.",
+    "pt": "Limite de solicitações ou de uso atingido. Verifique o consumo.",
+    "ru": "Достигнут лимит запросов или исчерпана квота. Проверьте расход."
+  },
+  "模型服务暂时不可用。": {
+    "en": "The model service is temporarily unavailable.",
+    "ja": "現在モデルサービスを利用できません。",
+    "ko": "모델 서비스를 일시적으로 사용할 수 없습니다.",
+    "de": "Der Modelldienst ist vorübergehend nicht verfügbar.",
+    "fr": "Le service du modèle est temporairement indisponible.",
+    "es": "El servicio del modelo no está disponible por ahora.",
+    "pt": "O serviço do modelo está temporariamente indisponível.",
+    "ru": "Сервис модели временно недоступен."
+  },
+  "回答过长，无法拆分为待办。请缩短回答后重试。": {
+    "en": "The answer is too long to turn into tasks. Try a shorter answer.",
+    "ja": "回答が長すぎてタスクに分割できません。短い回答で再度お試しください。",
+    "ko": "답변이 너무 길어 할 일로 나눌 수 없습니다. 더 짧은 답변으로 다시 시도하세요.",
+    "de": "Die Antwort ist zu lang für eine Aufgabenliste. Versuchen Sie es mit einer kürzeren Antwort.",
+    "fr": "La réponse est trop longue pour en extraire des tâches. Essayez avec une réponse plus courte.",
+    "es": "La respuesta es demasiado larga para crear tareas. Prueba con una más corta.",
+    "pt": "A resposta é longa demais para criar tarefas. Tente com uma resposta mais curta.",
+    "ru": "Ответ слишком длинный для разбивки на задачи. Попробуйте более короткий ответ."
+  }
+};
+
 const workbenchInput = {
   '外观设置尚未读取，当前改动未保存。': {
     en: 'Appearance settings haven’t loaded yet. Changes are unsaved.',
@@ -3403,6 +3786,7 @@ const workbenchInput = {
     ru: 'Перетащите карточку сюда, чтобы добавить ссылку на неё',
   },
   ...codexConversations,
+  ...codexConnections,
 };
 for (const locale of ['en', 'ja', 'ko', 'de', 'fr', 'es', 'pt', 'ru']) {
   const translated = JSON.parse(fs.readFileSync(path.join(arb, `app_${locale}.arb`), 'utf8'));

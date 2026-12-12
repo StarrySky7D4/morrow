@@ -171,10 +171,12 @@ test('review neither skips an unavailable reference nor reads a second card afte
   assert.equal(abandoned, undefined);
 });
 
-test('the original-draft action accepts a completed breakdown or rewrite of one pinned card', () => {
+test('the original-draft action requires a completed breakdown or rewrite that read its only pinned card', () => {
   const model = assistant();
   const reference = { id: 'card', title: 'Original', source: 'pinned-revision' };
-  const breakdown = { state: 'complete', references: [reference], action: 'codex.assist.breakdown' };
+  const breakdown = { state: 'complete', references: [reference], action: 'codex.assist.breakdown', readSource: reference.source };
+  assert.equal(model.canReviewCodexOriginal({ ...breakdown, readSource: undefined }), false);
+  assert.equal(model.canReviewCodexOriginal({ ...breakdown, readSource: 'newer' }), false);
   assert.equal(model.canReviewCodexOriginal(breakdown), true);
   assert.equal(model.canReviewCodexOriginal({ ...breakdown, action: 'codex.assist.rewrite' }), true);
   assert.equal(model.canReviewCodexOriginal({ ...breakdown, action: 'codex.assist.ask' }), false);
@@ -201,6 +203,32 @@ test('the proposal handler keeps checklist output tied to a breakdown action', a
   const rewrite = { ...breakdown, action: 'codex.assist.rewrite' };
   assert.deepEqual(plain(await project(rewrite, { body: 'Revised body' })), { body: 'Revised body' });
   await assert.rejects(project(rewrite, { todos: ['One'] }), /CodexIncompleteResponse/);
+});
+
+test('the proposal transform uses Flutter’s 8192-byte boundary even when JSON escaping would overflow the guest', async () => {
+  const entry = { enabled: true, runnable: true, handlers: [{ name: 'codex.assist.proposal' }] };
+  const { codexProposal } = assistant();
+  const review = (answer, result, action = 'codex.assist.rewrite') => codexProposal({
+    async transformBytes(_revision, _entry, _handler, bytes) {
+      assert.ok(bytes.length <= 65536);
+      const payload = JSON.parse(Buffer.from(bytes).toString());
+      assert.deepEqual(payload, Buffer.byteLength(answer) > 8192 && action !== 'codex.assist.breakdown'
+        ? { action, text_ref: 'full_reply' } : { action, text: answer });
+      return Buffer.from(JSON.stringify(result));
+    }
+  }, '8', entry, { state: 'complete', action, answer });
+  const boundary = '🧪'.repeat(2048);
+  assert.equal((await review(boundary, { body: boundary })).body, boundary);
+  for (const text of [boundary + '!', '"'.repeat(32768), '  ' + '界'.repeat(12000) + '\n']) {
+    assert.equal((await review(text, { body_ref: 'full_reply' })).body, text.trim());
+  }
+  for (const answer of ['  ', 'a\0b']) await assert.rejects(review(answer, { body: 'bad' }), /CodexIncompleteResponse/);
+  for (const value of [null, [], { body: 'a\0b' }, { body: 'a'.repeat(32769) }, { body: 'a', todos: ['b'] },
+    { body_ref: 'full_reply' }]) await assert.rejects(review('a', value), /CodexIncompleteResponse/);
+  const breakdown = 'codex.assist.breakdown';
+  await assert.rejects(review('a', { todos: ['a\0b'] }, breakdown), /CodexIncompleteResponse/);
+  await assert.rejects(review('"'.repeat(32768), { todos: ['a'] }, breakdown), /CodexProposalTooLarge/);
+  assert.deepEqual(plain(await review(boundary + '!', { todos: ['a'] }, breakdown)), { todos: ['a'] });
 });
 
 function connectionSetup(handle = () => assert.fail('Address validation must not read or write an approval')) {
@@ -410,6 +438,7 @@ function controlledWorkspace() {
         if (this.stopped || !this.current()) { throw new Error('CodexStopped'); }
         const card = await readCard(turn.references[0].id);
         assert.equal(card.source, turn.references[0].source);
+        this.readSource = card.source;
         return 'Answer from the original turn';
       }
     }
@@ -454,6 +483,8 @@ test('the confirmed workspace turn survives a panel remount and saves to its ori
   assert.equal(cold.current, 'b');
   assert.equal(cold.chats[1].draft, 'Another unsent question');
   assert.equal(cold.chats[0].turns[1].answer, 'Answer from the original turn');
+  assert.equal(cold.chats[0].turns[1].readSource, 'revision');
+  assert.equal(request.turn.readSource, undefined, 'the original request stays unchanged');
   assert.deepEqual(activity, ['transport-open', 'started-2', 'read-card', 'transport-disposed']);
 });
 
@@ -952,7 +983,7 @@ function composerForTest(useActualSend = false) {
   const header = source.slice(source.indexOf('class CodexReferenceSource '), source.indexOf('\n@Component'))
     .replace('class CodexReferenceSource', 'export class CodexReferenceSource');
   const members = privateMethods(source, ['promptChanged', 'composerKey', 'label', 'prompt', 'canConfirmSend', 'clearSendReview', 'confirmSend', 'send', 'canEditSessions', 'requestBusy',
-    'updateLinkSearch', 'closeLinkPicker', 'chooseReference']);
+    'updateLinkSearch', 'closeLinkPicker', 'chooseReference', 'referenceListChanged']);
   const exported = {};
   const model = assistant();
   const sent = [];
@@ -1105,6 +1136,28 @@ test('the reference picker keeps all matching titles, excludes linked cards, and
   assert.deepEqual(scrolls, [[0, false, 0]]);
 });
 
+test('an open picker refreshes the current search and invalidates late selections on library edits', async () => {
+  const { view } = composerForTest();
+  const choice = { id: 'picker-95', title: 'Prior title' };
+  let release;
+  view.hasReferenceCards = true;
+  view.findCards = value => { assert.equal(value, 'title'); return [choice]; };
+  view.updateLinkSearch('title');
+  view.addLink = () => assert.fail('old selection added after a revision');
+  view.readCard = () => new Promise(resolveRead => { release = resolveRead; });
+  const pending = view.chooseReference(choice);
+  view.findCards = value => { assert.equal(value, 'title'); return [{ ...choice, title: 'New title' }]; };
+  view.referenceListChanged();
+  release({ ...choice, source: 'old' });
+  await pending;
+  assert.equal(view.readingReference, false);
+  assert.equal(view.references.getData(0).title, 'New title');
+  view.hasReferenceCards = false;
+  view.referenceListChanged();
+  assert.equal(view.choosing, false);
+  assert.equal(view.references.totalCount(), 0);
+});
+
 test('choosing a reference pins the current card and expires reads from a closed picker', async () => {
   const { view } = composerForTest();
   const choice = { id: 'picker-95', title: 'Prior title' };
@@ -1211,7 +1264,8 @@ test('a model request uses one GET and reconciles the original receipt through t
     async controlHttpTask(action, submission) {
       controls.push([action, submission]);
       if (!submission) return { job: null };
-      return { job: task, result: { encoding: 'text', body, bodyBytes: Buffer.byteLength(body) } };
+      return { job: task, result: { encoding: 'text', body, bodyBytes: Buffer.byteLength(body),
+        headers: [{ name: 'Content-Type', encoding: 'text', value: 'Application/JSON; charset=utf-8' }] } };
     }
   });
   assert.deepEqual(plain(await new CodexRun(modelProvider, () => true).listModels()), ['hosted-model']);
@@ -1255,6 +1309,110 @@ test('a POST-only or replaced endpoint cannot dispatch model discovery', async (
 
 const turn = { number: 2, question: 'Read the linked card', action: 'codex.assist.ask', state: 'sending',
   answer: '', error: '', references: [{ id: 'one', title: 'Linked', source: 'frozen' }] };
+
+test('a pinned revision is recorded only after the reader obtains matching card or attachment data', async () => {
+  const { CodexTurnReader } = assistant();
+  const asset = { id: 'asset', name: 'data.txt', byte_length: '9', sha256: 'digest' };
+  const card = { id: 'one', source: 'frozen', title: 'Title', description: 'Card', tasks: [], assets: [asset] };
+  let current = card;
+  const reader = new CodexTurnReader(turn, [], async () => current);
+  for (const ref of ['question', 'history', 'card:2', 'card:1/attachment:1']) await reader.read(call(ref));
+  await reader.read({ ...call('card:1'), arguments: JSON.stringify({ ref: 'card:1', offset: 10000 }) });
+  assert.equal(reader.readSource, undefined);
+  current = { ...card, source: 'stale' };
+  await reader.read(call('card:1'));
+  assert.equal(reader.readSource, undefined);
+  current = card;
+  await reader.read(call('card:1'));
+  assert.equal(reader.readSource, card.source);
+  const attached = new CodexTurnReader(turn, [], async () => current, async () => ({ text: 'test', next_offset: null }));
+  await attached.read(call('card:1/attachment:1'));
+  assert.equal(attached.readSource, card.source);
+  const changed = new CodexTurnReader(turn, [], async () => current, async () => {
+    current = { ...card, source: 'new' };
+    return { text: 'test', next_offset: null };
+  });
+  await changed.read(call('card:1/attachment:1'));
+  assert.equal(changed.readSource, undefined);
+  assert.equal(turn.readSource, undefined);
+});
+
+test('discovery and send map terminal receipts without reading rejected response bodies or resubmitting', async () => {
+  let active;
+  let reads = 0;
+  const codes = [[401, 'CodexAuthenticationFailed'], [403, 'CodexAuthenticationFailed'],
+    [404, 'CodexEndpointNotFound'], [429, 'CodexRateLimited'], [500, 'CodexServiceUnavailable'],
+    [599, 'CodexServiceUnavailable'], [600, 'CodexRequestFailed'], [302, 'CodexRequestFailed'],
+    [200, 'CodexUnconfirmedRequest', 'outcome-unknown'], [403, 'CodexConnectionChanged', 'revoked'],
+    [401, 'CodexRequestFailed', 'failed'], [undefined, 'CodexRequestFailed']];
+  const methods = [], ack = [];
+  let next;
+  const { CodexRun } = assistant({
+    httpTaskPlugin: () => modelTransport,
+    prepareHttpTask(_rev, _entry, _endpoint, method) {
+      methods.push(method);
+      return { plugin: { httpTask: { submission: String(methods.length) } } };
+    },
+    async submitHttpTask(command) {
+      active = { submission: command.plugin.httpTask.submission, state: 'ready', ...next };
+      return { job: active };
+    },
+    async controlHttpTask(action, submission) {
+      if (action === 'plugin_http_read') {
+        reads++;
+        return { job: active, result: { headers: [{ name: 'content-type', encoding: 'text', value: 'text/html' }],
+          body: '{"data":[]}', encoding: 'text', bodyBytes: 11 } };
+      }
+      if (action === 'plugin_http_acknowledge') { ack.push(submission); active = null; }
+      return { job: active };
+    }
+  });
+  for (const [httpStatus, code, status = 'completed'] of codes) {
+    next = { status, httpStatus };
+    const run = new CodexRun(modelProvider, () => true);
+    await assert.rejects(run.listModels(), { message: code });
+    await assert.rejects(run.request('POST', '/v1/responses', '{}', 'text/event-stream'), { message: code });
+  }
+  assert.deepEqual(methods, codes.flatMap(() => ['GET', 'POST']));
+  assert.deepEqual(ack, methods.map((_, i) => String(i + 1)));
+  assert.equal(reads, 0);
+  next = { status: 'completed', httpStatus: 200 };
+  await assert.rejects(new CodexRun(modelProvider, () => true).listModels(), /CodexIncompleteResponse/);
+  assert.equal(reads, 1);
+});
+
+test('both APIs mark omitted lookups once, preserve the last group and charge the reminder to the request budget', async () => {
+  const { CodexRun } = assistant();
+  const library = { async transformBytes(_revision, _entry, _handler, bytes) {
+    return Buffer.from(JSON.stringify({ instructions: 'Read', input: JSON.parse(Buffer.from(bytes).toString()) }));
+  } };
+  const plugin = { enabled: true, runnable: true, handlers: [{ name: 'codex.assist.session' }] };
+  for (const format of ['chat', 'responses']) {
+    const sent = [];
+    const provider = { ...modelProvider, endpoint: { policy: { maxRequestBytes: 4800 } },
+      connection: { ...modelProvider.connection, format } };
+    const run = new CodexRun(provider, () => true);
+    run.exchange = async body => {
+      assert.ok(Buffer.byteLength(body) <= 4800);
+      const json = JSON.parse(body);
+      const items = format === 'chat' ? json.messages.slice(1) : json.input;
+      sent.push(items);
+      if (sent.length === 4) return { text: 'done', calls: [], replay: [] };
+      const request = call('card:1', 'read-' + sent.length);
+      return { text: '', calls: [{ ...request, id: request.call_id }], replay: [] };
+    };
+    assert.equal(await run.run(library, plugin, turn, [], async () => ({
+      id: 'one', source: 'frozen', title: 'Linked', description: 'x'.repeat(3000), tasks: []
+    }), () => {}), 'done');
+    const reminder = 'Earlier reference lookups in this turn are available again through morrow_read.';
+    assert.equal(sent[1].length, 2);
+    for (const i of [2, 3]) {
+      assert.equal(sent[i].length, 3);
+      assert.deepEqual(sent[i][1], { role: 'user', content: reminder });
+      assert.equal(sent[i][2].tool_call_id ?? sent[i][2].call_id, 'read-' + i);
+    }
+  }
+});
 
 test('the Windows question threshold and collapsed preview retain whole Unicode characters', () => {
   const inline = '🧪'.repeat(900);
@@ -1722,6 +1880,7 @@ test('an original HTTP receipt is reconciled without a second POST, then one con
   assert.ok(!JSON.stringify(sent[0]).includes('approved body'));
   assert.match(sent[1].input.find(item => item.type === 'function_call_output').output, /approved body/);
   assert.deepEqual(acknowledged, ['1', '2']);
+  assert.equal(run.readSource, 'frozen');
 });
 
 test('image results use the matching multimodal envelope for Responses and Chat Completions', async () => {

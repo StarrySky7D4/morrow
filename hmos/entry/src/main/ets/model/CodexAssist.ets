@@ -22,6 +22,7 @@ export interface CodexTurn {
   question: string;
   action: string;
   references: CodexLink[];
+  readSource?: string;
   state: string;
   answer: string;
   error: string;
@@ -29,6 +30,7 @@ export interface CodexTurn {
 export interface CodexProposal { body?: string; todos?: string[]; }
 export function canReviewCodexOriginal(turn: CodexTurn): boolean {
   return turn.state === 'complete' && turn.references.length === 1 && !!turn.references[0].source &&
+    turn.readSource === turn.references[0].source &&
     (turn.action === 'codex.assist.rewrite' || turn.action === 'codex.assist.breakdown');
 }
 export interface CodexConnection { reference: string; revision: string; model: string; format: CodexFormat; target: string; }
@@ -167,19 +169,35 @@ async function transform(library: PluginWorkbench, revision: string, entry: Plug
   return decode(await library.transformBytes(revision, entry, handler, encoder.encodeInto(value)));
 }
 
+function proposalText(text: string, limit: number): boolean {
+  return typeof text === 'string' && !!text.trim() && !text.includes('\u0000') && byteLength(text) <= limit;
+}
+
 export async function codexProposal(library: PluginWorkbench, revision: string, assistant: PluginEntry, turn: CodexTurn): Promise<CodexProposal> {
-  if (turn.state !== 'complete') { throw new Error('CodexIncompleteResponse'); }
-  const input: ProposalInput = { action: turn.action, text: turn.answer };
-  if (byteLength(turn.answer) > 32768 && turn.action !== 'codex.assist.breakdown') { input.text_ref = 'full_reply'; input.text = undefined; }
-  const value = JSON.parse(await transform(library, revision, assistant, 'codex.assist.proposal', JSON.stringify(input))) as ProposalReply;
-  if (turn.action === 'codex.assist.breakdown') {
+  if (turn.state !== 'complete' || !turn.answer.trim() || turn.answer.includes('\u0000')) {
+    throw new Error('CodexIncompleteResponse');
+  }
+  const breakdown = turn.action === 'codex.assist.breakdown';
+  // Keep the original text outside the bounded guest input, even when JSON escaping expands it.
+  const large = !breakdown && byteLength(turn.answer) > 8192;
+  const input: ProposalInput = large ? { action: turn.action, text_ref: 'full_reply' } : { action: turn.action, text: turn.answer };
+  const payload = JSON.stringify(input);
+  if (byteLength(payload) > 65536) { throw new Error('CodexProposalTooLarge'); }
+  const result = await transform(library, revision, assistant, 'codex.assist.proposal', payload);
+  let value: ProposalReply;
+  try { value = JSON.parse(result) as ProposalReply; }
+  catch (_) { throw new Error('CodexIncompleteResponse'); }
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 1) {
+    throw new Error('CodexIncompleteResponse');
+  }
+  if (breakdown) {
     if (Array.isArray(value?.todos) && value.todos.length > 0 && value.todos.length <= 64 &&
-      value.todos.every((text: string): boolean => typeof text === 'string' && !!text.trim() && byteLength(text) <= 512)) {
+      value.todos.every((text: string): boolean => proposalText(text, 512))) {
       return { todos: value.todos };
     }
   } else {
-    if (value?.body_ref === 'full_reply' && input.text_ref === 'full_reply') { return { body: turn.answer.trim() }; }
-    if (typeof value?.body === 'string' && value.body.trim()) { return { body: value.body }; }
+    if (large && value.body_ref === 'full_reply') { return { body: turn.answer.trim() }; }
+    if (value.body !== undefined && proposalText(value.body, 32768)) { return { body: value.body }; }
   }
   throw new Error('CodexIncompleteResponse');
 }
@@ -190,6 +208,8 @@ function readError(message: string): CodexReadResult {
 }
 
 export class CodexTurnReader {
+  private source?: string;
+  get readSource(): string | undefined { return this.source; }
   private readonly counts: Map<string, number> = new Map();
   private readonly turn: CodexTurn;
   private readonly history: CodexTurn[];
@@ -218,6 +238,7 @@ export class CodexTurnReader {
       return { text: JSON.stringify(value) };
     }
     let text = '';
+    let cardSource: string | undefined;
     if (args.ref === 'question') { text = this.turn.question; }
     else if (/^turn:[1-9]\d*$/.test(args.ref)) {
       const turn = history.find((item: CodexTurn): boolean => item.number === Number(args.ref.slice(5)));
@@ -234,6 +255,7 @@ export class CodexTurnReader {
       const assets = card.assets ?? [];
       if (target[2]) { return this.readAsset(card, assets[Number(target[2]) - 1], args, imageBudget); }
       // Match Flutter's paged JSON order so long bodies do not hide attachment handles.
+      cardSource = card.source;
       const value: CardText = { title: card.title,
         attachments: assets.length ? assets.map((asset: AssetView, index: number): AttachmentReference => ({
           ref: args.ref + '/attachment:' + (index + 1), name: asset.name, bytes: asset.byte_length
@@ -244,6 +266,7 @@ export class CodexTurnReader {
     }
     const start = scalarPrefix(text, args.offset);
     const page = scalarPrefix(text, 2400, start.end);
+    if (cardSource && this.turn.references.length === 1 && page.characters > 0) { this.source = cardSource; }
     const rest = scalarPrefix(text, text.length, page.end);
     const next = start.characters + page.characters;
     const value: ReadPage = { ref: args.ref, text: text.slice(start.end, page.end),
@@ -263,6 +286,7 @@ export class CodexTurnReader {
       const result: AttachmentResult = { ref: args.ref, name: asset.name, text: value.text, characters: value.characters,
         next_offset: value.next_offset, pages: value.pages, page: value.pages === undefined ? undefined : args.offset + 1,
         text_preview_truncated: value.text_preview_truncated || undefined };
+      if (this.turn.references.length === 1 && (value.text || value.image)) { this.source = current.source; }
       return { text: JSON.stringify(result), image: value.image };
     } catch (error) {
       switch ((error as Error).message) {
@@ -292,7 +316,20 @@ function requestBody(connection: CodexConnection, plan: SessionPlan, items: Code
   return JSON.stringify(common);
 }
 
+function requestError(status: string | null, code: number): string {
+  if (status === 'outcome-unknown') { return 'CodexUnconfirmedRequest'; }
+  if (status === 'denied' || status === 'expired' || status === 'revoked') { return 'CodexConnectionChanged'; }
+  if (status !== 'completed' || !Number.isInteger(code)) { return 'CodexRequestFailed'; }
+  if (code === 401 || code === 403) { return 'CodexAuthenticationFailed'; }
+  if (code === 404) { return 'CodexEndpointNotFound'; }
+  if (code === 429) { return 'CodexRateLimited'; }
+  if (code >= 500 && code < 600) { return 'CodexServiceUnavailable'; }
+  return 'CodexRequestFailed';
+}
+
 export class CodexRun {
+  private source?: string;
+  get readSource(): string | undefined { return this.source; }
   private stopped: boolean = false;
   private submission: string = '';
   private cancelSent: boolean = false;
@@ -306,6 +343,7 @@ export class CodexRun {
 
   async run(library: PluginWorkbench, assistant: PluginEntry, turn: CodexTurn, history: CodexTurn[],
     readCard: ReadCard, preview: (value: string) => void, attachment?: ReadCodexAttachment): Promise<string> {
+    this.source = undefined;
     const provider = this.provider;
     const limit = provider.endpoint.policy.maxRequestBytes;
     const source = prompt(turn, history, limit);
@@ -322,12 +360,18 @@ export class CodexRun {
       let body = requestBody(provider.connection, plan, items.concat(groups.flat()), allowReads);
       while (byteLength(body) > limit && groups.length > 1) {
         groups.shift();
+        if (items.length === 1) {
+          items.push({ role: 'user', content: 'Earlier reference lookups in this turn are available again through morrow_read.' });
+        }
         body = requestBody(provider.connection, plan, items.concat(groups.flat()), allowReads);
       }
       if (byteLength(body) > limit) { throw new Error('CodexRequestTooLarge'); }
       const round = await this.exchange(body, allowReads, (value: string): void => preview(prefix + value));
       this.check();
-      if (!round.calls.length) { return prefix + round.text; }
+      if (!round.calls.length) {
+        this.source = reader.readSource;
+        return prefix + round.text;
+      }
       if (round.text) { prefix += round.text + '\n\n'; }
       const group = round.replay.slice();
       const images: CodexItem[] = [];
@@ -371,8 +415,6 @@ export class CodexRun {
     const value = await this.request('POST', this.provider.connection.target, body, 'text/event-stream',
       (chunk: string): void => preview(stream.push(chunk)));
     this.check();
-    if (!value.headers.some(header => header.name.toLowerCase() === 'content-type' && header.encoding === 'text' &&
-      header.value.split(';')[0].trim().toLowerCase() === 'text/event-stream')) { throw new Error('CodexIncompleteResponse'); }
     const complete = new CodexResponse(format, allowReads);
     complete.push(value.body);
     return complete.finish();
@@ -419,12 +461,15 @@ export class CodexRun {
         view = await controlHttpTask('plugin_http_status', submission, preview ? offset : undefined);
       }
       this.check();
-      if (view.job.status !== 'completed' || view.job.httpStatus < 200 || view.job.httpStatus >= 300) {
-        throw new Error('CodexRequestFailed');
+      if (view.job.status !== 'completed' || !Number.isInteger(view.job.httpStatus) ||
+        view.job.httpStatus < 200 || view.job.httpStatus >= 300) {
+        throw new Error(requestError(view.job.status, view.job.httpStatus));
       }
       const value = (await controlHttpTask('plugin_http_read', submission)).result!;
       this.check();
-      if (value.encoding !== 'text' || byteLength(value.body) !== value.bodyBytes ||
+      if (!Array.isArray(value.headers) || !value.headers.some(header => header.name.toLowerCase() === 'content-type' &&
+        header.encoding === 'text' && header.value.split(';')[0].trim().toLowerCase() === accept) ||
+        value.encoding !== 'text' || byteLength(value.body) !== value.bodyBytes ||
         value.bodyBytes > provider.endpoint.policy.maxResponseBytes) { throw new Error('CodexIncompleteResponse'); }
       return value;
     } finally { await this.release(submission); }

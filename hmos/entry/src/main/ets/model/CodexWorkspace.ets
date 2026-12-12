@@ -120,7 +120,8 @@ export class CodexWorkspace {
       journal.current !== request.chatId) { return false; }
     const chat = journal.chats.find((entry: CodexChat): boolean => entry.id === request.chatId);
     const history = chat?.turns;
-    if (!chat || chat.archived || !history || request.turn.number !== history.length + 1 ||
+    if (!chat || chat.archived || !history || request.turn.state !== 'sending' || request.turn.readSource !== undefined ||
+      request.turn.number !== history.length + 1 ||
       history[history.length - 1]?.state === 'sending') { return false; }
     const next = updateCodexChat(chat, { title: request.title, draft: '', action: codexActions[0],
       links: request.turn.references, turns: history.concat(request.turn),
@@ -162,7 +163,7 @@ export class CodexWorkspace {
     } finally {
       transport?.dispose();
       if (this.runner === run) {
-        if (!this.disposed) { this.record(request, state, answer, error); }
+        if (!this.disposed) { this.record(request, state, answer, error, state === 'complete' ? run.readSource : undefined); }
         this.runner = undefined;
         this.runningChat = '';
         this.preview = '';
@@ -171,14 +172,14 @@ export class CodexWorkspace {
     }
   }
 
-  private record(request: CodexWorkspaceRequest, state: string, answer: string, error: string): void {
+  private record(request: CodexWorkspaceRequest, state: string, answer: string, error: string, readSource?: string): void {
     const journal = this.journal;
     const chat = journal?.chats.find((entry: CodexChat): boolean => entry.id === request.chatId);
     const turns = chat?.turns;
     const pending = turns?.[turns.length - 1];
     if (!journal || !chat || !turns || !pending || pending.number !== request.turn.number || pending.state !== 'sending') { return; }
     const turn: CodexTurn = { number: pending.number, question: pending.question, action: pending.action,
-      references: pending.references, state, answer, error };
+      references: pending.references, state, answer, error, readSource };
     try {
       this.persist({ version: journal.version, current: journal.current, connection: journal.connection,
         chats: journal.chats.map((entry: CodexChat): CodexChat =>

@@ -97,7 +97,7 @@ function transcript(item, props = {}) {
 }
 
 test('long question preview opens the full original and reply actions preserve review eligibility', () => {
-  const item = turn({ action: 'codex.assist.rewrite', references: [{ title: 'Source', source: 'revision' }] });
+  const item = turn({ action: 'codex.assist.rewrite', references: [{ title: 'Source', source: 'revision' }], readSource: 'revision' });
   const { nodes, actions, byId, render, view, glyph } = transcript(item, { locale: 'en' });
   assert.equal(byId('question:1').value, '🧪'.repeat(419) + '界…');
   assert.equal(byId('question:1').copyOption, 'LocalDevice');
@@ -117,6 +117,10 @@ test('long question preview opens the full original and reply actions preserve r
   render();
   assert.equal(byId('draft:1').enabled, false);
   assert.equal(byId('review-original:1').enabled, false);
+  delete item.readSource;
+  render();
+  assert.equal(byId('review-original:1'), undefined);
+  assert.equal(byId('draft:1').value, 'Review in new draft');
   item.question = 'x'.repeat(1800);
   item.references = [];
   render();

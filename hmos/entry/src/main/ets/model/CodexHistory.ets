@@ -61,6 +61,8 @@ function validateLinks(links: CodexLink[]): boolean {
 function validateTurn(turn: CodexTurn, index: number): void {
   if (!turn || turn.number !== index + 1 || typeof turn.question !== 'string' || typeof turn.answer !== 'string' ||
     typeof turn.error !== 'string' || !codexActions.includes(turn.action) || !validateLinks(turn.references) ||
+    (turn.readSource !== undefined && (turn.state !== 'complete' || turn.references.length !== 1 ||
+      turn.readSource !== turn.references[0].source)) ||
     !['sending', 'complete', 'stopped', 'failed', 'interrupted'].includes(turn.state)) { throw new Error('CodexHistoryUnavailable'); }
 }
 
@@ -106,12 +108,13 @@ function recoverInterrupted(turns: CodexTurn[]): void {
 
 function snapshotTurn(turn: CodexTurn): CodexTurn {
   return { number: turn.number, question: turn.question, action: turn.action, answer: turn.answer, state: turn.state, error: turn.error,
+    readSource: turn.readSource,
     references: turn.references.map((link: CodexLink): CodexLink => ({ id: link.id, title: link.title, source: link.source })) };
 }
 
 function sameTurn(left: CodexTurn, right: CodexTurn): boolean {
   return left.number === right.number && left.question === right.question && left.action === right.action &&
-    left.answer === right.answer && left.state === right.state && left.error === right.error &&
+    left.answer === right.answer && left.state === right.state && left.error === right.error && left.readSource === right.readSource &&
     left.references.length === right.references.length && left.references.every((link: CodexLink, index: number): boolean => {
       const other = right.references[index];
       return link.id === other.id && link.title === other.title && link.source === other.source;

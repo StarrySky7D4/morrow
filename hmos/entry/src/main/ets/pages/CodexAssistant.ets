@@ -60,8 +60,8 @@ export struct CodexAssistant {
   @Prop openKeyboardOnFocus: boolean = true;
   @Prop @Watch('activityChanged') active: boolean = false;
   @Prop @Watch('initialChanged') initial: CodexLinkRequest | null = null;
-  @Prop cardListRevision: number = 0;
-  @Prop hasReferenceCards: boolean = false;
+  @Prop @Watch('referenceListChanged') cardListRevision: number = 0;
+  @Prop @Watch('referenceListChanged') hasReferenceCards: boolean = false;
   @Prop ink: string = '#302D43';
   @Prop muted: string = '#6C667A';
   @Prop accent: string = '#7662BA';
@@ -418,6 +418,12 @@ export struct CodexAssistant {
     }
   }
 
+  private referenceListChanged(): void {
+    if (!this.choosing) { return; }
+    if (!this.hasReferenceCards || !this.canEditSessions()) { this.closeLinkPicker(); return; }
+    this.updateLinkSearch(this.search);
+  }
+
   private updateLinkSearch(value: string): void {
     if (!this.choosing || !this.canEditSessions()) { return; }
     this.referenceRead++;
@@ -625,6 +631,7 @@ export struct CodexAssistant {
       sameConnection(this.journal.connection, connection) && this.connectionEndpoint(connection)?.policy.origin === scope.origin;
     const dialog = new CustomDialogController({
       builder: CodexModelPicker({ current, saved, origin: scope.origin, locale: this.locale, family: this.family,
+        inputTheme: this.inputTheme, errorMessage: (code: string): string => this.message(code),
         surface: this.surface, ink: this.ink, muted: this.muted, accent: this.accent,
         openKeyboardOnFocus: this.useSystemKeyboard(),
         loadModels: discover ? (): Promise<string[]> => this.loadModelOptions(connection, owned) : undefined,
@@ -891,6 +898,11 @@ export struct CodexAssistant {
       case 'CodexDraftUnavailable': return this.t('当前无法打开编辑草稿。请完成正在进行的编辑后重试。', 'Could not open the draft. Finish the current edit and try again.');
       case 'CodexReferenceLimit': return uiText('一次会话最多引用 16 张卡片。', this.locale);
       case 'CodexConnectionChanged': return this.t('模型端点已变更，请重新选择。', 'The model endpoint changed. Select it again.');
+      case 'CodexAuthenticationFailed': return uiText('身份验证失败，请在「模型连接」中检查 API Key。', this.locale);
+      case 'CodexEndpointNotFound': return uiText('找不到接口或模型，请检查地址、接口格式和模型名。', this.locale);
+      case 'CodexRateLimited': return uiText('服务已限流或额度不足，请查看服务用量。', this.locale);
+      case 'CodexServiceUnavailable': return uiText('模型服务暂时不可用。', this.locale);
+      case 'CodexProposalTooLarge': return uiText('回答过长，无法拆分为待办。请缩短回答后重试。', this.locale);
       case 'CodexIncompleteResponse': return this.t('未收到完整回答。', 'The answer was incomplete.');
       case 'CodexStopped': return this.t('已停止本次请求。', 'This request was stopped.');
       case 'CodexRequestTooLarge': return this.t('请求超过所选端点的大小上限。', 'The request exceeds the endpoint limit.');
