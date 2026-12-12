@@ -55,6 +55,8 @@ impl PrefixHash {
             if self.bytes.len() == len {
                 self.bytes.copy_from_slice(prefix);
             } else {
+                // Drop the old allocation before reserving a different length.
+                self.bytes = Box::default();
                 self.bytes = prefix.into();
             }
         }
@@ -106,6 +108,25 @@ pub(crate) fn unpack_with_digest(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_first_header_never_seeds_a_digest_decision() {
+        let mut raw = vec![47; 96 * 1024 + 3];
+        let mut bad = pack(MAGIC, &raw, raw.len()).unwrap();
+        bad[18] ^= 1;
+        let mut prefix = PrefixHash::default();
+        assert_eq!(
+            unpack_with_digest(MAGIC, &bad, raw.len(), Some(&mut prefix)),
+            Err(Error::Integrity)
+        );
+        *raw.last_mut().unwrap() ^= 1;
+        let next = pack(MAGIC, &raw, raw.len()).unwrap();
+        let expected: [u8; 32] = Sha256::digest(&raw).into();
+        assert_eq!(
+            unpack_with_digest(MAGIC, &next, raw.len(), Some(&mut prefix)),
+            Ok((raw, expected))
+        );
+    }
 
     #[test]
     fn prefix_matches_full_digest_for_hits_changes_and_alternating_sizes() {

@@ -219,8 +219,45 @@ fn stable_chunks(connection: &Connection) -> bool {
 fn read_container(
     connection: &Connection,
     id: [u8; 32],
-    mut verified: Option<&mut VerifiedChunks>,
+    verified: Option<&mut VerifiedChunks>,
 ) -> Result<Option<Vec<u8>>> {
+    assemble(connection, id, verified)?
+        .map(Assembled::check)
+        .transpose()
+}
+
+// Only assembly runs on the database thread. No decode can start until
+// the complete container is compared with the recipe's digest.
+struct Assembled {
+    id: [u8; 32],
+    bytes: Vec<u8>,
+    expected: [u8; 32],
+}
+
+impl Assembled {
+    fn check(self) -> Result<Vec<u8>> {
+        if Sha256::digest(&self.bytes).as_slice() != self.expected {
+            return Err(Error::Integrity);
+        }
+        Ok(self.bytes)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn scan(self, version: i64, decoder: &mut EvidenceDecoder) -> Result<Checked> {
+        let id = self.id;
+        let bytes = self.check()?;
+        Ok(Checked {
+            id,
+            cost: scan_cost(&bytes, id, version, decoder),
+        })
+    }
+}
+
+fn assemble(
+    connection: &Connection,
+    id: [u8; 32],
+    mut verified: Option<&mut VerifiedChunks>,
+) -> Result<Option<Assembled>> {
     let Some(raw) = bounded_payload(
         connection,
         "SELECT CASE WHEN length(payload)<=?2 THEN payload ELSE NULL END FROM task_evidence WHERE digest=?1",
@@ -270,13 +307,14 @@ fn read_container(
         }
         count += 1;
     }
-    if count != recipe.chunk_sha256.len()
-        || container.len() != recipe.container_length as usize
-        || Sha256::digest(&container).as_slice() != recipe.container_sha256
-    {
+    if count != recipe.chunk_sha256.len() || container.len() != recipe.container_length as usize {
         return Err(Error::Integrity);
     }
-    Ok(Some(container))
+    Ok(Some(Assembled {
+        id,
+        bytes: container,
+        expected: digest(&recipe.container_sha256)?,
+    }))
 }
 fn decode_container(
     container: &[u8],
@@ -414,13 +452,15 @@ fn verify_rows(
     verifier: &mut BatchVerifier,
     mut visit: impl FnMut([u8; 32], usize),
 ) -> Result<()> {
-    let mut batch = Vec::with_capacity(verifier.batch_size);
     let mut verified = VerifiedChunks::new();
     let changes = connection.total_changes();
     let memoize = stable_chunks(connection);
     let mut statement = sql(connection.prepare("SELECT digest FROM task_evidence"))?;
     let mut rows = sql(statement.query([]))?;
-    while let Some(row) = sql(rows.next())? {
+    let mut next = || -> Result<Option<Assembled>> {
+        let Some(row) = sql(rows.next())? else {
+            return Ok(None);
+        };
         let id = digest(
             sql(row.get_ref(0))?
                 .as_blob()
@@ -430,19 +470,11 @@ fn verify_rows(
             return Err(Error::Integrity);
         }
         let cache = memoize.then_some(&mut verified);
-        let container = read_container(connection, id, cache)?.ok_or(Error::Integrity)?;
-        batch.push((id, container));
-        if batch.len() == verifier.batch_size {
-            let costs = verifier.verify_batch(&mut batch)?;
-            for ((id, _), cost) in batch.iter().zip(costs) {
-                visit(*id, cost);
-            }
-            batch.clear();
-        }
-    }
-    let costs = verifier.verify_batch(&mut batch)?;
-    for ((id, _), cost) in batch.iter().zip(costs) {
-        visit(*id, cost);
+        let assembled = assemble(connection, id, cache)?.ok_or(Error::Integrity)?;
+        Ok(Some(assembled))
+    };
+    while let Some(first) = next()? {
+        verifier.verify_next(first, &mut next, &mut visit)?;
     }
     if memoize && (connection.is_autocommit() || connection.total_changes() != changes) {
         return Err(Error::Integrity);
@@ -450,7 +482,12 @@ fn verify_rows(
     Ok(())
 }
 
-type Container = ([u8; 32], Vec<u8>);
+// A physical error in either row precedes both decode errors, exactly
+// as when both containers were checked before starting either decoder.
+struct Checked {
+    id: [u8; 32],
+    cost: Result<usize>,
+}
 
 struct BatchVerifier {
     version: i64,
@@ -462,8 +499,8 @@ struct BatchVerifier {
 
 #[cfg(not(target_arch = "wasm32"))]
 struct Worker {
-    input: std::sync::mpsc::SyncSender<Container>,
-    output: std::sync::mpsc::Receiver<Result<usize>>,
+    input: std::sync::mpsc::SyncSender<Assembled>,
+    output: std::sync::mpsc::Receiver<Result<Checked>>,
     #[cfg(test)]
     requests: usize,
 }
@@ -496,15 +533,14 @@ fn with_verifier<T>(
         return std::thread::scope(|scope| {
             // Move one owned container, never a database handle. Neither lane
             // can queue a subsequent pair behind an unconsumed result.
-            let (input, jobs) = std::sync::mpsc::sync_channel::<Container>(0);
+            let (input, jobs) = std::sync::mpsc::sync_channel::<Assembled>(0);
             let (results, output) = std::sync::mpsc::sync_channel(0);
             let worker = std::thread::Builder::new()
                 .name("evidence-check".into())
                 .spawn_scoped(scope, move || {
                     let mut decoder = EvidenceDecoder::default();
-                    while let Ok((id, bytes)) = jobs.recv() {
-                        let result = scan_cost(&bytes, id, version, &mut decoder);
-                        drop(bytes);
+                    while let Ok(first) = jobs.recv() {
+                        let result = first.scan(version, &mut decoder);
                         if results.send(result).is_err() {
                             break;
                         }
@@ -536,30 +572,66 @@ fn with_verifier<T>(
 }
 
 impl BatchVerifier {
-    fn verify_batch(&mut self, batch: &mut [Container]) -> Result<Vec<usize>> {
+    fn verify_next(
+        &mut self,
+        first: Assembled,
+        mut next: impl FnMut() -> Result<Option<Assembled>>,
+        visit: &mut impl FnMut([u8; 32], usize),
+    ) -> Result<()> {
+        // The database owner can assemble the next row during the costly
+        // first container hash. Even a failed second read must drain the
+        // worker before returning. At most one pair can be in flight.
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(worker) = &mut self.worker
-            && let [first, second] = batch
-        {
-            worker
-                .input
-                .send((first.0, std::mem::take(&mut first.1)))
-                .map_err(|_| Error::Integrity)?;
+        if let Some(worker) = &mut self.worker {
+            worker.input.send(first).map_err(|_| Error::Integrity)?;
             #[cfg(test)]
             {
                 worker.requests += 1;
             }
-            let second_result = scan_cost(&second.1, second.0, self.version, &mut self.local);
-            // Receive even when the second item failed. The earlier error wins
-            // and no visitor sees a partial pair.
-            let first_cost = worker.output.recv().map_err(|_| Error::Integrity)??;
-            return Ok(vec![first_cost, second_result?]);
+            let second_result = next().and_then(|item| {
+                item.map(|item| item.scan(self.version, &mut self.local))
+                    .transpose()
+            });
+            let checked = worker.output.recv().map_err(|_| Error::Integrity)??;
+            return publish(checked, second_result?, visit);
         }
-        batch
-            .iter()
-            .map(|(id, bytes)| scan_cost(bytes, *id, self.version, &mut self.local))
-            .collect()
+
+        // Serial fallback retains the two-entry error and visitor boundary.
+        let id = first.id;
+        let bytes = first.check()?;
+        let other = if self.batch_size == 2 {
+            next()?
+                .map(|item| {
+                    let id = item.id;
+                    item.check().map(|bytes| (id, bytes))
+                })
+                .transpose()?
+        } else {
+            None
+        };
+        let cost = scan_cost(&bytes, id, self.version, &mut self.local)?;
+        let other = other.map(|(id, bytes)| Checked {
+            id,
+            cost: scan_cost(&bytes, id, self.version, &mut self.local),
+        });
+        publish(Checked { id, cost: Ok(cost) }, other, visit)
     }
+}
+
+fn publish(
+    first: Checked,
+    other: Option<Checked>,
+    visit: &mut impl FnMut([u8; 32], usize),
+) -> Result<()> {
+    let cost = first.cost?;
+    let other = other
+        .map(|item| item.cost.map(|cost| (item.id, cost)))
+        .transpose()?;
+    visit(first.id, cost);
+    if let Some((id, cost)) = other {
+        visit(id, cost);
+    }
+    Ok(())
 }
 
 /// Caller verifies the complete legacy v7 database first, then invokes this in the same transaction.
@@ -652,6 +724,26 @@ pub(super) mod parallel_tests {
         })
         .unwrap();
         (evidence.digest(), evidence.container().to_vec())
+    }
+
+    fn assembled((id, bytes): ([u8; 32], Vec<u8>)) -> Assembled {
+        let expected = Sha256::digest(&bytes).into();
+        Assembled {
+            id,
+            bytes,
+            expected,
+        }
+    }
+
+    impl BatchVerifier {
+        fn verify_batch(&mut self, batch: &mut [([u8; 32], Vec<u8>)]) -> Result<Vec<usize>> {
+            let mut items = batch.iter().cloned().map(assembled);
+            let mut costs = Vec::new();
+            while let Some(first) = items.next() {
+                self.verify_next(first, || Ok(items.next()), &mut |_, cost| costs.push(cost))?;
+            }
+            Ok(costs)
+        }
     }
 
     fn verify_batch(batch: &[([u8; 32], Vec<u8>)], version: i64) -> Result<Vec<usize>> {
@@ -788,7 +880,7 @@ pub(super) mod parallel_tests {
                 verify_rows(&tx, v, |id, cost| parallel.push((id, cost)))?;
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(worker) = &v.worker {
-                    assert_eq!(worker.requests, n / 2);
+                    assert_eq!(worker.requests, n.div_ceil(2));
                 }
                 Ok(())
             })
@@ -812,6 +904,66 @@ pub(super) mod parallel_tests {
         });
         assert_eq!(result, Err(Error::Integrity));
         assert_eq!(visited, 2);
+    }
+
+    #[test]
+    fn physical_errors_precede_decodes_and_drain_every_pending_result() {
+        let version = super::super::SCHEMA_VERSION;
+        let good = fixture();
+        let mut short = good.clone();
+        short.1.truncate(12);
+        let decode_error = task_evidence::decode(&short.1, short.0).unwrap_err();
+        assert_ne!(decode_error, Error::Integrity);
+        let damaged = || {
+            let mut bad = assembled(good.clone());
+            bad.expected[0] ^= 1;
+            bad
+        };
+        let check = |v: &mut BatchVerifier| -> Result<()> {
+            let mut visits = Vec::new();
+            let mut visit = |id, cost| visits.push((id, cost));
+            // First physical digest before a later SQL failure.
+            assert_eq!(
+                v.verify_next(damaged(), || Err(Error::Storage), &mut visit),
+                Err(Error::Integrity)
+            );
+            // A later SQL or physical failure before a first logical error.
+            assert_eq!(
+                v.verify_next(assembled(short.clone()), || Err(Error::Storage), &mut visit),
+                Err(Error::Storage)
+            );
+            assert_eq!(
+                v.verify_next(assembled(short.clone()), || Ok(Some(damaged())), &mut visit),
+                Err(Error::Integrity)
+            );
+            assert_eq!(
+                v.verify_next(assembled(good.clone()), || Ok(Some(damaged())), &mut visit),
+                Err(Error::Integrity)
+            );
+            assert_eq!(
+                v.verify_next(assembled(short.clone()), || Ok(None), &mut visit),
+                Err(decode_error.clone())
+            );
+            assert!(visits.is_empty());
+            v.verify_next(
+                assembled(good.clone()),
+                || Ok(Some(assembled(good.clone()))),
+                &mut |id, cost| visits.push((id, cost)),
+            )?;
+            assert_eq!(visits.len(), 2);
+            assert_eq!(visits[0], visits[1]);
+            assert_eq!(visits[0].0, good.0);
+            Ok(())
+        };
+        with_verifier(version, 2, check).unwrap();
+        check(&mut BatchVerifier {
+            version,
+            batch_size: 2,
+            local: EvidenceDecoder::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            worker: None,
+        })
+        .unwrap();
     }
 
     #[test]
@@ -861,7 +1013,7 @@ pub(super) mod parallel_tests {
             let run = |unwind: bool| -> Result<()> {
                 with_verifier(version, 2, |v| {
                     if submitted && let Some(worker) = &v.worker {
-                        worker.input.send(fixture()).unwrap();
+                        worker.input.send(assembled(fixture())).unwrap();
                     }
                     if unwind {
                         panic!("synthetic scan interruption");
