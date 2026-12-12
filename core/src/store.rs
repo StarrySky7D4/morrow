@@ -1526,6 +1526,7 @@ mod disk_tests {
             Err(Error::Storage)
         );
     }
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn latest_create_checks_the_full_card_including_unknown_fields_on_reopen() {
         let dir = tempfile::tempdir().unwrap();
