@@ -224,7 +224,7 @@ export struct AttachmentImagePreview {
   }
 
   build() {
-    Column({ space: 8 }) {
+    Column() {
       if (this.failure.length > 0) {
         Text(this.failure).fontFamily(this.family).fontSize(13).fontColor(this.muted).textAlign(TextAlign.Center)
           .padding(24).width(this.contentWidth).height(this.contentHeight).id('attachment-image-read-failure')
@@ -245,17 +245,23 @@ export struct AttachmentImagePreview {
 
   @Builder
   ImageControls(session: ImagePreviewSession) {
-      Row({ space: 16 }) {
-        Button('−', { type: ButtonType.Normal }).fontSize(19).fontColor(this.accent).backgroundColor(Color.Transparent)
-          .enabled(this.admitted(session) && this.zoom > 1).onClick((): void => { this.zoomFor(session, -0.25); })
-          .accessibilityText('Zoom out').id('attachment-image-zoom-out')
-        Button(Math.round(this.zoom * 100).toString() + '%', { type: ButtonType.Normal }).fontSize(12).fontColor(this.ink)
-          .backgroundColor(Color.Transparent).enabled(this.admitted(session)).onClick((): void => { this.resetFor(session); })
-          .accessibilityText('Reset zoom').id('attachment-image-zoom-reset')
-        Button('+', { type: ButtonType.Normal }).fontSize(19).fontColor(this.accent).backgroundColor(Color.Transparent)
-          .enabled(this.admitted(session) && this.zoom < 2.5).onClick((): void => { this.zoomFor(session, 0.25); })
-          .accessibilityText('Zoom in').id('attachment-image-zoom-in')
-      }.height(32)
+    // The image dialog and PDF viewer both reserve 40 vp below the canvas.
+    Row({ space: 8 }) {
+      Button({ type: ButtonType.Normal }) {
+        Text(String.fromCodePoint(0xe6fe)).fontFamily('MorrowIcons').fontSize(22).fontColor(this.accent).accessibilityLevel('no')
+      }.padding(0).width(44).height(40).backgroundColor(Color.Transparent)
+        .enabled(this.admitted(session) && this.zoom > 1).onClick((): void => { this.zoomFor(session, -0.25); })
+        .accessibilityText(this.t('缩小')).id('attachment-image-zoom-out')
+      Button(Math.round(this.zoom * 100).toString() + '%', { type: ButtonType.Normal })
+        .fontFamily(this.family).fontSize(12).fontColor(this.ink).padding(0).width(68).height(40).flexShrink(1)
+        .backgroundColor(Color.Transparent).enabled(this.admitted(session)).onClick((): void => { this.resetFor(session); })
+        .accessibilityText(this.t('重置缩放') + ' · ' + Math.round(this.zoom * 100).toString() + '%').id('attachment-image-zoom-reset')
+      Button({ type: ButtonType.Normal }) {
+        Text(String.fromCodePoint(0xe6fd)).fontFamily('MorrowIcons').fontSize(22).fontColor(this.accent).accessibilityLevel('no')
+      }.padding(0).width(44).height(40).backgroundColor(Color.Transparent)
+        .enabled(this.admitted(session) && this.zoom < 2.5).onClick((): void => { this.zoomFor(session, 0.25); })
+        .accessibilityText(this.t('放大')).id('attachment-image-zoom-in')
+    }.height(40).constraintSize({ maxWidth: this.contentWidth })
   }
 }
 

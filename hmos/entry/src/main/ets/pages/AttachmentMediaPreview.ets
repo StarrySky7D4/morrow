@@ -145,8 +145,16 @@ export struct AttachmentMediaPreview {
   }
   private feedbackLabel(): string {
     const delta = this.gestureFeedback.deltaMs;
-    return (delta < 0 ? '⏪ −' : '⏩ +') + Math.abs(Math.round(delta / 1000)).toString() + this.t('秒') + '\n' +
+    return (delta < 0 ? '−' : '+') + Math.abs(Math.round(delta / 1000)).toString() + this.t('秒') + '\n' +
       playbackTime(this.gestureFeedback.value) + ' / ' + playbackTime(this.view.durationMs);
+  }
+  private togglePlayback(token: string): void {
+    if (!this.alive || !token || token !== this.view.token || !this.ready()) { return; }
+    this.controlsVisibility.interact(token);
+    this.onToggle(token);
+  }
+  private canSwitchFullscreen(token: string): boolean {
+    return !!token && token === this.view.token && !this.loading && !this.failure && !this.failed() && this.view.phase !== 'closing';
   }
 
   @Builder
@@ -192,14 +200,16 @@ export struct AttachmentMediaPreview {
   }
 
   @Builder
-  PlayButton(token: string, size: number, fontSize: number) {
-    Button(this.view.phase === 'playing' ? 'Ⅱ' : '▷', { type: ButtonType.Normal })
-      .fontFamily(this.family).fontSize(fontSize).fontColor(Color.White)
-      .backgroundColor(Color.Transparent).width(Math.max(44, size)).height(size)
+  PlayButton(token: string, size: number) {
+    Button({ type: ButtonType.Normal }) {
+      Text(String.fromCodePoint(this.view.phase === 'playing' ? 0xe47c : 0xe4cb)).fontFamily('MorrowIcons')
+        .fontSize(size === this.transportRowHeight ? 24 : size).fontColor(Color.White)
+        .textAlign(TextAlign.Center).accessibilityLevel('no')
+    }.padding(0).backgroundColor(Color.Transparent).width(Math.max(44, size)).height(size)
+      .responseRegion({ x: 0, y: size === this.transportRowHeight ? -this.controlsGap : 0,
+        width: Math.max(44, size), height: Math.max(44, size) })
       .accessibilityText(this.t(this.view.phase === 'playing' ? '暂停' : '播放')).enabled(this.ready()).id('attachment-media-toggle')
-      .onClick((): void => {
-        if (token === this.view.token && this.ready()) { this.controlsVisibility.interact(token); this.onToggle(token); }
-      })
+      .onClick((): void => this.togglePlayback(token))
   }
 
   private controlsBottomInset(): number { return this.fullscreen ? 42 : 8; }
@@ -212,11 +222,12 @@ export struct AttachmentMediaPreview {
   @Builder
   Controls(token: string) {
     Stack() {
-      if (!this.playInTransportRow()) { this.PlayButton(token, this.centerPlaySize(), this.fullscreen ? 44 : 38) }
+      if (!this.playInTransportRow()) { this.PlayButton(token, this.centerPlaySize()) }
       Column({ space: this.controlsGap }) {
         Slider({ value: this.seeking ? this.seekPosition : this.view.positionMs, min: 0,
           max: Math.max(1, this.view.durationMs), step: 1, style: SliderStyle.OutSet })
-          .width('100%').height(this.seekBarHeight).selectedColor(Color.Red).trackColor('#61FFFFFF')
+          .width('100%').height(this.seekBarHeight).selectedColor(Color.Red).trackColor('#3DFFFFFF')
+          .trackThickness(2.4).blockSize({ width: 12.8, height: 12.8 }).blockColor(Color.Red)
           .enabled(this.ready() && this.view.durationMs > 0).id('attachment-media-seek')
           .onChange((value: number, mode: SliderChangeMode): void => {
             if (token !== this.view.token || !this.ready() || !Number.isFinite(value)) { return; }
@@ -228,15 +239,18 @@ export struct AttachmentMediaPreview {
               this.seeking = false; this.controlsVisibility.release(token); this.onSeek(this.seekPosition, token);
             }
           })
-        Row({ space: 12 }) {
-          if (this.playInTransportRow()) { this.PlayButton(token, this.transportRowHeight, 22) }
+        Row({ space: 8 }) {
+          if (this.playInTransportRow()) { this.PlayButton(token, this.transportRowHeight) }
           Text(this.positionLabel() + ' / ' + playbackTime(this.view.durationMs)).fontFamily(this.family)
-            .fontSize(12).fontColor(Color.White).id('attachment-media-time')
-          Blank()
-          Button(this.t(this.fullscreen ? '退出全屏' : '全屏'), { type: ButtonType.Normal })
-            .fontFamily(this.family).fontSize(12).fontColor(Color.White).backgroundColor(Color.Transparent)
-            .height(this.transportRowHeight).enabled(!this.loading && !this.failed() && this.view.phase !== 'closing')
-            .onClick((): void => { if (token === this.view.token && this.alive) { this.onFullscreen(token); } })
+            .fontSize(12).minFontSize(9).maxFontSize(12).fontColor(Color.White).layoutWeight(1)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).id('attachment-media-time')
+          Button({ type: ButtonType.Normal }) {
+            Text(String.fromCodePoint(this.fullscreen ? 0xe2cc : 0xe2cb)).fontFamily('MorrowIcons')
+              .fontSize(24).fontColor(Color.White).accessibilityLevel('no')
+          }.padding(0).backgroundColor(Color.Transparent).width(44).height(this.transportRowHeight)
+            .responseRegion({ x: 0, y: -this.controlsGap, width: 44, height: 44 })
+            .accessibilityText(this.t(this.fullscreen ? '退出全屏' : '全屏')).enabled(this.canSwitchFullscreen(token))
+            .onClick((): void => { if (this.alive && this.canSwitchFullscreen(token)) { this.onFullscreen(token); } })
             .id('attachment-media-fullscreen')
         }.width('100%').height(this.transportRowHeight)
       }.width('100%').height('100%').justifyContent(FlexAlign.End)
@@ -262,9 +276,11 @@ export struct AttachmentMediaPreview {
               (value: PlaybackView): string => value.token)
           } else if (this.view.kind === 'audio' && this.view.token) {
             Column({ space: 12 }) {
-              Text('♫').fontSize(52).fontColor(this.accent)
+              Text(String.fromCodePoint(0xe415)).fontFamily('MorrowIcons').fontSize(52).fontColor(this.accent)
+                .accessibilityLevel('no')
               Text(this.t('音频预览')).fontSize(13).fontColor(this.muted).fontFamily(this.family)
-            }.id('attachment-audio-canvas')
+            }.id('attachment-audio-canvas').opacity(this.controlsVisible ? 0 : 1)
+              .animation({ duration: 300, curve: Curve.EaseInOut })
           }
           if (this.loading || ['idle', 'loading', 'closing'].includes(this.view.phase)) {
             LoadingProgress().width(32).height(32).color(this.accent).id('attachment-media-loading')
@@ -276,8 +292,11 @@ export struct AttachmentMediaPreview {
             this.Controls(token)
           }, (token: string): string => token)
           if (this.gestureFeedback.kind && this.gestureFeedback.token === this.view.token) {
-            Text(this.feedbackLabel()).fontFamily(this.family).fontSize(13).fontColor(Color.White)
-              .textAlign(TextAlign.Center).padding({ left: 18, right: 18, top: 12, bottom: 12 })
+            Row({ space: 8 }) {
+              Text(String.fromCodePoint(this.gestureFeedback.deltaMs < 0 ? 0xe259 : 0xe258)).fontFamily('MorrowIcons')
+                .fontSize(24).fontColor(Color.White).accessibilityLevel('no')
+              Text(this.feedbackLabel()).fontFamily(this.family).fontSize(13).fontColor(Color.White).textAlign(TextAlign.Center)
+            }.padding({ left: 18, right: 18, top: 12, bottom: 12 })
               .backgroundColor('#88000000').borderRadius(24).hitTestBehavior(HitTestMode.None)
               .id('attachment-media-gesture-feedback')
           }

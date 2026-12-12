@@ -44,7 +44,7 @@ const { storedAssetView } = previewModel('Attachments');
 const methods = ['draftActionsAvailable', 'activeDraftSnapshot', 'sameDraftSnapshot', 'inspectDraft',
   'canUseReviewBody', 'reviewChanged', 'toggleReviewBody', 'previewedDraft', 'updateMarkdown', 'updateInlineImages',
   'openInlineImage', 'bodyPreviewCanSplit',
-  'refreshChangedDraft', 'attachmentReadRequest', 'pendingReviewRetirement', 'canRetireReviewedDraft',
+  'refreshChangedDraft', 'sameAttachment', 'attachmentReadCommand', 'attachmentReadRequest', 'pendingReviewRetirement', 'canRetireReviewedDraft',
   'confirmReviewedDraftRetirement', 'retireReviewedDraft', 'inspectReviewedDraftRetirement', 'finishReviewedDraftRetirement'];
 const viewSource = compile('export class ReviewPage {\n' + methods.map(name => member(name)).join('\n') + '\n}', 'index-draft-review.ts');
 
@@ -220,7 +220,7 @@ test('review attachment reads bind the exact visible draft generation and pin', 
   const record = fixture();
   const { page } = harness(() => { throw new Error('Unexpected draft read'); });
   page.draftReview = record;
-  const asset = { id: 'asset-1', byte_length: '12', sha256: record.assets[0].sha256 };
+  const asset = storedAssetView(record.assets[0]);
   assert.deepEqual(JSON.parse(page.attachmentReadRequest(asset, undefined, record)), {
     action: 'draft_asset_export', id: 'card-1', draft_id: 'draft-1', generation: '3', attachment_id: 'asset-1',
   });

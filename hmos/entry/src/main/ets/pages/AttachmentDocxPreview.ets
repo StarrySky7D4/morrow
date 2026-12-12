@@ -103,12 +103,18 @@ export struct AttachmentDocxPreview {
   }
 
   @Builder
+  private ReadFailure(inline: boolean) {
+    Text(!inline && this.failure ? this.failure : this.t('暂时无法读取 Word 文档。'))
+      .fontFamily(this.family).fontSize(inline ? 12 : 13).fontColor(this.muted)
+      .width(inline ? '100%' : undefined).textAlign(inline ? TextAlign.Start : TextAlign.Center).id('attachment-docx-error')
+  }
+
+  @Builder
   private Body() {
     Scroll(this.scroller) {
       Column({ space: 8 }) {
         if (this.readFailed) {
-          Text(this.t('暂时无法读取 Word 文档。')).fontFamily(this.family).fontSize(12).fontColor(this.muted)
-            .width('100%').id('attachment-docx-error')
+          this.ReadFailure(true)
         }
         if (this.copyText.trim() || this.content!.images.length > 0) {
           MarkdownPreview({ document: this.content!.document, attachments: this.content!.attachments, images: this.content!.images,
@@ -133,8 +139,7 @@ export struct AttachmentDocxPreview {
         Stack() {
           if (this.failure || this.readFailed) {
             Column({ space: 8 }) {
-              Text(this.failure || this.t('暂时无法读取 Word 文档。')).fontFamily(this.family).fontSize(13)
-                .fontColor(this.muted).textAlign(TextAlign.Center).id('attachment-docx-error')
+              this.ReadFailure(false)
               if (this.readFailed) {
                 Button(this.t('重试'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent)
                   .backgroundColor(Color.Transparent).id('attachment-docx-retry')

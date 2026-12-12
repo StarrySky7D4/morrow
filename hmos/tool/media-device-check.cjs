@@ -1,4 +1,5 @@
 // Explicit observed dev14 stages on one public development fixture. No automatic replay.
+const { mediaControlLabel } = require('./media-control-label.cjs');
 process.env.HMOS_DEVICE = process.env.HMOS_DEVICE || '127.0.0.1:5555';
 process.env.HMOS_REPORT_DIR = process.env.HMOS_REPORT_DIR || require('node:path').resolve(__dirname, '../reports/ui-source/v14/device');
 const { f, a, editorSeek } = require('./inline-device-check.cjs');
@@ -32,19 +33,22 @@ function importFile(kind) {
   const done = a.pickerTree().find(x => x.n.id === 'dialog_confirm'); if (done) { f.click(done.n); }
   const id = asset(kind); assert.ok(f.text('草稿已保留')); f.capture('imported-' + kind); record('import-' + kind, { asset_id: id });
 }
+function controlLabel(nodes, id) {
+  return mediaControlLabel(nodes.find(node => node.id === id));
+}
 function preview(kind) {
   const id = asset(kind); f.click(editorSeek(n => n.id === 'draft-asset-preview:' + id, 'media preview'));
   let n = f.nodes(); assert.ok(!n.some(x => x.id === 'attachment-media-playback-failure' || x.id === 'attachment-media-read-failure'));
-  assert.equal(n.find(x => x.id === 'attachment-media-toggle')?.text, '播放', 'no autoplay');
+  assert.equal(controlLabel(n, 'attachment-media-toggle'), '播放', 'no autoplay');
   assert.equal(n.find(x => x.id === 'attachment-media-time')?.text, '0:00 / 0:12');
   assert.ok(n.some(x => x.id === (kind === 'audio' ? 'attachment-audio-canvas' : 'attachment-video-surface')));
   f.capture(kind + '-prepared'); record('preview-' + kind);
 }
 function playback(kind) {
   f.click(f.id('attachment-media-toggle'));
-  let n = f.nodes(); assert.equal(n.find(x => x.id === 'attachment-media-toggle')?.text, '暂停');
+  let n = f.nodes(); assert.equal(controlLabel(n, 'attachment-media-toggle'), '暂停');
   assert.match(n.find(x => x.id === 'attachment-media-time')?.text || '', /^0:0[2-9] \/ 0:12$/);
-  f.click(n.find(x => x.id === 'attachment-media-toggle')); n = f.nodes(); assert.equal(n.find(x => x.id === 'attachment-media-toggle')?.text, '播放');
+  f.click(n.find(x => x.id === 'attachment-media-toggle')); n = f.nodes(); assert.equal(controlLabel(n, 'attachment-media-toggle'), '播放');
   const before = n.find(x => x.id === 'attachment-media-time')?.text; n = f.nodes(); assert.equal(n.find(x => x.id === 'attachment-media-time')?.text, before, 'paused time stable');
   const slider = n.find(x => x.id === 'attachment-media-seek'); assert.ok(slider); const [l,t,r,b] = slider.bounds;
   f.d.run('click', String(Math.round(l + (r-l)*0.65)), String(Math.round((t+b)/2)));
@@ -53,10 +57,10 @@ function playback(kind) {
 }
 function fullscreen(kind) {
   f.click(f.id('attachment-media-fullscreen')); let n = f.nodes();
-  assert.equal(n.find(x => x.id === 'attachment-media-fullscreen')?.text, '退出全屏');
+  assert.equal(controlLabel(n, 'attachment-media-fullscreen'), '退出全屏');
   assert.ok(!n.some(x => x.id === 'attachment-fullscreen-failure')); const surface = n.find(x => x.id === 'attachment-video-surface' || x.id === 'attachment-audio-canvas');
   f.capture(kind + '-fullscreen'); f.key('Back'); n = f.nodes();
-  assert.equal(n.find(x => x.id === 'attachment-media-fullscreen')?.text, '全屏');
+  assert.equal(controlLabel(n, 'attachment-media-fullscreen'), '全屏');
   assert.ok(n.some(x => x.id === 'attachment-preview-close')); assert.ok(!n.some(x => x.id === 'attachment-fullscreen-failure'));
   f.capture(kind + '-fullscreen-restored'); record('fullscreen-' + kind, { surfaceBounds: surface?.bounds });
 }

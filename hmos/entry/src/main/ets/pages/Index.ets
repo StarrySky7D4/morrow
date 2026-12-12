@@ -114,7 +114,7 @@ import { cardAttachmentLabel, cardCoverKey, cardCoverTargets, firstCardImage } f
 import { CardDragBounds, CardDragPoint, CardOrderPreferences, DragInsertion, cardDragScrollDelta, cardDropSide,
   cardOrderPage, dragPayloadMatches, moveRelative } from '../model/CardOrder';
 import { ATTACHMENT_EXPORT_LIMIT, AttachmentFiles, PreparedAttachment, VerifiedPreview, AttachmentRecoveryDiagnostic, ExportDestinationError,
-  ClipboardConversion } from '../model/AttachmentFiles';
+  ClipboardConversion, FileStreamReply } from '../model/AttachmentFiles';
 import { AssetView, ImportRecord, ImportCommand, attachmentKind, attachmentSize, attachmentIcon, attachmentDetails,
   attachmentPreviewKind, attachmentPreviewable, selectedImport, sameImport, storedAssetView, ImportDecision, ImportDecisionCommand,
   ImportDecisionIntent, sameImportDecision, validImportDecision } from '../model/Attachments';
@@ -524,6 +524,7 @@ struct Index {
   private fileOpen: AttachmentOpen | undefined = undefined;
   private attachmentPreviewEpoch: number = 0;
   private attachmentPreviewFallback: (() => Promise<void>) | undefined = undefined;
+  private attachmentPreviewSource: (() => boolean) | undefined = undefined;
   private attachmentFocusOrigin: AttachmentFocusOrigin | undefined = undefined;
   @State previewCleanupPending: boolean = false;
   @State previewCleanupWorking: boolean = false;
@@ -3159,8 +3160,8 @@ struct Index {
     catch (error) { this.message = '附件加入尚未确认：' + String(error); }
     finally { this.attachmentWorking = false; this.draftChanged(); await this.loadImports(); }
   }
-  private removeEditorAsset(asset: AssetView): void {
-    if (!this.canImportAttachment() || !this.editorDraft) { return; }
+  private removeEditorAsset(asset: AssetView, owner: string): void {
+    if (!this.canUseAttachmentActions(asset, undefined, undefined, 'remove', owner) || !this.editorDraft) { return; }
     const values = this.editorDraft.current;
     values.assets = values.assets.filter((selection: AssetSelection): boolean => selection.asset_id !== asset.id);
     this.editorValues = copyValues(values); this.dirty = true; this.editorDraft.update(values);
@@ -3319,127 +3320,141 @@ struct Index {
     } catch (error) { this.message = '附件清理尚未确认：' + String(error); }
     finally { this.attachmentWorking = false; await this.loadImports(); }
   }
-  private async exportAttachment(c: CardView, asset: AssetView): Promise<void> {
-    if (this.attachmentWorking || this.busy || this.pending || !this.attachmentFiles || this.cards.find((card: CardView): boolean => card.id === c.id)?.source !== c.source) { return; }
-    const cmd = new Command(); cmd.action = 'attachment_export'; cmd.id = c.id; cmd.source = c.source;
-    cmd.generation = c.revision; cmd.attachment_id = asset.id;
-    this.attachmentWorking = true;
-    try { this.message = await this.attachmentFiles.exportToPicker(JSON.stringify(cmd), asset.name,
-      (serialized: string, fd: number): Promise<string> => workbench.exportFd(serialized, fd)) ? '附件已导出。' : '已取消导出。'; }
-    catch (error) { this.message = '附件导出未完成：' + String(error); }
-    finally { this.attachmentWorking = false; }
+  private sameAttachment(expected: AssetView, actual: AssetView): boolean {
+    return expected.id === actual.id && expected.sha256 === actual.sha256 && expected.byte_length === actual.byte_length &&
+      expected.name === actual.name && expected.kind === actual.kind;
   }
-  private attachmentReadRequest(asset: AssetView, c?: CardView, review?: DraftRecord): string {
-    const cmd = new Command(); const draft = this.editorDraft;
+  private attachmentReadCommand(asset: AssetView, c?: CardView, review?: DraftRecord): Command {
+    const cmd = new Command();
     if (c) {
-      if (this.cards.find((card: CardView): boolean => card.id === c.id)?.source !== c.source ||
-        !c.assets.some((value: AssetView): boolean => value.id === asset.id && value.sha256 === asset.sha256 && value.byte_length === asset.byte_length)) {
+      const current = this.cards.find((card: CardView): boolean => card.id === c.id);
+      // Favorite covers also read a saved attachment without opening the detail dialog.
+      // The dialog owner is checked separately for interactive actions.
+      if (review || !current || current.source !== c.source || current.revision !== c.revision ||
+        current.deleted !== c.deleted || !current.assets.some((value: AssetView): boolean => this.sameAttachment(asset, value))) {
         throw new Error('附件来源已变化，请重新打开卡片。');
       }
       cmd.action = 'attachment_export'; cmd.id = c.id; cmd.source = c.source; cmd.generation = c.revision;
     } else if (review) {
       if (!this.draftsOpen || !this.draftReview || !this.sameDraftSnapshot(review, this.draftReview) ||
-        !review.assets.some((pin: StoredAsset): boolean =>
-          pin.selection.asset_id === asset.id && pin.sha256 === asset.sha256 && pin.byte_length === asset.byte_length)) {
+        !this.draftReview.assets.some((pin: StoredAsset): boolean => this.sameAttachment(asset, storedAssetView(pin)))) {
         throw new Error('DraftReviewAttachmentChanged');
       }
       cmd.action = 'draft_asset_export'; cmd.id = review.scope.card_id;
       cmd.draft_id = review.scope.draft_id; cmd.generation = review.generation;
     } else {
+      const draft = this.editorDraft;
       if (!this.editorOpen || !draft || draft.disposed || !draft.current.assets.some((selection: AssetSelection): boolean => selection.asset_id === asset.id)) {
         throw new Error('附件已从当前草稿移除。');
       }
-      const pin = draft.confirmed?.assets.find((value): boolean => value.selection.asset_id === asset.id);
-      if (pin && pin.sha256 === asset.sha256 && pin.byte_length === asset.byte_length) {
-        cmd.action = 'draft_asset_export'; cmd.id = draft.scope.card_id; cmd.draft_id = draft.scope.draft_id; cmd.generation = draft.confirmed!.generation;
+      const confirmed = draft.confirmed;
+      const pin = confirmed?.assets.find((value: StoredAsset): boolean => value.selection.asset_id === asset.id);
+      if (confirmed && pin) {
+        if (pin.display_name !== asset.name || pin.sha256 !== asset.sha256 || pin.byte_length !== asset.byte_length) {
+          throw new Error('附件信息尚未确认，请先保留草稿后重试。');
+        }
+        cmd.action = 'draft_asset_export'; cmd.id = draft.scope.card_id; cmd.draft_id = draft.scope.draft_id; cmd.generation = confirmed.generation;
       } else {
         const current = this.current();
-        if (!current || current.source !== this.draftSource || !current.assets.some((value: AssetView): boolean => value.id === asset.id && value.sha256 === asset.sha256 && value.byte_length === asset.byte_length)) {
+        if (!current || current.id !== draft.scope.card_id || current.source !== this.draftSource ||
+          !current.assets.some((value: AssetView): boolean => this.sameAttachment(asset, value))) {
           throw new Error('附件信息尚未确认，请先保留草稿后重试。');
         }
         cmd.action = 'attachment_export'; cmd.id = current.id; cmd.source = current.source; cmd.generation = current.revision;
       }
     }
-    cmd.attachment_id = asset.id; return JSON.stringify(cmd);
+    cmd.attachment_id = asset.id;
+    return cmd;
   }
-  private async exportEditorAttachment(asset: AssetView): Promise<void> {
-    if (!this.canImportAttachment() || !this.attachmentFiles) { return; }
-    this.attachmentWorking = true;
-    try {
-      const original = this.attachmentReadRequest(asset);
-      this.message = await this.attachmentFiles.exportToPicker(original, asset.name,
-        (serialized: string, fd: number): Promise<string> => workbench.exportFd(serialized, fd)) ? '附件已导出。' : '已取消导出。';
-    } catch (error) { this.message = '附件导出未完成：' + String(error); }
-    finally { this.attachmentWorking = false; }
+  private attachmentReadRequest(asset: AssetView, c?: CardView, review?: DraftRecord): string {
+    return JSON.stringify(this.attachmentReadCommand(asset, c, review));
   }
-  private async exportReviewedAttachment(asset: AssetView, review: DraftRecord): Promise<void> {
+  private attachmentSourceCheck(request: string, asset: AssetView, c?: CardView, review?: DraftRecord): () => boolean {
+    const library = this.libraryScope, files = this.attachmentFiles;
+    const draft = this.editorDraft, owner = this.editorViewOwner;
+    return (): boolean => {
+      if (!this.pageAlive || library !== this.libraryScope || this.attachmentFiles !== files || (c && this.detailId !== c.id) ||
+        (!c && !review && (this.editorDraft !== draft || !this.ownsEditorView(owner)))) { return false; }
+      try { return this.attachmentReadRequest(asset, c, review) === request; }
+      catch (_) { return false; }
+    };
+  }
+  private async saveAttachmentCopy(asset: AssetView, card?: CardView, review?: DraftRecord, owner: string = ''): Promise<void> {
     const files = this.attachmentFiles;
-    if (!files || !this.draftActionsAvailable()) { return; }
-    this.attachmentWorking = true; this.draftDrawerStatus = '正在导出附件…';
+    if (!files || !this.canUseAttachmentActions(asset, card, review, 'save', owner)) { return; }
+    const request = this.attachmentReadRequest(asset, card, review), route = this.topStudioDialog();
+    const current = this.attachmentSourceCheck(request, asset, card, review);
+    const visible = (): boolean => !this.studioClosing && this.topStudioDialog() === route && current();
+    this.attachmentWorking = true;
+    if (review) { this.draftDrawerStatus = this.t('正在导出附件…'); }
     try {
-      const request = this.attachmentReadRequest(asset, undefined, review);
       const saved = await files.exportToPicker(request, asset.name, async (wire: string, fd: number): Promise<string> => {
+        // File work can queue behind another operation. Check the owner again before the native read and before the picker.
+        if (!this.foreground || !visible() || wire !== request) { throw new Error('附件来源已变化，请重新打开卡片。'); }
         const response = await workbench.exportFd(wire, fd);
-        if (!this.pageAlive || !this.foreground || this.attachmentReadRequest(asset, undefined, review) !== request) {
-          throw new Error('DraftReviewAttachmentChanged');
+        const result = JSON.parse(response) as FileStreamReply;
+        if (!this.foreground || !visible() || !result.ok || result.byte_length !== asset.byte_length || result.sha256 !== asset.sha256) {
+          throw new Error('文件未能完成读取或验证。');
         }
         return response;
-      }, true);
-      if (this.pageAlive) { this.draftDrawerStatus = saved ? '附件已导出。' : ''; }
+      }, !!review);
+      if (!visible()) { return; }
+      if (review) { this.draftDrawerStatus = saved ? this.t('附件已导出。') : ''; }
+      else { this.message = this.t(saved ? '附件已导出。' : '已取消导出。'); }
     } catch (error) {
-      if (this.pageAlive) {
-        this.draftDrawerStatus = error instanceof ExportDestinationError ?
-          '附件保存结果待核对，请检查目标文件。' : '附件导出未完成。';
+      if (!visible()) { return; }
+      if (review) {
+        this.draftDrawerStatus = this.t(error instanceof ExportDestinationError ?
+          '附件保存结果待核对，请检查目标文件。' : '附件导出未完成。');
+      } else {
+        this.message = this.t('附件导出未完成：') + this.t(error instanceof Error ? error.message : String(error));
       }
     } finally { this.attachmentWorking = false; }
   }
   private async previewAttachment(asset: AssetView, c?: CardView, review?: DraftRecord, returnTileFocus: boolean = false): Promise<void> {
-    if (!this.foreground || this.attachmentWorking || this.busy || this.attachmentPreviewOpen || !this.attachmentFiles ||
-      !attachmentPreviewable(asset)) { return; }
-    if (review && !this.draftActionsAvailable()) { return; }
-    const draft = this.editorDraft, files = this.attachmentFiles, epoch = ++this.attachmentPreviewEpoch;
-    const route = this.topStudioDialog(), library = this.libraryScope, editorOwner = this.editorViewOwner;
+    if (!this.attachmentFiles || !this.canUseAttachmentActions(asset, c, review, 'preview', this.editorViewOwner)) { return; }
+    const files = this.attachmentFiles, epoch = ++this.attachmentPreviewEpoch;
+    const route = this.topStudioDialog();
     const kind = attachmentPreviewKind(asset);
     let candidate: VerifiedPreview | undefined = undefined;
     this.attachmentWorking = true; this.attachmentPreviewOpen = true; this.attachmentPreviewLoading = true; this.attachmentPreviewFailure = '';
     this.attachmentPreviewKind = kind; this.attachmentPreviewTitle = asset.name; this.attachmentPreviewFallback = undefined;
-    this.attachmentFocusOrigin = undefined;
+    this.attachmentFocusOrigin = undefined; this.attachmentPreviewSource = undefined;
     this.attachmentPreviewFrameHeight = -1; this.mediaFullscreen = false;
     try {
       const original = this.attachmentReadRequest(asset, c, review);
+      const current = this.attachmentSourceCheck(original, asset, c, review);
       if (returnTileFocus) {
         this.attachmentFocusOrigin = {
           id: this.attachmentTileActionId(asset, c, review),
-          sourceCurrent: (): boolean => {
-            const sameOwner = c ? this.detailId === c.id : !!review || this.editorDraft === draft && this.editorViewOwner === editorOwner;
-            if (!sameOwner || this.libraryScope !== library || this.topStudioDialog() !== route) { return false; }
-            this.attachmentReadRequest(asset, c, review);
-            return true;
-          }
+          sourceCurrent: (): boolean => this.topStudioDialog() === route && current()
         };
       }
       const verified = await files.previewFile(original, asset.name,
         (serialized: string, fd: number): Promise<string> => workbench.exportFd(serialized, fd), 'dialog', asset.byte_length, asset.sha256);
       candidate = verified;
-      if (!this.pageAlive || epoch !== this.attachmentPreviewEpoch || (c ? this.detailId !== c.id : this.editorDraft !== draft) ||
-        this.attachmentReadRequest(asset, c, review) !== original) { return; }
+      if (!this.pageAlive || epoch !== this.attachmentPreviewEpoch) { return; }
+      if (!current()) { throw new Error('附件来源已变化，请重新打开卡片。'); }
       this.attachmentPreview = verified; candidate = undefined;
       if (['pdf', 'docx', 'xlsx', 'audio', 'video'].includes(kind) && !attachmentOpenBlocked(asset.name)) {
+        this.attachmentPreviewSource = current;
         this.attachmentPreviewFallback = async (): Promise<void> => {
-          if (c ? this.detailId !== c.id : this.editorDraft !== draft) { return; }
-          try { if (this.attachmentReadRequest(asset, c, review) !== original) { return; } }
-          catch (_) { return; }
+          if (this.topStudioDialog() !== route || !current()) { return; }
           await this.openSystemAttachment(asset, true, c, review);
         };
       }
       if (kind === 'audio' || kind === 'video') {
         await this.music?.pauseForMedia();
-        if (!this.pageAlive || !this.foreground || epoch !== this.attachmentPreviewEpoch) { return; }
+        if (!this.pageAlive || !this.foreground || epoch !== this.attachmentPreviewEpoch || !current()) { return; }
         const source = new PlaybackSource(); source.token = verified.token; source.path = verified.path;
         source.uri = verified.uri; source.kind = kind; source.byteLength = Number(verified.byte_length);
         await this.mediaPlayback.open(source);
       }
-    } catch (error) { if (this.pageAlive && epoch === this.attachmentPreviewEpoch) { this.attachmentPreviewFailure = '附件预览失败：' + String(error); } }
+    } catch (error) {
+      if (this.pageAlive && epoch === this.attachmentPreviewEpoch) {
+        this.attachmentPreviewFailure = this.t('附件预览失败：') + this.t(error instanceof Error ? error.message : String(error));
+      }
+    }
     finally {
       if (candidate) { try { await this.releaseImageToken(candidate.token); } catch (_) {} }
       this.attachmentWorking = false;
@@ -3453,7 +3468,8 @@ struct Index {
   private canOpenPreviewExternally(): boolean {
     return this.pageAlive && this.foreground && !this.busy && !this.attachmentWorking &&
       this.attachmentPreviewOpen && !this.attachmentPreviewExiting() && !this.mediaFullscreen &&
-      !!this.attachmentPreview && !!this.attachmentPreviewFallback && this.fileOpenState.can_open_default &&
+      !!this.attachmentPreview && !!this.attachmentPreviewFallback && !!this.attachmentPreviewSource &&
+      !!this.fileOpen && this.fileOpenState.can_open_default && this.attachmentPreviewSource() &&
       (this.attachmentPreviewIsDocument() ||
         this.mediaView.phase === 'failed' && this.mediaView.token === this.attachmentPreview.token);
   }
@@ -3482,7 +3498,7 @@ struct Index {
     const epoch = ++this.attachmentPreviewEpoch;
     this.attachmentPreviewLoading = false; this.attachmentPreviewClosing = true;
     this.updateAttachmentScreen();
-    this.attachmentPreviewFallback = undefined;
+    this.attachmentPreviewFallback = undefined; this.attachmentPreviewSource = undefined;
     try {
       let windowRestored: boolean = true;
       try { await this.fullscreen.exit(); } catch (_) { windowRestored = false; }
@@ -3490,14 +3506,14 @@ struct Index {
       // file; keeping this modal open gives the same owner an explicit retry.
       await this.mediaPlayback.dispose();
       const preview = this.attachmentPreview; this.attachmentPreview = undefined;
-      this.attachmentPreviewFailure = windowRestored ? '' : '播放器已关闭，窗口还未恢复。请重试关闭。';
+      this.attachmentPreviewFailure = windowRestored ? '' : this.t('播放器已关闭，窗口还未恢复。请重试关闭。');
       if (preview && this.attachmentFiles) {
         try { await this.releaseImageToken(preview.token); }
-        catch (_) { if (this.pageAlive) { this.message = '预览已关闭，临时文件清理尚未完成。'; } }
+        catch (_) { if (this.pageAlive) { this.message = this.t('预览已关闭，临时文件清理尚未完成。'); } }
       }
       this.attachmentPreviewOpen = !windowRestored;
     } catch (_) {
-      if (this.pageAlive) { this.attachmentPreviewFailure = '媒体尚未完成关闭，文件已保留。请重试关闭。'; }
+      if (this.pageAlive) { this.attachmentPreviewFailure = this.t('媒体尚未完成关闭，文件已保留。请重试关闭。'); }
     } finally { this.attachmentPreviewClosing = false; }
     if (this.attachmentPreviewOpen) { return; }
     if (returnTileFocus && this.attachmentFocusOrigin) {
@@ -3521,40 +3537,47 @@ struct Index {
   }
   private async openSystemAttachment(asset: AssetView, defaultApp: boolean, c?: CardView, review?: DraftRecord): Promise<void> {
     const files = this.attachmentFiles, opener = this.fileOpen;
-    if (!files || !opener || !this.foreground || this.attachmentWorking || this.busy || this.attachmentPreviewOpen ||
-      !(defaultApp ? this.fileOpenState.can_open_default : this.fileOpenState.can_open_preview)) { return; }
-    if (review && !this.draftActionsAvailable()) { return; }
-    if (attachmentOpenBlocked(asset.name)) { this.message = '此文件类型不直接打开，请导出后查看。'; return; }
-    const draft = this.editorDraft;
+    if (!files || !opener || !this.canUseAttachmentActions(asset, c, review, defaultApp ? 'default' : 'system', this.editorViewOwner)) { return; }
+    const original = this.attachmentReadRequest(asset, c, review), route = this.topStudioDialog();
+    const current = this.attachmentSourceCheck(original, asset, c, review);
+    const visible = (): boolean => !this.studioClosing && this.foreground && this.topStudioDialog() === route && current();
     let candidate: VerifiedPreview | undefined = undefined;
     this.attachmentWorking = true;
     try {
-      const original = this.attachmentReadRequest(asset, c, review);
       const verified = await files.previewFile(original, asset.name,
         (serialized: string, fd: number): Promise<string> => workbench.exportFd(serialized, fd), 'open', asset.byte_length, asset.sha256);
       candidate = verified;
-      if (!this.pageAlive || !this.foreground || (c ? this.detailId !== c.id : this.editorDraft !== draft) ||
-        this.attachmentReadRequest(asset, c, review) !== original) { return; }
-      if (await opener.open(verified, defaultApp)) { candidate = undefined; }
-      else { this.message = defaultApp ? '文件打开操作未能开始，请重新选择附件。' : '已有系统预览窗口，请先结束查看。'; }
+      if (!visible() || this.busy || this.fileOpen !== opener) { return; }
+      if ((defaultApp ? this.fileOpenState.can_open_default : this.fileOpenState.can_open_preview) &&
+        await opener.open(verified, defaultApp)) { candidate = undefined; }
+      else if (visible()) {
+        const failure = this.t(defaultApp ? '文件打开操作未能开始，请重新选择附件。' : '已有系统预览窗口，请先结束查看。');
+        if (review) { this.draftDrawerStatus = failure; }
+        else { this.message = failure; }
+      }
     } catch (error) {
-      if (this.pageAlive && review) { this.draftDrawerStatus = '文件打开未完成。'; }
-      else if (this.pageAlive) { this.message = '文件打开未完成：' + String(error); }
-    }
-    finally {
+      if (!visible()) { return; }
+      if (review) { this.draftDrawerStatus = this.t('文件打开未完成。'); }
+      else { this.message = this.t('文件打开未完成：') + this.t(error instanceof Error ? error.message : String(error)); }
+    } finally {
       // Once adopted, an unknown system dispatch also owns the lease. Never
       // delete its bytes just because a UI route disappeared or await failed.
       if (candidate && !opener.owns(candidate)) { try { await files.releasePreview(candidate.token); } catch (_) {} }
-      this.attachmentWorking = false; this.previewCleanupPending = files.previewCleanupPending();
+      this.attachmentWorking = false;
+      if (this.pageAlive && this.attachmentFiles === files) { this.previewCleanupPending = files.previewCleanupPending(); }
     }
   }
 
+  private attachmentOpenMessage(message: string): string {
+    const cleanup = ' 临时文件清理未完成，可明确重试。';
+    return message.endsWith(cleanup) ? this.t(message.slice(0, -cleanup.length)) + this.t(cleanup) : this.t(message);
+  }
   @Builder
   FileOpenEntries() {
     ForEach(this.fileOpenState.files, (entry: AttachmentOpenView) => {
       Column({ space: 5 }) {
         Text(entry.name).fontSize(12).fontColor(this.ink()).width('100%').maxLines(2)
-        Text(this.t(entry.message)).fontSize(11).fontColor(this.muted()).width('100%')
+        Text(this.attachmentOpenMessage(entry.message)).fontSize(11).fontColor(this.muted()).width('100%')
         Flex({ wrap: FlexWrap.Wrap }) {
           if (!entry.default_app) {
             Button(this.t('关闭系统预览'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent())
@@ -3583,7 +3606,7 @@ struct Index {
         if (this.fileOpenState.phase !== 'idle' &&
           !this.fileOpenState.files.some((entry: AttachmentOpenView): boolean => entry.token === this.fileOpenState.notice_token)) {
           Text(this.fileOpenState.name).fontSize(12).fontColor(this.ink()).width('100%').maxLines(2)
-          Text(this.t(this.fileOpenState.message)).fontSize(11).fontColor(this.muted()).width('100%')
+          Text(this.attachmentOpenMessage(this.fileOpenState.message)).fontSize(11).fontColor(this.muted()).width('100%')
         }
         if (this.fileOpenState.files.length > 1) {
           Scroll() {
@@ -9872,6 +9895,14 @@ struct Index {
   }
 
   @Builder
+  private AttachmentWindowFailure(fullscreen: boolean) {
+    if (this.fullscreenState.error) {
+      Text(this.t(this.fullscreenState.error)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11)
+        .fontColor(fullscreen ? Color.White : this.muted()).width(fullscreen ? undefined : '100%')
+        .id('attachment-fullscreen-failure')
+    }
+  }
+  @Builder
   AttachmentPreviewPanel() {
     Flex({ direction: FlexDirection.Column, alignItems: ItemAlign.Stretch }) {
       if (!this.mediaFullscreen) {
@@ -9886,7 +9917,7 @@ struct Index {
       // size so fullscreen does not interrupt playback or reset the position.
       Stack() {
         if (this.attachmentPreviewIsMedia()) {
-          AttachmentMediaPreview({ view: this.mediaView, loading: this.attachmentPreviewLoading, failure: this.attachmentPreviewFailure,
+          AttachmentMediaPreview({ view: this.mediaView, loading: this.attachmentPreviewLoading, failure: this.t(this.attachmentPreviewFailure),
             contentWidth: this.attachmentPreviewContentWidth(), contentHeight: this.attachmentPreviewCanvasHeight(),
             ink: this.ink(), muted: this.muted(), accent: this.accent(), family: this.fontFamily || 'HarmonyOS Sans', locale: this.locale,
             fullscreen: this.mediaFullscreen,
@@ -9899,24 +9930,24 @@ struct Index {
             onBackground: (token: string): void => { if (token) { this.mediaPlayback.pauseForBackground(token); } },
             onFullscreen: (token: string): void => { this.switchMediaFullscreen(token); } })
         } else if (this.attachmentPreviewKind === 'pdf') {
-          AttachmentPdfPreview({ preview: this.attachmentPreview, loading: this.attachmentPreviewLoading, failure: this.attachmentPreviewFailure,
+          AttachmentPdfPreview({ preview: this.attachmentPreview, loading: this.attachmentPreviewLoading, failure: this.t(this.attachmentPreviewFailure),
             foreground: this.foreground && !this.attachmentPreviewExiting(), motionEnabled: !this.textureMotionReduced,
             contentWidth: this.attachmentPreviewContentWidth(), contentHeight: this.attachmentPreviewCanvasHeight(),
             ink: this.ink(), muted: this.muted(), accent: this.accent(), family: this.fontFamily || 'HarmonyOS Sans', locale: this.locale })
         } else if (this.attachmentPreviewKind === 'docx') {
           AttachmentDocxPreview({ preview: this.attachmentPreview, loading: this.attachmentPreviewLoading,
-            failure: this.attachmentPreviewFailure, foreground: this.foreground && !this.attachmentPreviewExiting(),
+            failure: this.t(this.attachmentPreviewFailure), foreground: this.foreground && !this.attachmentPreviewExiting(),
             contentWidth: this.attachmentPreviewContentWidth(), contentHeight: this.attachmentPreviewCanvasHeight(),
             ink: this.ink(), muted: this.muted(), accent: this.accent(), line: this.line(),
             family: this.fontFamily || 'HarmonyOS Sans', locale: this.locale })
         } else if (this.attachmentPreviewKind === 'xlsx') {
           AttachmentXlsxPreview({ preview: this.attachmentPreview, loading: this.attachmentPreviewLoading,
-            failure: this.attachmentPreviewFailure, foreground: this.foreground && !this.attachmentPreviewExiting(),
+            failure: this.t(this.attachmentPreviewFailure), foreground: this.foreground && !this.attachmentPreviewExiting(),
             contentWidth: this.attachmentPreviewContentWidth(), contentHeight: this.attachmentPreviewCanvasHeight(),
             ink: this.ink(), muted: this.muted(), accent: this.accent(), line: this.line(),
             family: this.fontFamily || 'HarmonyOS Sans', locale: this.locale })
         } else {
-          AttachmentImagePreview({ preview: this.attachmentPreview, loading: this.attachmentPreviewLoading, failure: this.attachmentPreviewFailure,
+          AttachmentImagePreview({ preview: this.attachmentPreview, loading: this.attachmentPreviewLoading, failure: this.t(this.attachmentPreviewFailure),
             foreground: this.foreground && !this.attachmentPreviewExiting(), motionEnabled: !this.textureMotionReduced,
             contentWidth: this.attachmentPreviewContentWidth(), contentHeight: this.attachmentPreviewCanvasHeight(),
             ink: this.ink(), muted: this.muted(), accent: this.accent(), family: this.fontFamily || 'HarmonyOS Sans', locale: this.locale })
@@ -9924,9 +9955,7 @@ struct Index {
         if (this.mediaFullscreen && (this.fullscreenState.error || this.attachmentPreviewFailure ||
           this.mediaView.phase === 'failed' || this.mediaView.phase === 'cleanup_failed')) {
           Column({ space: 8 }) {
-            if (this.fullscreenState.error) {
-              Text(this.fullscreenState.error).fontSize(11).fontColor(Color.White).id('attachment-fullscreen-failure')
-            }
+            this.AttachmentWindowFailure(true)
             Button(this.t('退出全屏'), { type: ButtonType.Normal }).fontSize(12).fontColor(Color.White)
               .backgroundColor('#66000000').height(40).id('attachment-fullscreen-retry')
               .enabled(!this.fullscreenState.busy && !this.attachmentPreviewClosing)
@@ -9940,10 +9969,7 @@ struct Index {
         })
       if (!this.mediaFullscreen) {
         Column() {
-          if (this.fullscreenState.error) {
-            Text(this.fullscreenState.error).fontSize(11).fontColor(this.muted())
-              .width('100%').id('attachment-fullscreen-failure')
-          }
+          this.AttachmentWindowFailure(false)
           Divider().color(this.line()).margin({ top: 20, bottom: 16 })
           Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End, space: { main: LengthMetrics.vp(8) } }) {
             if (this.attachmentPreviewIsDocument() || this.mediaView.phase === 'failed' && this.attachmentPreviewFallback) {
@@ -9970,14 +9996,49 @@ struct Index {
       .onClick((): void => {}).id('attachment-preview-panel')
   }
 
-  private canUseAttachmentActions(card?: CardView, review?: DraftRecord): boolean {
-    return review ? this.draftActionsAvailable() : card ? !this.attachmentWorking : this.canImportAttachment();
+  private attachmentOperation(asset: AssetView, action: string): string {
+    if (action !== 'primary') { return action; }
+    return attachmentPreviewable(asset) ? 'preview' : attachmentOpenBlocked(asset.name) ? 'save' : 'default';
   }
-
-  private saveAttachmentCopy(asset: AssetView, card?: CardView, review?: DraftRecord): void {
-    if (review) { this.exportReviewedAttachment(asset, review); }
-    else if (card) { this.exportAttachment(card, asset); }
-    else { this.exportEditorAttachment(asset); }
+  private canUseAttachmentActions(asset: AssetView, card?: CardView, review?: DraftRecord, action: string = 'primary',
+    owner: string = ''): boolean {
+    if (!this.pageAlive || !this.ready || !this.foreground || this.busy || this.attachmentWorking || this.studioClosing ||
+      this.attachmentPreviewOpen || this.attachmentPreviewClosing || (card && review)) { return false; }
+    const operation = this.attachmentOperation(asset, action);
+    const route = this.topStudioDialog();
+    if (card) {
+      if (route !== 'detail' || this.detailId !== card.id || (operation === 'save' && this.pending)) { return false; }
+    } else if (review) {
+      if (route !== 'drafts' || !this.draftActionsAvailable()) { return false; }
+    } else {
+      if (route !== 'editor' || !this.ownsEditorView(owner) || !this.editorDraft || this.editorDraft.disposed ||
+        this.editorBoundary || !this.editorAssets.some((row: AssetView): boolean => this.sameAttachment(asset, row))) { return false; }
+      if (operation !== 'preview' && !this.canImportAttachment()) { return false; }
+      if (operation === 'remove') {
+        // Removing an unconfirmed selection must still be possible without a readable pin.
+        return this.editorDraft.current.assets.some((selection: AssetSelection): boolean => selection.asset_id === asset.id);
+      }
+    }
+    if (!this.attachmentFiles) { return false; }
+    if (operation === 'default' || operation === 'system') {
+      if (!this.fileOpen || attachmentOpenBlocked(asset.name) ||
+        !(operation === 'default' ? this.fileOpenState.can_open_default : this.fileOpenState.can_open_preview)) { return false; }
+    } else if (operation !== 'save' && !(operation === 'preview' && attachmentPreviewable(asset))) {
+      return false;
+    }
+    // Validate the same source as the native read without serializing the card for each button.
+    try { this.attachmentReadCommand(asset, card, review); return true; }
+    catch (_) { return false; }
+  }
+  private async activateAttachment(asset: AssetView, card?: CardView, review?: DraftRecord, action: string = 'primary',
+    owner: string = ''): Promise<void> {
+    if (!card && !review && !this.ownsEditorView(owner)) { return; }
+    const operation = this.attachmentOperation(asset, action);
+    if (operation === 'save') { await this.saveAttachmentCopy(asset, card, review, owner); }
+    else if (operation === 'preview') { await this.previewAttachment(asset, card, review, true); }
+    else if (operation === 'default' || operation === 'system') {
+      await this.openSystemAttachment(asset, operation === 'default', card, review);
+    } else if (operation === 'remove' && !card && !review) { this.removeEditorAsset(asset, owner); }
   }
 
   private attachmentTileActionId(asset: AssetView, card?: CardView, review?: DraftRecord): string {
@@ -9985,52 +10046,90 @@ struct Index {
     return prefix + (attachmentPreviewable(asset) ? 'preview:' : 'open:') + asset.id;
   }
 
+  private attachmentName(asset: AssetView): string {
+    return !asset.sha256 && asset.name === '附件信息待核对' ? this.t(asset.name) : asset.name;
+  }
+  private attachmentCaption(asset: AssetView): string {
+    if (!asset.sha256) { return this.t('附件信息待核对'); }
+    const operation = this.attachmentOperation(asset, 'primary');
+    const label = operation === 'preview' ? '点击预览' : operation === 'save' ? '另存附件' : '使用默认应用打开';
+    return attachmentDetails(asset) + ' · ' + this.t(label);
+  }
+  private attachmentSystemPreview(asset: AssetView): boolean {
+    return (!attachmentPreviewable(asset) || ['docx', 'xlsx'].includes(attachmentPreviewKind(asset))) &&
+      !attachmentOpenBlocked(asset.name);
+  }
+  private stackAttachmentActions(asset: AssetView, card?: CardView, review?: DraftRecord): boolean {
+    const cap = card ? (this.detailPluginCard === card.id ? 668 : 460) : 820;
+    const content = this.studioDialogWidth(cap) - 48 - 2;
+    const count = 1 + (this.attachmentSystemPreview(asset) ? 1 : 0) + (!card && !review ? 1 : 0);
+    const context = this.getUIContext();
+    // Reserve space for the icon, label insets and 44 vp action targets before laying out text.
+    const textWidth = content - (10 + 24 + 12 + 6) - count * (44 + 2) - 4;
+    return textWidth < Math.max(156, context.px2vp(context.fp2px(156)));
+  }
+
   @Builder
-  AttachmentTile(asset: AssetView, card?: CardView, review?: DraftRecord) {
-    Row({ space: 2 }) {
-      Button({ type: ButtonType.Normal }) {
-        Row({ space: 10 }) {
-          this.Glyph(() => attachmentIcon(asset), 18, () => this.accent())
-          Column({ space: 4 }) {
-            Text(asset.name).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.ink())
-              .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
-            Text(attachmentDetails(asset) + ' · ' + this.t(attachmentPreviewable(asset) ? '点击预览' :
-              attachmentOpenBlocked(asset.name) ? '另存附件' : '使用默认应用打开'))
-              .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()).width('100%')
-          }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-        }.width('100%')
-      }.layoutWeight(1).constraintSize({ minHeight: 52 }).padding({ left: 10, right: 6, top: 8, bottom: 8 })
-        .backgroundColor(Color.Transparent).borderRadius(this.round(12))
-        .id(this.attachmentTileActionId(asset, card, review))
-        .enabled(attachmentPreviewable(asset) ?
-          (review ? this.draftActionsAvailable() : !this.attachmentWorking && (!!card || !this.busy)) :
-          this.canUseAttachmentActions(card, review) && (attachmentOpenBlocked(asset.name) ||
-            this.fileOpenState.can_open_default))
-        .onClick(() => {
-          if (attachmentPreviewable(asset)) { this.previewAttachment(asset, card, review, true); }
-          else if (attachmentOpenBlocked(asset.name)) { this.saveAttachmentCopy(asset, card, review); }
-          else { this.openSystemAttachment(asset, true, card, review); }
-        })
-      if ((!attachmentPreviewable(asset) || ['docx', 'xlsx'].includes(attachmentPreviewKind(asset))) && !attachmentOpenBlocked(asset.name)) {
-        Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf4a1, 18, () => this.accent()) }
-          .backgroundColor(Color.Transparent).padding(0).width(44).height(44).borderRadius(this.round(10))
-          .id('attachment-system-preview:' + asset.id).accessibilityText(this.t('点击预览') + ' · ' + asset.name)
-          .enabled(this.canUseAttachmentActions(card, review) && this.fileOpenState.can_open_preview)
-          .onClick(() => this.openSystemAttachment(asset, false, card, review))
-      }
-      Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xeff2, 18, () => this.accent()) }
+  private AttachmentPrimary(asset: AssetView, card?: CardView, review?: DraftRecord, owner: string = '') {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 12 }) {
+        this.Glyph(() => attachmentIcon(asset), 24, () => this.accent())
+        Column({ space: 4 }) {
+          Text(this.attachmentName(asset)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.ink())
+            .wordBreak(WordBreak.BREAK_WORD).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+          if (asset.sha256 || asset.name !== '附件信息待核对') {
+            Text(this.attachmentCaption(asset)).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+              .fontSize(10).fontColor(this.muted()).wordBreak(WordBreak.BREAK_WORD).width('100%')
+          }
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+      }.width('100%')
+    }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 10, right: 6, top: 8, bottom: 8 })
+      .backgroundColor(Color.Transparent).borderRadius(this.round(12))
+      .id(this.attachmentTileActionId(asset, card, review))
+      .accessibilityText(this.attachmentName(asset) + (asset.sha256 ? ' · ' + this.attachmentCaption(asset) : ''))
+      .enabled(this.canUseAttachmentActions(asset, card, review, 'primary', owner))
+      .onClick(() => { this.activateAttachment(asset, card, review, 'primary', owner); })
+  }
+
+  @Builder
+  private AttachmentControls(asset: AssetView, card?: CardView, review?: DraftRecord, owner: string = '') {
+    if (this.attachmentSystemPreview(asset)) {
+      Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf4a1, 18, () => this.accent()) }
         .backgroundColor(Color.Transparent).padding(0).width(44).height(44).borderRadius(this.round(10))
-        .id((review ? 'draft-review-asset-export:' : card ? 'attachment-export:' : 'draft-asset-export:') + asset.id)
-        .accessibilityText(this.t('另存附件') + ' · ' + asset.name)
-        .enabled(this.canUseAttachmentActions(card, review))
-        .onClick(() => this.saveAttachmentCopy(asset, card, review))
-      if (!card && !review) {
-        Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xe16a, 18, () => this.muted()) }
-          .backgroundColor(Color.Transparent).padding(0).width(44).height(44).borderRadius(this.round(10))
-          .id('draft-asset-remove:' + asset.id).accessibilityText(this.t('移除附件') + ' · ' + asset.name)
-          .enabled(this.canImportAttachment()).onClick(() => this.removeEditorAsset(asset))
+        .id('attachment-system-preview:' + asset.id).accessibilityText(this.t('系统预览') + ' · ' + this.attachmentName(asset))
+        .enabled(this.canUseAttachmentActions(asset, card, review, 'system', owner))
+        .onClick(() => { this.activateAttachment(asset, card, review, 'system', owner); })
+    }
+    Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xeff2, 18, () => this.accent()) }
+      .backgroundColor(Color.Transparent).padding(0).width(44).height(44).borderRadius(this.round(10))
+      .id((review ? 'draft-review-asset-export:' : card ? 'attachment-export:' : 'draft-asset-export:') + asset.id)
+      .accessibilityText(this.t('另存附件') + ' · ' + this.attachmentName(asset))
+      .enabled(this.canUseAttachmentActions(asset, card, review, 'save', owner))
+      .onClick(() => { this.activateAttachment(asset, card, review, 'save', owner); })
+    if (!card && !review) {
+      Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xe16a, 18, () => this.muted()) }
+        .backgroundColor(Color.Transparent).padding(0).width(44).height(44).borderRadius(this.round(10))
+        .id('draft-asset-remove:' + asset.id).accessibilityText(this.t('移除附件') + ' · ' + this.attachmentName(asset))
+        .enabled(this.canUseAttachmentActions(asset, card, review, 'remove', owner))
+        .onClick(() => { this.activateAttachment(asset, card, review, 'remove', owner); })
+    }
+  }
+
+  @Builder
+  AttachmentTile(asset: AssetView, card?: CardView, review?: DraftRecord, owner: string = '') {
+    Column() {
+      if (this.stackAttachmentActions(asset, card, review)) {
+        this.AttachmentPrimary(asset, card, review, owner)
+        Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End, space: { main: LengthMetrics.vp(2) } }) {
+          this.AttachmentControls(asset, card, review, owner)
+        }.width('100%').padding({ right: 4 })
+      } else {
+        Row({ space: 2 }) {
+          Column() { this.AttachmentPrimary(asset, card, review, owner) }.layoutWeight(1)
+          this.AttachmentControls(asset, card, review, owner)
+        }.width('100%').padding({ right: 4 })
       }
-    }.width('100%').padding({ right: 4 }).backgroundColor(alpha(this.surface(), .16)).borderRadius(this.round(12))
+    }.width('100%').backgroundColor(alpha(this.surface(), .16)).borderRadius(this.round(12))
       .border({ width: 1, color: this.line(), radius: this.round(12) })
       .id((review ? 'draft-review-asset:' : card ? 'saved-asset:' : 'draft-asset:') + asset.id)
   }
@@ -10040,7 +10139,8 @@ struct Index {
       Column({ space: 8 }) {
         Text(this.t('附件 · {count}').replace('{count}', card.assets.length.toString()))
           .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.accent()).width('100%')
-        ForEach(card.assets, (asset: AssetView) => { this.AttachmentTile(asset, card) }, (asset: AssetView): string => asset.id)
+        ForEach(card.assets, (asset: AssetView) => { this.AttachmentTile(asset, card) },
+          (asset: AssetView): string => JSON.stringify([card.id, card.revision, asset.id]))
       }.width('100%')
     }
   }
@@ -10133,7 +10233,7 @@ struct Index {
                 '已超过共享核心的 8 秒撤销删除期限，卡片保持删除状态。')).fontSize(12).fontColor(this.muted()).width('100%')
                 .id('detail-delete-status')
             }
-            if (this.message) { Text(this.message).fontSize(12).lineHeight(20).fontColor(this.muted()).width('100%').id('detail-message') }
+            if (this.message) { Text(this.t(this.message)).fontSize(12).lineHeight(20).fontColor(this.muted()).width('100%').id('detail-message') }
             if (this.pending && !this.busy) {
               Button(this.t('核对')).id('detail-task-retry').fontSize(12).backgroundColor(this.accent()).onClick(() => this.retry())
             }
@@ -10858,7 +10958,7 @@ struct Index {
               .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.accent()).width('100%')
             ForEach(record.assets, (pin: StoredAsset) => {
               this.AttachmentTile(storedAssetView(pin), undefined, record)
-            }, (pin: StoredAsset): string => pin.selection.asset_id)
+            }, (pin: StoredAsset): string => JSON.stringify([record.scope.draft_id, record.generation, pin.selection.asset_id]))
           }
         }.width('100%').alignItems(HorizontalAlign.Start)
       }.height(LayoutPolicy.wrapContent).flexShrink(1)
@@ -10975,11 +11075,11 @@ struct Index {
       }
       if (this.attachmentSelectionState.busy || this.attachmentSelectionState.selected > 0 || this.attachmentSelectionState.error) {
         Row({ space: 8 }) {
-          Text(this.attachmentSelectionState.busy ? '正在导入附件…' : this.attachmentSelectionState.error || '附件已保留在草稿中。')
+          Text(this.t(this.attachmentSelectionState.busy ? '正在导入附件…' : this.attachmentSelectionState.error || '附件已保留在草稿中。'))
             .fontSize(11).fontColor(this.muted()).layoutWeight(1)
           Text(`${this.attachmentSelectionState.selected}/${this.attachmentSelectionState.total}`).fontSize(11).fontColor(this.accent())
           if (this.attachmentSelectionState.busy) {
-            Button('停止后续导入', { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
+            Button(this.t('停止后续导入'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
               .onClick(() => this.attachmentSelection?.stop()).id('attachment-import-stop')
           }
         }.width('100%').padding(8).id('attachment-import-progress')
@@ -10987,40 +11087,42 @@ struct Index {
       ForEach(this.importRecords.filter((item: ImportRecord): boolean => !this.editorAssets.some((asset: AssetView): boolean => asset.id === item.asset_id)), (item: ImportRecord) => {
         Column({ space: 7 }) {
           Text(item.request.name + ' · ' + attachmentSize(item.request.byte_length)).fontSize(12).fontColor(this.ink()).width('100%')
-          Text(item.phase === 'retired' ? '导入已结束，清理待确认' : item.phase === 'ready' ? '已导入，尚未加入草稿' : item.bytes_retained ? '字节已保留，导入结果待核对' : '导入待完成').fontSize(10).fontColor(this.muted()).width('100%')
-          Row({ space: 10 }) {
+          Text(this.t(item.phase === 'retired' ? '导入已结束，清理待确认' : item.phase === 'ready' ?
+            '已导入，尚未加入草稿' : item.bytes_retained ? '字节已保留，导入结果待核对' : '导入待完成'))
+            .fontSize(10).fontColor(this.muted()).width('100%')
+          Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(10) } }) {
             if (item.phase === 'ready' && item.current_active) {
-              Button('加入草稿', { type: ButtonType.Normal }).fontSize(11).backgroundColor(Color.Transparent).fontColor(this.accent()).enabled(this.canImportAttachment()).onClick(() => this.selectPendingImport(item))
+              Button(this.t('加入草稿'), { type: ButtonType.Normal }).fontSize(11).backgroundColor(Color.Transparent).fontColor(this.accent()).enabled(this.canImportAttachment()).onClick(() => this.selectPendingImport(item))
             }
             if (item.phase === 'retired') {
-              Button('核对清理', { type: ButtonType.Normal }).fontSize(11).backgroundColor(Color.Transparent).fontColor(this.accent()).enabled(this.canImportAttachment()).onClick(() => this.reconcileImports())
+              Button(this.t('核对清理'), { type: ButtonType.Normal }).fontSize(11).backgroundColor(Color.Transparent).fontColor(this.accent()).enabled(this.canImportAttachment()).onClick(() => this.reconcileImports())
             } else {
-              Button('放弃导入', { type: ButtonType.Normal }).fontSize(11).backgroundColor(Color.Transparent).fontColor(this.muted()).enabled(this.canImportAttachment()).onClick(() => this.abandonImport(item))
+              Button(this.t('放弃导入'), { type: ButtonType.Normal }).fontSize(11).backgroundColor(Color.Transparent).fontColor(this.muted()).enabled(this.canImportAttachment()).onClick(() => this.abandonImport(item))
             }
           }.width('100%')
         }.padding(10).backgroundColor('#0B7662BA').borderRadius(10).width('100%').id('pending-import:' + item.request.operation_id)
       }, (item: ImportRecord) => item.request.operation_id + ':' + item.phase)
       ForEach(this.pendingSpools, (spool: PreparedAttachment) => {
-        Row({ space: 10 }) {
-          Text(spool.name + (spool.original_request ? ' · 原导入待核对' : ' · 尚未开始导入')).fontSize(11).fontColor(this.muted()).layoutWeight(1)
+        Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(10) } }) {
+          Text(spool.name + ' · ' + this.t(spool.original_request ? '原导入待核对' : '尚未开始导入')).fontSize(11).fontColor(this.muted()).width('100%')
           if (spool.original_request) {
-            Button('核对导入', { type: ButtonType.Normal }).fontSize(11).backgroundColor(Color.Transparent).fontColor(this.accent()).enabled(this.canImportAttachment()).onClick(() => this.retryAttachment(spool))
+            Button(this.t('核对导入'), { type: ButtonType.Normal }).fontSize(11).backgroundColor(Color.Transparent).fontColor(this.accent()).enabled(this.canImportAttachment()).onClick(() => this.retryAttachment(spool))
           } else {
-            Button('取消准备', { type: ButtonType.Normal }).fontSize(11).backgroundColor(Color.Transparent).fontColor(this.muted()).enabled(!this.attachmentWorking).onClick(() => this.cancelPrepared(spool))
+            Button(this.t('取消准备'), { type: ButtonType.Normal }).fontSize(11).backgroundColor(Color.Transparent).fontColor(this.muted()).enabled(!this.attachmentWorking).onClick(() => this.cancelPrepared(spool))
           }
         }.width('100%')
       }, (spool: PreparedAttachment) => spool.spool_id)
       ForEach(this.attachmentDiagnostics, (issue: AttachmentRecoveryDiagnostic) => {
-        Row({ space: 10 }) {
-          Text(issue.message).fontSize(11).fontColor(this.muted()).layoutWeight(1)
+        Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(10) } }) {
+          Text(this.t(issue.message)).fontSize(11).fontColor(this.muted()).width('100%')
           if (issue.requires_review) {
-            Button('重新检查', { type: ButtonType.Normal }).fontSize(11).backgroundColor(Color.Transparent).fontColor(this.accent())
+            Button(this.t('重新检查'), { type: ButtonType.Normal }).fontSize(11).backgroundColor(Color.Transparent).fontColor(this.accent())
               .enabled(!this.attachmentWorking).onClick(() => this.loadImports())
           }
         }.width('100%').id('attachment-recovery:' + issue.spool_id)
       }, (issue: AttachmentRecoveryDiagnostic) => issue.spool_id + ':' + issue.code)
       if (this.attachmentPending) {
-        Button('核对附件清理', { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent).enabled(!this.attachmentWorking).onClick(() => this.retryAttachmentCleanup())
+        Button(this.t('核对附件清理'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent).enabled(!this.attachmentWorking).onClick(() => this.retryAttachmentCleanup())
       }
     }.width('100%')
   }
@@ -11154,9 +11256,11 @@ struct Index {
               (index: number): void => this.chooseDraftCategory(owner, index))
           }
           if (this.editorAssets.length > 0) {
-            Column({ space: 9 }) {
-              Text(this.t('附件')).fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.accent()).width('100%')
-              ForEach(this.editorAssets, (asset: AssetView) => { this.AttachmentTile(asset) }, (asset: AssetView): string => asset.id)
+            Column({ space: 8 }) {
+              Text(this.t('附件 · {count}').replace('{count}', this.editorAssets.length.toString()))
+                .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.accent()).width('100%')
+              ForEach(this.editorAssets, (asset: AssetView) => { this.AttachmentTile(asset, undefined, undefined, owner) },
+                (asset: AssetView): string => JSON.stringify([owner, asset.id, asset.name, asset.kind, asset.sha256, asset.byte_length]))
             }.width('100%').id('draft-attachments')
           }
           if (this.category === '实验') {

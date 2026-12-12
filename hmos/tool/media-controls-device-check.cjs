@@ -1,6 +1,7 @@
 // Explicit media qualification stages only. Root owns the device; loading this module does
 // not issue device commands. It never seeds, imports, publishes or restarts.
 const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process'),assert=require('node:assert/strict');
+const {mediaControlLabel}=require('./media-control-label.cjs');
 process.env.HMOS_DEVICE=process.env.HMOS_DEVICE||'127.0.0.1:5555';
 assert.equal(process.env.HMOS_DEVICE,'127.0.0.1:5555','only the root-owned existing device');
 process.env.HMOS_REPORT_DIR=process.env.HMOS_REPORT_DIR||path.resolve(__dirname,'../reports/ui-source/v16/device-current');
@@ -99,7 +100,9 @@ function modalOwnership(tree,kind){
 }
 function modal(tree,kind){
  const asset=assets[kind];assert.ok(asset,'explicit audio/video kind');const ownership=modalOwnership(tree,kind);observedNode(tree,'attachment-preview-dialog');
- const fullscreenLabel=observedNode(tree,'attachment-media-fullscreen').text;
+ const fullscreenButton=observedNode(tree,'attachment-media-fullscreen');
+ const fullscreenLabel=mediaControlLabel(fullscreenButton);
+ assert.ok(['全屏','退出全屏'].includes(fullscreenLabel),'observed fullscreen control');
  const chromeHidden=fullscreenLabel==='退出全屏'&&!find(tree,'attachment-preview-title');
  if(chromeHidden){
   assert.ok(!find(tree,'attachment-preview-close'),'fullscreen omits the dialog footer');
@@ -112,8 +115,9 @@ function modal(tree,kind){
  for(const id of ['attachment-media-read-failure','attachment-media-playback-failure','attachment-fullscreen-failure','attachment-media-loading'])assert.ok(!find(tree,id),'no '+id);
  const time=observedNode(tree,'attachment-media-time').text.match(/^(\d+):(\d+) \/ (\d+):(\d+)$/);assert.ok(time,'actual current/total time');
  const position=Number(time[1])*60+Number(time[2]),duration=Number(time[3])*60+Number(time[4]);assert.equal(duration,12,'known own 12-second fixture');
- const button=observedNode(tree,'attachment-media-toggle'),label=[button.text,button.accessibilityText,...flat(button.children||[]).map(x=>x.n.text)].filter(Boolean).join(' ');
- const playing=/Ⅱ|暂停|Pause/i.test(label),paused=/▷|播放|Play/i.test(label);assert.notEqual(playing,paused,'observed known playing/paused glyph or accessibility label '+label);
+ const label=mediaControlLabel(observedNode(tree,'attachment-media-toggle'));
+ assert.ok(['播放','暂停'].includes(label),'observed play/pause control');
+ const playing=label==='暂停';
  return {kind,name:asset.name,assetId:asset.id,ownership,position,duration,toggleLabel:label,playing,controls:controlEvidence(tree),
   zone:observedNode(tree,'attachment-media-gesture-zone').bounds,fullscreenLabel};
 }
