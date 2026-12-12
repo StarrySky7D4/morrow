@@ -1,7 +1,7 @@
 #![cfg(target_os = "windows")]
 use morrow_audit::{
     library::{Error, Registry},
-    session::{OpenMode, Session},
+    session::{OpenMode, Session, SessionError},
 };
 use prost::Message;
 use sha2::{Digest, Sha256};
@@ -25,6 +25,153 @@ fn encoded(value: &Selection) -> Vec<u8> {
     bytes.extend_from_slice(&Sha256::digest(&raw));
     bytes.extend(lz4_flex::block::compress_prepend_size(&raw));
     bytes
+}
+
+#[test]
+fn activation_requires_exclusive_writable_access_and_unchanged_identity() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let target = tempfile::tempdir().unwrap();
+    let mut registry = Registry::open(root.path()).unwrap();
+    drop(registry.open_session(Default::default()).unwrap());
+    let db = target.path().join("workbench.db");
+    let key = target.path().join("workbench.db.audit-key");
+    let selection = root.path().join("active-library.pb.lz4");
+    let selected = std::fs::read(&selection).unwrap();
+    let session = Session::open(&db, Default::default(), OpenMode::Initialize).unwrap();
+    assert!(matches!(
+        registry.activate(target.path()),
+        Err(Error::Session(SessionError::Busy))
+    ));
+    drop(session);
+    let before = std::fs::read(&db).unwrap();
+    let original_key = std::fs::read(&key).unwrap();
+    let read_only = std::fs::File::options()
+        .read(true)
+        .share_mode(1)
+        .open(&db)
+        .unwrap();
+    assert!(registry.activate(target.path()).is_err());
+    drop(read_only);
+    let other = tempfile::tempdir().unwrap();
+    let other_db = other.path().join("workbench.db");
+    std::fs::copy(&db, &other_db).unwrap();
+    std::fs::copy(&key, other.path().join("workbench.db.audit-key")).unwrap();
+    let same_identity = Session::open(&other_db, Default::default(), OpenMode::Existing).unwrap();
+    assert!(matches!(
+        registry.activate(target.path()),
+        Err(Error::Session(SessionError::IdentityBusy))
+    ));
+    drop(same_identity);
+    assert_eq!(std::fs::read(&key).unwrap(), original_key);
+    let wrong = std::fs::read(root.path().join("workbench.db.audit-key")).unwrap();
+    std::fs::write(&key, &wrong).unwrap();
+    assert!(registry.activate(target.path()).is_err());
+    assert_eq!(std::fs::read(&key).unwrap(), wrong);
+    assert_eq!(std::fs::read(&db).unwrap(), before);
+    assert_eq!(std::fs::read(&selection).unwrap(), selected);
+    assert_eq!(registry.generation(), 1);
+    std::fs::write(&key, original_key).unwrap();
+    registry.activate(target.path()).unwrap();
+    assert_eq!(registry.generation(), 2);
+    assert_eq!(
+        registry.selected_database().unwrap(),
+        db.canonicalize().unwrap()
+    );
+}
+
+#[test]
+fn activation_reports_corruption_before_contention_without_retrying() {
+    use morrow_audit::{keys::Key, sealer::Sealer};
+    let root = tempfile::tempdir().unwrap();
+    let target = tempfile::tempdir().unwrap();
+    let mut registry = Registry::open(root.path()).unwrap();
+    drop(registry.open_session(Default::default()).unwrap());
+    let db = target.path().join("workbench.db");
+    let mut session = Session::open(&db, Default::default(), OpenMode::Initialize).unwrap();
+    session
+        .runtime()
+        .store_local_mut()
+        .create_local(
+            "create",
+            &morrow_core::content::CardRecord::new("card", "text", 1, "kept", vec![1]).unwrap(),
+        )
+        .unwrap();
+    let trust = session.trust();
+    drop(session);
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch("UPDATE cards SET payload=x'01' WHERE id='card'")
+        .unwrap();
+    let before = std::fs::read(&db).unwrap();
+    let expected = morrow_core::store::Store::open_read_only_audited(&db, trust)
+        .err()
+        .unwrap();
+    let mut check = || {
+        assert!(matches!(
+            registry.activate(target.path()),
+            Err(Error::Session(SessionError::Core(e))) if e == expected
+        ));
+        assert_eq!(registry.generation(), 1);
+    };
+    let guard = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(target.path().join("workbench.db.audit-lock"))
+        .unwrap();
+    guard.try_lock().unwrap();
+    check();
+    drop(guard);
+    let sealer =
+        Sealer::new(Key::load(&target.path().join("workbench.db.audit-key")).unwrap()).unwrap();
+    check();
+    drop(sealer);
+    let writer = rusqlite::Connection::open(&db).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    check();
+    writer.execute_batch("ROLLBACK").unwrap();
+    drop(writer);
+    assert_eq!(std::fs::read(&db).unwrap(), before);
+}
+
+#[test]
+fn activation_rejects_damage_before_index_repair_or_registry_publication() {
+    let root = tempfile::tempdir().unwrap();
+    let mut registry = Registry::open(root.path()).unwrap();
+    drop(registry.open_session(Default::default()).unwrap());
+    let selection = root.path().join("active-library.pb.lz4");
+    let selected = std::fs::read(&selection).unwrap();
+    for damage in [
+        "UPDATE cards SET payload=x'01' WHERE id='card'",
+        "PRAGMA user_version=4",
+        "UPDATE service_authority_identity SET payload=x'01'",
+    ] {
+        let target = tempfile::tempdir().unwrap();
+        let db = target.path().join("workbench.db");
+        let key = target.path().join("workbench.db.audit-key");
+        let mut session = Session::open(&db, Default::default(), OpenMode::Initialize).unwrap();
+        session
+            .runtime()
+            .store_local_mut()
+            .create_local(
+                "create",
+                &morrow_core::content::CardRecord::new("card", "text", 1, "kept", vec![1]).unwrap(),
+            )
+            .unwrap();
+        drop(session);
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch("DROP INDEX read_archive_preparations")
+            .unwrap();
+        conn.execute_batch(damage).unwrap();
+        drop(conn);
+        let before = std::fs::read(&db).unwrap();
+        let protected = std::fs::read(&key).unwrap();
+        assert!(registry.activate(target.path()).is_err());
+        assert_eq!(std::fs::read(&db).unwrap(), before);
+        assert_eq!(std::fs::read(&key).unwrap(), protected);
+        assert_eq!(std::fs::read(&selection).unwrap(), selected);
+        assert_eq!(registry.generation(), 1);
+    }
 }
 #[test]
 fn registered_missing_target_never_recreates_or_falls_back_to_initial_library() {

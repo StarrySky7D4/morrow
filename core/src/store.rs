@@ -9,6 +9,10 @@ use crate::{
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::{path::Path, time::Duration};
+#[cfg(target_os = "windows")]
+mod activation;
+#[cfg(target_os = "windows")]
+pub use activation::ActivationCandidate;
 mod binding;
 // The history schema, verification and journal accounting are shared with OPFS.
 mod changes_history;
@@ -1472,6 +1476,47 @@ mod disk_tests {
     }
     pub(super) fn record_integrity_pass() {
         INTEGRITY_PASSES.with(|count| count.set(count.get() + 1));
+    }
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn activation_validates_once_per_open_and_rejects_damage_after_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workbench.db");
+        let trust = crate::audit::TrustedLog {
+            id: "activation-test".into(),
+            key: ed25519_dalek::SigningKey::from_bytes(&[47; 32]).verifying_key(),
+        };
+        let mut store =
+            Store::open_audited(&path, Default::default(), true, trust.clone()).unwrap();
+        store
+            .create_local(
+                "create",
+                &CardRecord::new("card", "text", 1, "kept", vec![1]).unwrap(),
+            )
+            .unwrap();
+        drop(store);
+        for _ in 0..2 {
+            INTEGRITY_PASSES.with(|count| count.set(0));
+            let candidate = ActivationCandidate::inspect(&path, &trust).unwrap();
+            assert_eq!(INTEGRITY_PASSES.with(|count| count.get()), 0);
+            let opened = candidate
+                .open(&path, Default::default(), trust.clone())
+                .unwrap();
+            assert!(opened.card("card").unwrap().is_some());
+            assert_eq!(INTEGRITY_PASSES.with(|count| count.get()), 1);
+        }
+        let candidate = ActivationCandidate::inspect(&path, &trust).unwrap();
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "UPDATE cards SET payload=x'01' WHERE id='card'; DROP INDEX read_archive_preparations",
+            )
+            .unwrap();
+        let before = std::fs::read(&path).unwrap();
+        INTEGRITY_PASSES.with(|count| count.set(0));
+        assert!(candidate.open(&path, Default::default(), trust).is_err());
+        assert_eq!(INTEGRITY_PASSES.with(|count| count.get()), 1);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
     #[test]
     fn bound_current_wal_open_verifies_once_and_rechecks_on_every_open() {
