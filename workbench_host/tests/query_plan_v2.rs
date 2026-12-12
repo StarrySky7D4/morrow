@@ -107,6 +107,7 @@ enum Damage {
     UnemittedSuffix,
 }
 struct Business {
+    filter_offsets: Vec<usize>,
     candidates: std::vec::IntoIter<Candidate>,
     trace: Vec<Observation>,
     fault: Option<(Phase, Damage)>,
@@ -118,6 +119,7 @@ impl Business {
     fn new(source: Vec<Candidate>) -> Self {
         Self {
             candidates: source.into_iter(),
+            filter_offsets: vec![],
             trace: vec![],
             fault: None,
             changed: false,
@@ -133,6 +135,9 @@ impl Backend for Business {
     }
     fn invoke(&mut self, phase: Phase, request: Request) -> Result<Response> {
         self.calls += 1;
+        if phase == Phase::Filter {
+            self.filter_offsets.push(self.reads);
+        }
         let raw = query_v2_codec::encode_request(&request)?;
         let mut response = query_v2::execute(request)?;
         if let Some((target, damage)) = self.fault
@@ -432,4 +437,124 @@ fn filter_omission_is_allowed_but_replay_does_not_authenticate_source() {
         query_plan_v2::replay(2, &c, source, &backend.trace).unwrap(),
         found
     );
+}
+
+// Independent reference for the old per-prefix full-validation scheduler.
+// Compare every frame at the original source read offset, including EOF.
+fn legacy_filter_frames(c: &Conditions, rows: &[Candidate]) -> Vec<(usize, Vec<u8>)> {
+    let mut frames = Vec::new();
+    let mut page = Vec::new();
+    let encode = |items: &[Candidate]| {
+        query_v2_codec::encode_request(&Request::Filter {
+            conditions: c.clone(),
+            candidates: items.to_vec(),
+        })
+    };
+    for (i, row) in rows.iter().enumerate() {
+        page.push(row.clone());
+        if page.len() > 128 || encode(&page).is_err() {
+            let next = page.pop().unwrap();
+            assert!(!page.is_empty());
+            frames.push((i + 1, encode(&page).unwrap()));
+            page = vec![next];
+            encode(&page).unwrap();
+        }
+    }
+    frames.push((rows.len() + 1, encode(&page).unwrap()));
+    frames
+}
+
+fn compare_filter_frames(c: &Conditions, rows: Vec<Candidate>) {
+    let original = legacy_filter_frames(c, &rows);
+    let mut backend = Business::new(rows.clone());
+    let ids = query_plan_v2::execute(c, &mut backend).unwrap();
+    assert_eq!(ids, reference(c, &rows));
+    assert_eq!(backend.trace.len(), original.len());
+    assert_eq!(backend.filter_offsets.len(), original.len());
+    for (i, (offset, raw)) in original.iter().enumerate() {
+        assert_eq!(backend.filter_offsets[i], *offset);
+        assert_eq!(backend.trace[i].phase, Phase::Filter);
+        assert_eq!(backend.trace[i].request, *raw);
+    }
+    assert_eq!(
+        query_plan_v2::replay(2, c, rows, &backend.trace).unwrap(),
+        ids
+    );
+}
+
+#[test]
+fn filter_probe_preserves_legacy_frames_and_source_lookahead() {
+    let c = conditions("最近添加");
+    for n in [0, 1, 127, 128, 129, 256, 257] {
+        compare_filter_frames(&c, source(n));
+    }
+    let mut rows = source(129);
+    rows[128].properties = vec![0xff];
+    let mut backend = Business::new(rows);
+    assert!(query_plan_v2::execute(&c, &mut backend).is_err());
+    assert_eq!((backend.reads, backend.calls), (129, 0));
+}
+
+#[test]
+fn filter_probe_counts_exact_wire_bytes_and_never_dispatches_invalid_data() {
+    let mut c = conditions("最近添加");
+    // Use one small migrated record and three large V1 records.
+    // Find the last accepted eight-byte step in the search text.
+    let rows: Vec<_> = (0..4)
+        .map(|i| {
+            candidate(
+                Idea {
+                    id: format!("id-{i}"),
+                    title: "标题😀".into(),
+                    description: "d".repeat(if i == 0 { 64 } else { 17_000 }),
+                    category: "灵感".into(),
+                    stage: "待整理".into(),
+                    ..Default::default()
+                },
+                i == 0,
+            )
+        })
+        .collect();
+    let request = |c: &Conditions| Request::Filter {
+        conditions: c.clone(),
+        candidates: rows.clone(),
+    };
+    let base = query_v2_codec::encode_request(&request(&c)).unwrap().len();
+    assert!((49152..65536).contains(&base));
+    let mut lo = 0;
+    let mut hi = 16384 / 8;
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2;
+        c.text = "x".repeat(mid * 8);
+        if query_v2_codec::encode_request(&request(&c)).is_ok() {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    c.text = "x".repeat(lo * 8);
+    assert_eq!(
+        query_v2_codec::encode_request(&request(&c)).unwrap().len(),
+        65536
+    );
+    assert!(query_v2_codec::filter_fits_budget(&request(&c)));
+    compare_filter_frames(&c, rows.clone());
+    c.text.push_str("12345678");
+    assert_eq!(
+        query_v2_codec::encode_request(&request(&c)),
+        Err("query request budget")
+    );
+    assert!(!query_v2_codec::filter_fits_budget(&request(&c)));
+    compare_filter_frames(&c, rows.clone());
+    assert!(!query_v2_codec::filter_fits_budget(&Request::Sort {
+        sort: c.sort.clone(),
+        keys: vec![]
+    }));
+    let mut malformed = rows[0].clone();
+    malformed.properties = vec![0xff];
+    let invalid = Request::Filter {
+        conditions: c,
+        candidates: vec![malformed],
+    };
+    assert!(query_v2_codec::encode_request(&invalid).is_err());
 }
