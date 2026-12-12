@@ -7,6 +7,7 @@ import { PluginContentDialog } from './PluginContentDialog';
 import { PluginChangesWatch } from './PluginChangesWatch';
 import { PluginForm, PluginFormPalette } from './PluginForm';
 import { PluginEndpoints } from './PluginEndpoints';
+import { IoPanelStyle, IoSettingsGroup } from './IoSettingsGroup';
 import { PluginServices } from './PluginServices';
 import { PluginServiceRun } from './PluginServiceRun';
 import { uiText } from '../model/UiStrings';
@@ -101,8 +102,12 @@ struct PluginPermissions {
 @Component
 export struct PluginLibrary {
   @Prop ioMode: boolean = false;
+  @Prop ioPanels: Record<string, IoPanelStyle> = {};
+  @Prop allowIo: boolean = false;
   @Prop libraryScope: string = '';
-  @Prop foreground: boolean = true;
+  @Prop @Watch('resumeFromIo') foreground: boolean = true;
+  onOpenIo: () => boolean = (): boolean => false;
+  private returningFromIo: boolean = false;
   @Prop locale: string = 'zh';
   @Prop ink: string = '#302D43';
   @Prop muted: string = '#777184';
@@ -117,6 +122,7 @@ export struct PluginLibrary {
   private unsubscribeChanges?: () => void;
   @State view: PluginView = new PluginView();
   @State private serviceApprovalChanges: number = 0;
+  @State private expandedIo: string[] = [];
   @State selectedId: string = '';
   @State selectedDigest: string = '';
   @State handlerIndex: number = 0;
@@ -153,6 +159,7 @@ export struct PluginLibrary {
   }
 
   aboutToDisappear(): void {
+    this.returningFromIo = false;
     this.unsubscribeChanges?.();
     this.unsubscribeChanges = undefined;
     this.closeContentTask();
@@ -163,6 +170,24 @@ export struct PluginLibrary {
   private text(zh: string, en: string): string { return this.locale === 'zh' ? zh : en; }
 
   private available(): boolean { return this.foreground && this.view.ready && !this.view.busy; }
+
+  private canOpenIo(): boolean {
+    return this.allowIo && !this.ioMode && this.foreground && !this.view.busy && !this.view.preview && !this.contentDialog &&
+      !!this.workbench && !this.returningFromIo;
+  }
+
+  private openIo(): void {
+    if (!this.canOpenIo() || !this.onOpenIo()) { return; }
+    this.returningFromIo = true;
+    this.openFormId = '';
+    this.openFormDigest = '';
+  }
+
+  private resumeFromIo(): void {
+    if (!this.foreground || !this.returningFromIo) { return; }
+    this.returningFromIo = false;
+    this.workbench?.refresh();
+  }
 
   private canReviewChanges(selection: ChangesWatchSelection): boolean {
     return this.workbench !== undefined && this.available() && !this.view.preview && this.view.revision === selection.revision &&
@@ -515,26 +540,39 @@ export struct PluginLibrary {
       .border({ width: 1, radius: this.radius, color: this.line })
   }
 
+  private ioEntryOpen(entry: PluginEntry): boolean {
+    return this.expandedIo.includes(entry.id + ':' + entry.digest);
+  }
+
+  private toggleIoEntry(entry: PluginEntry): void {
+    if (!this.ioMode || !this.available()) { return; }
+    const key = entry.id + ':' + entry.digest;
+    this.expandedIo = this.ioEntryOpen(entry) ? this.expandedIo.filter((id: string): boolean => id !== key) :
+      this.expandedIo.concat(key);
+  }
+
   @Builder
-  IoSettings() {
-    Column({ space: 12 }) {
-      Text(uiText('在此管理插件的文件与网络权限。批准能力声明不代表授权访问所有文件或端点；具体操作以当前后端支持的能力为准。', this.locale))
-        .fontFamily(this.fontFamily).fontSize(12).fontColor(this.muted).width('100%')
-      Row() {
-        Text(uiText('网络与文件权限', this.locale)).fontFamily(this.fontFamily).fontSize(14)
-          .fontWeight(FontWeight.Medium).fontColor(this.ink).layoutWeight(1)
-        Button(uiText('刷新', this.locale), { type: ButtonType.Normal }).id('plugin-io-refresh')
-          .height(38).fontSize(12).fontColor(this.accent).backgroundColor(Color.Transparent)
-          .enabled(this.foreground && !this.view.busy).onClick((): void => { this.workbench?.refresh(); })
-      }.width('100%')
-      if (this.view.ready) {
-        if (this.ioEntries().length === 0) {
-          Text(uiText('当前已安装的插件尚未声明文件或网络访问能力。', this.locale))
-            .fontSize(11).fontColor(this.muted).width('100%')
-        }
-        ForEach(this.ioEntries(), (entry: PluginEntry) => {
+  private IoPermissions() {
+    Text(uiText('网络与文件权限', this.locale)).fontFamily(this.fontFamily).fontSize(14)
+      .fontWeight(600).fontColor(this.ink).width('100%')
+    if (this.view.ready && this.ioEntries().length === 0) {
+      Text(uiText('当前已安装的插件尚未声明文件或网络访问能力。', this.locale))
+        .fontFamily(this.fontFamily).fontSize(11).lineHeight(16.5).fontColor(this.muted).width('100%')
+    }
+    if (this.view.ready) {
+      ForEach(this.ioEntries(), (entry: PluginEntry) => {
+        Column({ space: 6 }) {
+          Button({ type: ButtonType.Normal }) {
+            Row({ space: 8 }) {
+              Text(entry.name + ' · ' + entry.version).fontFamily(this.fontFamily).fontSize(16).fontColor(this.ink).layoutWeight(1)
+              Text(String.fromCodePoint(0xe246)).fontFamily('MorrowIcons').fontSize(24).fontColor(this.muted)
+                .rotate({ angle: this.ioEntryOpen(entry) ? 180 : 0 }).accessibilityLevel('no')
+            }.width('100%')
+          }.width('100%').height(LayoutPolicy.wrapContent).constraintSize({ minHeight: 48 }).padding(0)
+            .backgroundColor(Color.Transparent).id('plugin-io-entry-' + entry.id)
+            .accessibilityText(entry.name + ' · ' + entry.version).accessibilitySelected(this.ioEntryOpen(entry))
+            .enabled(this.available()).onClick(() => this.toggleIoEntry(entry))
           Column({ space: 6 }) {
-            Text(entry.name + ' · ' + entry.version).fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.ink).width('100%')
             PluginPermissions({ pluginId: entry.id, ioMode: true, editable: this.available(), locale: this.locale,
               declared: entry.declaredIo ?? [], approved: entry.approvedIo ?? [], palette: this.formPalette(),
               onApprove: (permissions: string[]): void => { this.workbench?.configureIo(entry, permissions); } })
@@ -552,37 +590,92 @@ export struct PluginLibrary {
                 'Also approve listing files and confirm the folder for each observation.'))
                 .fontSize(11).fontFamily(this.fontFamily).fontColor(this.muted).width('100%')
             }
-          }.alignItems(HorizontalAlign.Start).width('100%')
-        }, (entry: PluginEntry): string => entry.id + ':' + entry.digest + ':' + (entry.approvedIo ?? []).join(',') +
-          ':' + (entry.watch?.approved ?? false).toString())
-        Divider().color(this.line)
-        PluginServices({ active: this.foreground, locale: this.locale, palette: this.formPalette(),
-          catalogRevision: this.view.revision, plugins: this.view.entries,
-          onApprovalsChanged: (): void => { this.serviceApprovalChanges++; } })
-        PluginServiceRun({ active: this.foreground, locale: this.locale, palette: this.formPalette(),
-          catalogRevision: this.view.revision, plugins: this.view.entries, approvalChanges: this.serviceApprovalChanges })
-        PluginEndpoints({ active: this.foreground, locale: this.locale, palette: this.formPalette(),
+          }.width('100%').visibility(this.ioEntryOpen(entry) ? Visibility.Visible : Visibility.None)
+        }.alignItems(HorizontalAlign.Start).width('100%')
+      }, (entry: PluginEntry): string => entry.id + ':' + entry.digest + ':' + (entry.approvedIo ?? []).join(',') +
+        ':' + (entry.watch?.approved ?? false).toString())
+    }
+  }
+
+  @Builder
+  private ServiceManagerPanel() {
+    PluginServices({ active: this.foreground, locale: this.locale, palette: this.formPalette(),
+      catalogRevision: this.view.revision, plugins: this.view.entries,
+      onApprovalsChanged: (): void => { this.serviceApprovalChanges++; } })
+  }
+
+  @Builder
+  private ServiceRunManagerPanel() {
+    PluginServiceRun({ active: this.foreground, locale: this.locale, palette: this.formPalette(),
+      catalogRevision: this.view.revision, plugins: this.view.entries, approvalChanges: this.serviceApprovalChanges })
+  }
+
+  @Builder
+  IoSettings() {
+    Column({ space: 20 }) {
+      Column({ space: 12 }) {
+        Text(uiText('在此管理插件的文件与网络权限。批准能力声明不代表授权访问所有文件或端点；具体操作以当前后端支持的能力为准。', this.locale))
+          .fontFamily(this.fontFamily).fontSize(11).lineHeight(16.5).fontColor(this.muted).width('100%')
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 8 }) {
+            Text(String.fromCodePoint(0xe514)).fontFamily('MorrowIcons').fontSize(18).fontColor(this.accent).accessibilityLevel('no')
+            Text(uiText('刷新列表', this.locale)).fontFamily(this.fontFamily).fontSize(13).fontColor(this.accent)
+          }
+        }.id('plugin-io-refresh').height(40).backgroundColor(Color.Transparent)
+          .accessibilityText(uiText('刷新列表', this.locale)).enabled(this.foreground && !this.view.busy)
+          .onClick((): void => { this.workbench?.refresh(); })
+        if (this.view.busy) { LoadingProgress().height(20).width(20).color(this.accent) }
+        if (this.view.error) {
+          Text(this.problem()).id('plugin-io-error').fontSize(11).fontColor(this.muted).width('100%')
+        }
+      }.width('100%').alignItems(HorizontalAlign.End)
+      IoSettingsGroup({ groupId: 'permissions', panel: this.ioPanels['permissions'],
+        content: (): void => { this.IoPermissions() } })
+      if (this.view.ready) {
+        IoSettingsGroup({ groupId: 'ServiceManager', panel: this.ioPanels['ServiceManager'], content: (): void => { this.ServiceManagerPanel() } })
+        IoSettingsGroup({ groupId: 'ServiceRunManager', panel: this.ioPanels['ServiceRunManager'], content: (): void => { this.ServiceRunManagerPanel() } })
+        PluginEndpoints({ active: this.foreground, ioPanels: this.ioPanels, locale: this.locale, palette: this.formPalette(),
           libraryScope: this.libraryScope, catalogRevision: this.view.revision, plugins: this.view.entries,
           onApprovalsChanged: (): void => { this.serviceApprovalChanges++; },
           onCatalogChanged: (): void => { this.workbench?.refresh(); } })
-      }
-      if (this.view.busy) { LoadingProgress().height(20).width(20).color(this.accent) }
-      if (this.view.error) {
-        Text(this.problem()).id('plugin-io-error').fontSize(11).fontColor(this.muted).width('100%')
       }
     }.id('plugin-io-settings').width('100%').alignItems(HorizontalAlign.Start)
   }
 
   @Builder
+  private IoSettingsLink() {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 16 }) {
+        Column({ space: 2 }) {
+          Text(uiText('网络与文件访问', this.locale)).fontFamily(this.fontFamily).fontSize(13).fontColor(this.ink).width('100%')
+          Text(uiText('权限、凭据、端点与 API 服务', this.locale)).fontFamily(this.fontFamily)
+            .fontSize(11).lineHeight(16.5).fontColor(this.muted).width('100%')
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+        Text(String.fromCodePoint(0xf63b)).fontFamily('MorrowIcons').fontSize(24).fontColor(this.muted)
+          .width(24).height(24).textAlign(TextAlign.Center).accessibilityLevel('no')
+      }.width('100%')
+    }.width('100%').height(LayoutPolicy.wrapContent).constraintSize({ minHeight: 72 })
+      .padding({ left: 12, right: 12, top: 8, bottom: 8 }).backgroundColor(Color.Transparent)
+      .border({ width: 1, radius: this.radius, color: this.line }).id('settings-link:网络与文件访问')
+      .accessibilityText(uiText('网络与文件访问', this.locale))
+      .accessibilityDescription(uiText('权限、凭据、端点与 API 服务', this.locale))
+      .enabled(this.canOpenIo()).onClick((): void => { this.openIo(); })
+  }
+
+  @Builder
   Library() {
     Column({ space: 10 }) {
+      Text(uiText('第三方插件', this.locale)).fontFamily(this.fontFamily).fontSize(13).fontWeight(600)
+        .fontColor(this.ink).width('100%').margin({ bottom: 2 })
+      this.IoSettingsLink()
+      Text(uiText('导入后由你选择是否启用。停用或卸载不会删除已有内容。', this.locale))
+        .fontFamily(this.fontFamily).fontSize(11).lineHeight(16.5).fontColor(this.muted).width('100%').margin({ top: 6 })
       if (this.showRetainedChanges()) {
         PluginChangesWatch({ retained: true, watch: this.changesWatch, locale: this.locale, palette: this.formPalette(),
           available: this.available() && !this.view.preview, revision: this.view.revision })
       }
       Row({ space: 8 }) {
-        Text(this.text('外部插件', 'External plugins')).fontFamily(this.fontFamily).fontSize(13).fontWeight(FontWeight.Medium)
-          .fontColor(this.ink).layoutWeight(1)
+        Blank()
         Button(this.text('导入插件', 'Import plugin'), { type: ButtonType.Normal }).id('plugin-import').height(38)
           .fontSize(12).fontColor(this.accent).backgroundColor(Color.Transparent)
           .border({ width: 1, radius: this.radius, color: this.line }).enabled(this.available() && !this.view.preview)

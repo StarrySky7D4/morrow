@@ -396,7 +396,7 @@ test('actual Index narrow edits preserve original top/material future values',as
 test('actual rendered status contains no unconditional saved fallback or technical raw data',async()=>{
   const h=harness({raw:'{'});await h.boot();const text=h.render().filter(n=>n.type==='Text').map(n=>n.args[0]).join(' ');
   assert.match(text,/不会覆盖/);assert.ok(!text.includes('自动保存在本机'));assert.ok(!text.includes('appearance-v1'));
-  assert.match(source,/if \(page !== '内容保护' && page !== '设置' && page !== '插件管理' && page !== '网络与文件访问' &&\s+!this\.tipSettingsRoute\(page\)\) \{\s+this\.AppearanceState\(true, page\)\s+\}/);
+  assert.match(source,/if \(page !== '设置' && page !== '插件管理' && page !== '网络与文件访问' &&\s+!this\.tipSettingsRoute\(page\)\) \{\s+this\.AppearanceState\(true, page\)\s+\}/);
   assert.match(source,/if \(this\.appearanceView\.state !== 'ready' \|\| this\.appearanceView\.busy\) \{ this\.AppearanceState\(true, page\) \}/);
 });
 test('busy unknown recovery button is disabled and cannot start another service operation',async()=>{

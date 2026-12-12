@@ -537,8 +537,9 @@ export struct LibraryProtection {
       }
       if (this.description()) {
         Row({ space: 8 }) {
-          this.Icon(0xf0343, 16, this.ink)
-          Text(this.description()).fontFamily(this.fontFamily).fontSize(13).lineHeight(20.8).fontColor(this.ink)
+          if (this.startup) { this.Icon(0xf0343, 16, this.ink) }
+          Text(this.description()).fontFamily(this.fontFamily).fontSize(this.startup ? 13 : 11)
+            .lineHeight(this.startup ? 20.8 : 17.6).fontColor(this.startup ? this.ink : this.muted)
             .id('library-protection-status').layoutWeight(1)
         }.width('100%').alignItems(VerticalAlign.Top)
       }

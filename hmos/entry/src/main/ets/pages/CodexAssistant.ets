@@ -871,6 +871,36 @@ export struct CodexAssistant {
   @Builder
   private ComposerIcon(code: number, size: number, color: string) {
     Text(String.fromCodePoint(code)).fontFamily('MorrowIcons').fontSize(size).fontColor(color)
+      .width(size).height(size).textAlign(TextAlign.Center).accessibilityLevel('no')
+  }
+
+  @Builder
+  private ConversationHeader() {
+    Row() {
+      this.ComposerIcon(0xf0b0, 19, this.ink)
+      Text(uiText('Codex 对话', this.locale)).fontFamily(this.family).fontSize(16).fontWeight(FontWeight.Medium)
+        .fontColor(this.ink).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+        .margin({ left: 6 }).id('codex-title')
+      if (!this.openKeyboardOnFocus) {
+        Button({ type: ButtonType.Normal }) {
+          this.ComposerIcon(this.softKeyboard ? 0xe359 : 0xe351, 19, this.softKeyboard ? this.accent : this.muted)
+        }.id('codex-soft-keyboard').width(48).height(48).padding(0).borderRadius(24).backgroundColor(Color.Transparent)
+          .accessibilityText(uiText(this.softKeyboard ? '停用软键盘' : '启用软键盘', this.locale))
+          .onClick((): void => {
+            this.getUIContext().getFocusController().clearFocus();
+            this.softKeyboard = !this.softKeyboard;
+            this.updateKeyboardLayout(this.active);
+          })
+      }
+      Button({ type: ButtonType.Normal }) { this.ComposerIcon(0xe683, 19, this.muted) }
+        .id('codex-connection').width(48).height(48).padding(0).borderRadius(24).backgroundColor(Color.Transparent)
+        .accessibilityText(uiText('模型连接', this.locale)).enabled(!!this.digest && !this.requestBusy())
+        .onClick(() => this.showConnection())
+      Button({ type: ButtonType.Normal }) { this.ComposerIcon(0xf08a, 19, this.muted) }
+        .id('codex-close').width(48).height(48).padding(0).borderRadius(24).backgroundColor(Color.Transparent)
+        .accessibilityText(uiText('翻回外观设置', this.locale))
+        .onClick(() => { if (this.flushDraft()) { this.onClose(); } })
+    }.width('100%')
   }
 
   @Builder
@@ -879,12 +909,12 @@ export struct CodexAssistant {
       Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
         if ((this.chat()?.links.length ?? 0) < 16) {
           Button({ type: ButtonType.Normal }) { this.ComposerIcon(0xe0b1, 18, this.accent) }
-            .id('codex-add-card').width(34).height(32).padding(0).backgroundColor(Color.Transparent)
-            .accessibilityText(this.t('添加卡片引用', 'Add card reference'))
+            .id('codex-add-card').width(48).height(48).padding(0).borderRadius(24).backgroundColor(Color.Transparent)
+            .accessibilityText(uiText('添加卡片引用', this.locale))
             .enabled(this.canEditSessions()).onClick(() => this.toggleLinks())
         }
         if (!this.openKeyboardOnFocus && !this.chat()?.links.length && !this.choosing) {
-          Text(this.t('拖入卡片作为引用', 'Drop a card to reference it')).fontFamily(this.family).fontSize(11).fontColor(this.muted)
+          Text(uiText('拖入卡片作为引用', this.locale)).fontFamily(this.family).fontSize(12).fontColor(this.muted)
         }
         ForEach(this.chat()?.links ?? [], (link: CodexLink) => {
           Row() {
@@ -895,7 +925,7 @@ export struct CodexAssistant {
               .backgroundColor(Color.Transparent).enabled(this.canEditSessions()).onClick(() => this.onOpenCard(link.id))
             Button({ type: ButtonType.Normal }) { this.ComposerIcon(0xe16a, 13, this.muted) }
               .id('codex-unlink:' + link.id).width(30).height(34).padding(0).backgroundColor(Color.Transparent)
-              .accessibilityText(this.t('移除引用卡片', 'Remove card reference') + ' ' + link.title)
+              .accessibilityText(uiText('移除引用卡片', this.locale) + ' ' + link.title)
               .enabled(this.canEditSessions()).onClick(() => this.removeLink(link.id))
           }.id('codex-reference-chip:' + link.id).borderRadius(17).backgroundColor(alpha(this.accent, 0.1))
             .margin({ right: 4, bottom: 2 })
@@ -907,7 +937,7 @@ export struct CodexAssistant {
   @Builder
   private ComposerField(id: string) {
     Row({ space: 4 }) {
-      TextArea({ text: this.question, placeholder: this.t('输入问题…', 'Ask a question…') }).id('codex-prompt').fontSize(13)
+      TextArea({ text: this.question, placeholder: uiText('输入问题…', this.locale) }).id('codex-prompt').fontSize(13)
         .fontFamily(this.family).fontColor(this.ink).placeholderColor(this.muted).backgroundColor(Color.Transparent)
         .minLines(1).lineHeight(19).maxLines(4, { overflowMode: MaxLinesMode.SCROLL }).textOverflow(TextOverflow.Clip)
         .constraintSize({ minHeight: 42, maxHeight: 100 }).layoutWeight(1).enabled(this.canEditSessions())
@@ -918,23 +948,28 @@ export struct CodexAssistant {
         .onKeyEvent((event: KeyEvent): boolean => this.composerKey(id, event))
         .onFocus(() => { this.focusedInput = id; })
         .onBlur(() => { if (this.focusedInput === id) { this.focusedInput = ''; } })
-      Button('⤢', { type: ButtonType.Normal }).id('codex-long-edit').width(32).height(38).padding(0)
-        .fontSize(17).fontColor(this.muted).backgroundColor(Color.Transparent)
-        .accessibilityText(this.t('展开输入框', 'Expand message editor')).enabled(this.canEditSessions() && !this.promptComposing)
+      Button({ type: ButtonType.Normal }) { this.ComposerIcon(0xe45b, 16, this.muted) }
+        .id('codex-long-edit').width(44).height(42).padding(0).borderRadius(21).backgroundColor(Color.Transparent)
+        .accessibilityText(uiText('展开输入框', this.locale)).enabled(this.canEditSessions() && !this.promptComposing)
         .onClick(() => this.openMessageDialog(id, this.question, true))
     }.width('100%').alignItems(VerticalAlign.Top)
   }
 
+  private modelPickerLabel(): string {
+    const model = this.selectedConnection()?.model;
+    return uiText('选择模型', this.locale) + (model ? ' · ' + model : '');
+  }
+
   @Builder
   Compose(id: string) {
-    Column({ space: 7 }) {
+    Column({ space: 4 }) {
       this.References()
       if (this.choosing) { this.LinkPicker() }
       if (this.action !== codexActions[0]) {
         Row() {
           Text(this.label(this.action)).fontFamily(this.family).fontSize(12).fontColor(this.accent).margin({ left: 9 })
           Button({ type: ButtonType.Normal }) { this.ComposerIcon(0xe16a, 13, this.muted) }
-            .id('codex-clear-action').accessibilityText(this.t('清除所选操作', 'Clear selected action'))
+            .id('codex-clear-action').accessibilityText(uiText('清除所选操作', this.locale))
             .width(32).height(34).padding(0).backgroundColor(Color.Transparent).enabled(this.canEditSessions())
             .onClick(() => this.editPrompt(id, this.question, codexActions[0]))
         }.id('codex-selected-action').alignSelf(ItemAlign.Start).borderRadius(17).backgroundColor(alpha(this.accent, 0.1))
@@ -946,24 +981,31 @@ export struct CodexAssistant {
       }
       StyledInputFrame({ theme: this.inputTheme, focused: this.focusedInput === id, controlEnabled: this.canEditSessions(),
         content: (): void => { this.ComposerField(id); } }).width('100%')
-      Row({ space: 5 }) {
-        Button({ type: ButtonType.Normal }) { this.ComposerIcon(0xe0bb, 17, this.accent) }
-          .id('codex-actions').accessibilityText(this.t('卡片操作', 'Card actions')).width(34).height(36).padding(0)
+      Row() {
+        Button({ type: ButtonType.Normal }) { this.ComposerIcon(0xeeab, 17, this.muted) }
+          .id('codex-actions').accessibilityText(uiText('卡片操作', this.locale)).width(48).height(48).padding(0).borderRadius(24)
           .backgroundColor(Color.Transparent).enabled(this.canEditSessions() && !this.promptComposing).bindMenu(this.actionMenu(id))
         Button({ type: ButtonType.Normal }) {
-          Row({ space: 2 }) {
-            Text(this.selectedConnection()?.model || this.t('选择模型', 'Choose model'))
-              .fontFamily(this.family).fontSize(11).fontColor(this.muted).layoutWeight(1)
+          Row() {
+            Text(this.selectedConnection()?.model || uiText('选择模型', this.locale))
+              .fontFamily(this.family).fontSize(14).fontColor(this.accent).flexShrink(1)
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            Text('⌄').fontSize(12).fontColor(this.muted)
+            this.ComposerIcon(0xe098, 17, this.accent)
           }.width('100%')
-        }.id('codex-model-picker').accessibilityText(this.t('选择模型', 'Choose model')).layoutWeight(1)
-          .backgroundColor(Color.Transparent).height(36).padding({ left: 3, right: 3 }).enabled(!this.requestBusy())
+        }.id('codex-model-picker').accessibilityText(this.modelPickerLabel()).layoutWeight(1)
+          .backgroundColor(Color.Transparent).height(48).padding({ left: 8, right: 8 }).enabled(!this.requestBusy())
           .onClick(() => this.openModelPicker(id))
         if (this.runningChat === id) {
-          Button(this.t('停止', 'Stop')).fontSize(11).id('codex-stop').onClick(() => this.workspace?.stop())
+          Button({ type: ButtonType.Normal }) {
+            Row({ space: 6 }) {
+              this.ComposerIcon(0xe606, 15, this.accent)
+              Text(uiText('停止', this.locale)).fontFamily(this.family).fontSize(14).fontColor(this.accent)
+            }
+          }.id('codex-stop').height(40).padding({ left: 12, right: 12 }).borderRadius(20).backgroundColor(Color.Transparent)
+            .accessibilityText(uiText('停止', this.locale)).onClick(() => this.workspace?.stop())
         } else {
-          Button(this.t('发送', 'Send')).id('codex-send').fontSize(11).backgroundColor(this.accent)
+          Button(uiText('发送', this.locale)).id('codex-send').fontFamily(this.family).fontSize(14).height(40)
+            .padding({ left: 22, right: 22 }).backgroundColor(this.accent)
             .enabled(this.canConfirmSend())
             .onClick(() => this.confirmSend())
         }
@@ -972,57 +1014,41 @@ export struct CodexAssistant {
   }
 
   private sessionLabel(chat: CodexChat): string {
-    return (chat.title || this.t('新会话', 'New conversation')) + (chat.id === this.runningChat ? ' …' : '');
+    return (chat.title || uiText('新会话', this.locale)) + (chat.id === this.runningChat ? ' …' : '');
   }
 
   @Builder
   SessionBar() {
-    Row({ space: 4 }) {
+    Row() {
       Select(this.activeChats().map((chat: CodexChat): SelectOption => ({ value: this.sessionLabel(chat) })))
-        .id('codex-sessions').value(this.sessionLabel(this.chat()!)).layoutWeight(1)
-        .font({ size: 13, family: this.family }).fontColor(this.ink).backgroundColor(Color.Transparent)
+        .id('codex-sessions').value(this.sessionLabel(this.chat()!)).layoutWeight(1).height(48)
+        .font({ size: 16, family: this.family }).fontColor(this.ink).backgroundColor(Color.Transparent)
         .enabled(this.canEditSessions()).onSelect((index: number): void => {
           const chat = this.activeChats()[index];
           if (chat) { this.selectChat(chat.id); }
         })
-      Button('+', { type: ButtonType.Normal }).id('codex-new-session').width(32).height(36).padding(0)
-        .fontSize(17).fontColor(this.accent).backgroundColor(Color.Transparent)
-        .accessibilityText(this.t('新建会话', 'New conversation')).enabled(this.canEditSessions()).onClick(() => this.createChat())
-      Button('⋯', { type: ButtonType.Normal }).id('codex-session-menu').width(36).height(36).padding(0)
-        .fontSize(18).fontColor(this.muted).backgroundColor(Color.Transparent)
-        .accessibilityText(this.t('会话管理', 'Manage conversation')).enabled(this.canEditSessions()).bindMenu(this.sessionMenu())
+      Button({ type: ButtonType.Normal }) { this.ComposerIcon(0xe047, 20, this.muted) }
+        .id('codex-new-session').width(48).height(48).padding(0).borderRadius(24).backgroundColor(Color.Transparent)
+        .accessibilityText(uiText('新建会话', this.locale)).enabled(this.canEditSessions()).onClick(() => this.createChat())
+      Button({ type: ButtonType.Normal }) { this.ComposerIcon(0xe402, 20, this.muted) }
+        .id('codex-session-menu').width(48).height(48).padding(0).borderRadius(24).backgroundColor(Color.Transparent)
+        .accessibilityText(uiText('会话管理', this.locale)).enabled(this.canEditSessions()).bindMenu(this.sessionMenu())
     }.width('100%')
   }
 
   build() {
-    Column({ space: 10 }) {
-      Row({ space: 6 }) {
-        Text('Codex').fontFamily(this.family).fontSize(17).fontWeight(600).fontColor(this.ink).layoutWeight(1)
-        if (!this.openKeyboardOnFocus) {
-          Button(this.softKeyboard ? this.t('停用软键盘', 'Disable soft keyboard') : this.t('启用软键盘', 'Enable soft keyboard'),
-            { type: ButtonType.Normal }).id('codex-soft-keyboard').fontSize(11)
-            .fontColor(this.softKeyboard ? this.accent : this.muted).backgroundColor(Color.Transparent)
-            .onClick((): void => {
-              this.getUIContext().getFocusController().clearFocus();
-              this.softKeyboard = !this.softKeyboard;
-              this.updateKeyboardLayout(this.active);
-            })
-        }
-        Button(this.t('模型连接', 'Model connection'), { type: ButtonType.Normal }).id('codex-connection').fontSize(11)
-          .backgroundColor(Color.Transparent).fontColor(this.accent).enabled(!!this.digest && !this.requestBusy())
-          .onClick(() => this.showConnection())
-        Button('×', { type: ButtonType.Normal }).id('codex-close').fontSize(15).fontColor(this.muted).backgroundColor(Color.Transparent)
-          .accessibilityText(this.t('返回外观', 'Return to appearance')).onClick(() => { if (this.flushDraft()) { this.onClose(); } })
-      }.width('100%')
+    Column() {
+      this.ConversationHeader()
       if (this.status) { Text(this.message(this.status)).fontSize(12).fontColor(this.muted).width('100%') }
       else if (this.workspaceSaveFailed) {
         Text(this.message('CodexHistoryUnavailable')).fontSize(12).fontColor(this.muted).width('100%')
       }
       if (!this.assistant() && this.digest && this.catalog.ready) {
-        Button(this.t('启用 Codex 卡片', 'Enable Codex card')).id('codex-enable').fontSize(13).backgroundColor(this.accent)
+        Button(uiText('启用会话助手', this.locale)).id('codex-enable').fontSize(13).backgroundColor(this.accent)
           .enabled(!this.requestBusy() && !!this.journal).onClick(() => this.enable())
       } else if (this.chat() && this.assistant()) {
         this.SessionBar()
+        Divider().color(this.line).strokeWidth(1).margin({ top: 5.5, bottom: 5.5 })
         ForEach([this.chat()!], (chat: CodexChat) => {
           if (this.chat()?.turns) {
             CodexTranscript({ turns: this.chat()?.turns ?? [], preview: this.runningChat === chat.id ? this.preview : '',
@@ -1042,10 +1068,12 @@ export struct CodexAssistant {
               }
             }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center)
           }
+          Divider().color(this.line).strokeWidth(1).margin({ top: 4.5, bottom: 4.5 })
           this.Compose(chat.id)
         }, (chat: CodexChat): string => chat.id)
       } else if (!this.status) { LoadingProgress().width(22).height(22).color(this.accent) }
-    }.width('100%').height('100%').padding(14).borderRadius(18).backgroundColor(this.surface)
+    }.width('100%').height('100%').padding({ left: 12, top: 8, right: 12, bottom: 10 })
+      .borderRadius(18).backgroundColor(this.surface)
       .alignItems(HorizontalAlign.Start).id('codex-assistant')
   }
 }

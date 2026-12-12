@@ -11,7 +11,7 @@ const methods = [
   'topStudioDialog', 'foregroundSurfaceAvailable', 'settingsSurfaceVisible', 'workbenchShortcutAvailable', 'contextMenuAvailable', 'showKeyboardMenu',
   'keyboardMenuDismissed', 'workbenchMenuOpen', 'menuItem', 'canUseSurfaceAction', 'setDailyCompletion', 'dailyTaskMenu',
   'surfaceMenu', 'cardMenu', 'cardFavoriteLabel', 'workspaceQueryPending', 'workspaceSearchChanged', 'clearWorkspaceSearch', 'canCaptureIdea',
-  'canConfigureMaterial', 'beginMaterial', 'popSettings', 'backSettings', 'materialTitle',
+  'canConfigureMaterial', 'beginMaterial', 'popSettings', 'backSettings', 'materialTitle', 'pluginMaterialTitles',
   'escapeForegroundFromShortcut', 'onBackPress', 'themeOverridesMaterials', 'material', 'materialIds', 'materialSource', 'materialSourceOptions', 'previewMaterials',
   'previewMaterial', 'applyMaterial', 'changeMaterial', 'setMaterialValue', 'editingOwnMaterial', 'statLabel', 'statCount', 'loadTipDraft', 'dailyTipIds'
 ];
@@ -204,6 +204,28 @@ test('a theme takeover leaves stored materials intact and still allows tip text 
   view.saveTipSettings = materials => saved.push(materials);
   view.applyMaterial();
   assert.deepEqual(saved, [[]]);
+});
+
+test('plugin and IO settings have individual addressable materials, including Windows overrides', () => {
+  const { view } = page();
+  const ids = view.materialIds();
+  const expected = ['plugin-settings', 'plugin-library', 'protection-backup', 'io:permissions', 'io:ServiceManager',
+    'io:ServiceRunManager', 'io:FileTaskManager', 'io:DirectoryTaskManager', 'io:FsWatchManager', 'io:HttpTaskManager',
+    'io:CredentialManager', 'io:EndpointManager'];
+  for (const id of expected) {
+    assert.ok(ids.includes(id));
+    assert.notEqual(view.materialTitle(id), id);
+  }
+  view.beginMaterial('io:ServiceManager');
+  view.changeMaterial('enabled', 'true');
+  view.materialDraft.inheritRadius = false;
+  view.materialDraft.radius = 13;
+  view.applyMaterial();
+  assert.equal(view.materials.length, 1);
+  assert.equal(view.materials[0].id, 'io:ServiceManager');
+  assert.equal(view.materials[0].radius, 13);
+  assert.equal(view.material('io:permissions'), undefined);
+  assert.equal(view.materialIds().filter(id => id === 'io:ServiceManager').length, 1);
 });
 
 test('section menu edits its own material and starts with the inherited legacy preview', () => {

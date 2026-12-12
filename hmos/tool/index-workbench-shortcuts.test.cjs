@@ -9,6 +9,7 @@ const methods = ['topStudioDialog', 'foregroundSurfaceAvailable', 'settingsSurfa
   'openSettings', 'popSettings', 'settingsPaneChanged', 'settingsDestinationShown', 'focusWorkbenchSearch', 'newCardFromShortcut',
   'trackWorkbenchFocus', 'rememberWorkbenchFocus', 'rememberPaneFocus', 'restorePaneFocus', 'paneRoute',
   'canFlipToCodex', 'flipToCodex', 'closeCodex', 'codexVisible', 'appearancePaneActive',
+  'pluginPageActive', 'openPluginIo', 'canOpenPluginCodex', 'openPluginCodex', 'returnToCodexRail', 'settingsTitle',
   'workspaceInputAutoKeyboard', 'workspaceUsesHardwareKeyboard',
   'focusFreshEditorTitle', 'escapeForegroundFromShortcut', 'onBackPress', 'closeTextureLink', 'studioDialogsAnimate',
   'beginStudioExit', 'finishStudioExit', 'requestMusicLyricsClose', 'requestMusicLyricsSearchClose', 'closeDrafts', 'closeImportDecisions',
@@ -374,6 +375,90 @@ test('a hidden or stale appearance launcher cannot change faces or write prefere
       viewportWidth: 350, codexFace: false, showAppearance: false, ...patch });
     view.flipToCodex(true);
     assert.equal(view.codexFace, false);
+    assert.deepEqual(actions, []);
+  }
+});
+
+test('settings show the Flutter labels without changing stored navigation identities', () => {
+  const { view } = page();
+  assert.equal(view.settingsTitle('插件管理'), '插件与服务');
+  assert.equal(view.settingsTitle('字体设置'), '字体');
+  assert.equal(view.settingsTitle('网络与文件访问'), '网络与文件访问');
+});
+
+test('the IO page returns to the plugin launcher, then to appearance, with a single chat route', () => {
+  const { view, actions, layout } = page({ settingsOpen: true, settingsPaneVisible: true,
+    codexWorkspace: {}, codexFace: false, viewportWidth: 350 });
+  view.openSettings('插件管理', 'settings-link:插件管理');
+  assert.equal(view.openPluginIo(), true);
+  assert.equal(view.openPluginIo(), false);
+  view.openPluginCodex();
+  assert.deepEqual(view.settingsRoutes.getAllPathName(), ['设置', '插件管理', '网络与文件访问']);
+  assert.deepEqual(actions, []);
+  view.backSettings();
+  assert.equal(view.settingsFocus, 'settings-link:网络与文件访问');
+  view.openPluginCodex();
+  assert.deepEqual(view.settingsRoutes.getAllPathName(), ['设置']);
+  assert.equal(view.settingsFocus, 'codex-close');
+  assert.equal(view.codexVisible(), true);
+  view.settingsDestinationShown('设置');
+  layout();
+  assert.deepEqual(actions, [['clear-focus'], ['persist', true, true], ['focus', 'codex-close']]);
+  view.backSettings();
+  assert.equal(view.settingsOpen, false);
+});
+
+test('direct plugin launch uses the rail unless the device folded while the plugin page was open', () => {
+  for (const width of [1050, 350]) {
+    const { view, actions } = page({ viewportWidth: 1107, codexWorkspace: {}, codexFace: false });
+    view.openSettings('插件管理', 'settings-link:插件管理');
+    view.settingsPaneVisible = true;
+    view.viewportWidth = width;
+    view.openPluginCodex();
+    assert.deepEqual(actions, [['clear-focus'], ['persist', true, true]]);
+    if (width === 350) {
+      assert.deepEqual(view.settingsRoutes.getAllPathName(), ['设置']);
+      assert.equal(view.settingsFocus, 'codex-close');
+      assert.equal(view.settingsReturnFocus.id, 'appearance-toggle');
+      assert.equal(view.settingsDirectEntry, false);
+    } else {
+      assert.equal(view.settingsOpen, false);
+      assert.equal(view.settingsReturnFocus.id, 'codex-close');
+      view.settingsPaneVisible = false;
+    }
+    assert.equal(view.codexVisible(), true);
+  }
+});
+
+test('launching Codex from full settings or a nested plugin page uses the current desktop width', () => {
+  for (const fromPlugins of [false, true]) {
+    const { view, actions, layout } = page({ viewportWidth: 350, codexWorkspace: {}, codexFace: false });
+    view.openSettings('设置', 'appearance-toggle');
+    view.settingsPaneVisible = true;
+    if (fromPlugins) view.openSettings('插件管理', 'settings-link:插件管理');
+    view.viewportWidth = 1050;
+    if (fromPlugins) view.openPluginCodex();
+    else view.flipToCodex(true);
+    assert.equal(view.settingsOpen, false);
+    assert.equal(view.codexVisible(), false);
+    view.settingsPaneChanged(false);
+    layout();
+    assert.equal(view.codexVisible(), true);
+    assert.deepEqual(actions, [['clear-focus'], ['persist', true, true], ['focus', 'codex-close']]);
+    view.closeCodex();
+    view.openSettings('设置', 'settings-expand');
+    assert.deepEqual(view.settingsRoutes.getAllPathName(), ['设置']);
+  }
+});
+
+test('covered and inactive plugin pages cannot open IO or switch the current library to chat', () => {
+  for (const patch of [{ foreground: false }, { ready: false }, { settingsPaneVisible: false }, { pageAlive: false },
+    { settingsTransitionBusy: true }, { themeView: { preview: {} } }, { detailId: 'reading' }]) {
+    const { view, actions } = page({ settingsOpen: true, settingsPaneVisible: true, settingsPage: '插件管理',
+      viewportWidth: 350, codexWorkspace: {}, codexFace: false, ...patch });
+    assert.equal(view.openPluginIo(), false);
+    view.openPluginCodex();
+    assert.deepEqual(view.settingsRoutes.getAllPathName(), ['插件管理']);
     assert.deepEqual(actions, []);
   }
 });

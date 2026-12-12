@@ -14,6 +14,7 @@ import { PluginWatchTasks } from './PluginWatchTasks';
 import { PluginCredentials } from './PluginCredentials';
 import { activeOAuthCredential, OAuthEndpointCredential, readOAuthEndpointChoices } from '../model/PluginOAuth';
 import { PluginOAuthAccounts } from './PluginOAuthAccounts';
+import { IoPanelStyle, IoSettingsGroup } from './IoSettingsGroup';
 
 @Extend(Button)
 function endpointAction(palette: PluginFormPalette) {
@@ -24,6 +25,7 @@ function endpointAction(palette: PluginFormPalette) {
 @Component
 export struct PluginEndpoints {
   @Prop active: boolean = true;
+  @Prop ioPanels: Record<string, IoPanelStyle> = {};
   @Prop libraryScope: string = '';
   @Prop locale: string = 'zh';
   @Prop palette: PluginFormPalette = new PluginFormPalette();
@@ -362,48 +364,78 @@ export struct PluginEndpoints {
     }.alignItems(HorizontalAlign.Start).width('100%')
   }
 
+  @Builder
+  private CredentialManagerPanel() {
+    PluginCredentials({ active: this.active, locale: this.locale, palette: this.palette,
+      onChanged: (): void => { this.onApprovalsChanged(); },
+      onSnapshot: (entries: CredentialRecord[], trusted: boolean): void => {
+        this.credentials = entries;
+        this.credentialsTrusted = trusted;
+      } })
+    PluginOAuthAccounts({ active: this.active, locale: this.locale, palette: this.palette,
+      plugins: this.plugins, catalogRevision: this.catalogRevision,
+      onCatalogChanged: (): void => { this.onCatalogChanged(); },
+      onAccountsChanged: (): void => { this.refreshOAuthCredentials(); this.onApprovalsChanged(); } })
+  }
+
+  @Builder
+  private EndpointManagerPanel() {
+    Row({ space: 8 }) {
+      Text(this.t('API 端点批准')).fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.palette.ink).layoutWeight(1)
+      Button(this.t('刷新'), { type: ButtonType.Normal }).id('endpoint-refresh').endpointAction(this.palette)
+        .enabled(this.active && !this.busy && !this.picking && !this.form).onClick((): void => { this.refresh(); })
+    }.width('100%')
+    if (this.notice) {
+      Text(this.t(this.notice)).id('endpoint-notice').fontSize(12).fontColor(this.palette.muted).width('100%')
+    }
+    if (this.busy || this.picking) { LoadingProgress().height(18).width(18).color(this.palette.accent) }
+    if (this.form) {
+      this.editor()
+    } else {
+      if (this.trusted && this.entries.length === 0) { this.note('尚无已保存的端点批准') }
+      Button(this.t('添加端点'), { type: ButtonType.Normal }).id('endpoint-add').endpointAction(this.palette)
+        .enabled(this.available() && this.choices().length > 0).onClick((): void => this.openForm())
+      ForEach(this.entries, (record: EndpointRecord) => { this.endpoint(record) },
+        (record: EndpointRecord): string => record.reference + ':' + record.revision + ':' + this.catalogRevision)
+    }
+  }
+
+  @Builder
+  private HttpTaskManagerPanel() {
+    PluginHttpTasks({ active: this.active, endpointsReady: this.trusted && !this.busy && !this.form,
+      endpoints: this.entries, credentials: this.credentials, credentialsTrusted: this.credentialsTrusted,
+      oauthCredentials: this.oauthCredentials,
+      plugins: this.plugins, catalogRevision: this.catalogRevision,
+      locale: this.locale, palette: this.palette })
+  }
+
+  @Builder
+  private FileTaskManagerPanel() {
+    PluginFileTasks({ active: this.active, libraryScope: this.libraryScope, plugins: this.plugins, catalogRevision: this.catalogRevision,
+      locale: this.locale, palette: this.palette })
+  }
+
+  @Builder
+  private DirectoryTaskManagerPanel() {
+    PluginFileTasks({ active: this.active, libraryScope: this.libraryScope, plugins: this.plugins, catalogRevision: this.catalogRevision,
+      locale: this.locale, palette: this.palette, directoryMode: true })
+  }
+
+  @Builder
+  private FsWatchManagerPanel() {
+    PluginWatchTasks({ active: this.active, plugins: this.plugins, catalogRevision: this.catalogRevision,
+      locale: this.locale, palette: this.palette })
+  }
+
   build() {
-    Column({ space: 10 }) {
-      PluginCredentials({ active: this.active, locale: this.locale, palette: this.palette,
-        onChanged: (): void => { this.onApprovalsChanged(); },
-        onSnapshot: (entries: CredentialRecord[], trusted: boolean): void => {
-          this.credentials = entries;
-          this.credentialsTrusted = trusted;
-        } })
-      PluginOAuthAccounts({ active: this.active, locale: this.locale, palette: this.palette,
-        plugins: this.plugins, catalogRevision: this.catalogRevision,
-        onCatalogChanged: (): void => { this.onCatalogChanged(); },
-        onAccountsChanged: (): void => { this.refreshOAuthCredentials(); this.onApprovalsChanged(); } })
-      Row({ space: 8 }) {
-        Text(this.t('API 端点批准')).fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.palette.ink).layoutWeight(1)
-        Button(this.t('刷新'), { type: ButtonType.Normal }).id('endpoint-refresh').endpointAction(this.palette)
-          .enabled(this.active && !this.busy && !this.picking && !this.form).onClick((): void => { this.refresh(); })
-      }.width('100%')
-      if (this.notice) {
-        Text(this.t(this.notice)).id('endpoint-notice').fontSize(12).fontColor(this.palette.muted).width('100%')
-      }
-      if (this.busy || this.picking) { LoadingProgress().height(18).width(18).color(this.palette.accent) }
-      if (this.form) {
-        this.editor()
-      } else {
-        if (this.trusted && this.entries.length === 0) { this.note('尚无已保存的端点批准') }
-        Button(this.t('添加端点'), { type: ButtonType.Normal }).id('endpoint-add').endpointAction(this.palette)
-          .enabled(this.available() && this.choices().length > 0).onClick((): void => this.openForm())
-        ForEach(this.entries, (record: EndpointRecord) => { this.endpoint(record) },
-          (record: EndpointRecord): string => record.reference + ':' + record.revision + ':' + this.catalogRevision)
-      }
-      PluginHttpTasks({ active: this.active, endpointsReady: this.trusted && !this.busy && !this.form,
-        endpoints: this.entries, credentials: this.credentials, credentialsTrusted: this.credentialsTrusted,
-        oauthCredentials: this.oauthCredentials,
-        plugins: this.plugins, catalogRevision: this.catalogRevision,
-        locale: this.locale, palette: this.palette })
-      PluginFileTasks({ active: this.active, libraryScope: this.libraryScope, plugins: this.plugins, catalogRevision: this.catalogRevision,
-        locale: this.locale, palette: this.palette })
-      PluginFileTasks({ active: this.active, libraryScope: this.libraryScope, plugins: this.plugins, catalogRevision: this.catalogRevision,
-        locale: this.locale, palette: this.palette, directoryMode: true })
-      PluginWatchTasks({ active: this.active, plugins: this.plugins, catalogRevision: this.catalogRevision,
-        locale: this.locale, palette: this.palette })
+    Column({ space: 20 }) {
+      IoSettingsGroup({ groupId: 'CredentialManager', panel: this.ioPanels['CredentialManager'], content: (): void => { this.CredentialManagerPanel() } })
+      IoSettingsGroup({ groupId: 'EndpointManager', panel: this.ioPanels['EndpointManager'], content: (): void => { this.EndpointManagerPanel() } })
+      IoSettingsGroup({ groupId: 'HttpTaskManager', panel: this.ioPanels['HttpTaskManager'], content: (): void => { this.HttpTaskManagerPanel() } })
+      IoSettingsGroup({ groupId: 'FileTaskManager', panel: this.ioPanels['FileTaskManager'], content: (): void => { this.FileTaskManagerPanel() } })
+      IoSettingsGroup({ groupId: 'DirectoryTaskManager', panel: this.ioPanels['DirectoryTaskManager'], content: (): void => { this.DirectoryTaskManagerPanel() } })
+      IoSettingsGroup({ groupId: 'FsWatchManager', panel: this.ioPanels['FsWatchManager'], content: (): void => { this.FsWatchManagerPanel() } })
     }.id('plugin-endpoints').alignItems(HorizontalAlign.Start).width('100%')
-      .onAreaChange((_, area: Area): void => { this.wide = Number(area.width) >= 600; })
+      .onAreaChange((_, area: Area): void => { this.wide = Number(area.width) - 40 >= 600; })
   }
 }

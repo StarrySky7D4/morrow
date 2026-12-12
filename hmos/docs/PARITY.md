@@ -1,5 +1,7 @@
 # 功能对齐与 Rust 复用检查
 
+**v251 / dev240** 按 Flutter 恢复「插件与服务」独立卡片、网络入口、内容保护分组和 Codex 对话页头。网络与文件访问页的九组卡片可分别设置材质。模拟器已验证权限卡片保存、冷启动读回和重置，481 项回归通过。Windows 内置工作台插件管理仍有差距。[v251 验证](../reports/ui-source/v251/validation.md)
+
 **v250 / dev239** 按 Flutter 源码将 Codex 入口移至「空间外观」。折叠屏搜索框从 148 px 加宽至 292 px。修复退出设置时快速记录框抢焦点、误唤起输入法的问题。已验证对话与原卡片之间的往返。Windows test.58 能读回四张测试卡片，尚不能直接恢复鸿蒙整库备份。[v250 验证](../reports/ui-source/v250/validation.md) · [Windows 读回](../reports/ui-source/v250/windows-readback.md)
 
 **v249 / dev238** 修复折叠屏卡片详情标题末字母单独换行和操作区占三行的问题。实测正文可滚动高度由 934 增至 1136 像素。详情和编辑器读到相同的迁移待办 ID 与状态。[v249 验证](../reports/ui-source/v249/validation.md)

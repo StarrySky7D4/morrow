@@ -64,6 +64,7 @@ import { FontFiles, applicationFontFiles, readSystemFontFamilies } from '../mode
 import { ThemeEntry, ThemePresentation, ThemeTokens, ThemeView, ThemeWorkbench } from '../model/ThemeWorkbench';
 import { ThemeArtwork } from './ThemeArtwork';
 import { PluginLibrary } from './PluginLibrary';
+import { IoPanelStyle } from './IoSettingsGroup';
 import { LibraryProtection, libraryProtectionNotice } from './LibraryProtection';
 import { PluginCardTasks } from './PluginCardTasks';
 import { OnlineTextureSource, ResolvedTexture, TextureSelection, TextureSource, onlineTexture,
@@ -898,7 +899,7 @@ struct Index {
   private rememberSettingsScroll(page: string = this.settingsPage): void {
     if (!this.settingsOpen || this.settingsTransitionBusy || this.settingsShown !== page ||
       this.settingsPage !== page || this.settingsScrollTimer !== -1) { return; }
-    if (page === '设置') { this.settingsRootOffset = Math.max(0, this.settingsRootScroller.currentOffset().yOffset); }
+    if (page === '设置' && !this.codexFace) { this.settingsRootOffset = Math.max(0, this.settingsRootScroller.currentOffset().yOffset); }
     else if (page === '组件与卡片') {
       this.materialListOffset = Math.max(0, this.materialListScroller.currentOffset().yOffset);
       if (this.materialListTopId) {
@@ -918,13 +919,13 @@ struct Index {
   private restoreSettingsScroll(): void {
     if (this.settingsScrollTimer !== -1) { clearTimeout(this.settingsScrollTimer); }
     const page = this.settingsPage;
-    if (page !== '设置' && page !== '组件与卡片') {
+    if ((page !== '设置' || this.codexFace) && page !== '组件与卡片') {
       this.settingsScrollTimer = -1;
       return;
     }
     const scroller = page === '设置' ? this.settingsRootScroller : this.materialListScroller;
     this.settingsScrollTimer = setTimeout(() => {
-      if (this.pageAlive && this.settingsOpen && this.settingsPage === page) {
+      if (this.pageAlive && this.settingsOpen && this.settingsPage === page && (page !== '设置' || !this.codexFace)) {
         const index = page === '组件与卡片' && this.materialListTopId ?
           this.materialCatalogIds().indexOf(this.materialListTopId) : -1;
         if (index >= 0) {
@@ -3863,7 +3864,12 @@ struct Index {
     this.codexFace = true;
     this.showAppearance = true;
     if (this.viewportWidth < 1050 && !this.settingsOpen) { this.openSettings('设置', 'appearance-toggle'); }
+    else if (this.viewportWidth >= 1050 && this.settingsOpen) { this.returnToCodexRail(); }
     if (saveFace) { this.persistAppearance(); }
+  }
+  private returnToCodexRail(): void {
+    if (this.settingsReturnFocus) { this.settingsReturnFocus.id = 'codex-close'; }
+    this.settingsOpen = false;
   }
   private canFlipToCodex(full: boolean): boolean {
     return !!this.codexWorkspace && !this.codexFace && !this.busy && !this.pending && !this.selectFieldMenu &&
@@ -3875,6 +3881,41 @@ struct Index {
     this.getUIContext().getFocusController().clearFocus();
     this.codexFace = true;
     this.showAppearance = true;
+    if (full && this.viewportWidth >= 1050) { this.returnToCodexRail(); }
+    this.persistAppearance();
+  }
+  private pluginPageActive(): boolean {
+    return this.settingsOpen && this.appearancePaneActive(true, '插件管理') && !this.settingsTransitionBusy &&
+      !this.selectFieldMenu && !this.themeView?.preview && this.foregroundSurfaceAvailable();
+  }
+  private openPluginIo(): boolean {
+    if (!this.pluginPageActive()) { return false; }
+    this.openSettings('网络与文件访问', 'settings-link:网络与文件访问');
+    return true;
+  }
+  private canOpenPluginCodex(): boolean {
+    return !!this.codexWorkspace && !this.busy && !this.pending && !this.codexFace && this.pluginPageActive();
+  }
+  private openPluginCodex(): void {
+    if (!this.canOpenPluginCodex()) { return; }
+    this.getUIContext().getFocusController().clearFocus();
+    this.codexFace = true;
+    this.showAppearance = true;
+    if (this.viewportWidth >= 1050) {
+      this.returnToCodexRail();
+    } else if (this.settingsRoutes.getAllPathName().length === 1) {
+      // The device folded after a direct launch from the desktop rail.
+      this.settingsDirectEntry = false;
+      this.settingsPage = '设置';
+      this.settingsShown = '';
+      this.settingsFocus = 'codex-close';
+      if (this.settingsReturnFocus) { this.settingsReturnFocus.id = 'appearance-toggle'; }
+      this.settingsRoutes.clear(false);
+      this.settingsRoutes.pushPath({ name: '设置' }, false);
+    } else {
+      this.settingsOpeners[this.settingsOpeners.length - 1] = 'codex-close';
+      this.popSettings();
+    }
     this.persistAppearance();
   }
   private dismissCompactCodex(): void {
@@ -5376,10 +5417,20 @@ struct Index {
     if (tipComponentIds.includes(id)) { this.loadTipDraft(this.tipTexts); }
     this.openSettings('材质 / ' + this.materialTitle(id), opener);
   }
+  private pluginMaterialTitles(): Record<string, string> {
+    return {
+      'plugin-settings': '插件与服务', 'io:permissions': '网络与文件权限', 'io:ServiceManager': 'API 服务',
+      'io:ServiceRunManager': '服务运行', 'io:HttpTaskManager': 'HTTP 任务', 'io:CredentialManager': '凭据',
+      'io:EndpointManager': '出站端点', 'io:FileTaskManager': '文件读取与校验', 'io:DirectoryTaskManager': '目录读取',
+      'io:FsWatchManager': '目录变化观察', 'plugin-library': '扩展插件', 'protection-backup': '内容保护'
+    };
+  }
   private materialTitle(id: string): string {
     if (id.startsWith('card:')) { return this.cards.find((c: CardView) => 'card:' + c.id === id)?.title ?? '卡片'; }
     if (summaryMaterialIds.includes(id)) { return this.t(id.substring('summary:'.length)) + ' · ' + this.t('概览'); }
     if (id === 'corner-tips') { return this.t('侧栏提示'); }
+    const pluginTitles = this.pluginMaterialTitles();
+    if (Object.keys(pluginTitles).includes(id)) { return this.t(pluginTitles[id]); }
     const ids = ['navigation', 'search', 'hero', 'appearance', 'daily', 'music', 'footer', 'quick', 'summary', 'empty'];
     const names = ['侧边导航', '搜索框', '首页引导', '空间外观', '此刻的小事', '随身听', '底部提示与歌词', '快捷记录', '分区摘要', '没有找到匹配的想法'];
     return this.t(names[ids.indexOf(id)] ?? id);
@@ -6799,7 +6850,10 @@ struct Index {
     return this.t(section === '灵感' ? '灵感收件箱' : section === '进行中' ? '小项目' : section === '实验' ? '实验室' : section === '收藏' ? '已收藏' : section);
   }
   private icon(section: string): number {
-    return section === '概览' ? 0xf7c4 : section === '灵感' ? 0xf126 : section === '进行中' ? 0xf091 : section === '实验' ? 0xf33d : section === '收藏' ? 0xf5cf : 0xf696;
+    return section === '概览' ? 0xf7c4 : section === '灵感' ? 0xf126 : section === '进行中' ? 0xf77d : section === '实验' ? 0xf33d : section === '收藏' ? 0xf5cf : 0xf696;
+  }
+  private summaryIcon(section: string): number {
+    return section === '进行中' ? 0xe2a4 : section === '收藏' ? 0xeee5 : this.icon(section);
   }
   private navigate(section: string): void {
     if (this.workbenchFocusedId === 'workbench-search' || this.workbenchFocusedId === 'quick-capture-input') {
@@ -7092,6 +7146,7 @@ struct Index {
               Text(this.t('杂事有序，奇想自由。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).fontColor(this.muted())
                 .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
             }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+            this.Glyph(() => 0xe402, 17, () => this.muted())
           }.width('100%')
         }.width('100%').padding({ top: 10 })
       }.width('100%').constraintSize({ minHeight: this.sidebarHeight }).justifyContent(FlexAlign.SpaceBetween)
@@ -7269,7 +7324,7 @@ struct Index {
         }
         Text(this.t('还没成形，也没关系。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(21).fontWeight(FontWeight.Medium).fontColor(this.ink()).margin({ top: 20 })
         Text(this.t('一个念头、一件小事、一个「万一呢」。\n这里是它们开始的地方。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).lineHeight(20.35).fontColor(this.muted()).margin({ top: 10 })
-        Row({ space: 10 }) { Text(this.t('记录此刻的想法')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontWeight(FontWeight.Medium).fontColor(this.accent()); this.Glyph(() => 0xe09b,  15, () => this.accent()) }
+        Row({ space: 10 }) { Text(this.t('记录此刻的想法')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontWeight(FontWeight.Medium).fontColor(this.accent()); this.Glyph(() => 0xf57a, 15, () => this.accent()) }
           .padding({ top: 5, bottom: 5 }).margin({ top: 20 }).onClick(() => this.newCard())
       }.alignItems(HorizontalAlign.Start).padding(25).width('100%').height(LayoutPolicy.wrapContent)
         .onAreaChange((_, area: Area): void => {
@@ -7317,7 +7372,7 @@ struct Index {
   PageIntro(id: string) {
     Column({ space: 18 }) {
       Row({ space: 16 }) {
-        this.Glyph(() => this.icon(this.section),  28, () => this.accent())
+        this.Glyph(() => this.summaryIcon(this.section), 28, () => this.accent())
         Text(this.t(this.introText())).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).lineHeight(21.6).fontColor(this.muted()).layoutWeight(1)
       }.width('100%')
       if (this.section !== '回收站') {
@@ -7880,17 +7935,51 @@ struct Index {
     return { margin: LengthMetrics.vp(-1), strokeWidth: LengthMetrics.vp(1.5), strokeColor: ColorMetrics.resourceColor(this.accent()) };
   }
   @Builder
-  SettingLink(icon: number, title: string, page: string, full: boolean) {
+  private FontSettingsLink(full: boolean) {
     Button({ type: ButtonType.Normal }) {
-      Row({ space: 12 }) {
-        this.Glyph(() => icon, 20, () => this.ink())
-        Text(this.t(title)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.ink()).layoutWeight(1)
-        Text('›').fontSize(24).fontColor(this.muted()).accessibilityLevel('no')
+      Row({ space: 16 }) {
+        this.Glyph(() => 0xf096, 24, () => this.ink())
+        Text(this.t('字体')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(16).fontColor(this.ink()).layoutWeight(1)
+        this.Glyph(() => 0xe15f, 24, () => this.muted())
       }.width('100%')
-    }.width('100%').height(LayoutPolicy.wrapContent).padding({ top: 14, bottom: 14 }).backgroundColor(Color.Transparent)
-      .borderRadius(this.round(10)).focusBox(this.appearanceFocusBox())
-      .id(this.appearanceControlId('settings-link:' + page, full)).accessibilityText(this.t(title))
-      .onClick(() => this.openSettings(page, 'settings-link:' + page))
+    }.width('100%').height(LayoutPolicy.wrapContent).constraintSize({ minHeight: 56 }).padding(0)
+      .margin({ top: 12 }).backgroundColor(Color.Transparent).borderRadius(this.round(10)).focusBox(this.appearanceFocusBox())
+      .id(this.appearanceControlId('settings-link:字体设置', full)).accessibilityText(this.t('字体'))
+      .onClick(() => this.openSettings('字体设置', 'settings-link:字体设置'))
+  }
+  @Builder
+  private PluginSettingsButton(full: boolean) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 16 }) {
+        this.Glyph(() => 0xf03f, 24, () => this.accent())
+        Column({ space: 2 }) {
+          Text(this.t('插件与服务')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(16)
+            .lineHeight(24).fontColor(this.ink()).width('100%')
+          Text(this.t('内置工具、扩展插件、网络与文件访问、内容保护')).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+            .fontSize(14).lineHeight(20).fontColor(this.muted()).width('100%')
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+        this.Glyph(() => 0xe15f, 24, () => this.muted())
+      }.width('100%')
+    }.width('100%').height(LayoutPolicy.wrapContent).constraintSize({ minHeight: 96 })
+      .padding({ left: 20, right: 20, top: 12, bottom: 12 }).backgroundColor(Color.Transparent)
+      .borderRadius(this.glassCorner(20, 'panel:plugin-settings')).focusBox(this.appearanceFocusBox())
+      .id(this.appearanceControlId('settings-link:插件管理', full)).accessibilityText(this.t('插件与服务'))
+      .accessibilityDescription(this.t('内置工具、扩展插件、网络与文件访问、内容保护'))
+      .onClick(() => {
+        if (this.appearancePaneActive(full) && this.settingsOpen === full && !this.settingsTransitionBusy &&
+          !this.codexFace && this.foregroundSurfaceAvailable()) {
+          this.openSettings('插件管理', 'settings-link:插件管理');
+        }
+      })
+  }
+
+  @Builder
+  private PluginSettingsLink(full: boolean) {
+    SettingsGlassPanel({ paint: this.glassPaint('panel:plugin-settings'),
+      blurRadius: this.backdropRadius(this.glassPaint('panel:plugin-settings').blur),
+      corner: this.glassCorner(20, 'panel:plugin-settings'), dark: this.dark,
+      motion: this.appearancePaneActive(full) && this.liquidMotionEnabled(),
+      panelId: this.appearanceControlId('plugin-settings-surface', full), content: (): void => { this.PluginSettingsButton(full) } })
   }
   @Builder
   ModeButtons(full: boolean) {
@@ -7941,7 +8030,7 @@ struct Index {
     Column({ space: 12 }) {
       Button({ type: ButtonType.Normal }) {
         Row({ space: 12 }) {
-          this.Glyph(() => 0xf0258, 19, () => this.accent())
+          this.Glyph(() => 0xf3f6, 19, () => this.accent())
           Column({ space: 4 }) {
             Text(this.t('界面风格')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontWeight(600).fontColor(this.ink())
             Text(this.visualStyleTitle()).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted())
@@ -8013,7 +8102,7 @@ struct Index {
     Row({ space: 8 }) {
       Button({ type: ButtonType.Normal }) {
         Row({ space: 8 }) {
-          this.Glyph(() => this.themeView.active === entry.id ? 0xe86c : 0xe40a, 16, () => this.accent())
+          this.Glyph(() => this.themeView.active === entry.id ? 0xe15a : 0xf24f, 18, () => this.accent())
           Text(entry.name).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.ink())
             .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
         }.width('100%')
@@ -8111,9 +8200,6 @@ struct Index {
             .accessibilityText(this.t('展开完整设置')).onClick(() => this.openSettings('设置', 'settings-expand'))
         }
       }.width('100%')
-      this.SettingLink(0xe87b, '插件管理', '插件管理', full)
-      this.SettingLink(0xe32a, '网络与文件访问', '网络与文件访问', full)
-      this.SettingLink(0xf0343, '内容保护', '内容保护', full)
       this.StylePicker(full)
       StyledSelectField({ theme: this.inputAppearance(), label: this.t('界面语言'), value: this.languageName(this.languageChoice()),
         options: uiLanguageChoices.map((choice: string): StyledSelectOption => ({ value: this.languageName(choice), optionKey: choice })),
@@ -8127,8 +8213,8 @@ struct Index {
         onMenuChanged: (visible: boolean): void => {
           if (this.appearancePaneActive(full)) { this.selectFieldMenuChanged('appearance-language', visible); }
         } })
-        .margin({ top: 23 })
-      this.SettingLink(0xf096, '字体', '字体设置', full)
+        .margin({ top: 16 })
+      this.FontSettingsLink(full)
       if (!this.themeOverridesMaterials()) { this.AppearanceGlass(full) }
       else { this.ComponentSettingsLink(full) }
       this.AppearanceTone(full)
@@ -8142,7 +8228,14 @@ struct Index {
   }
   @Builder
   private ComponentSettingsLink(full: boolean) {
-    Button(this.t('组件与卡片 · 独立设置'), { type: ButtonType.Normal }).width('100%').height(38).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 8 }) {
+        this.Glyph(() => 0xf0258, 16, () => this.accent())
+        Text(this.t('组件与卡片 · 独立设置')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11)
+          .fontColor(this.accent()).textAlign(TextAlign.Center).flexShrink(1)
+      }.justifyContent(FlexAlign.Center)
+    }.width('100%').height(LayoutPolicy.wrapContent).constraintSize({ minHeight: 38 }).padding(8)
+      .accessibilityText(this.t('组件与卡片 · 独立设置')).backgroundColor(Color.Transparent)
       .border({ width: this.styleEdgeWidth(), color: this.line(), radius: this.round(11) }).margin({ top: 16, bottom: 14 })
       .id(this.appearanceControlId('component-settings', full)).focusBox(this.appearanceFocusBox())
       .onClick(() => this.openSettings('组件与卡片', 'component-settings'))
@@ -8252,7 +8345,7 @@ struct Index {
         ForEach(['默认', '纯色', '纹理', '透明'], (bg: string, index: number) => {
           Button({ type: ButtonType.Normal }) {
             Row({ space: 7 }) {
-              this.Glyph(() => bg === '默认' ? 0xf7ba : bg === '纹理' ? 0xf7bc : bg === '透明' ? 0xf156 : 0xe3fa, 14,
+              this.Glyph(() => bg === '默认' ? 0xf7ba : bg === '纹理' ? 0xf7bc : bg === '透明' ? 0xf156 : 0xef53, 14,
                 () => this.canvasBackground === bg ? this.accent() : this.muted())
               Text(this.t(bg)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10)
                 .fontColor(this.canvasBackground === bg ? this.accent() : this.muted()).textAlign(TextAlign.Center)
@@ -8481,7 +8574,8 @@ struct Index {
   }
   private materialIds(): string[] {
     const legacySummary = this.materials.some((m: MaterialChoice) => m.follow === 'summary') ? ['summary'] : [];
-    return Array.from(new Set<string>(['navigation', 'search', 'hero', 'appearance', 'corner-tips', 'daily', 'music', 'footer', 'quick', ...summaryMaterialIds, ...legacySummary, 'empty',
+    return Array.from(new Set<string>(['navigation', 'corner-tips', 'search', 'hero', 'quick', 'appearance',
+      ...Object.keys(this.pluginMaterialTitles()), 'daily', 'music', 'footer', 'empty', ...summaryMaterialIds, ...legacySummary,
       ...this.cards.filter((c: CardView) => !c.deleted).map((c: CardView) => 'card:' + c.id), ...this.materials.map((m: MaterialChoice) => m.id)]));
   }
   private materialCatalogIds(): string[] {
@@ -9122,15 +9216,84 @@ struct Index {
       .hideNavBar(true).mode(NavigationMode.Stack).backgroundColor(Color.Transparent)
       .width('100%').height('100%').navDestination(this.SettingsPage)
   }
+  private settingsTitle(page: string): string {
+    if (page.startsWith('材质 /')) { return this.materialTitle(this.materialDraft.id); }
+    return this.t(page === '插件管理' ? '插件与服务' : page === '字体设置' ? '字体' : page);
+  }
+  private ioPanelStyles(): Record<string, IoPanelStyle> {
+    const styles: Record<string, IoPanelStyle> = {};
+    const motion = this.appearancePaneActive(true, '网络与文件访问') && this.liquidMotionEnabled();
+    for (const id of Object.keys(this.pluginMaterialTitles())) {
+      if (!id.startsWith('io:')) { continue; }
+      const paint = this.glassPaint('panel:' + id);
+      styles[id.substring(3)] = { paint, blurRadius: this.backdropRadius(paint.blur), dark: this.dark, motion };
+    }
+    return styles;
+  }
+  @Builder
+  private PluginLibraryPanel(page: string) {
+    Column({ space: 12 }) {
+      PluginLibrary({ libraryScope: this.libraryScope, changesWatch: this.changesWatch,
+        changeFieldsUseSystemKeyboard: this.viewportWidth < 1050, allowIo: this.pluginPageActive(),
+        onOpenIo: (): boolean => this.openPluginIo(),
+        foreground: this.foreground && this.appearancePaneActive(true, page), locale: this.locale, ink: this.ink(),
+        muted: this.muted(), accent: this.accent(), line: this.line(), surface: this.surface(),
+        radius: this.round(11), fontFamily: this.fontFamily || 'HarmonyOS Sans' })
+      Divider().color(this.line())
+      this.ThemeSettings(true, page)
+    }.width('100%').padding(19)
+  }
+
+  @Builder
+  private ProtectionPanel(page: string) {
+    Column({ space: 12 }) {
+      Row({ space: 8 }) {
+        this.Glyph(() => 0xf0343, 16, () => this.ink())
+        Text(this.t('内容保护')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13)
+          .fontWeight(600).fontColor(this.ink()).layoutWeight(1)
+      }.width('100%')
+      LibraryProtection({ foreground: this.foreground && this.appearancePaneActive(true, page),
+        locale: this.locale, ink: this.ink(), muted: this.muted(), accent: this.accent(), line: this.line(),
+        edgeWidth: this.styleEdgeWidth(), controlRadius: this.round(12), fontFamily: this.fontFamily || 'HarmonyOS Sans',
+        appearanceForBackup: (): Promise<LibraryBackupAppearance | undefined> => this.appearanceForBackup() })
+    }.width('100%').padding(19)
+  }
+
+  @Builder
+  private PluginSettings(page: string) {
+    if (this.codexWorkspace) {
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: 16 }) {
+          this.Glyph(() => 0xf04f6, 24, () => this.ink())
+          Text(this.t('Codex 交互卡片')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(16)
+            .fontColor(this.ink()).layoutWeight(1)
+        }.width('100%')
+      }.width('100%').height(LayoutPolicy.wrapContent).constraintSize({ minHeight: 56 })
+        .padding({ left: 16, right: 16, top: 8, bottom: 8 }).backgroundColor(Color.Transparent)
+        .focusBox(this.appearanceFocusBox()).accessibilityText(this.t('Codex 交互卡片'))
+        .id('plugin-codex-open').enabled(this.canOpenPluginCodex()).onClick(() => this.openPluginCodex())
+    }
+    SettingsGlassPanel({ paint: this.glassPaint('panel:plugin-library'),
+      blurRadius: this.backdropRadius(this.glassPaint('panel:plugin-library').blur),
+      corner: this.glassCorner(20, 'panel:plugin-library'), dark: this.dark,
+      motion: this.appearancePaneActive(true, page) && this.liquidMotionEnabled(),
+      panelId: 'plugin-library-surface', content: (): void => { this.PluginLibraryPanel(page) } })
+    SettingsGlassPanel({ paint: this.glassPaint('panel:protection-backup'),
+      blurRadius: this.backdropRadius(this.glassPaint('panel:protection-backup').blur),
+      corner: this.glassCorner(20, 'panel:protection-backup'), dark: this.dark,
+      motion: this.appearancePaneActive(true, page) && this.liquidMotionEnabled(),
+      panelId: 'protection-backup', content: (): void => { this.ProtectionPanel(page) } })
+  }
   @Builder
   Settings(page: string) {
     Stack({ alignContent: Alignment.Top }) {
       Column() {
         Row({ space: 8 }) {
-          Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf572, 24, () => this.ink()) }
-            .width(48).height(48).backgroundColor(Color.Transparent).accessibilityText(this.t('返回'))
+          Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xe092, 24, () => this.ink()) }
+            .width(48).height(48).padding(0).backgroundColor(Color.Transparent)
+            .accessibilityText(this.t(page === '设置' ? '返回工作台' : '返回'))
             .id(this.appearanceControlId('settings-back', true, page)).onClick(() => this.backSettings())
-          Text(page.startsWith('材质 /') ? this.materialTitle(this.materialDraft.id) : this.t(page))
+          Text(this.settingsTitle(page)).id(this.appearanceControlId('settings-title', true, page))
             .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(18).fontColor(this.ink()).fontWeight(600)
             .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
         }.width('100%').padding({ top: 12, bottom: 12 })
@@ -9145,33 +9308,16 @@ struct Index {
             Column({ space: 20 }) {
               if (page === '设置') {
                 this.Appearance(true)
+                this.PluginSettingsLink(true)
                 this.DailyPanel(true)
                 if (!this.textureVideoView.audible) { this.MusicPanel(true) }
-                this.Quote()
-              } else if (page === '插件管理' || page === '网络与文件访问') {
-                Column({ space: 12 }) {
-                  PluginLibrary({ ioMode: page === '网络与文件访问', libraryScope: this.libraryScope,
-                    changesWatch: this.changesWatch, changeFieldsUseSystemKeyboard: this.viewportWidth < 1050,
-                    foreground: this.foreground && this.appearancePaneActive(true, page), locale: this.locale, ink: this.ink(), muted: this.muted(),
-                    accent: this.accent(), line: this.line(), surface: this.surface(),
-                    radius: this.round(11), fontFamily: this.fontFamily || 'HarmonyOS Sans' })
-                  if (page === '插件管理') {
-                    Divider().color(this.line())
-                    this.ThemeSettings(true, page)
-                  }
-                }.width('100%').padding(19).borderRadius(this.glassCorner(22, 'panel:appearance'))
-                  .backdropBlur(this.backdropRadius(this.glassPaint('panel:appearance').blur)).linearGradient(this.glassPaint('panel:appearance').gradient)
-                  .border(this.glassBorder('appearance'))
-              } else if (page === '内容保护') {
-                Column() {
-                  LibraryProtection({ foreground: this.foreground && this.appearancePaneActive(true, page),
-                    locale: this.locale, ink: this.ink(), muted: this.muted(),
-                    accent: this.accent(), line: this.line(), edgeWidth: this.styleEdgeWidth(), controlRadius: this.round(12),
-                    fontFamily: this.fontFamily || 'HarmonyOS Sans',
-                    appearanceForBackup: (): Promise<LibraryBackupAppearance | undefined> => this.appearanceForBackup() })
-                }.width('100%').padding(19).borderRadius(this.glassCorner(22, 'panel:appearance'))
-                  .backdropBlur(this.backdropRadius(this.glassPaint('panel:appearance').blur)).linearGradient(this.glassPaint('panel:appearance').gradient)
-                  .border(this.glassBorder('appearance'))
+              } else if (page === '插件管理') {
+                this.PluginSettings(page)
+              } else if (page === '网络与文件访问') {
+                PluginLibrary({ ioMode: true, libraryScope: this.libraryScope, ioPanels: this.ioPanelStyles(),
+                  foreground: this.foreground && this.appearancePaneActive(true, page), locale: this.locale, ink: this.ink(),
+                  muted: this.muted(), accent: this.accent(), line: this.line(), surface: this.surface(),
+                  radius: this.round(12), fontFamily: this.fontFamily || 'HarmonyOS Sans' })
               } else if (page.startsWith('材质 /')) {
                 if (this.tipSettingsRoute(page)) {
                   SettingsGlassPanel({ paint: this.glassPaint(), blurRadius: this.backdropRadius(this.glassPaint().blur),
@@ -9186,11 +9332,11 @@ struct Index {
                 }
               }
               else if (page === '字体设置') { this.FontSettings() }
-              if (page !== '内容保护' && page !== '设置' && page !== '插件管理' && page !== '网络与文件访问' &&
+              if (page !== '设置' && page !== '插件管理' && page !== '网络与文件访问' &&
                 !this.tipSettingsRoute(page)) {
                 this.AppearanceState(true, page)
               }
-            }.padding({ bottom: 24 }).width('100%')
+            }.padding({ bottom: 20 }).width('100%')
           }.layoutWeight(1).scrollBar(BarState.Off).width('100%').align(Alignment.TopStart)
             .id(this.appearanceControlId('settings-scroll', true, page)).onDidScroll(() => this.rememberSettingsScroll(page))
         }
@@ -10834,6 +10980,7 @@ struct Index {
     Scroll() {
       Column({ space: 20 }) {
         this.Appearance()
+        this.PluginSettingsLink(false)
         this.DailyPanel()
         if (!this.textureVideoView.audible) { this.MusicPanel() }
         this.Quote()
