@@ -77,6 +77,9 @@ fn count(request: &Request) -> usize {
 fn fits(request: &Request) -> bool {
     count(request) <= MAX_RUN && query_v2_codec::encode_request(request).is_ok()
 }
+fn filter_fits(request: &Request) -> bool {
+    count(request) <= MAX_RUN && query_v2_codec::filter_fits_budget(request)
+}
 fn merge(
     backend: &mut impl Backend,
     sort: &str,
@@ -185,8 +188,12 @@ pub fn execute(conditions: &Conditions, backend: &mut impl Backend) -> Result<Ve
         let Request::Filter { candidates, .. } = &mut request else {
             unreachable!()
         };
+        // The condition check, sort_key and ascending IDs above validate
+        // each addition before any previous batch is dispatched. Only recheck
+        // size here. invoke still validates the entire request, and lookahead
+        // stays exactly one candidate for archived V2 transcripts.
         candidates.push(candidate.clone());
-        if !fits(&request) {
+        if !filter_fits(&request) {
             let Request::Filter { candidates, .. } = &mut request else {
                 unreachable!()
             };
@@ -203,7 +210,7 @@ pub fn execute(conditions: &Conditions, backend: &mut impl Backend) -> Result<Ve
                 },
                 candidates: vec![candidate.clone()],
             };
-            if !fits(&request) {
+            if !filter_fits(&request) {
                 return Err("card exceeds query request budget".into());
             }
         }

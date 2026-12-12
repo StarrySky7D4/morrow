@@ -6,7 +6,7 @@ import 'package:morrow_studio/main.dart' show Idea;
 import 'package:morrow_studio/plugins/workbench_backend.dart';
 import 'package:morrow_studio/plugins/workbench_native.dart';
 
-/// Deterministic inputs. Each run owns a new library and never opens an old one.
+/// Deterministic inputs. The normal run always creates a new empty library.
 class NativeScaleFixture {
   NativeScaleFixture._(
     this.parent,
@@ -70,6 +70,49 @@ class NativeScaleFixture {
     final root = await parent.createTemp('morrow-c10-$cards-');
     final library = await root.createTemp('library-');
     onCreated(root);
+    return _measure(root, library, open);
+  }
+
+  /// Only accept the one-use handoff from tool/profile_scale_queries.py.
+  /// The original library path is never passed to the host.
+  Future<Map<String, Object>> runPreparedCopy(
+    Future<RustWorkbench> Function(Directory) open, {
+    required String ticket,
+  }) async {
+    if (supervisor == null || !RegExp(r'^[0-9a-f]{32}$').hasMatch(ticket)) {
+      throw ArgumentError('Expected a supervised scale copy ticket');
+    }
+    final library = Directory('${parent.path}/query-copy-$ticket').absolute;
+    final db = File('${library.path}/workbench.db');
+    final key = File('${db.path}.audit-key');
+    final handoff = jsonDecode(
+      await File('${parent.path}/copy.json').readAsString(),
+    );
+    if (handoff['ticket'] != ticket ||
+        handoff['cards'] != cards ||
+        handoff['database_bytes'] != await db.length() ||
+        await db.length() == 0 ||
+        await key.length() == 0 ||
+        !await Directory('${library.path}/plugin-manager').exists()) {
+      throw StateError('Missing or inconsistent scale copy');
+    }
+    for (final entry in <FileSystemEntity>[parent, library, db, key]) {
+      if (File(await entry.resolveSymbolicLinks()).uri.normalizePath() !=
+          File(entry.absolute.path).uri.normalizePath()) {
+        throw StateError('Redirected scale copy');
+      }
+    }
+    // An interrupted or unsuccessful run still consumes its ticket.
+    await File('${parent.path}/claimed').create(exclusive: true);
+    return _measure(parent, library, open, ticket: ticket);
+  }
+
+  Future<Map<String, Object>> _measure(
+    Directory root,
+    Directory library,
+    Future<RustWorkbench> Function(Directory) open, {
+    String? ticket,
+  }) async {
     final db = File('${library.path}/workbench.db');
     final journal = File('${root.path}/progress.jsonl');
     final queries = <Map<String, Object>>[];
@@ -81,6 +124,7 @@ class NativeScaleFixture {
       'requested_migrations': migrations,
       'created_cards': 0,
       'migrated_cards': 0,
+      if (ticket != null) 'copied_cards': cards,
       'queries': queries,
       'queries_passed': false,
       'library_ready': false,
@@ -128,8 +172,7 @@ class NativeScaleFixture {
       }
     }
 
-    try {
-      await log({'library': library.path, 'requested_cards': cards});
+    Future<void> seed() async {
       final writer = await timed('initial_open', () => open(library));
       await withClose(writer, 'writer_close', () async {
         if (!writer.writable) throw StateError('Host is not writable');
@@ -208,8 +251,17 @@ class NativeScaleFixture {
       final bytes = await db.length();
       if (bytes == 0) throw StateError('Empty fixture database');
       result['database_bytes_after_seed'] = bytes;
+    }
+
+    try {
+      await log({'library': library.path, 'requested_cards': cards});
+      if (ticket == null) await seed();
+      final sizeKey = ticket == null
+          ? 'database_bytes_after_seed'
+          : 'database_bytes_after_copy';
+      if (ticket != null) result[sizeKey] = await db.length();
       result['library_ready'] = true;
-      await log({'library_ready': true, 'database_bytes_after_seed': bytes});
+      await log({'library_ready': true, sizeKey: result[sizeKey]!});
 
       // Each width gets a new host process. OS caches are never purged.
       // The second query has a fresh identity to avoid historical replay.
@@ -218,7 +270,7 @@ class NativeScaleFixture {
         await withClose(reader, '$width-close', () async {
           for (final pass in ['first', 'warm']) {
             phase = '$width-$pass';
-            final sample = await _query(reader, width, pass);
+            final sample = await _query(reader, width, pass, ticket);
             queries.add(sample);
             await log(sample);
             if (sample['status'] != 'ok') break;
@@ -248,9 +300,11 @@ class NativeScaleFixture {
     RustWorkbench host,
     String width,
     String pass,
+    String? ticket,
   ) async {
     final narrow = width == 'narrow';
-    final operation = 'c10-$width-$pass';
+    final prefix = ticket == null ? 'c10' : 'c10-$ticket';
+    final operation = '$prefix-$width-$pass';
     final sample = <String, Object>{
       'operation': operation,
       'width': width,

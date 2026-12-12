@@ -48,6 +48,21 @@ fn frame(
 }
 pub fn encode_request(request: &Request) -> Result<Vec<u8>, &'static str> {
     query_v2::validate_request(request)?;
+    encode_wire(request)
+}
+
+/// Size probe only, for schedulers that already validated each candidate,
+/// condition and ID order. This never returns unchecked bytes. Before
+/// dispatch or replay, callers must still use the full encode_request.
+pub fn filter_fits_budget(request: &Request) -> bool {
+    matches!(request, Request::Filter { .. })
+        && query_v2::input_budget(request).is_ok()
+        && encode_wire(request).is_ok()
+}
+
+// Keep the real Cap'n Proto segment table, padding and far pointers in
+// budget decisions. A sum of logical field lengths can undercount them.
+fn encode_wire(request: &Request) -> Result<Vec<u8>, &'static str> {
     let mut message = Builder::new_default();
     {
         let mut out = message.init_root::<wire::request::Builder>();

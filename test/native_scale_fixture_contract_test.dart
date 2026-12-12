@@ -327,4 +327,99 @@ void main() {
     expect(host.opened, hasLength(2));
     expect(host.operations.last, 'c10-narrow-first');
   });
+
+  group('one-use supervised copy', () {
+    const ticket = '1234567890abcdef1234567890abcdef';
+    late Directory copy;
+    late _Host host;
+    late NativeScaleFixture fixture;
+
+    Future<RustWorkbench> open(Directory library) async {
+      expect(library.absolute.uri, copy.absolute.uri);
+      expect(host.closes, host.opened.length);
+      host.opened.add(library.path);
+      return host;
+    }
+
+    setUp(() async {
+      host = _Host();
+      await run(host);
+      host.operations.clear();
+      host.opened.clear();
+      host.closes = 0;
+      root = await sentinel.parent.createTemp('queries-');
+      root = Directory(await root.resolveSymbolicLinks());
+      env['MORROW_SCALE_PARENT'] = root.path;
+      env['MORROW_WORKBENCH_SUPERVISOR'] = 'stub';
+      fixture = NativeScaleFixture.fromEnvironment(env);
+      copy = await Directory('${root.path}/query-copy-$ticket').create();
+      await Directory('${copy.path}/plugin-manager').create();
+      await File('${copy.path}/workbench.db').writeAsBytes([1]);
+      await File('${copy.path}/workbench.db.audit-key').writeAsBytes([2]);
+      await File('${root.path}/copy.json').writeAsString(
+        jsonEncode({'ticket': ticket, 'cards': 3, 'database_bytes': 1}),
+      );
+    });
+
+    test('no reseed, unique operations, exact results and no reuse', () async {
+      final result = await fixture.runPreparedCopy(open, ticket: ticket);
+      expect(result, await report());
+      expect(result['queries_passed'], isTrue);
+      expect(result['copied_cards'], 3);
+      expect(result['created_cards'], 0);
+      expect(result.containsKey('save_ms'), isFalse);
+      expect(host.operations, [
+        for (final width in ['narrow', 'wide'])
+          for (final pass in ['first', 'warm']) 'c10-$ticket-$width-$pass',
+      ]);
+      expect(host.closes, 2);
+      await expectLater(
+        fixture.runPreparedCopy(open, ticket: ticket),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(host.opened, hasLength(2));
+      expect(await report(), result);
+    });
+
+    test('lost response consumes ticket and stops all queries', () async {
+      host.failNarrow = true;
+      final result = await fixture.runPreparedCopy(open, ticket: ticket);
+      expect(result['queries_passed'], isFalse);
+      expect(host.operations, ['c10-$ticket-narrow-first']);
+      expect((result['queries'] as List).single['status'], 'unknown');
+      expect(host.closes, 1);
+      await expectLater(
+        fixture.runPreparedCopy(open, ticket: ticket),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(host.opened, hasLength(1));
+    });
+
+    test('invalid ticket or missing copy cannot open an empty DB', () async {
+      await expectLater(
+        fixture.runPreparedCopy(open, ticket: '../old'),
+        throwsArgumentError,
+      );
+      await File('${copy.path}/workbench.db').writeAsBytes([]);
+      await expectLater(
+        fixture.runPreparedCopy(open, ticket: ticket),
+        throwsStateError,
+      );
+      expect(host.opened, isEmpty);
+    });
+
+    test('open failure is retained without reporting a query', () async {
+      await expectLater(
+        fixture.runPreparedCopy(
+          (_) async => throw StateError('open failed'),
+          ticket: ticket,
+        ),
+        throwsStateError,
+      );
+      final result = await report();
+      expect(result['failed_phase'], 'narrow_open');
+      expect(result['queries'], isEmpty);
+      expect(result['queries_passed'], isFalse);
+    });
+  }, skip: !Platform.isWindows);
 }
