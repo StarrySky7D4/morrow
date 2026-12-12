@@ -73,6 +73,7 @@ import 'workbench_device_files.dart';
 import 'theme_package_import.dart';
 import 'workbench_channel_native.dart';
 import 'workbench_channel_supervised.dart';
+import 'workbench_frame_buffer.dart';
 import 'workbench_supervision.dart';
 import 'package:morrow_plugin_ui/online.dart';
 import 'studio_native.dart';
@@ -728,7 +729,7 @@ class RustWorkbench
   final _sessionPreviewFiles = <String>{};
   final _draftInputFiles = <String>{};
   final _importAliases = <String, Set<String>>{};
-  final _buffer = <int>[];
+  final _buffer = WorkbenchFrameBuffer();
   Completer<Uint8List>? _response;
   int _responseFrameCap = 256 * 1024;
   Object? _failure;
@@ -2552,7 +2553,6 @@ class RustWorkbench
   void _fail(Object error) {
     _failure ??= error;
     _agentSessions?.dispose();
-    _buffer.fillRange(0, _buffer.length, 0);
     _buffer.clear();
     final pending = _response;
     _response = null;
@@ -2567,26 +2567,23 @@ class RustWorkbench
         _fail(const FormatException('内容服务消息过大'));
         return;
       }
-      _buffer.addAll(bytes);
-      if (_buffer.length < 4) return;
-      final size = ByteData.sublistView(
-        Uint8List.fromList(_buffer.take(4).toList()),
-      ).getUint32(0, Endian.little);
-      if (size == 0 || size > cap || _buffer.length > cap + 4) {
-        _fail(const FormatException('内容服务消息过大'));
+      int consumed;
+      try {
+        consumed = _buffer.append(bytes, 0, cap, '内容服务消息过大');
+      } on FormatException catch (error) {
+        _fail(error);
         return;
       }
-      if (_buffer.length < size + 4) return;
-      if (_buffer.length != size + 4 || _response == null) {
+      if (consumed != bytes.length ||
+          (_response == null && _buffer.isNotEmpty)) {
         _fail(const FormatException('内容服务响应顺序错误'));
         return;
       }
-      final reply = Uint8List(size)..setRange(0, size, _buffer, 4);
-      _buffer.fillRange(0, _buffer.length, 0);
-      _buffer.clear();
+      final reply = _buffer.take();
+      if (reply == null) return;
       final pending = _response!;
       _response = null;
-      pending.complete(reply);
+      pending.complete(reply.bytes);
     } finally {
       // Process stdout has one subscriber. Erase writable delivered chunks after
       // copying them; immutable runtime-owned chunks cannot be guaranteed wiped.

@@ -21,6 +21,14 @@ final class Peer implements WorkbenchChannel {
   bool failSend = false;
   bool includeCard = false, deleted = false;
   final actions = <host.Action>[];
+  final chunks = <Uint8List>[];
+  void Function(Uint8List)? onReply;
+
+  void deliver(Uint8List chunk) {
+    chunks.add(chunk);
+    frames.add(chunk);
+  }
+
   @override
   Stream<List<int>> get output => frames.stream;
   @override
@@ -84,9 +92,13 @@ final class Peer implements WorkbenchChannel {
     final frame = Uint8List(body.length + 4);
     ByteData.sublistView(frame).setUint32(0, body.length, Endian.little);
     frame.setRange(4, frame.length, body);
+    if (onReply case final sendReply?) {
+      sendReply(frame);
+      return;
+    }
     // Splits the length header as well as the body across distinct deliveries.
     for (final bounds in [(0, 2), (2, 9), (9, frame.length)]) {
-      frames.add(Uint8List.fromList(frame.sublist(bounds.$1, bounds.$2)));
+      deliver(frame.sublist(bounds.$1, bounds.$2));
     }
   }
 
@@ -101,6 +113,92 @@ final class Peer implements WorkbenchChannel {
 }
 
 void main() {
+  test('split headers, whole replies and split bodies release input', () async {
+    final peer = Peer();
+    final owner = await RustWorkbench.connect(peer);
+    try {
+      peer.onReply = peer.deliver;
+      expect((await owner.pluginState()).revision, peer.revision);
+      peer.onReply = (frame) {
+        peer.deliver(Uint8List.sublistView(frame, 0, 4));
+        peer.deliver(Uint8List.sublistView(frame, 4, 5));
+        peer.deliver(Uint8List.sublistView(frame, 5));
+      };
+      final record = await owner.versionedContent.read('card');
+      expect(record.revision, peer.revision);
+      expect(peer.chunks, hasLength(7));
+      expect(peer.chunks, everyElement(everyElement(0)));
+    } finally {
+      await owner.close();
+    }
+  });
+
+  void rejectReply(
+    String name,
+    void Function(Peer, Uint8List) deliver, {
+    Matcher? error,
+  }) {
+    test('$name fences the channel without replay', () async {
+      final peer = Peer();
+      final owner = await RustWorkbench.connect(peer);
+      peer.onReply = (frame) => deliver(peer, frame);
+      try {
+        for (var i = 0; i < 2; i++) {
+          await expectLater(
+            owner.versionedContent.read('card'),
+            error ?? throwsFormatException,
+          );
+        }
+        expect(owner.knownContentRevision('card'), isNull);
+        expect(peer.actions, [
+          host.Action.pageVersioned,
+          host.Action.readVersioned,
+        ]);
+        expect(peer.chunks, everyElement(everyElement(0)));
+      } finally {
+        await owner.close();
+      }
+      expect(peer.closes, 1);
+    });
+  }
+
+  rejectReply('trailing data', (peer, frame) {
+    peer.deliver(Uint8List.fromList([...frame, 1]));
+  });
+  rejectReply('oversized length', (peer, _) {
+    // 256 KiB + 1, split before the high bytes.
+    peer.deliver(Uint8List.fromList([1, 0]));
+    peer.deliver(Uint8List.fromList([4, 0]));
+  });
+  rejectReply('zero length', (peer, _) => peer.deliver(Uint8List(4)));
+  rejectReply('mid-body EOF', (peer, frame) {
+    peer.deliver(frame.sublist(0, frame.length - 1));
+    unawaited(peer.closeInput());
+  }, error: throwsStateError);
+
+  for (final partial in [true, false]) {
+    final label = partial ? 'header byte' : 'frame';
+    test('unsolicited $label fences before the next send', () async {
+      final peer = Peer();
+      late Uint8List extra;
+      peer.onReply = (frame) {
+        extra = partial ? Uint8List.fromList([1]) : frame.sublist(0);
+        peer.deliver(frame);
+      };
+      final owner = await RustWorkbench.connect(peer);
+      try {
+        peer.deliver(extra);
+        // Drain the idle output delivery before scheduling the next request.
+        await Future<void>.delayed(Duration.zero);
+        await expectLater(owner.pluginState(), throwsFormatException);
+        expect(peer.actions, [host.Action.pageVersioned]);
+        expect(peer.chunks, everyElement(everyElement(0)));
+      } finally {
+        await owner.close();
+      }
+    });
+  }
+
   test(
     'stable workspace revisions publish once and preserve tombstones',
     () async {
