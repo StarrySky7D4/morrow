@@ -11,6 +11,9 @@ use prost::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
+#[cfg(not(target_arch = "wasm32"))]
+mod pipeline;
+mod reuse;
 mod proto {
     include!(concat!(env!("OUT_DIR"), "/morrow.evidence_storage.v1.rs"));
 }
@@ -221,7 +224,7 @@ fn read_container(
     id: [u8; 32],
     verified: Option<&mut VerifiedChunks>,
 ) -> Result<Option<Vec<u8>>> {
-    assemble(connection, id, verified)?
+    assemble(connection, id, verified, &mut reuse::Scratch::default())?
         .map(Assembled::check)
         .transpose()
 }
@@ -235,20 +238,24 @@ struct Assembled {
 }
 
 impl Assembled {
-    fn check(self) -> Result<Vec<u8>> {
+    fn check_digest(&self) -> Result<()> {
         if Sha256::digest(&self.bytes).as_slice() != self.expected {
             return Err(Error::Integrity);
         }
+        Ok(())
+    }
+
+    fn check(self) -> Result<Vec<u8>> {
+        self.check_digest()?;
         Ok(self.bytes)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn scan(self, version: i64, decoder: &mut EvidenceDecoder) -> Result<Checked> {
-        let id = self.id;
-        let bytes = self.check()?;
+    fn scan(&self, version: i64, decoder: &mut EvidenceDecoder) -> Result<Checked> {
+        self.check_digest()?;
         Ok(Checked {
-            id,
-            cost: scan_cost(&bytes, id, version, decoder),
+            id: self.id,
+            cost: scan_cost(&self.bytes, self.id, version, decoder),
         })
     }
 }
@@ -257,6 +264,7 @@ fn assemble(
     connection: &Connection,
     id: [u8; 32],
     mut verified: Option<&mut VerifiedChunks>,
+    scratch: &mut reuse::Scratch,
 ) -> Result<Option<Assembled>> {
     let Some(raw) = bounded_payload(
         connection,
@@ -273,7 +281,7 @@ fn assemble(
     ))?;
     let mut rows = sql(statement.query([id.as_slice()]))?;
     let mut count = 0usize;
-    let mut container = Vec::with_capacity(recipe.container_length as usize);
+    scratch.begin(recipe.container_length as usize);
     while let Some(row) = sql(rows.next())? {
         let ordinal: i64 = sql(row.get(0))?;
         let id = sql(row.get_ref(1))?
@@ -286,33 +294,28 @@ fn assemble(
             return Err(Error::Integrity);
         }
         let key = digest(id)?;
-        let expected = (recipe.container_length as usize - container.len()).min(CHUNK_BYTES);
         if let Some(bytes) = verified.as_deref().and_then(|cache| cache.get(&key)) {
-            if bytes.len() != expected {
-                return Err(Error::Integrity);
-            }
-            container.extend_from_slice(bytes);
+            scratch.put(count, Some(key), bytes)?;
             count += 1;
             continue;
         }
         let bytes = chunk(connection, key)?.ok_or(Error::Integrity)?;
-        if bytes.len() != expected {
-            return Err(Error::Integrity);
-        }
-        container.extend_from_slice(&bytes);
         if let Some(cache) = verified.as_deref_mut()
             && cache.len() < MAX_VERIFIED_CHUNKS
         {
+            scratch.put(count, Some(key), &bytes)?;
             cache.insert(key, bytes.into_boxed_slice());
+        } else {
+            scratch.put(count, None, &bytes)?;
         }
         count += 1;
     }
-    if count != recipe.chunk_sha256.len() || container.len() != recipe.container_length as usize {
+    if count != recipe.chunk_sha256.len() {
         return Err(Error::Integrity);
     }
     Ok(Some(Assembled {
         id,
-        bytes: container,
+        bytes: scratch.finish()?,
         expected: digest(&recipe.container_sha256)?,
     }))
 }
@@ -428,17 +431,28 @@ pub(super) fn verify(connection: &Connection, visit: impl FnMut([u8; 32], usize)
         return Err(Error::Integrity);
     }
     let version: i64 = sql(connection.query_row("PRAGMA user_version", [], |r| r.get(0)))?;
-    // Small libraries and Web retain the sequential path. Each native batch
-    // owns at most two bounded containers; there is no library-sized queue.
+    // Small libraries and Web retain the sequential path. On larger systems
+    // the SQL owner can read ahead one pair during this immutable scan.
     #[cfg(not(target_arch = "wasm32"))]
     let batch_size = {
         let count: i64 =
             sql(connection.query_row("SELECT count(*) FROM task_evidence", [], |r| r.get(0)))?;
-        if count >= 8 && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 2) {
-            2
-        } else {
-            1
+        let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
+        if count >= 128
+            && cpus >= 5
+            && version == super::SCHEMA_VERSION
+            && pipeline::stable_tables(connection)
+        {
+            let mut visit = visit;
+            return scan_rows(connection, |next, unchanged| {
+                if let Some(outcome) = pipeline::run(version, &mut *next, unchanged, &mut visit) {
+                    return outcome;
+                }
+                // Thread startup failed before the first row was requested.
+                with_verifier(version, 2, |v| v.scan_pairs(next, &mut visit))
+            });
         }
+        if count >= 8 && cpus >= 2 { 2 } else { 1 }
     };
     #[cfg(target_arch = "wasm32")]
     let batch_size = 1;
@@ -447,17 +461,32 @@ pub(super) fn verify(connection: &Connection, visit: impl FnMut([u8; 32], usize)
     })
 }
 
+type NextRow<'a> = dyn FnMut(&mut reuse::Scratch) -> Result<Option<Assembled>> + 'a;
+
 fn verify_rows(
     connection: &Connection,
     verifier: &mut BatchVerifier,
     mut visit: impl FnMut([u8; 32], usize),
+) -> Result<()> {
+    scan_rows(connection, |next, _| verifier.scan_pairs(next, &mut visit))
+}
+
+fn scan_rows(
+    connection: &Connection,
+    scan: impl FnOnce(&mut NextRow<'_>, &dyn Fn() -> Result<()>) -> Result<()>,
 ) -> Result<()> {
     let mut verified = VerifiedChunks::new();
     let changes = connection.total_changes();
     let memoize = stable_chunks(connection);
     let mut statement = sql(connection.prepare("SELECT digest FROM task_evidence"))?;
     let mut rows = sql(statement.query([]))?;
-    let mut next = || -> Result<Option<Assembled>> {
+    let unchanged = || {
+        if memoize && (connection.is_autocommit() || connection.total_changes() != changes) {
+            return Err(Error::Integrity);
+        }
+        Ok(())
+    };
+    let mut next = |scratch: &mut reuse::Scratch| -> Result<Option<Assembled>> {
         let Some(row) = sql(rows.next())? else {
             return Ok(None);
         };
@@ -466,20 +495,13 @@ fn verify_rows(
                 .as_blob()
                 .map_err(|_| Error::Integrity)?,
         )?;
-        if memoize && (connection.is_autocommit() || connection.total_changes() != changes) {
-            return Err(Error::Integrity);
-        }
+        unchanged()?;
         let cache = memoize.then_some(&mut verified);
-        let assembled = assemble(connection, id, cache)?.ok_or(Error::Integrity)?;
+        let assembled = assemble(connection, id, cache, scratch)?.ok_or(Error::Integrity)?;
         Ok(Some(assembled))
     };
-    while let Some(first) = next()? {
-        verifier.verify_next(first, &mut next, &mut visit)?;
-    }
-    if memoize && (connection.is_autocommit() || connection.total_changes() != changes) {
-        return Err(Error::Integrity);
-    }
-    Ok(())
+    scan(&mut next, &unchanged)?;
+    unchanged()
 }
 
 // A physical error in either row precedes both decode errors, exactly
@@ -572,6 +594,18 @@ fn with_verifier<T>(
 }
 
 impl BatchVerifier {
+    fn scan_pairs(
+        &mut self,
+        source: &mut NextRow<'_>,
+        visit: &mut impl FnMut([u8; 32], usize),
+    ) -> Result<()> {
+        let mut next = || source(&mut reuse::Scratch::default());
+        while let Some(first) = next()? {
+            self.verify_next(first, &mut next, visit)?;
+        }
+        Ok(())
+    }
+
     fn verify_next(
         &mut self,
         first: Assembled,

@@ -500,6 +500,8 @@ pub(crate) struct EvidenceDecoder {
     previous: Option<Package>,
     #[cfg(any(not(target_arch = "wasm32"), feature = "web-storage"))]
     prefix: envelope::PrefixHash,
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-storage"))]
+    raw_buffer: Vec<u8>,
 }
 
 fn checked_layout(raw: &[u8], digest: [u8; 32], expected: [u8; 32]) -> Result<Layout<'_>> {
@@ -523,8 +525,15 @@ impl EvidenceDecoder {
     /// Preflight already checked every wire type, length and duplicate.
     #[cfg(any(not(target_arch = "wasm32"), feature = "web-storage"))]
     pub(crate) fn scan(&mut self, container: &[u8], expected: [u8; 32]) -> Result<Scan> {
-        let (raw, digest) =
-            envelope::unpack_with_digest(MAGIC, container, MAX_RAW_BYTES, Some(&mut self.prefix))?;
+        // Transfer ownership so every error drops the working buffer, including
+        // a temporary large allocation that passed the envelope checks.
+        let (raw, digest) = envelope::unpack_reusing(
+            MAGIC,
+            container,
+            MAX_RAW_BYTES,
+            Some(&mut self.prefix),
+            std::mem::take(&mut self.raw_buffer),
+        )?;
         let layout = checked_layout(&raw, digest, expected)?;
         let (data, archive) = if let Some(field) = layout.archive {
             let mut data = proto::TaskEvidence::decode(field.before).map_err(invalid)?;
@@ -537,10 +546,14 @@ impl EvidenceDecoder {
             )
         };
         validate(&data, archive, &mut self.previous)?;
+        let cost = raw.len() + container.len();
+        if raw.capacity() <= 1024 * 1024 {
+            self.raw_buffer = raw;
+        }
         Ok(Scan {
             version: data.schema_version,
             intent_bytes: data.batch.as_ref().map_or(0, |b| b.intent.len()),
-            cost: raw.len() + container.len(),
+            cost,
         })
     }
 
@@ -567,4 +580,103 @@ pub(crate) struct Scan {
     pub(crate) version: u32,
     pub(crate) intent_bytes: usize,
     pub(crate) cost: usize,
+}
+
+#[cfg(all(test, any(not(target_arch = "wasm32"), feature = "web-storage")))]
+mod scan_tests {
+    use super::*;
+    use crate::{plugin_package::proto::TransformHandler, task::Transform};
+
+    fn single() -> Evidence {
+        let module = b"\0asm\x01\0\0\0";
+        let package = Package::build(
+            Package::manifest_for_transform(
+                "test.scan-buffer",
+                "1.0.0",
+                module,
+                vec![TransformHandler {
+                    handler: "convert".into(),
+                    input_type: "bytes".into(),
+                    output_type: "bytes".into(),
+                    max_input_bytes: 65536,
+                    max_output_bytes: 65536,
+                }],
+            ),
+            module,
+        )
+        .unwrap();
+        let input = Invocation::new_transform(
+            "scan-buffer",
+            Transform {
+                handler: "convert".into(),
+                input_type: "bytes".into(),
+                output_type: "bytes".into(),
+                input: vec![1],
+            },
+        )
+        .unwrap();
+        encode(proto::TaskEvidence {
+            schema_version: VERSION,
+            package_archive: package.archive().to_vec(),
+            invocation: input.bytes().to_vec(),
+            budget: Some(proto::ExecutionBudget {
+                fuel: 100000,
+                memory_bytes: 65536,
+                host_calls: 4,
+            }),
+            backend: BACKEND.into(),
+            completion: input.output_completion(&[2]).unwrap(),
+            exit_code: Some(0),
+            fuel_remaining: 90000,
+            ..Default::default()
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn scan_reuses_only_bounded_raw_and_charges_current_lengths() {
+        let single = single();
+        let cap = 1024 * 1024;
+        let padded = |len: usize| {
+            let mut raw = single.raw().to_vec();
+            // Opaque field 100 with a three-byte length at both tested sizes.
+            prost::encoding::encode_key(100, WireType::LengthDelimited, &mut raw);
+            let padding = len - raw.len() - 3;
+            prost::encoding::encode_varint(padding as u64, &mut raw);
+            raw.resize(len, 0xa5);
+            let container = envelope::pack(MAGIC, &raw, MAX_RAW_BYTES).unwrap();
+            decode(&container, Sha256::digest(&raw).into()).unwrap()
+        };
+        let full = padded(cap);
+        let large = padded(cap + 1);
+        let mut decoder = EvidenceDecoder::default();
+        let check = |decoder: &mut EvidenceDecoder, evidence: &Evidence| {
+            let scan = decoder
+                .scan(evidence.container(), evidence.digest())
+                .unwrap();
+            assert_eq!(scan.version, evidence.data().schema_version);
+            assert_eq!(scan.intent_bytes, 0);
+            assert_eq!(scan.cost, evidence.raw().len() + evidence.container().len());
+            assert!(decoder.raw_buffer.capacity() <= cap);
+        };
+        check(&mut decoder, &single);
+        check(&mut decoder, &full);
+        assert_eq!(decoder.raw_buffer.capacity(), cap);
+        let allocation = decoder.raw_buffer.as_ptr();
+        check(&mut decoder, &single);
+        assert_eq!(decoder.raw_buffer.as_ptr(), allocation);
+        assert_eq!(decoder.raw_buffer, single.raw());
+        check(&mut decoder, &full);
+        assert_eq!(decoder.raw_buffer.as_ptr(), allocation);
+        assert_eq!(decoder.raw_buffer, full.raw());
+        check(&mut decoder, &large);
+        assert_eq!(decoder.raw_buffer.capacity(), 0);
+        check(&mut decoder, &single);
+        assert!(matches!(
+            decoder.scan(large.container(), full.digest()),
+            Err(Error::Integrity)
+        ));
+        assert_eq!(decoder.raw_buffer.capacity(), 0);
+        check(&mut decoder, &single);
+    }
 }
