@@ -141,6 +141,13 @@ fn boundary(_name: &str) {
 }
 fn blob(connection: &Connection, query: &str, id: &str, limit: usize) -> Result<Option<Vec<u8>>> {
     let mut statement = sql(connection.prepare(query))?;
+    prepared_blob(&mut statement, id, limit)
+}
+fn prepared_blob(
+    statement: &mut rusqlite::Statement<'_>,
+    id: &str,
+    limit: usize,
+) -> Result<Option<Vec<u8>>> {
     let value = sql(statement
         .query_row([id], |row| {
             let bytes = row.get_ref(0)?.as_blob()?;
@@ -1437,6 +1444,7 @@ impl Store {
         }
         let mut cards = sql(snapshot.prepare("SELECT id,payload FROM cards"))?;
         let mut rows = sql(cards.query([]))?;
+        let mut latest_event = None;
         while let Some(row) = sql(rows.next())? {
             use sha2::{Digest, Sha256};
             let id: String = sql(row.get(0))?;
@@ -1445,9 +1453,20 @@ impl Store {
                 .map_err(|_| Error::Integrity)?;
             let card = envelope::decode(raw)?;
             blobs::verify_card(snapshot, &card)?;
-            let event = blob(snapshot,
-                "SELECT o.payload FROM operations o JOIN operation_events e ON o.id=e.id WHERE o.card_id=?1 AND o.object_kind=0 ORDER BY e.sequence DESC LIMIT 1", &id,
-                transaction::MAX_EVENT_BYTES + transaction::MAX_EVENT_BYTES / 255 + 128)?.ok_or(Error::Integrity)?;
+            // Prepare at the first lookup so empty stores and earlier card
+            // failures keep their original behavior. Rebind for each card.
+            let statement = match latest_event {
+                Some(ref mut statement) => statement,
+                None => latest_event.insert(sql(snapshot.prepare(
+                    "SELECT o.payload FROM operations o JOIN operation_events e ON o.id=e.id WHERE o.card_id=?1 AND o.object_kind=0 ORDER BY e.sequence DESC LIMIT 1",
+                ))?),
+            };
+            let event = prepared_blob(
+                statement,
+                &id,
+                transaction::MAX_EVENT_BYTES + transaction::MAX_EVENT_BYTES / 255 + 128,
+            )?
+            .ok_or(Error::Integrity)?;
             let (_, receipt) = transaction::decode_commit(&event)?;
             if card.summary().id != id
                 || receipt.card_id != id
@@ -1457,6 +1476,7 @@ impl Store {
                 return Err(Error::Integrity);
             }
         }
+        drop(latest_event);
         let missing: i64 = sql(snapshot.query_row("SELECT count(*) FROM operations o LEFT JOIN cards c ON o.card_id=c.id WHERE o.object_kind=0 AND c.id IS NULL", [], |r| r.get(0)))?;
         if missing != 0 {
             return Err(Error::Integrity);
@@ -1476,6 +1496,55 @@ mod disk_tests {
     }
     pub(super) fn record_integrity_pass() {
         INTEGRITY_PASSES.with(|count| count.set(count.get() + 1));
+    }
+    #[test]
+    fn prepared_blob_rebinds_and_preserves_absence_and_limit_errors() {
+        let db = Connection::open_in_memory().unwrap();
+        let mut statement = db
+            .prepare("SELECT CASE ?1 WHEN 'a' THEN x'01' ELSE x'0203' END WHERE ?1!='missing'")
+            .unwrap();
+        assert_eq!(prepared_blob(&mut statement, "a", 1), Ok(Some(vec![1])));
+        assert_eq!(prepared_blob(&mut statement, "b", 1), Err(Error::Limit));
+        assert_eq!(prepared_blob(&mut statement, "missing", 0), Ok(None));
+        assert_eq!(prepared_blob(&mut statement, "b", 2), Ok(Some(vec![2, 3])));
+    }
+    #[test]
+    fn latest_card_events_survive_v27_migration_and_reject_stale_payloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cards.db");
+        let mut store = Store::open(&path, Default::default()).unwrap();
+        for id in ["a", "b"] {
+            let card = CardRecord::new(id, "text", 1, "original", vec![7]).unwrap();
+            store.create_local(&format!("create-{id}"), &card).unwrap();
+        }
+        let before = envelope::encode(&store.card("b").unwrap().unwrap()).unwrap();
+        store
+            .rename(
+                &RenameRequest {
+                    operation_id: "rename-b".into(),
+                    card_id: "b".into(),
+                    expected_revision: 1,
+                    title: "updated".into(),
+                },
+                || Ok(()),
+            )
+            .unwrap();
+        // Exercise both sides of the migration without relying on a history index.
+        store
+            .connection
+            .execute_batch(concat!(
+                include_str!("../tests/schemas/without_reviewed_history.sql"),
+                "PRAGMA user_version=27;"
+            ))
+            .unwrap();
+        drop(store);
+        let store = Store::open_existing(&path, Default::default()).unwrap();
+        store.integrity_check().unwrap();
+        store
+            .connection
+            .execute("UPDATE cards SET payload=?1 WHERE id='b'", [before])
+            .unwrap();
+        assert_eq!(store.integrity_check(), Err(Error::Integrity));
     }
     #[cfg(target_os = "windows")]
     #[test]
