@@ -102,8 +102,7 @@ impl WorkbenchState {
     }
     pub(crate) fn plan_tasks_migration(&mut self, id: &str) -> Result<MigrationPlan> {
         self.prepare_write()?;
-        #[cfg(target_os = "android")]
-        self.require_android_migration_drafts_closed(id)?;
+        self.require_migration_drafts_closed(id)?;
         let source = self.authorized_read(id)?;
         let plan = tasks_migration::Plan::prepare(
             &source,
@@ -115,10 +114,13 @@ impl WorkbenchState {
             source_revision: source.summary().revision,
         })
     }
-    #[cfg(target_os = "android")]
-    fn require_android_migration_drafts_closed(&self, id: &str) -> Result<()> {
+    fn require_migration_drafts_closed(&self, id: &str) -> Result<()> {
         if self.all_draft_metadata()?.iter().any(|slot| {
-            slot.active && slot.request.as_ref().is_some_and(|request| request.card_id == id)
+            slot.active
+                && slot
+                    .request
+                    .as_ref()
+                    .is_some_and(|request| request.card_id == id)
         }) {
             return Err("Retire the saved draft before upgrading its checklist.".into());
         }
@@ -127,7 +129,10 @@ impl WorkbenchState {
     pub(super) fn captured_task(&mut self, invocation: &Invocation) -> Result<Evidence> {
         #[cfg(target_os = "android")]
         if let Some(guest) = &mut self.android_guest {
-            let package = self.bundle.as_ref().ok_or("Android workbench package unavailable")?;
+            let package = self
+                .bundle
+                .as_ref()
+                .ok_or("Android workbench package unavailable")?;
             return guest
                 .run(package, invocation, true)?
                 .1
@@ -219,8 +224,9 @@ impl WorkbenchState {
                 repeated: true,
             });
         }
-        #[cfg(target_os = "android")]
-        self.require_android_migration_drafts_closed(id)?;
+        // A draft can be saved after planning without changing the card revision.
+        // Newer drafts must not prevent replaying an already committed receipt.
+        self.require_migration_drafts_closed(id)?;
         let source = self.authorized_read(id)?;
         if source.summary().revision != source_revision {
             return Err("migration source revision conflict".into());

@@ -4,6 +4,7 @@ use morrow_core::plugin_package::{
     Package,
     proto::{Capability, TransformHandler},
 };
+use morrow_workbench_host::editor_draft::model::proto::{TextValue, Values, WriteRequest};
 use morrow_workbench_host::{Mutation, Workbench, versioned_record::VersionedRecord};
 use morrow_workbench_plugin::{
     Action, Idea, PACKAGE_VERSION,
@@ -70,6 +71,34 @@ fn tasks(host: &Workbench, id: &str) -> morrow_workbench_host::versioned_record:
     match host.read_versioned(id).unwrap() {
         VersionedRecord::Tasks(record) => *record,
         VersionedRecord::Legacy(_) => panic!("card remained in legacy format"),
+    }
+}
+
+fn draft(card: &str, revision: u64, draft_id: &str) -> WriteRequest {
+    let text = |value: &str| {
+        Some(TextValue {
+            text: value.into(),
+            composing_start: -1,
+            composing_end: -1,
+            ..Default::default()
+        })
+    };
+    WriteRequest {
+        schema_version: 1,
+        card_id: card.into(),
+        draft_id: draft_id.into(),
+        operation_id: format!("save-{draft_id}"),
+        source_revision: revision,
+        values: Some(Values {
+            title: text("Uncommitted edits"),
+            description: text("body"),
+            hypothesis: text(""),
+            conclusion: text(""),
+            todos: text(""),
+            category: "进行中".into(),
+            stage: "计划中".into(),
+        }),
+        ..Default::default()
     }
 }
 
@@ -407,6 +436,83 @@ fn owner_plan_is_fixed_to_the_exact_legacy_baseline() {
             .is_err()
     );
     assert_eq!(tasks(&host, "planned").revision, 3);
+    host.finish().unwrap();
+}
+
+#[test]
+fn owner_rechecks_active_drafts_on_migration_even_when_the_card_revision_is_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    let mut host = Workbench::open(&path, Some(package())).unwrap();
+    host.create("seed-card", idea("card")).unwrap();
+    host.create("seed-other", idea("other")).unwrap();
+    let plan = host.plan_tasks_migration("card").unwrap();
+    let request = draft("card", 1, "legacy-draft");
+    host.save_editor_draft(&request).unwrap();
+    host.finish().unwrap();
+    drop(host);
+
+    let mut host = Workbench::open(&path, Some(package())).unwrap();
+    let blocked = "Retire the saved draft before upgrading its checklist.";
+    assert_eq!(
+        host.plan_tasks_migration("card").unwrap_err().to_string(),
+        blocked
+    );
+    assert_eq!(
+        host.migrate_tasks(&plan.operation, "card", plan.source_revision)
+            .err()
+            .expect("a draft saved after planning must block migration")
+            .to_string(),
+        blocked
+    );
+    assert_eq!(host.read("card").unwrap().revision, 1);
+    let other = host.plan_tasks_migration("other").unwrap();
+    host.migrate_tasks(&other.operation, "other", other.source_revision)
+        .unwrap();
+    assert_eq!(tasks(&host, "other").revision, 2);
+    let saved = host
+        .read_editor_draft("card", "legacy-draft")
+        .unwrap()
+        .unwrap();
+    assert!(saved.current_active);
+    assert_eq!(saved.slot.request.as_ref(), Some(&request));
+
+    host.discard_editor_draft("card", "legacy-draft", 1, "discard-legacy-draft")
+        .unwrap();
+    let fresh = host.plan_tasks_migration("card").unwrap();
+    assert_eq!(fresh.operation, plan.operation);
+    let result = host
+        .migrate_tasks(&fresh.operation, "card", fresh.source_revision)
+        .unwrap();
+    assert!(!result.repeated);
+    assert_eq!(tasks(&host, "card").revision, 2);
+    host.finish().unwrap();
+}
+
+#[test]
+fn owner_replays_historical_migration_with_a_new_active_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    let mut host = Workbench::open(&path, Some(package())).unwrap();
+    host.create("seed-card", idea("card")).unwrap();
+    let plan = host.plan_tasks_migration("card").unwrap();
+    let migrated = host
+        .migrate_tasks(&plan.operation, "card", plan.source_revision)
+        .unwrap();
+    let request = draft("card", 2, "tasks-draft");
+    host.save_editor_draft(&request).unwrap();
+    let replay = host
+        .migrate_tasks(&plan.operation, "card", plan.source_revision)
+        .unwrap();
+    assert!(replay.repeated);
+    assert_eq!(replay.receipt, migrated.receipt);
+    assert_eq!(tasks(&host, "card").revision, 2);
+    let saved = host
+        .read_editor_draft("card", "tasks-draft")
+        .unwrap()
+        .unwrap();
+    assert!(saved.current_active);
+    assert_eq!(saved.slot.request.as_ref(), Some(&request));
     host.finish().unwrap();
 }
 

@@ -4651,7 +4651,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _refreshAfterEditorClose(WorkbenchBackend? backend) async {
+  Future<void> _refreshAfterEditorClose(
+    WorkbenchBackend? backend, {
+    bool showFailure = true,
+  }) async {
     if (backend case WorkbenchEditorSupport editor) {
       try {
         for (var attempt = 0; attempt < 3; attempt++) {
@@ -4701,7 +4704,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         }
         throw StateError('Current content changed during refresh');
       } catch (_) {
-        if (mounted && identical(widget.workbench, backend)) {
+        if (showFailure && mounted && identical(widget.workbench, backend)) {
           ScaffoldMessenger.of(
             context,
           ).showSnackBar(SnackBar(content: Text(l.mainEditorClosedUnknown)));
@@ -5110,16 +5113,29 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _upgradeAndroidCard(Idea idea) async {
+  bool _canUpgradeChecklist(Idea idea) {
     final backend = widget.workbench;
-    if (!widget.androidWorkbenchPreview ||
-        backend is! WorkbenchVersionedContent ||
-        backend is! WorkbenchMixedContent ||
-        idea.versioned != null ||
-        !canChangeCard(idea)) {
-      return;
-    }
+    return backend != null &&
+        backend is WorkbenchVersionedContent &&
+        backend is WorkbenchMixedContent &&
+        idea.versioned == null &&
+        idea.contentRevision != null &&
+        !idea.contentDeleted &&
+        idea.todos.isNotEmpty &&
+        (idea.contentOwner == null || identical(idea.contentOwner, backend)) &&
+        canChangeCard(idea);
+  }
+
+  Future<void> _upgradeChecklist(Idea idea) async {
+    final backend = widget.workbench;
+    if (backend == null || !_canUpgradeChecklist(idea)) return;
+    final directory = widget.libraryDirectory;
+    final revision = idea.contentRevision!;
     final zh = Localizations.localeOf(context).languageCode == 'zh';
+    bool current() =>
+        mounted &&
+        identical(widget.workbench, backend) &&
+        widget.libraryDirectory == directory;
     final confirm = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -5135,6 +5151,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             child: Text(MaterialLocalizations.of(dialogContext).cancelButtonLabel),
           ),
           FilledButton(
+            key: const ValueKey('confirm-upgrade-checklist'),
             onPressed: () => Navigator.pop(dialogContext, true),
             child: Text(zh ? '升级' : 'Upgrade'),
           ),
@@ -5142,58 +5159,120 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       ),
     );
     if (confirm != true ||
-        !mounted ||
-        !identical(widget.workbench, backend) ||
-        !canChangeCard(idea)) {
+        !current() ||
+        !_canUpgradeChecklist(idea) ||
+        idea.contentRevision != revision) {
       return;
     }
 
     final content = (backend as WorkbenchVersionedContent).versionedContent;
-    Idea? upgraded;
-    _pluginBusyOwner = backend;
-    try {
-      if (backend is WorkbenchEditorDraftSupport) {
-        final drafts = await (backend as WorkbenchEditorDraftSupport)
-            .editorDrafts
-            .list();
-        if (!mounted || !identical(widget.workbench, backend)) return;
+    final mixed = backend as WorkbenchMixedContent;
+    final workspace = _draftRuntimeFor(backend)?.editorDraftWorkspace;
+    void explainDraft() {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            zh
+                ? '请先完成这张卡片的草稿，再升级任务清单。'
+                : 'Finish the draft for this card before upgrading its checklist.',
+          ),
+        ),
+      );
+    }
+
+    // A draft may still be in memory, or appear while the host plans the
+    // upgrade. The host also checks the durable draft at commit time.
+    bool ready() {
+      if (!current() ||
+          !identical(_pluginBusyOwner, backend) ||
+          !backend.writable ||
+          !ideas.any((card) => identical(card, idea)) ||
+          idea.contentRevision != revision ||
+          idea.contentDeleted ||
+          idea.versioned != null) {
+        return false;
+      }
+      if (backend case WorkbenchContentRevisionSource source) {
+        final known = source.knownContentRevision(idea.id);
+        if ((known != null && known > revision) ||
+            source.knownContentDeleted(idea.id) == true) {
+          return false;
+        }
+      }
+      if (workspace == null) return true;
+      if (!workspace.isCurrent() ||
+          workspace.preparingClose ||
+          workspace.disposed) {
+        return false;
+      }
+      if (workspace.sessions.any((s) => !s.disposed && s.cardId == idea.id)) {
+        explainDraft();
+        return false;
+      }
+      return true;
+    }
+
+    var submitted = false;
+    var committed = false;
+    Future<Idea?> upgrade() async {
+      if (!ready()) return null;
+      if (backend case WorkbenchEditorDraftSupport support) {
+        final drafts = await support.editorDrafts.list();
+        if (!ready()) return null;
         if (drafts.any((draft) => draft.cardId == idea.id && draft.active)) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(zh
-                ? '请先在「已保存的草稿」中结束该卡片的草稿，再升级任务清单。'
-                : 'Retire the saved draft for this card before upgrading its checklist.')),
-          );
-          return;
+          explainDraft();
+          return null;
         }
       }
       final plan = await content.planMigration(idea.id);
-      if (plan.sourceRevision != idea.contentRevision) {
+      if (!ready()) return null;
+      if (plan.id != idea.id ||
+          plan.operation.isEmpty ||
+          plan.sourceRevision != revision) {
         throw StateError('Card changed before the upgrade');
       }
-      if (!mounted || !identical(widget.workbench, backend)) return;
-      final committed = await content.migrate(plan);
-      final updated = await (backend as WorkbenchMixedContent).workspaceRecord(
-        committed.current,
+      submitted = true;
+      final result = await content.migrate(plan);
+      committed = true;
+      if (!current()) return null;
+      final updated = await mixed.workspaceRecord(result.current);
+      if (!current()) return null;
+      if (updated.id != idea.id ||
+          updated.versioned == null ||
+          !_acceptContentResult(updated, remove: updated.contentDeleted)) {
+        throw const WorkbenchCommittedRefreshFailure('Newer view required');
+      }
+      return updated.contentDeleted ? null : updated;
+    }
+
+    Idea? upgraded;
+    _pluginBusyOwner = backend;
+    try {
+      upgraded = await pendingUiWrites.track(upgrade());
+    } catch (error) {
+      if (!current()) return;
+      await _refreshAfterEditorClose(backend, showFailure: false);
+      if (!mounted || !current()) return;
+      final message = committed || error is WorkbenchCommittedRefreshFailure
+          ? (zh
+                ? '清单已升级，当前视图未刷新。请重新打开卡片。'
+                : 'Checklist upgraded. Reopen the card to refresh it.')
+          : submitted
+          ? (zh
+                ? '无法确认升级结果。请重新打开卡片核对，系统不会自动重试。'
+                : 'Upgrade unconfirmed. Reopen the card to check. No automatic retry.')
+          : (zh
+                ? '未提交升级。请重新打开卡片，检查最新内容和草稿。'
+                : 'Upgrade not submitted. Reopen the card to check its content and drafts.');
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(message)),
       );
-      if (!mounted || !identical(widget.workbench, backend)) return;
-      if (_acceptContentResult(updated, remove: updated.contentDeleted) &&
-          !updated.contentDeleted) {
-        upgraded = updated;
-      }
-    } catch (_) {
-      if (!mounted || !identical(widget.workbench, backend)) return;
-      await _refreshAfterEditorClose(backend);
-      if (mounted && identical(widget.workbench, backend)) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(zh ? '无法确认升级结果，请重新打开卡片。' : 'Upgrade could not be confirmed. Reopen the card to check.')),
-        );
-      }
     } finally {
-      if (identical(_pluginBusyOwner, backend)) _pluginBusyOwner = null;
+      if (current() && identical(_pluginBusyOwner, backend)) {
+        _pluginBusyOwner = null;
+      }
     }
-    if (upgraded != null && mounted && identical(widget.workbench, backend)) {
-      await openIdea(upgraded);
-    }
+    if (upgraded != null && current()) await openIdea(upgraded);
   }
 
   Future<void> openIdea(
@@ -5434,11 +5513,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                           ),
                         ),
                       ],
-                      if (widget.androidWorkbenchPreview &&
-                          idea.versioned == null &&
-                          backend is WorkbenchVersionedContent &&
-                          canChangeCard(idea))
+                      if (_canUpgradeChecklist(idea))
                         TextButton(
+                          key: const ValueKey('upgrade-checklist'),
                           onPressed: () => Navigator.pop(dialogContext, 'upgrade'),
                           child: Text(
                             Localizations.localeOf(context).languageCode == 'zh'
@@ -5484,7 +5561,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       return;
     }
     if (action == 'upgrade') {
-      await _upgradeAndroidCard(idea);
+      await _upgradeChecklist(idea);
       return;
     }
     if (action == 'edit') {
