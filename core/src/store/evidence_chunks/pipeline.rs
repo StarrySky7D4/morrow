@@ -28,19 +28,21 @@ struct Lane {
 
 enum Pending {
     Sent,
+    ReadFailure(Error),
     Ready(Result<Checked>),
 }
 
 impl Lane {
     fn start(&mut self, version: i64, next: &mut NextRow<'_>) -> Option<Pending> {
         let item = match next(&mut self.scratch) {
-            Err(error) => return Some(Pending::Ready(Err(error))),
+            Err(error) => return Some(Pending::ReadFailure(error)),
             Ok(item) => item?,
         };
         // Untrusted length is a scheduling hint only. The same complete
         // digest, envelope bounds, decompression and semantic checks run on
         // both paths. Large entries occupy the owner one at a time and never
-        // leave a large package in any worker's decoder cache.
+        // enter a worker's decoder cache. The limit here applies only to the
+        // outer envelope and its raw bytes. Nested package limits still apply.
         if item.bytes.len() > REUSE_LIMIT
             || !crate::envelope::raw_length_hint(&item.bytes).is_some_and(|n| n <= REUSE_LIMIT)
         {
@@ -57,6 +59,7 @@ impl Lane {
 
     fn finish(&mut self, pending: Pending) -> Result<Checked> {
         match pending {
+            Pending::ReadFailure(error) => Err(error),
             Pending::Ready(checked) => checked,
             Pending::Sent => {
                 let (result, bytes) = self.output.recv().map_err(|_| Error::Integrity)?;
@@ -74,12 +77,7 @@ struct Pair {
 }
 
 impl Pair {
-    fn retire(
-        self,
-        lanes: &mut [Lane],
-        unchanged: &dyn Fn() -> Result<()>,
-        visit: &mut impl FnMut([u8; 32], usize),
-    ) -> Result<()> {
+    fn retire(self, lanes: &mut [Lane], visit: &mut impl FnMut([u8; 32], usize)) -> Result<()> {
         // Physical errors win in row order before either logical error.
         // An earlier pair always retires before a later SQL error is observed.
         let first = lanes[self.index].finish(self.first)?;
@@ -87,8 +85,7 @@ impl Pair {
             .second
             .map(|x| lanes[self.index + 1].finish(x))
             .transpose()?;
-        publish(first, second, visit)?;
-        unchanged()
+        publish(first, second, visit)
     }
 }
 
@@ -103,19 +100,33 @@ fn process(
     let mut index = 0;
     loop {
         if pending.len() == LANES / 2 {
-            pending
-                .pop_front()
-                .unwrap()
-                .retire(lanes, unchanged, visit)?;
+            pending.pop_front().unwrap().retire(lanes, visit)?;
+            unchanged()?;
         }
         let Some(first) = lanes[index].start(version, next) else {
             break;
         };
-        let second = if matches!(first, Pending::Ready(Err(_))) {
+        let second = if matches!(first, Pending::ReadFailure(_) | Pending::Ready(Err(_))) {
             None
         } else {
             lanes[index + 1].start(version, next)
         };
+        // SQLite can roll back a transaction on a failed read. In that
+        // case propagate the original failure, not its autocommit side
+        // effect. Resolve all preceding rows in order, never read again.
+        if matches!(first, Pending::ReadFailure(_))
+            || matches!(second, Some(Pending::ReadFailure(_)))
+        {
+            for earlier in pending {
+                earlier.retire(lanes, visit)?;
+            }
+            return Pair {
+                index,
+                first,
+                second,
+            }
+            .retire(lanes, visit);
+        }
         let done = matches!(second, None | Some(Pending::Ready(Err(_))));
         pending.push_back(Pair {
             index,
@@ -128,7 +139,8 @@ fn process(
         index = (index + 2) % LANES;
     }
     for pair in pending {
-        pair.retire(lanes, unchanged, visit)?;
+        pair.retire(lanes, visit)?;
+        unchanged()?;
     }
     Ok(())
 }
@@ -183,13 +195,22 @@ fn with_workers<T>(
         // Release every blocked sender and receiver before joining, even
         // with unconsumed results, partially started workers or an unwind.
         drop(lanes);
-        for worker in workers {
-            if worker.join().is_err() {
-                return Some(Err(Error::Integrity));
-            }
+        if join_workers(workers).is_err() {
+            return Some(Err(Error::Integrity));
         }
         outcome
     })
+}
+
+fn join_workers(workers: Vec<std::thread::ScopedJoinHandle<'_, ()>>) -> Result<()> {
+    // Join every handle. A second unjoined panic would escape thread::scope.
+    let mut result = Ok(());
+    for worker in workers {
+        if worker.join().is_err() {
+            result = Err(Error::Integrity);
+        }
+    }
+    result
 }
 
 #[cfg(test)]
@@ -210,6 +231,61 @@ mod tests {
             id,
             expected: Sha256::digest(&bytes).into(),
             bytes,
+        }
+    }
+
+    #[test]
+    fn concurrent_panics_are_joined_before_returning_an_error() {
+        let result = std::thread::scope(|scope| {
+            join_workers(vec![
+                scope.spawn(|| panic!("first")),
+                scope.spawn(|| panic!("second")),
+            ])
+        });
+        assert_eq!(result, Err(Error::Integrity));
+    }
+
+    #[test]
+    fn prefetch_rollback_preserves_the_read_error_and_older_pair_priority() {
+        use std::cell::Cell;
+        for row in [1, 2, 3, 4, 5, 6] {
+            for damage in [false, true] {
+                let rolled_back = Cell::new(false);
+                let mut reads = 0;
+                let mut visits = 0;
+                let result = run(
+                    SCHEMA_VERSION,
+                    &mut |_| {
+                        assert!(!rolled_back.get());
+                        reads += 1;
+                        if reads == row {
+                            rolled_back.set(true);
+                            Err(Error::Storage)
+                        } else if damage && reads == 1 {
+                            Ok(Some(bad_envelope()))
+                        } else {
+                            Ok(Some(item()))
+                        }
+                    },
+                    &|| {
+                        if rolled_back.get() {
+                            Err(Error::Integrity)
+                        } else {
+                            Ok(())
+                        }
+                    },
+                    &mut |_, _| visits += 1,
+                );
+                let earlier_error = damage && row > 2;
+                let expected = if earlier_error {
+                    Error::Invalid("container header")
+                } else {
+                    Error::Storage
+                };
+                assert_eq!(result, Some(Err(expected)));
+                assert_eq!(visits, if earlier_error { 0 } else { (row - 1) / 2 * 2 });
+                assert_eq!(reads, if earlier_error { row.min(4) } else { row });
+            }
         }
     }
 
