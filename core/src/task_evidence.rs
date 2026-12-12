@@ -102,13 +102,32 @@ impl Kind {
         )
     }
 }
+// Only the top-level bytes field 2 is borrowed for scans. Its two
+// neighbours end and begin on complete protobuf field boundaries.
+#[derive(Default)]
+struct Layout<'a> {
+    version: Option<u32>,
+    archive: Option<ArchiveField<'a>>,
+}
+
+#[cfg_attr(
+    all(target_arch = "wasm32", not(feature = "web-storage")),
+    allow(dead_code)
+)]
+struct ArchiveField<'a> {
+    before: &'a [u8],
+    bytes: &'a [u8],
+    after: &'a [u8],
+}
+
 // Validate all nested lengths/counts before prost allocates. Only these four fixed levels exist;
 // groups are forbidden and opaque unknown fields are never traversed as messages.
-fn preflight(mut bytes: &[u8], kind: Kind, remaining: &mut usize) -> Result<Option<u32>> {
+fn preflight<'a>(raw: &'a [u8], kind: Kind, remaining: &mut usize) -> Result<Layout<'a>> {
+    let mut bytes = raw;
     let mut seen = 0u16;
     let mut count = 0usize;
     let mut observations = 0usize;
-    let mut version = None;
+    let mut layout = Layout::default();
     while !bytes.is_empty() {
         *remaining = remaining.checked_sub(1).ok_or(Error::Limit)?;
         count += 1;
@@ -121,6 +140,7 @@ fn preflight(mut bytes: &[u8], kind: Kind, remaining: &mut usize) -> Result<Opti
         {
             return Err(Error::Limit);
         }
+        let start = raw.len() - bytes.len();
         let (number, wire) = decode_key(&mut bytes).map_err(invalid)?;
         let known = number <= kind.last_field();
         if known {
@@ -156,6 +176,13 @@ fn preflight(mut bytes: &[u8], kind: Kind, remaining: &mut usize) -> Result<Opti
                 return Err(Error::Invalid("evidence field length"));
             }
             let (value, tail) = bytes.split_at(len);
+            if kind == Kind::Evidence && number == 2 {
+                layout.archive = Some(ArchiveField {
+                    before: &raw[..start],
+                    bytes: value,
+                    after: tail,
+                });
+            }
             bytes = tail;
             if let Some(nested) = kind.nested(number) {
                 preflight(value, nested, remaining)?;
@@ -166,7 +193,7 @@ fn preflight(mut bytes: &[u8], kind: Kind, remaining: &mut usize) -> Result<Opti
                 return Err(Error::Limit);
             }
             if kind == Kind::Evidence && number == 1 {
-                version = Some(value as u32);
+                layout.version = Some(value as u32);
             }
         } else {
             if matches!(wire, WireType::StartGroup | WireType::EndGroup) {
@@ -175,7 +202,7 @@ fn preflight(mut bytes: &[u8], kind: Kind, remaining: &mut usize) -> Result<Opti
             skip_field(wire, number, &mut bytes, DecodeContext::default()).map_err(invalid)?;
         }
     }
-    Ok(version)
+    Ok(layout)
 }
 fn raw_limit(version: u32) -> Result<usize> {
     match version {
@@ -389,16 +416,20 @@ pub fn decode_observation(package: &Package, raw: &[u8]) -> Result<ObservationRe
         data,
     })
 }
-fn validate(data: &proto::TaskEvidence, previous: &mut Option<Package>) -> Result<()> {
+fn validate(
+    data: &proto::TaskEvidence,
+    archive: &[u8],
+    previous: &mut Option<Package>,
+) -> Result<()> {
     raw_limit(data.schema_version)?;
-    if data.package_archive.len() > MAX_PACKAGE_BYTES {
+    if archive.len() > MAX_PACKAGE_BYTES {
         return Err(Error::Limit);
     }
     // Reuse only the pure package parse. Every observation, budget, and completion
     // is checked below even if two evidence records use byte-identical archives.
     let package = match previous {
-        Some(cached) if cached.archive() == data.package_archive.as_slice() => cached,
-        slot => slot.insert(Package::decode(&data.package_archive)?),
+        Some(cached) if cached.archive() == archive => cached,
+        slot => slot.insert(Package::decode(archive)?),
     };
     if data.schema_version == VERSION {
         if data.batch.is_some() {
@@ -446,7 +477,7 @@ pub fn encode(data: proto::TaskEvidence) -> Result<Evidence> {
     if data.encoded_len() > limit {
         return Err(Error::Limit);
     }
-    validate(&data, &mut None)?;
+    validate(&data, &data.package_archive, &mut None)?;
     let raw = data.encode_to_vec();
     let digest = Sha256::digest(&raw).into();
     let container = envelope::pack(MAGIC, &raw, limit)?;
@@ -467,27 +498,61 @@ pub fn decode(container: &[u8], expected_digest: [u8; 32]) -> Result<Evidence> {
 #[derive(Default)]
 pub(crate) struct EvidenceDecoder {
     previous: Option<Package>,
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-storage"))]
+    prefix: envelope::PrefixHash,
+}
+
+fn checked_layout(raw: &[u8], digest: [u8; 32], expected: [u8; 32]) -> Result<Layout<'_>> {
+    if digest != expected {
+        return Err(Error::Integrity);
+    }
+    let mut fields = MAX_BATCH_FIELDS;
+    let layout = preflight(raw, Kind::Evidence, &mut fields)?;
+    let version = layout.version.unwrap_or_default();
+    if raw.len() > raw_limit(version)?
+        || (version == VERSION && MAX_BATCH_FIELDS - fields > MAX_FIELDS)
+    {
+        return Err(Error::Limit);
+    }
+    Ok(layout)
 }
 
 impl EvidenceDecoder {
+    /// A scan never exports a partial TaskEvidence. Decode both sides of the
+    /// singular opaque archive field and validate against its actual bytes.
+    /// Preflight already checked every wire type, length and duplicate.
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-storage"))]
+    pub(crate) fn scan(&mut self, container: &[u8], expected: [u8; 32]) -> Result<Scan> {
+        let (raw, digest) =
+            envelope::unpack_with_digest(MAGIC, container, MAX_RAW_BYTES, Some(&mut self.prefix))?;
+        let layout = checked_layout(&raw, digest, expected)?;
+        let (data, archive) = if let Some(field) = layout.archive {
+            let mut data = proto::TaskEvidence::decode(field.before).map_err(invalid)?;
+            data.merge(field.after).map_err(invalid)?;
+            (data, field.bytes)
+        } else {
+            (
+                proto::TaskEvidence::decode(raw.as_slice()).map_err(invalid)?,
+                &[][..],
+            )
+        };
+        validate(&data, archive, &mut self.previous)?;
+        Ok(Scan {
+            version: data.schema_version,
+            intent_bytes: data.batch.as_ref().map_or(0, |b| b.intent.len()),
+            cost: raw.len() + container.len(),
+        })
+    }
+
     pub(crate) fn decode(
         &mut self,
         container: &[u8],
         expected_digest: [u8; 32],
     ) -> Result<Evidence> {
-        let (raw, digest) = envelope::unpack_with_digest(MAGIC, container, MAX_RAW_BYTES)?;
-        if digest != expected_digest {
-            return Err(Error::Integrity);
-        }
-        let mut fields = MAX_BATCH_FIELDS;
-        let version = preflight(&raw, Kind::Evidence, &mut fields)?.unwrap_or_default();
-        if raw.len() > raw_limit(version)?
-            || (version == VERSION && MAX_BATCH_FIELDS - fields > MAX_FIELDS)
-        {
-            return Err(Error::Limit);
-        }
+        let (raw, digest) = envelope::unpack_with_digest(MAGIC, container, MAX_RAW_BYTES, None)?;
+        checked_layout(&raw, digest, expected_digest)?;
         let data = proto::TaskEvidence::decode(raw.as_slice()).map_err(invalid)?;
-        validate(&data, &mut self.previous)?;
+        validate(&data, &data.package_archive, &mut self.previous)?;
         Ok(Evidence {
             raw,
             digest,
@@ -495,4 +560,11 @@ impl EvidenceDecoder {
             data,
         })
     }
+}
+
+#[cfg(any(not(target_arch = "wasm32"), feature = "web-storage"))]
+pub(crate) struct Scan {
+    pub(crate) version: u32,
+    pub(crate) intent_bytes: usize,
+    pub(crate) cost: usize,
 }
