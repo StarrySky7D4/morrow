@@ -17,6 +17,8 @@ mod cold;
 pub struct ObservationPreparation {
     #[cfg(windows)]
     worker: Option<cold::Worker>,
+    #[cfg(windows)]
+    start_failed: bool,
 }
 
 impl ObservationPreparation {

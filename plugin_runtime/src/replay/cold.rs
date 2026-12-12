@@ -66,13 +66,25 @@ impl ObservationPreparation {
     /// Best effort only. A missing worker or a different next package or budget
     /// falls back to synchronous preparation at the original validation boundary.
     pub fn prepare_next(&mut self, package: &PreparedPackage, remaining: u64) {
-        if remaining == 0 {
+        self.prepare_with(package, remaining, Worker::start)
+    }
+
+    fn prepare_with(
+        &mut self,
+        package: &PreparedPackage,
+        remaining: u64,
+        start: impl FnOnce(&Package) -> Option<Worker>,
+    ) {
+        if remaining == 0 || self.start_failed {
             return;
         }
         if self.worker.is_none() {
-            self.worker = Worker::start(package.package());
+            self.worker = start(package.package());
         }
         let Some(worker) = &mut self.worker else {
+            // Under resource pressure, avoid copying the module and requesting
+            // a new OS thread for each remaining batch of this query.
+            self.start_failed = true;
             return;
         };
         if worker.pending.is_some() || worker.digest != package.package().digest() {
@@ -110,6 +122,33 @@ mod tests {
         .unwrap();
         let manifest = Package::manifest_for_task(id, "1.0.0", &wasm, vec![]);
         PreparedPackage::new(Package::build(manifest, &wasm).unwrap(), Limits::default()).unwrap()
+    }
+
+    #[test]
+    fn failed_worker_start_keeps_only_this_query_synchronous() {
+        let package = package("test.fallback");
+        let mut preparation = ObservationPreparation::default();
+        let mut attempts = 0;
+        for remaining in [0, u64::MAX, 10, 1] {
+            preparation.prepare_with(&package, remaining, |_| {
+                assert_ne!(remaining, 0);
+                attempts += 1;
+                None
+            });
+            assert!(preparation.worker.is_none());
+        }
+        assert_eq!(attempts, 1);
+        preparation.prepare_next(&package, u64::MAX);
+        assert!(preparation.worker.is_none());
+        assert!(
+            preparation
+                .runner(package.package(), package.limits())
+                .is_ok()
+        );
+
+        let mut next = ObservationPreparation::default();
+        next.prepare_next(&package, u64::MAX);
+        assert!(next.worker.is_some());
     }
 
     #[test]
