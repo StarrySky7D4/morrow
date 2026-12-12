@@ -736,6 +736,7 @@ mod sensitive_tests {
                     phase: Phase::Running,
                     next: 1,
                     jobs: BTreeMap::new(),
+                    pending_service_updates: 0,
                     bytes: 0,
                     owner_commands: 0,
                     owner_command_bytes: 0,
