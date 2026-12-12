@@ -19,7 +19,7 @@ import package_plugin_sdk
 import package_sdk_diagnostics as distribution
 import sdk_profiles
 from test_sdk_preflight import advertised, response, rejection
-from test_sdk_profiles import descriptor
+from test_sdk_profiles import descriptor, discovery, rename_metadata
 
 
 class DiagnosticsTests(unittest.TestCase):
@@ -115,6 +115,19 @@ class DiagnosticsTests(unittest.TestCase):
         self.calls.unlink()
         result = self.run_cli(['preflight', self.root / 'missing', '--host', self.host])
         self.assert_failure(result, 'does not advertise')
+        self.assertEqual([json.loads(line) for line in self.calls.read_text().splitlines()], [['--sdk-capabilities']])
+
+    def test_isolated_consumer_checks_rename_identity_before_preflight(self):
+        value = advertised()
+        mutation = next(p for p in discovery(value)['profiles'] if p['id'] == 'morrow.mutation.v1')
+        rename = rename_metadata(value['platform']['os'])
+        mutation['selected_target_rename'] = rename
+        self.host_script(discovery=value)
+        self.assertEqual(self.run_cli(['profiles', '--host', self.host]).returncode, 0)
+        self.calls.unlink()
+        rename['wire_sha256'] = '0' * 64
+        self.host_script(discovery=value)
+        self.assert_failure(self.preflight(), 'selected-target rename')
         self.assertEqual([json.loads(line) for line in self.calls.read_text().splitlines()], [['--sdk-capabilities']])
 
     def test_protocol_and_process_failure_never_emit_receipt(self):

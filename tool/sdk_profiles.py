@@ -18,6 +18,8 @@ MAX_PACKAGE_BYTES = MAX_RAW_BYTES + MAX_RAW_BYTES // 255 + 128
 PREFLIGHT_MAX_OUTPUT = 16384
 PREFLIGHT_COMMAND = "--sdk-preflight"
 PREFLIGHT_BYTE_LIMITS = {"archive": MAX_PACKAGE_BYTES, "module": MAX_MODULE_BYTES}
+# The standalone consumer ships without Core's LF-normalized mutation_rename.capnp.
+MUTATION_RENAME_SCHEMA_SHA256 = "122341b7cca8f45c76005b2d56ed8c2e7d180f625e223228939f5c47842515a8"
 
 
 def unique_object(pairs):
@@ -178,14 +180,15 @@ def extension_discovery(discovery, platform, base_profiles):
                 raise ValueError("invalid selected-target replacement metadata")
         if "selected_target_rename" in profile:
             rename = profile["selected_target_rename"]
-            if (not mutation or not isinstance(rename, dict) or
-                    {k: v for k, v in rename.items() if k != "wire_sha256"} != {
-                        "operation": "PrepareRename", "required_io_capability": "file-rename",
-                        "capability_number": 11, "platform_requirement": "windows",
-                        "implementation_compiled": windows, "same_directory_only": True,
-                        "replace_existing": False, "requires_execution_approval": True,
-                    } or not isinstance(rename.get("wire_sha256"), str)
-                    or not re.fullmatch(r"[0-9a-f]{64}", rename["wire_sha256"])):
+            expected_rename = {
+                "operation": "PrepareRename", "required_io_capability": "file-rename",
+                "capability_number": 11, "wire_sha256": MUTATION_RENAME_SCHEMA_SHA256,
+                "platform_requirement": "windows", "implementation_compiled": windows,
+                "same_directory_only": True, "replace_existing": False,
+                "requires_execution_approval": True,
+            }
+            reviewed_workbench_fields(rename, expected_rename, "selected-target rename metadata")
+            if not mutation or rename.keys() != expected_rename.keys():
                 raise ValueError("invalid selected-target rename metadata")
         if name == "morrow.io.v1":
             expected = ["FileRead", "FileList", "FileCreate", "FileReplace", "FileDelete", "HttpRequest", "HttpListen", "HttpPublish", "CredentialUse", "WebSocketConnect"]

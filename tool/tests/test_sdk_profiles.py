@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -91,7 +92,52 @@ def discovery(value):
     return value['experimental_extensions']['discovery']
 
 
+def rename_metadata(os_name):
+    schema = (ROOT / 'core/schemas/mutation_rename.capnp').read_bytes().replace(b'\r\n', b'\n')
+    return {
+        'operation': 'PrepareRename', 'required_io_capability': 'file-rename',
+        'capability_number': 11, 'wire_sha256': hashlib.sha256(schema).hexdigest(),
+        'platform_requirement': 'windows', 'implementation_compiled': os_name == 'windows',
+        'same_directory_only': True, 'replace_existing': False, 'requires_execution_approval': True,
+    }
+
+
 class Profiles(unittest.TestCase):
+    def test_optional_rename_requires_the_exact_core_schema_and_typed_limits(self):
+        for os_name in ('windows', 'linux'):
+            value = detailed_descriptor(os_name)
+            profiles = discovery(value)['profiles']
+            mutation = next(p for p in profiles if p['id'] == 'morrow.mutation.v1')
+            sdk.validate_descriptor(value)
+            expected = rename_metadata(os_name)
+            mutation['selected_target_rename'] = expected
+            sdk.validate_descriptor(value)
+            for key in expected:
+                with self.subTest(platform=os_name, missing=key):
+                    mutation['selected_target_rename'] = {k: v for k, v in expected.items() if k != key}
+                    with self.assertRaisesRegex(ValueError, 'selected-target rename'):
+                        sdk.validate_descriptor(value)
+            for key, invalid in (
+                ('wire_sha256', '0' * 64), ('wire_sha256', None),
+                ('capability_number', 11.0), ('capability_number', 10),
+                ('implementation_compiled', os_name != 'windows'),
+                ('implementation_compiled', int(os_name == 'windows')),
+                ('same_directory_only', 1), ('same_directory_only', False),
+                ('replace_existing', 0), ('replace_existing', True),
+                ('requires_execution_approval', 1), ('requires_execution_approval', False),
+                ('required_io_capability', 'file-replace'), ('operation', 'PrepareDelete'),
+                ('platform_requirement', 'native'), ('automatic_execution', True),
+            ):
+                with self.subTest(platform=os_name, field=key, invalid=invalid):
+                    mutation['selected_target_rename'] = {**expected, key: invalid}
+                    with self.assertRaisesRegex(ValueError, 'selected-target rename'):
+                        sdk.validate_descriptor(value)
+            del mutation['selected_target_rename']
+            io = next(p for p in profiles if p['id'] == 'morrow.io.v1')
+            io['selected_target_rename'] = expected
+            with self.assertRaisesRegex(ValueError, 'selected-target rename'):
+                sdk.validate_descriptor(value)
+
     def test_selected_target_replacement_requires_windows_transaction_and_approval(self):
         for os_name in ('windows', 'linux'):
             value = detailed_descriptor(os_name)
@@ -365,7 +411,6 @@ class PayloadDiscovery(unittest.TestCase):
         self.assertEqual(item['profiles'][1]['runtime_supported_required_features'], ['transform-handlers-v1', 'channel-v1'])
 
     def test_payload_identity_matches_exact_wire_bytes_and_refuses_unknown_contracts(self):
-        import hashlib
         self.assertEqual(sdk.CHANGES_PAYLOAD_SHA256, hashlib.sha256((ROOT/'core/schemas/changes_metadata_v1.wire').read_bytes()).hexdigest())
         for field, bad in [('version', True), ('version', 1.0), ('version', 2), ('sha256', 'a'*64), ('sha256', None)]:
             item=payload_descriptor(); item['profiles'][1]['payload_discovery']['profiles'][0]['payload_contract'][field]=bad
