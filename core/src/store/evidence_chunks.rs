@@ -135,29 +135,49 @@ fn preflight(input: &[u8], recipe: bool) -> Result<ChunkParts<'_>> {
     }
     Ok(parts)
 }
-fn bounded_payload<T>(
-    connection: &Connection,
-    query: &str,
+// Lazily prepare in the same order as the physical reads, including for
+// empty scans and malformed recipes. Each statement stays on the SQL owner
+// and every use binds all parameters. Returning it to SQLite's statement
+// cache only once per scan avoids allocating a new cache key for each row.
+#[derive(Default)]
+struct Reads<'db> {
+    recipes: Option<rusqlite::CachedStatement<'db>>,
+    positions: Option<rusqlite::CachedStatement<'db>>,
+    chunks: Option<rusqlite::CachedStatement<'db>>,
+}
+
+fn statement<'s, 'db>(
+    connection: &'db Connection,
+    slot: &'s mut Option<rusqlite::CachedStatement<'db>>,
+    query: &'static str,
+) -> Result<&'s mut rusqlite::CachedStatement<'db>> {
+    Ok(match slot {
+        Some(current) => current,
+        None => slot.insert(sql(connection.prepare_cached(query))?),
+    })
+}
+
+fn bounded_payload<'db, T>(
+    connection: &'db Connection,
+    slot: &mut Option<rusqlite::CachedStatement<'db>>,
+    query: &'static str,
     id: [u8; 32],
     limit: usize,
     decode: impl FnOnce(&[u8]) -> Result<T>,
 ) -> Result<Option<T>> {
     // Borrow the SQLite blob only for this row. Keep decode failures out
     // of the SQLite error mapping.
-    sql(connection
-        .prepare_cached(query)
-        .and_then(|mut statement| {
-            statement.query_row(params![id.as_slice(), limit as i64], |r| {
-                let value = r.get_ref(0)?;
-                if matches!(value, rusqlite::types::ValueRef::Null) {
-                    return Ok(Err(Error::Limit));
-                }
-                let raw = value.as_blob()?;
-                if raw.len() > limit {
-                    return Ok(Err(Error::Limit));
-                }
-                Ok(decode(raw))
-            })
+    sql(statement(connection, slot, query)?
+        .query_row(params![id.as_slice(), limit as i64], |r| {
+            let value = r.get_ref(0)?;
+            if matches!(value, rusqlite::types::ValueRef::Null) {
+                return Ok(Err(Error::Limit));
+            }
+            let raw = value.as_blob()?;
+            if raw.len() > limit {
+                return Ok(Err(Error::Limit));
+            }
+            Ok(decode(raw))
         })
         .optional())?
     .transpose()
@@ -167,8 +187,17 @@ fn chunk<'a>(
     id: [u8; 32],
     buffer: &'a mut Vec<u8>,
 ) -> Result<Option<&'a [u8]>> {
+    read_chunk(connection, &mut None, id, buffer)
+}
+fn read_chunk<'a, 'db>(
+    connection: &'db Connection,
+    slot: &mut Option<rusqlite::CachedStatement<'db>>,
+    id: [u8; 32],
+    buffer: &'a mut Vec<u8>,
+) -> Result<Option<&'a [u8]>> {
     let Some((raw, _)) = bounded_payload(
         connection,
+        slot,
         "SELECT CASE WHEN length(payload)<=?2 THEN payload ELSE NULL END FROM evidence_chunks WHERE digest=?1",
         id,
         MAX_CHUNK_CONTAINER,
@@ -203,7 +232,9 @@ fn chunk<'a>(
 fn recipe(bytes: &[u8], id: [u8; 32]) -> Result<proto::Recipe> {
     let raw = envelope::unpack(RECIPE_MAGIC, bytes, MAX_RECIPE_RAW)?;
     preflight(&raw, true)?;
-    let value = proto::Recipe::decode(raw.as_slice()).map_err(invalid)?;
+    // Prost splits Bytes for each repeated digest. A slice would first
+    // allocate a temporary copy of every field before filling its Vec.
+    let value = proto::Recipe::decode(prost::bytes::Bytes::from(raw)).map_err(invalid)?;
     if value.schema_version != 1 {
         return Err(Error::UnsupportedVersion);
     }
@@ -243,6 +274,8 @@ fn stable_chunks(connection: &Connection) -> bool {
         && connection
             .query_row(
                 "SELECT count(*)=1 AND min(schema='main' AND type='table' AND strict=1)
+             AND NOT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name='pragma_table_list' COLLATE NOCASE)
+             AND NOT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name='pragma_table_list' COLLATE NOCASE)
              FROM pragma_table_list WHERE schema IN ('main','temp')
              AND name COLLATE NOCASE='evidence_chunks'",
                 [],
@@ -260,6 +293,7 @@ fn read_container(
 ) -> Result<Option<Vec<u8>>> {
     assemble(
         connection,
+        &mut Reads::default(),
         id,
         verified,
         &mut reuse::Scratch::default(),
@@ -300,8 +334,9 @@ impl Assembled {
     }
 }
 
-fn assemble(
-    connection: &Connection,
+fn assemble<'db>(
+    connection: &'db Connection,
+    reads: &mut Reads<'db>,
     id: [u8; 32],
     mut verified: Option<&mut VerifiedChunks>,
     scratch: &mut reuse::Scratch,
@@ -309,6 +344,7 @@ fn assemble(
 ) -> Result<Option<Assembled>> {
     let Some(recipe) = bounded_payload(
         connection,
+        &mut reads.recipes,
         "SELECT CASE WHEN length(payload)<=?2 THEN payload ELSE NULL END FROM task_evidence WHERE digest=?1",
         id,
         MAX_RECIPE_CONTAINER,
@@ -317,10 +353,12 @@ fn assemble(
     else {
         return Ok(None);
     };
-    let mut statement = sql(connection.prepare_cached(
+    let positions = statement(
+        connection,
+        &mut reads.positions,
         "SELECT ordinal,digest FROM task_evidence_chunks WHERE evidence_digest=?1 ORDER BY ordinal",
-    ))?;
-    let mut rows = sql(statement.query([id.as_slice()]))?;
+    )?;
+    let mut rows = sql(positions.query([id.as_slice()]))?;
     let mut count = 0usize;
     scratch.begin(recipe.container_length as usize);
     while let Some(row) = sql(rows.next())? {
@@ -340,7 +378,8 @@ fn assemble(
             count += 1;
             continue;
         }
-        let bytes = chunk(connection, key, chunk_raw)?.ok_or(Error::Integrity)?;
+        let bytes =
+            read_chunk(connection, &mut reads.chunks, key, chunk_raw)?.ok_or(Error::Integrity)?;
         if let Some(cache) = verified.as_deref_mut()
             && cache.len() < MAX_VERIFIED_CHUNKS
         {
@@ -538,11 +577,14 @@ pub(super) fn verify(connection: &Connection, visit: impl FnMut([u8; 32], usize)
         let count: i64 =
             sql(connection.query_row("SELECT count(*) FROM task_evidence", [], |r| r.get(0)))?;
         let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
-        if count >= 128
-            && cpus >= 5
-            && version == super::SCHEMA_VERSION
-            && pipeline::stable_tables(connection)
-        {
+        let eligible = count >= 128 && cpus >= 5 && version == super::SCHEMA_VERSION;
+        let active = !connection.is_autocommit();
+        let parallel = eligible && active && pipeline::stable_tables(connection);
+        if eligible && active {
+            // A metadata failure must not switch the serial fallback to a new snapshot.
+            transaction(connection)?;
+        }
+        if parallel {
             let mut visit = visit;
             return scan_rows(connection, |next, unchanged| {
                 if let Some(outcome) =
@@ -582,11 +624,18 @@ fn scan_rows(
     // Retain just one MAX_CHUNK_RAW buffer across all lanes in this scan.
     let mut chunk_raw = Vec::new();
     let changes = connection.total_changes();
+    let active = !connection.is_autocommit();
     let memoize = stable_chunks(connection);
+    if active {
+        transaction(connection)?;
+    }
+    let mut reads = Reads::default();
     let mut statement = sql(connection.prepare("SELECT digest FROM task_evidence"))?;
     let mut rows = sql(statement.query([]))?;
     let unchanged = || {
-        if memoize && (connection.is_autocommit() || connection.total_changes() != changes) {
+        if (active && connection.is_autocommit())
+            || (memoize && connection.total_changes() != changes)
+        {
             return Err(Error::Integrity);
         }
         Ok(())
@@ -602,8 +651,8 @@ fn scan_rows(
         )?;
         unchanged()?;
         let cache = memoize.then_some(&mut verified);
-        let assembled =
-            assemble(connection, id, cache, scratch, &mut chunk_raw)?.ok_or(Error::Integrity)?;
+        let assembled = assemble(connection, &mut reads, id, cache, scratch, &mut chunk_raw)?
+            .ok_or(Error::Integrity)?;
         Ok(Some(assembled))
     };
     scan(&mut next, &unchanged)?;
@@ -1378,6 +1427,79 @@ pub(super) mod parallel_tests {
             chunk(&db, id, &mut buffer),
             Err(Error::Invalid("container header"))
         );
+    }
+
+    #[test]
+    fn scan_reads_prepare_lazily_and_rebind_after_errors() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(super::super::evidence::SCHEMA).unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        let tx = db.transaction().unwrap();
+        let mut reads = Reads::default();
+        let mut buffer = Vec::new();
+        let mut scratch = reuse::Scratch::default();
+        let (id, bytes) = fixture();
+        assert!(
+            assemble(&tx, &mut reads, id, None, &mut scratch, &mut buffer)
+                .unwrap()
+                .is_none()
+        );
+        assert!(reads.recipes.is_some() && reads.positions.is_none() && reads.chunks.is_none());
+        let original = task_evidence::decode(&bytes, id).unwrap();
+        write(&tx, &original, false).unwrap();
+        let mut load = || {
+            assemble(&tx, &mut reads, id, None, &mut scratch, &mut buffer)?
+                .ok_or(Error::Integrity)?
+                .check()
+        };
+        assert_eq!(load(), Ok(bytes.clone()));
+        tx.execute("UPDATE task_evidence_chunks SET ordinal=2", [])
+            .unwrap();
+        assert_eq!(load(), Err(Error::Integrity));
+        tx.execute("UPDATE task_evidence_chunks SET ordinal=0", [])
+            .unwrap();
+        assert_eq!(load(), Ok(bytes));
+        assert!(reads.positions.is_some() && reads.chunks.is_some());
+        assert_eq!(
+            read_chunk(&tx, &mut reads.chunks, [0; 32], &mut buffer),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn nonmemoized_scan_still_requires_its_original_transaction() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(super::super::evidence::SCHEMA).unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        db.execute_batch(
+            "CREATE TEMP VIEW evidence_chunks AS SELECT * FROM main.evidence_chunks; BEGIN",
+        )
+        .unwrap();
+        assert!(!stable_chunks(&db));
+        let result = scan_rows(&db, |_, _| {
+            db.execute_batch("ROLLBACK").unwrap();
+            Ok(())
+        });
+        assert_eq!(result, Err(Error::Integrity));
+    }
+
+    #[test]
+    fn shadowed_table_metadata_disables_physical_reuse() {
+        for schema in ["main", "temp"] {
+            let mut db = Connection::open_in_memory().unwrap();
+            db.execute_batch(super::super::evidence::SCHEMA).unwrap();
+            db.execute_batch(SCHEMA).unwrap();
+            let tx = db.transaction().unwrap();
+            assert!(stable_chunks(&tx));
+            tx.execute_batch(&format!(
+                "CREATE TABLE {schema}.pragma_table_list(schema, name, type, strict);
+                INSERT INTO {schema}.pragma_table_list VALUES('main','evidence_chunks','table',1)"
+            ))
+            .unwrap();
+            assert!(!stable_chunks(&tx));
+            assert!(!indexed_links(&tx).unwrap());
+            verify(&tx, |_, _| {}).unwrap();
+        }
     }
 
     #[test]
