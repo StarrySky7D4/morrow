@@ -41,4 +41,7 @@ try {
   # The ordinary Windows build and the preview packager use this same target.
   # Keep the immutable, versioned theme in a build cache, never in dist/plugins.
   & ./tool/build_mid_autumn_theme.ps1 -OutputDirectory (Join-Path $projectRoot 'build/mid-autumn-plugin/bundle')
+  if ($LASTEXITCODE -ne 0) {throw 'Mid-Autumn theme build failed'}
+  & ./tool/build_ui_plugins.ps1 -OutputDirectory (Join-Path $projectRoot 'build/ui-plugins/bundle')
+  if ($LASTEXITCODE -ne 0) {throw 'UI plugins build failed'}
 } finally {Pop-Location}

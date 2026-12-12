@@ -31,7 +31,16 @@ class WorkbenchRail extends StatelessWidget {
     required this.onOpenPluginSettings,
     required this.componentInteractions,
     required this.cornerTipSurface,
+    this.expandedWidth,
+    this.compactWidth = 68.0,
+    this.showCornerTips = true,
+    this.alignRight = false,
   });
+
+  final double? expandedWidth;
+  final double compactWidth;
+  final bool showCornerTips;
+  final bool alignRight;
 
   final Palette palette;
   final WorkbenchPage section;
@@ -69,7 +78,7 @@ class WorkbenchRail extends StatelessWidget {
     final l = L10n.of(context);
     final s = WorkbenchStrings.of(context);
     final labels = WorkbenchLabelsScope.of(context);
-    final expandedWidth = desktop ? 236.0 : 204.0;
+    final resolvedExpandedWidth = expandedWidth ?? (desktop ? 236.0 : 204.0);
     final duration = workbenchDuration(context, WorkbenchDurations.medium);
 
     return TweenAnimationBuilder<double>(
@@ -77,13 +86,13 @@ class WorkbenchRail extends StatelessWidget {
       duration: duration,
       curve: WorkbenchCurves.emphasized,
       builder: (context, t, _) {
-        final currentWidth = ui.lerpDouble(68.0, expandedWidth, t)!;
+        final currentWidth = ui.lerpDouble(compactWidth, resolvedExpandedWidth, t)!;
         final hPad = ui.lerpDouble(10.0, 14.0, t)!;
         final expandFade = ((t - 0.30) / 0.70).clamp(0.0, 1.0);
         final collapseFade = (1.0 - t / 0.55).clamp(0.0, 1.0);
         final showExpandedDetails = t >= 0.30;
         final showCollapsedDetails = t <= 0.55;
-        final innerExpandedWidth = expandedWidth - 28;
+        final innerExpandedWidth = resolvedExpandedWidth - 28;
 
         return SizedBox(
           width: currentWidth,
@@ -228,7 +237,7 @@ class WorkbenchRail extends StatelessWidget {
                         ),
                       ),
                     ),
-                    if (t > 0.02)
+                    if (showCornerTips && t > 0.02)
                       ClipRect(
                         child: Align(
                           alignment: Alignment.topCenter,
@@ -441,7 +450,9 @@ class WorkbenchRail extends StatelessWidget {
                           ),
                           curve: WorkbenchCurves.emphasized,
                           child: Icon(
-                            Icons.chevron_left_rounded,
+                            alignRight
+                                ? Icons.chevron_right_rounded
+                                : Icons.chevron_left_rounded,
                             size: 18,
                             color: p.muted,
                           ),

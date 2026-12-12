@@ -298,13 +298,30 @@ impl Package {
         }
         Ok(handler)
     }
-    /// Presentation providers share one active slot; styles remain client settings.
+    /// Presentation providers share one active slot per category; styles remain client settings.
     pub fn is_ui_theme(&self) -> bool {
         self.manifest.transform_handlers.iter().any(|h| {
             h.handler == "theme.describe"
                 && h.input_type == "morrow.ui.theme.request.v1"
                 && h.output_type == "morrow.ui.theme.v1"
         })
+    }
+    pub fn is_ui_layout(&self) -> bool {
+        self.manifest.transform_handlers.iter().any(|h| {
+            h.handler == "layout.describe"
+                && h.input_type == "morrow.ui.layout.request.v1"
+                && h.output_type == "morrow.ui.layout.v1"
+        })
+    }
+    pub fn is_ui_effect(&self) -> bool {
+        self.manifest.transform_handlers.iter().any(|h| {
+            h.handler == "effect.describe"
+                && h.input_type == "morrow.ui.effect.request.v1"
+                && h.output_type == "morrow.ui.effect.v1"
+        })
+    }
+    pub fn is_ui_presentation(&self) -> bool {
+        self.is_ui_theme() || self.is_ui_layout() || self.is_ui_effect()
     }
     /// Package declarations are not grants or proof that the guest implements the handler.
     pub fn transform_handler(
@@ -840,17 +857,29 @@ pub mod catalog {
                 root: root.canonicalize().map_err(|_| Error::Io)?,
             })
         }
+        fn hex_digest(digest: [u8; 32]) -> String {
+            digest
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        }
         fn path(&self, digest: [u8; 32]) -> PathBuf {
-            self.root.join(format!(
-                "{}.mplugin",
-                digest
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect::<String>()
-            ))
+            self.root
+                .join(format!("{}.morrowplugin", Self::hex_digest(digest)))
+        }
+        fn legacy_path(&self, digest: [u8; 32]) -> PathBuf {
+            self.root
+                .join(format!("{}.mplugin", Self::hex_digest(digest)))
         }
         pub fn load(&self, digest: [u8; 32]) -> Result<Package> {
-            let path = self.path(digest);
+            let primary = self.path(digest);
+            let path = match fs::symlink_metadata(&primary) {
+                Ok(_) => primary,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    self.legacy_path(digest)
+                }
+                Err(_) => return Err(Error::Io),
+            };
             if !fs::symlink_metadata(&path)
                 .map_err(|_| Error::Io)?
                 .file_type()

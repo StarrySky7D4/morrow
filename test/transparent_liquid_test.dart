@@ -8,6 +8,8 @@ import 'package:morrow_studio/main.dart';
 import 'package:morrow_studio/liquid_glass.dart';
 import 'package:morrow_studio/window_effects.dart';
 
+import 'workbench_test_helpers.dart';
+
 void main() {
   testWidgets(
     'Transparent liquid canvas preserves zero interior alpha in both themes and high contrast',
@@ -94,6 +96,7 @@ void main() {
       );
       await tester.pumpWidget(MorrowApp(nativeBackground: DesktopBackground()));
       await tester.pumpAndSettle();
+      await openAppearanceTab(tester);
       final transparent = find.byKey(const ValueKey('background-transparent'));
       await tester.ensureVisible(transparent);
       await tester.tap(transparent);

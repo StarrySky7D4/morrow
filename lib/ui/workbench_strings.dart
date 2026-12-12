@@ -236,4 +236,34 @@ class WorkbenchStrings {
   String footerTodayScheduleLine(String timeAndTitle, int count) => count > 1
       ? (zh ? '今日日程：$timeAndTitle（共 $count 项待办）' : 'Today: $timeAndTitle ($count pending)')
       : (zh ? '今日日程：$timeAndTitle' : 'Today: $timeAndTitle');
+
+  String get uiPluginsTitle => zh ? 'UI 插件与性能' : 'UI Plugins & Performance';
+  String get uiPluginsSubtitle => zh
+      ? '主题、布局、效果三类插件各自正交互斥，可自由叠加。'
+      : 'Theme, layout and effect plugins combine orthogonally.';
+  String get layoutSectionTitle => zh ? '工作台布局' : 'Workbench layout';
+  String get layoutDisableExternal => zh ? '停用外部布局插件' : 'Disable external layout';
+  String get layoutExternalActive => zh ? '外部布局插件生效中' : 'External layout plugin active';
+  String get layoutErrorNotice => zh
+      ? '布局插件未能加载，已回退预设布局。'
+      : 'Layout plugin failed; fell back to preset.';
+  String get effectSectionTitle => zh ? '视觉效果与性能' : 'Effects & performance';
+  String get effectDisableExternal => zh ? '停用外部效果插件' : 'Disable external effect';
+  String get effectEcoTitle => zh ? '低开销省电模式' : 'Eco low-overhead mode';
+  String get effectEcoSubtitle => zh
+      ? '关闭背景模糊、液态折射、纹理粒子与悬浮抬升，降低 GPU/内存占用。'
+      : 'Disables blur, refraction, grain and lift to reduce GPU & RAM use.';
+  String get effectErrorNotice => zh
+      ? '效果插件未能加载，已回退预设效果。'
+      : 'Effect plugin failed; fell back to preset.';
+  String get uiSpecCopyButton => zh ? '导出 Figma / 插件 JSON 规范' : 'Copy Figma / Plugin JSON Spec';
+  String get uiSpecCopiedNotice => zh
+      ? '已复制当前主题、布局与效果 JSON 规范到剪贴板。'
+      : 'Copied current theme, layout & effect JSON spec to clipboard.';
+  String get actionCycleLayout => zh ? '切换工作台布局预设' : 'Cycle workbench layout preset';
+  String get actionCycleEffect => zh ? '切换视觉效果预设' : 'Cycle visual effect preset';
+  String get actionToggleEco => zh ? '切换低开销省电模式' : 'Toggle Eco low-overhead mode';
+  String layoutSummary(String rail, int cols, String density) => zh
+      ? '侧栏：$rail · 最多 $cols 列 · $density'
+      : 'Rail: $rail · up to $cols cols · $density';
 }

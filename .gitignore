@@ -67,6 +67,8 @@ app.*.map.json
 /sdk/rust/target/
 /sdk/examples/**/target/
 /plugins/workbench/target/
+/plugins/layout_zen/target/
+/plugins/effect_eco_glass/target/
 /workbench_host/target/
 
 /audit/target/

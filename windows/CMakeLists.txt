@@ -156,3 +156,25 @@ if(NOT MORROW_THEME_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
 endif()
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../build/mid-autumn-plugin/bundle/morrow-mid-autumn-${MORROW_THEME_VERSION}.morrowplugin"
   DESTINATION "${CMAKE_INSTALL_PREFIX}/plugins" COMPONENT Runtime)
+
+# Match the versioned first-party layout and effect .morrowplugin files
+# produced by tool/build_ui_plugins.ps1.
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../plugins/layout_zen/layout.json" MORROW_LAYOUT_ZEN_DESCRIPTOR)
+string(REGEX MATCH "\"version\"[ \t\r\n]*:[ \t\r\n]*\"([^\"]+)\"" MORROW_LAYOUT_ZEN_VERSION_FIELD
+  "${MORROW_LAYOUT_ZEN_DESCRIPTOR}")
+set(MORROW_LAYOUT_ZEN_VERSION "${CMAKE_MATCH_1}")
+if(NOT MORROW_LAYOUT_ZEN_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
+  message(FATAL_ERROR "Invalid Layout Zen plugin version")
+endif()
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../build/ui-plugins/bundle/morrow-layout-zen-${MORROW_LAYOUT_ZEN_VERSION}.morrowplugin"
+  DESTINATION "${CMAKE_INSTALL_PREFIX}/plugins" COMPONENT Runtime)
+
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../plugins/effect_eco_glass/effect.json" MORROW_EFFECT_ECO_DESCRIPTOR)
+string(REGEX MATCH "\"version\"[ \t\r\n]*:[ \t\r\n]*\"([^\"]+)\"" MORROW_EFFECT_ECO_VERSION_FIELD
+  "${MORROW_EFFECT_ECO_DESCRIPTOR}")
+set(MORROW_EFFECT_ECO_VERSION "${CMAKE_MATCH_1}")
+if(NOT MORROW_EFFECT_ECO_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
+  message(FATAL_ERROR "Invalid Eco Glass effect plugin version")
+endif()
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../build/ui-plugins/bundle/morrow-effect-eco-glass-${MORROW_EFFECT_ECO_VERSION}.morrowplugin"
+  DESTINATION "${CMAKE_INSTALL_PREFIX}/plugins" COMPONENT Runtime)

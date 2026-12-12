@@ -111,7 +111,7 @@ def main():
                 "--id", "org.example." + key)
             check_preflight_summary(cli(key + "-validate", "validate", project), "org.example." + key, language, require_lock=args.lock_sdk)
             cli(key + "-pack", "pack", project)
-            archives = list((project / "dist").glob("*.mplugin"))
+            archives = list((project / "dist").glob("*.morrowplugin"))
             if len(archives) != 1:
                 raise RuntimeError("expected exactly one generated package: " + key)
             archive = archives[0]

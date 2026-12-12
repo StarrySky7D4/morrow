@@ -190,7 +190,9 @@ class _DesktopFrameState extends State<DesktopFrame> with WindowListener {
               child: ClipRRect(
                 key: const ValueKey('desktop-canvas-clip'),
                 borderRadius: radius,
-                clipBehavior: Clip.antiAliasWithSaveLayer,
+                clipBehavior: p.ecoMode
+                    ? Clip.antiAlias
+                    : Clip.antiAliasWithSaveLayer,
                 child: contents,
               ),
             ),

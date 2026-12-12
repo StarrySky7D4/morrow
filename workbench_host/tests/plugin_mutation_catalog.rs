@@ -143,7 +143,7 @@ fn inspect_and_catalog_report_declared_mutation_budget_without_approval() {
     wire_row(&mut workbench, wire::Action::PluginCatalog, None);
 
     let archive = dir.path().join(format!(
-        "plugin-manager/packages/{}.mplugin",
+        "plugin-manager/packages/{}.morrowplugin",
         extended
             .digest()
             .iter()

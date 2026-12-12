@@ -10,6 +10,8 @@ import 'package:morrow_studio/main.dart';
 import 'package:morrow_studio/storage.dart';
 import 'package:morrow_studio/theme_plugins/theme_plugin_controller.dart';
 
+import 'workbench_test_helpers.dart';
+
 void main() {
   Future<void> tap(WidgetTester t, String key) async {
     final finder = find.byKey(ValueKey(key));
@@ -39,6 +41,7 @@ void main() {
         ),
       );
       await t.pumpAndSettle();
+      await openAppearanceTab(t);
       Studio studio() => t.widget<Studio>(find.byType(Studio));
       studio().onSurfaces!(
         const SurfaceSettings(

@@ -146,10 +146,10 @@ fn reject_unbound_channel(package: &Package) -> Result<()> {
     }
     Ok(())
 }
-/// Browser theme admission never grants content, IO, service or dependency access.
+/// Browser UI presentation admission never grants content, IO, service or dependency access.
 pub(crate) fn validate_browser_theme(p: &Package) -> Result<()> {
     reject_unbound_channel(p)?;
-    if !p.is_ui_theme()
+    if !p.is_ui_presentation()
         || !p.capabilities().is_empty()
         || p.io_declaration().is_some()
         || !p.manifest().dependencies.is_empty()
@@ -158,7 +158,7 @@ pub(crate) fn validate_browser_theme(p: &Package) -> Result<()> {
             .iter()
             .any(|f| f == morrow_core::plugin_package::DEPENDENCY_CALLS_FEATURE)
     {
-        return Err("当前 Web 入口仅支持无业务权限、IO 或依赖的主题插件 / This Web entry supports pure theme plugins only".into());
+        return Err("当前 Web 入口仅支持无业务权限、IO 或依赖的界面插件（主题/布局/效果） / This Web entry supports pure UI presentation plugins (theme/layout/effect) only".into());
     }
     Ok(())
 }

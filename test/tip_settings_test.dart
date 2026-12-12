@@ -14,6 +14,7 @@ import 'package:morrow_studio/theme_plugins/theme_plugin_controller.dart';
 import 'context_menu_workflow_test.dart' show secondaryClick, chooseMenu;
 import 'music_test.dart' show FakeAudio, track;
 import 'theme_plugin_fixture.dart';
+import 'workbench_test_helpers.dart';
 
 class FailingTipStore extends MemoryTipStore {
   bool fail = false;
@@ -263,7 +264,15 @@ void main() {
         ),
       );
       await t.pumpAndSettle();
+      await openAppearanceTab(t);
       await click(t, 'component-settings');
+      final dailyEntry = find.byKey(const ValueKey('component-entry:daily'));
+      final listScroll = find.descendant(
+        of: find.byKey(const PageStorageKey('component-list-scroll')),
+        matching: find.byType(Scrollable),
+      );
+      await t.scrollUntilVisible(dailyEntry, 300, scrollable: listScroll);
+      await t.pumpAndSettle();
       await click(t, 'component-entry:daily');
       for (final size in [const Size(1280, 900), const Size(390, 844)]) {
         t.view.physicalSize = size;
@@ -397,6 +406,7 @@ void main() {
       await theme.activate(themeId);
       await theme.setFullOverride(true);
       await mount(t, tips, theme: theme);
+      await openAppearanceTab(t);
       await click(t, 'component-settings');
       expect(find.byKey(const ValueKey('component-entry:hero')), findsNothing);
       await click(t, 'component-entry:footer');

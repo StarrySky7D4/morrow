@@ -146,7 +146,7 @@ fn invalid_selections_never_install_or_poison_later_requests() {
                     0,
                     ""
                 )
-                .contains("pure theme plugins only")
+                .contains("pure UI presentation plugins (theme/layout/effect) only")
             );
         }
     }
@@ -208,4 +208,91 @@ fn invalid_selections_never_install_or_poison_later_requests() {
         )
         .is_empty()
     );
+}
+
+#[test]
+fn ui_layout_and_effect_morrowplugin_packages_decode_run_and_coexist_with_theme() {
+    use morrow_core::plugin_package::catalog;
+    use std::path::Path;
+
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let layout_path = repo_root.join("build/ui-plugins/bundle/morrow-layout-zen-0.2.0.morrowplugin");
+    let effect_path =
+        repo_root.join("build/ui-plugins/bundle/morrow-effect-eco-glass-0.1.0.morrowplugin");
+    let layout_pkg = catalog::read_file(&layout_path).expect("layout .morrowplugin must decode");
+    let effect_pkg = catalog::read_file(&effect_path).expect("effect .morrowplugin must decode");
+    let theme_pkg = Package::decode(THEME).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = Workbench::open_managed(dir.path(), None).unwrap();
+
+    let r0 = w.catalog_page("", None).unwrap().revision;
+    w.import_plugin_bytes(THEME, &theme_pkg.digest(), r0)
+        .unwrap();
+    let r1 = w.catalog_page("", None).unwrap().revision;
+    w.import_plugin(&layout_path, &layout_pkg.digest(), r1)
+        .unwrap();
+    let r2 = w.catalog_page("", None).unwrap().revision;
+    w.import_plugin(&effect_path, &effect_pkg.digest(), r2)
+        .unwrap();
+
+    let r3 = w.catalog_page("", None).unwrap().revision;
+    w.configure_external("org.morrow.theme.mid-autumn", &theme_pkg.digest(), r3, &[], true)
+        .unwrap();
+    let r4 = w.catalog_page("", None).unwrap().revision;
+    w.configure_external("org.morrow.layout.zen", &layout_pkg.digest(), r4, &[], true)
+        .unwrap();
+    let r5 = w.catalog_page("", None).unwrap().revision;
+    w.configure_external(
+        "org.morrow.effect.eco-glass",
+        &effect_pkg.digest(),
+        r5,
+        &[],
+        true,
+    )
+    .unwrap();
+
+    let mut page = w.catalog_page("", None).unwrap();
+    let rev = page.revision;
+    let mut entries = page.entries;
+    while !page.cursor.is_empty() {
+        page = w.catalog_page(&page.cursor, Some(rev)).unwrap();
+        entries.extend(page.entries);
+    }
+    for id in [
+        "org.morrow.theme.mid-autumn",
+        "org.morrow.layout.zen",
+        "org.morrow.effect.eco-glass",
+    ] {
+        let entry = entries.iter().find(|e| e.id == id).unwrap();
+        assert!(entry.enabled, "expected {id} to remain simultaneously enabled");
+    }
+    let layout_raw = w
+        .run_external_transform(
+            "org.morrow.layout.zen",
+            &layout_pkg.digest(),
+            rev,
+            "layout.describe",
+            "morrow.ui.layout.request.v1",
+            "morrow.ui.layout.v1",
+            &[],
+        )
+        .unwrap();
+    let layout_json: serde_json::Value = serde_json::from_slice(&layout_raw).unwrap();
+    assert_eq!(layout_json["id"], "org.morrow.layout.zen");
+
+    let effect_raw = w
+        .run_external_transform(
+            "org.morrow.effect.eco-glass",
+            &effect_pkg.digest(),
+            rev,
+            "effect.describe",
+            "morrow.ui.effect.request.v1",
+            "morrow.ui.effect.v1",
+            &[],
+        )
+        .unwrap();
+    let effect_json: serde_json::Value = serde_json::from_slice(&effect_raw).unwrap();
+    assert_eq!(effect_json["id"], "org.morrow.effect.eco-glass");
+    assert_eq!(effect_json["performanceTier"], "eco");
 }

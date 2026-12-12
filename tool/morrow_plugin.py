@@ -879,7 +879,7 @@ def pack_project(args):
         frozen_module = Path(temporary) / "module.wasm"
         with frozen_module.open("xb") as stream:
             stream.write(module_bytes)
-        candidate = Path(temporary) / "candidate.mplugin"
+        candidate = Path(temporary) / "candidate.morrowplugin"
         plugin = config["plugin"]
         print(host_tool("plugin_package", ["pack-v2", frozen_module, candidate, plugin["id"], plugin["version"], *package_arguments(config)], args), end="")
         print(host_tool("plugin_check", ["check", candidate], args), end="")
@@ -895,7 +895,7 @@ def pack_project(args):
         data = candidate.read_bytes(); digest = hashlib.sha256(data).hexdigest()
         destination = child(root, "dist", output=True)
         print(host_tool("plugin_package", ["install", candidate, destination], args), end="")
-        published = child(root, "dist/" + digest + ".mplugin", output=True)
+        published = child(root, "dist/" + digest + ".morrowplugin", output=True)
         if published.read_bytes() != data:
             raise ToolError("published package differs from the prepared candidate")
     print("PACKAGE", published)

@@ -4,6 +4,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:morrow_studio/main.dart';
 import 'package:morrow_studio/storage.dart';
 
+import 'workbench_test_helpers.dart';
+
 void main() {
   Future<void> tap(WidgetTester t, String key) async {
     final f = find.byKey(ValueKey(key));
@@ -62,6 +64,7 @@ void main() {
         await t.pumpAndSettle();
         final offset = scroll.pixels;
         await tap(t, 'appearance-toggle');
+        await openAppearanceTab(t);
         expect(page, findsNothing);
         expect(find.byKey(const ValueKey('header-search')), findsNothing);
         expect(find.byKey(const ValueKey('footer-dock')), findsNothing);
@@ -103,6 +106,7 @@ void main() {
     );
     await t.pumpAndSettle();
     await tap(t, 'appearance-toggle');
+    await openAppearanceTab(t);
     await tap(t, 'theme-color-compass');
     await t.binding.handlePopRoute();
     await t.pumpAndSettle();
@@ -139,6 +143,7 @@ void main() {
       await t.pumpAndSettle();
       expect(find.byKey(const ValueKey('compact-settings-page')), findsNothing);
       await tap(t, 'appearance-toggle');
+      await openAppearanceTab(t);
       await tap(t, 'theme-dark');
       expect(storage.data!['appearanceExpanded'], isFalse);
       size(t, 1050);

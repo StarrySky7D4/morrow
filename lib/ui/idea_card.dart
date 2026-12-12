@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import '../appearance.dart';
+import '../ui_plugins/ui_layout_spec.dart';
 import 'workbench_motion.dart';
 import 'workbench_strings.dart';
 
@@ -27,6 +28,7 @@ class WorkbenchIdeaCard extends StatefulWidget {
     this.totalSteps = 0,
     this.ambiguousSteps = 0,
     this.canEdit = true,
+    this.density = WorkbenchCardDensity.balanced,
     required this.onTap,
     required this.onToggleFavorite,
     this.onEdit,
@@ -51,6 +53,7 @@ class WorkbenchIdeaCard extends StatefulWidget {
   final int totalSteps;
   final int ambiguousSteps;
   final bool canEdit;
+  final WorkbenchCardDensity density;
   final VoidCallback onTap;
   final VoidCallback onToggleFavorite;
   final VoidCallback? onEdit;
@@ -79,6 +82,61 @@ class _WorkbenchIdeaCardState extends State<WorkbenchIdeaCard> {
     final progress = widget.totalSteps > 0
         ? (widget.completedSteps / widget.totalSteps).clamp(0.0, 1.0)
         : 0.0;
+    final cardPadding = switch (widget.density) {
+      WorkbenchCardDensity.comfortable => const EdgeInsets.fromLTRB(
+        22,
+        19,
+        18,
+        19,
+      ),
+      WorkbenchCardDensity.balanced => const EdgeInsets.fromLTRB(
+        18,
+        15,
+        14,
+        15,
+      ),
+      WorkbenchCardDensity.compact => const EdgeInsets.fromLTRB(
+        14,
+        11,
+        12,
+        11,
+      ),
+    };
+    final titleFontSize = switch (widget.density) {
+      WorkbenchCardDensity.comfortable => 16.0,
+      WorkbenchCardDensity.balanced => 15.0,
+      WorkbenchCardDensity.compact => 14.0,
+    };
+    final titleLineHeight = switch (widget.density) {
+      WorkbenchCardDensity.comfortable => 1.38,
+      WorkbenchCardDensity.balanced => 1.35,
+      WorkbenchCardDensity.compact => 1.30,
+    };
+    final descMaxLines = switch (widget.density) {
+      WorkbenchCardDensity.comfortable => 4,
+      WorkbenchCardDensity.balanced => 3,
+      WorkbenchCardDensity.compact => 2,
+    };
+    final descFontSize = switch (widget.density) {
+      WorkbenchCardDensity.comfortable => 13.0,
+      WorkbenchCardDensity.balanced => 12.5,
+      WorkbenchCardDensity.compact => 12.0,
+    };
+    final descLineHeight = switch (widget.density) {
+      WorkbenchCardDensity.comfortable => 1.72,
+      WorkbenchCardDensity.balanced => 1.65,
+      WorkbenchCardDensity.compact => 1.50,
+    };
+    final headerGap = switch (widget.density) {
+      WorkbenchCardDensity.comfortable => 14.0,
+      WorkbenchCardDensity.balanced => 12.0,
+      WorkbenchCardDensity.compact => 8.0,
+    };
+    final descGap = switch (widget.density) {
+      WorkbenchCardDensity.comfortable => 8.0,
+      WorkbenchCardDensity.balanced => 6.0,
+      WorkbenchCardDensity.compact => 4.0,
+    };
 
     return MouseRegion(
       onEnter: (_) => _hovered.value = true,
@@ -96,7 +154,7 @@ class _WorkbenchIdeaCardState extends State<WorkbenchIdeaCard> {
               componentId: 'card:${widget.id}',
             ),
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(18, 15, 14, 15),
+              padding: cardPadding,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -163,28 +221,28 @@ class _WorkbenchIdeaCardState extends State<WorkbenchIdeaCard> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 12),
+                  SizedBox(height: headerGap),
                   Text(
                     widget.title,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 15,
-                      height: 1.35,
+                      fontSize: titleFontSize,
+                      height: titleLineHeight,
                       fontWeight: FontWeight.w600,
                       color: p.ink,
                     ),
                   ),
                   if (widget.description.trim().isNotEmpty) ...[
-                    const SizedBox(height: 6),
+                    SizedBox(height: descGap),
                     Text(
                       widget.description,
-                      maxLines: 3,
+                      maxLines: descMaxLines,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 12.5,
+                        fontSize: descFontSize,
                         color: p.muted,
-                        height: 1.65,
+                        height: descLineHeight,
                       ),
                     ),
                   ],
