@@ -1,0 +1,260 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' show Color;
+
+import 'package:morrow_studio/main.dart' show Idea;
+import 'package:morrow_studio/plugins/workbench_backend.dart';
+import 'package:morrow_studio/plugins/workbench_native.dart';
+
+/// Deterministic inputs. Each run owns a new library and never opens an old one.
+class NativeScaleFixture {
+  NativeScaleFixture._(
+    this.parent,
+    this.cards,
+    this.migrations,
+    this.executable,
+    this.package,
+    this.supervisor,
+  );
+
+  final Directory parent;
+  final int cards, migrations;
+  final String executable, package;
+  final String? supervisor;
+
+  factory NativeScaleFixture.fromEnvironment(Map<String, String> env) {
+    String requiredValue(String key) {
+      final value = env[key];
+      if (value == null || value.trim().isEmpty) {
+        throw ArgumentError('Missing $key');
+      }
+      return value;
+    }
+
+    final count = int.parse(requiredValue('MORROW_SCALE_CARDS'), radix: 10);
+    final migrate = int.parse(env['MORROW_SCALE_MIGRATIONS'] ?? '0', radix: 10);
+    if (count <= 0 || count > 100000 || migrate < 0 || migrate > count) {
+      throw ArgumentError('Expected 1..100000 cards and 0..cards migrations');
+    }
+    return NativeScaleFixture._(
+      Directory(requiredValue('MORROW_SCALE_PARENT')).absolute,
+      count,
+      migrate,
+      requiredValue('MORROW_WORKBENCH_HOST'),
+      requiredValue('MORROW_WORKBENCH_PACKAGE'),
+      Platform.isWindows && env.containsKey('MORROW_WORKBENCH_SUPERVISOR')
+          ? requiredValue('MORROW_WORKBENCH_SUPERVISOR')
+          : null,
+    );
+  }
+
+  static const _marker = 'c10-saved-needle';
+  static String _id(int i) => 'card-${i.toString().padLeft(6, '0')}';
+
+  static Idea _card(int i) => Idea(
+    'Card ${_id(i)}',
+    'Synthetic workbench card. ' * (1 + i % 4),
+    '进行中',
+    Idea.icons[i % Idea.icons.length],
+    const Color(0xff8866aa),
+    id: _id(i),
+    stage: '计划中',
+    todos: const ['Read', 'Review'],
+    completed: const {'Read'},
+  );
+
+  Future<Map<String, Object>> run(
+    Future<RustWorkbench> Function(Directory) open, {
+    required void Function(Directory) onCreated,
+  }) async {
+    final root = await parent.createTemp('morrow-c10-$cards-');
+    final library = await root.createTemp('library-');
+    onCreated(root);
+    final db = File('${library.path}/workbench.db');
+    final journal = File('${root.path}/progress.jsonl');
+    final queries = <Map<String, Object>>[];
+    final result = <String, Object>{
+      'schema_version': 1,
+      'library': library.path,
+      'host_mode': supervisor == null ? 'direct' : 'supervised',
+      'requested_cards': cards,
+      'requested_migrations': migrations,
+      'created_cards': 0,
+      'migrated_cards': 0,
+      'queries': queries,
+      'queries_passed': false,
+      'library_ready': false,
+    };
+    Future<void> log(Map<String, Object> event) async {
+      await journal.writeAsString(
+        '${jsonEncode(event)}\n',
+        mode: FileMode.append,
+        flush: true,
+      );
+    }
+
+    String phase = 'start';
+    Future<T> timed<T>(String label, Future<T> Function() action) async {
+      phase = label;
+      final clock = Stopwatch()..start();
+      try {
+        return await action();
+      } finally {
+        result['${label}_ms'] = clock.elapsedMicroseconds / 1000;
+      }
+    }
+
+    try {
+      await log({'library': library.path, 'requested_cards': cards});
+      final writer = await timed('initial_open', () => open(library));
+      try {
+        if (!writer.writable) throw StateError('Host is not writable');
+        late Idea last;
+        await timed('create', () async {
+          for (var i = 0; i < cards; i++) {
+            last = await writer.apply(
+              PluginAction.create,
+              _card(i),
+              operation: 'create-${_id(i)}',
+            );
+            if (last.id != _id(i) ||
+                last.contentRevision != BigInt.one ||
+                last.todos.length != 2 ||
+                !last.completed.contains('Read')) {
+              throw StateError('Unexpected create result for ${_id(i)}');
+            }
+            result['created_cards'] = i + 1;
+            if ((i + 1) % 1000 == 0 || i + 1 == cards) {
+              await log({'created_cards': i + 1});
+            }
+          }
+        });
+        result['tasks'] = cards * 2;
+        last.description += _marker;
+        final saved = await timed(
+          'save',
+          () => writer.apply(
+            PluginAction.edit,
+            last,
+            operation: 'save-last',
+            sourceRevision: BigInt.one,
+          ),
+        );
+        if (saved.id != last.id ||
+            saved.contentRevision != BigInt.two ||
+            !saved.description.contains(_marker)) {
+          throw StateError('Edited content was not confirmed');
+        }
+        await log({'saved': saved.id, 'revision': 2});
+        if (migrations != 0) {
+          await timed('migration', () async {
+            final content = writer.versionedContent;
+            for (var i = 0; i < migrations; i++) {
+              final id = _id(i);
+              final plan = await content.planMigration(id);
+              final baseline = i == cards - 1 ? BigInt.two : BigInt.one;
+              if (plan.id != id || plan.sourceRevision != baseline) {
+                throw StateError('Unexpected migration source for $id');
+              }
+              final migrated = await content.migrate(plan);
+              final receipt = migrated.receipt;
+              final current = migrated.current;
+              if (receipt.id != id ||
+                  receipt.operation != plan.operation ||
+                  receipt.repeated ||
+                  receipt.revision != baseline + BigInt.one ||
+                  current.id != id ||
+                  current.revision != receipt.revision ||
+                  current.formatVersion != 2 ||
+                  current.tasks.length != 2) {
+                throw StateError('Unconfirmed task migration for $id');
+              }
+              result['migrated_cards'] = i + 1;
+            }
+          });
+        }
+      } finally {
+        await writer.close();
+      }
+      final bytes = await db.length();
+      if (bytes == 0) throw StateError('Empty fixture database');
+      result['database_bytes_after_seed'] = bytes;
+      result['library_ready'] = true;
+      await log({'library_ready': true, 'database_bytes_after_seed': bytes});
+
+      // Each width gets a new host process. OS caches are never purged.
+      // The second query has a fresh identity to avoid historical replay.
+      for (final width in ['narrow', 'wide']) {
+        final reader = await timed('${width}_open', () => open(library));
+        try {
+          for (final pass in ['first', 'warm']) {
+            phase = '$width-$pass';
+            final sample = await _query(reader, width, pass);
+            queries.add(sample);
+            await log(sample);
+            if (sample['status'] != 'ok') break;
+          }
+        } finally {
+          await reader.close();
+        }
+      }
+      result['queries_passed'] =
+          queries.length == 4 &&
+          queries.every((sample) => sample['status'] == 'ok');
+      return result;
+    } catch (error) {
+      result['failed_phase'] = phase;
+      result['failure'] = error.toString();
+      rethrow;
+    } finally {
+      if (await db.exists()) result['database_bytes_final'] = await db.length();
+      await File('${root.path}/scale.json').writeAsString(
+        const JsonEncoder.withIndent('  ').convert(result),
+        flush: true,
+      );
+    }
+  }
+
+  Future<Map<String, Object>> _query(
+    RustWorkbench host,
+    String width,
+    String pass,
+  ) async {
+    final narrow = width == 'narrow';
+    final operation = 'c10-$width-$pass';
+    final sample = <String, Object>{
+      'operation': operation,
+      'width': width,
+      'pass': pass,
+      'expected': narrow ? 1 : cards,
+    };
+    final clock = Stopwatch()..start();
+    try {
+      final ids = await host.query(
+        '概览',
+        '全部',
+        narrow ? _marker : '',
+        '最近添加',
+        operation: operation,
+      );
+      clock.stop();
+      final unique = ids.toSet();
+      final valid = narrow
+          ? ids.length == 1 && ids.single == _id(cards - 1)
+          : ids.length == cards &&
+                unique.length == cards &&
+                Iterable.generate(cards, _id).every(unique.contains);
+      sample['hits'] = ids.length;
+      sample['status'] = valid ? 'ok' : 'mismatch';
+    } catch (error) {
+      clock.stop();
+      sample['status'] = error is QueryFailure && error.terminal
+          ? 'failed'
+          : 'unknown';
+      sample['failure'] = error.toString();
+      if (error is QueryFailure) sample['capacity'] = error.capacity;
+    }
+    sample['elapsed_ms'] = clock.elapsedMicroseconds / 1000;
+    return sample;
+  }
+}
