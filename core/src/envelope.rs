@@ -28,7 +28,38 @@ pub fn decode(bytes: &[u8]) -> Result<CardRecord> {
     CardRecord::decode(&unpack(MAGIC, bytes, MAX_RECORD_BYTES)?)
 }
 pub(crate) fn unpack(magic: &[u8; 8], bytes: &[u8], limit: usize) -> Result<Vec<u8>> {
-    unpack_with_digest(magic, bytes, limit).map(|(raw, _)| raw)
+    unpack_with_digest(magic, bytes, limit, None).map(|(raw, _)| raw)
+}
+
+/// Per scan lane, retain at most 1 MiB of exact bytes and the SHA state
+/// after those bytes. No digest or validation decision is reused. In
+/// particular, even a previous *invalid* header cannot affect a later hash.
+#[derive(Default)]
+pub(crate) struct PrefixHash {
+    bytes: Box<[u8]>,
+    state: Sha256,
+}
+
+impl PrefixHash {
+    fn digest(&mut self, raw: &[u8]) -> [u8; 32] {
+        // Leave a varying tail while making the prefix a whole number of
+        // compression blocks. Small records use the ordinary one-shot path.
+        const BLOCK: usize = 32 * 1024;
+        let len = raw.len().min(1024 * 1024) / BLOCK * BLOCK;
+        if len == 0 {
+            return Sha256::digest(raw).into();
+        }
+        let (prefix, tail) = raw.split_at(len);
+        if self.bytes.as_ref() != prefix {
+            self.state = Sha256::new().chain_update(prefix);
+            if self.bytes.len() == len {
+                self.bytes.copy_from_slice(prefix);
+            } else {
+                self.bytes = prefix.into();
+            }
+        }
+        self.state.clone().chain_update(tail).finalize().into()
+    }
 }
 
 /// Return the computed digest only after comparing it with the envelope header.
@@ -37,6 +68,7 @@ pub(crate) fn unpack_with_digest(
     magic: &[u8; 8],
     bytes: &[u8],
     limit: usize,
+    prefix: Option<&mut PrefixHash>,
 ) -> Result<(Vec<u8>, [u8; 32])> {
     if bytes.len() > limit + limit / 255 + 128 {
         return Err(Error::Limit);
@@ -61,9 +93,54 @@ pub(crate) fn unpack_with_digest(
     if written != raw_len {
         return Err(Error::Invalid("decoded length"));
     }
-    let digest: [u8; 32] = Sha256::digest(&raw).into();
+    let digest: [u8; 32] = match prefix {
+        Some(cache) => cache.digest(&raw),
+        None => Sha256::digest(&raw).into(),
+    };
     if digest[..] != bytes[18..HEADER] {
         return Err(Error::Integrity);
     }
     Ok((raw, digest))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefix_matches_full_digest_for_hits_changes_and_alternating_sizes() {
+        let mut prefix = PrefixHash::default();
+        let cap = 1 << 20;
+        let step = 32 * 1024;
+        for n in [
+            0,
+            step - 1,
+            step,
+            step + 1,
+            step * 2 - 1,
+            cap - 1,
+            cap,
+            cap + 1,
+            cap + step,
+            step + 1,
+        ] {
+            let mut data = vec![21; n];
+            let expected: [u8; 32] = Sha256::digest(&data).into();
+            for _ in 0..2 {
+                assert_eq!(prefix.digest(&data), expected);
+                assert!(prefix.bytes.len() <= cap);
+            }
+            if n == 0 {
+                continue;
+            }
+            for at in [0, n / 2, (n - 1).min(step - 1), (n - 1).min(cap - 1), n - 1] {
+                data[at] ^= 1;
+                let changed: [u8; 32] = Sha256::digest(&data).into();
+                assert_ne!(expected, changed);
+                assert_eq!(prefix.digest(&data), changed);
+                data[at] ^= 1;
+                assert_eq!(prefix.digest(&data), expected);
+            }
+        }
+    }
 }

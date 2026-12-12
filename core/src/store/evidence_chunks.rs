@@ -285,19 +285,21 @@ fn decode_container(
     decoder: &mut EvidenceDecoder,
 ) -> Result<Evidence> {
     let evidence = decoder.decode(container, id)?;
-    if version < 9 && evidence.data().schema_version != task_evidence::VERSION {
-        return Err(Error::UnsupportedVersion);
-    }
-    if version < 10
-        && evidence
-            .data()
-            .batch
-            .as_ref()
-            .is_some_and(|batch| batch.intent.len() > task_evidence::MAX_LEGACY_BATCH_INTENT_BYTES)
-    {
-        return Err(Error::UnsupportedVersion);
-    }
+    check_version(
+        version,
+        evidence.data().schema_version,
+        evidence.data().batch.as_ref().map_or(0, |b| b.intent.len()),
+    )?;
     Ok(evidence)
+}
+fn check_version(version: i64, schema: u32, intent_bytes: usize) -> Result<()> {
+    if version < 9 && schema != task_evidence::VERSION {
+        return Err(Error::UnsupportedVersion);
+    }
+    if version < 10 && intent_bytes > task_evidence::MAX_LEGACY_BATCH_INTENT_BYTES {
+        return Err(Error::UnsupportedVersion);
+    }
+    Ok(())
 }
 fn write(connection: &Connection, evidence: &Evidence, replace: bool) -> Result<()> {
     transaction(connection)?;
@@ -466,8 +468,15 @@ struct Worker {
     requests: usize,
 }
 
-fn cost(e: Evidence) -> usize {
-    e.raw().len() + e.container().len()
+fn scan_cost(
+    container: &[u8],
+    id: [u8; 32],
+    version: i64,
+    decoder: &mut EvidenceDecoder,
+) -> Result<usize> {
+    let scan = decoder.scan(container, id)?;
+    check_version(version, scan.version, scan.intent_bytes)?;
+    Ok(scan.cost)
 }
 
 fn with_verifier<T>(
@@ -494,7 +503,7 @@ fn with_verifier<T>(
                 .spawn_scoped(scope, move || {
                     let mut decoder = EvidenceDecoder::default();
                     while let Ok((id, bytes)) = jobs.recv() {
-                        let result = decode_container(&bytes, id, version, &mut decoder).map(cost);
+                        let result = scan_cost(&bytes, id, version, &mut decoder);
                         drop(bytes);
                         if results.send(result).is_err() {
                             break;
@@ -540,8 +549,7 @@ impl BatchVerifier {
             {
                 worker.requests += 1;
             }
-            let second_result =
-                decode_container(&second.1, second.0, self.version, &mut self.local).map(cost);
+            let second_result = scan_cost(&second.1, second.0, self.version, &mut self.local);
             // Receive even when the second item failed. The earlier error wins
             // and no visitor sees a partial pair.
             let first_cost = worker.output.recv().map_err(|_| Error::Integrity)??;
@@ -549,9 +557,7 @@ impl BatchVerifier {
         }
         batch
             .iter()
-            .map(|(id, bytes)| {
-                decode_container(bytes, *id, self.version, &mut self.local).map(cost)
-            })
+            .map(|(id, bytes)| scan_cost(bytes, *id, self.version, &mut self.local))
             .collect()
     }
 }
@@ -652,6 +658,106 @@ pub(super) mod parallel_tests {
         with_verifier(version, 2, |verifier| {
             verifier.verify_batch(&mut batch.to_vec())
         })
+    }
+
+    #[test]
+    fn scan_matches_owned_for_archive_order_unknown_fields_and_damage() {
+        let version = super::super::SCHEMA_VERSION;
+        let (id, bytes) = fixture();
+        let original = task_evidence::decode(&bytes, id).unwrap();
+        let mut data = original.data().clone();
+        let archive = std::mem::take(&mut data.package_archive);
+        let mut field = Vec::new();
+        prost::encoding::bytes::encode(2, &archive, &mut field);
+        let rest = data.encode_to_vec();
+        let mut unknown = Vec::new();
+        prost::encoding::bytes::encode(100, &vec![42; 65536], &mut unknown);
+        let before = [&field[..], &rest].concat();
+        let after = [&rest[..], &field].concat();
+        let mut decoder = EvidenceDecoder::default();
+        let mut compare = |raw: &[u8], valid: bool| {
+            let id: [u8; 32] = Sha256::digest(raw).into();
+            let mut bytes = envelope::pack(b"MORROWE1", raw, task_evidence::MAX_RAW_BYTES).unwrap();
+            let owned = decode_container(&bytes, id, version, &mut EvidenceDecoder::default())
+                .map(|e| e.raw().len() + e.container().len());
+            assert_eq!(owned.is_ok(), valid);
+            assert_eq!(scan_cost(&bytes, id, version, &mut decoder), owned);
+            let mut wrong = id;
+            wrong[31] ^= 1;
+            assert_eq!(
+                scan_cost(&bytes, wrong, version, &mut decoder),
+                Err(Error::Integrity)
+            );
+            bytes[18] ^= 1;
+            assert_eq!(
+                scan_cost(&bytes, id, version, &mut decoder),
+                Err(Error::Integrity)
+            );
+            bytes[18] ^= 1;
+            assert_eq!(scan_cost(&bytes, id, version, &mut decoder), owned);
+        };
+        for raw in [original.raw(), &before, &after] {
+            compare(raw, true);
+            compare(&[&unknown[..], raw, &unknown].concat(), true);
+        }
+        compare(&rest, false); // no package
+        compare(&[&before[..], &field].concat(), false); // duplicate after valid archive
+        compare(&[&field[..], &rest, &[0x08, 1]].concat(), false); // duplicate version
+        compare(&[&field[..], &rest, &[0x12, 0x81]].concat(), false);
+        compare(&[&[0x12, 0][..], &rest].concat(), false); // empty
+        compare(&[&[0x10, 0][..], &rest].concat(), false); // wrong wire type
+        compare(&[&unknown[..], &before, &[0xff]].concat(), false);
+        let mut corrupt = field.clone();
+        *corrupt.last_mut().unwrap() ^= 1;
+        compare(&[&unknown[..], &corrupt, &rest].concat(), false);
+        data.fuel_remaining = u64::MAX;
+        compare(
+            &[&unknown[..], &field, &data.encode_to_vec()].concat(),
+            false,
+        );
+        compare(&[&unknown[..], &before].concat(), true);
+    }
+
+    #[test]
+    fn scan_preserves_batch_version_limits_after_digest_validation() {
+        let (id, bytes) = fixture();
+        let single = task_evidence::decode(&bytes, id).unwrap();
+        let data = single.data();
+        let limit = task_evidence::MAX_LEGACY_BATCH_INTENT_BYTES;
+        for size in [limit, limit + 1] {
+            let batch = task_evidence::encode(task_evidence::proto::TaskEvidence {
+                schema_version: task_evidence::BATCH_VERSION,
+                package_archive: data.package_archive.clone(),
+                batch: Some(task_evidence::proto::Batch {
+                    intent_type: "test.intent".into(),
+                    intent: vec![1; size],
+                    total_fuel: data.budget.as_ref().unwrap().fuel,
+                    observations: vec![task_evidence::proto::Observation {
+                        invocation: data.invocation.clone(),
+                        budget: data.budget,
+                        backend: data.backend.clone(),
+                        completion: data.completion.clone(),
+                        fault: data.fault,
+                        exit_code: data.exit_code,
+                        observed_host_calls: data.observed_host_calls,
+                        fuel_remaining: data.fuel_remaining,
+                    }],
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+            let mut decoder = EvidenceDecoder::default();
+            let mut scan = |version, id| scan_cost(batch.container(), id, version, &mut decoder);
+            let expected = Ok(batch.container().len() + batch.raw().len());
+            assert_eq!(scan(8, id), Err(Error::Integrity));
+            assert_eq!(scan(8, batch.digest()), Err(Error::UnsupportedVersion));
+            if size > limit {
+                assert_eq!(scan(9, batch.digest()), Err(Error::UnsupportedVersion));
+            } else {
+                assert_eq!(scan(9, batch.digest()), expected);
+            }
+            assert_eq!(scan(10, batch.digest()), expected);
+        }
     }
 
     #[test]
