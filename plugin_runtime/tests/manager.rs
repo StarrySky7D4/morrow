@@ -536,6 +536,67 @@ fn managed_guest_trap_after_commit_preserves_receipt_without_automatic_retry() {
     instance.close(&mut host).unwrap();
 }
 #[test]
+fn live_pool_rechecks_the_archive_and_never_revives_a_revoked_instance() {
+    use morrow_plugin_runtime::instance_pool::Pool;
+    let (dir, mut manager, mut host, original) = setup();
+    // Pool sessions resolve the task ABI. The generic manager fixture uses ABI 1.
+    let package = Package::build(
+        Package::manifest_for_task(
+            ID,
+            "2.0.0",
+            original.module(),
+            vec![Capability::ReadSummary],
+        ),
+        original.module(),
+    )
+    .unwrap();
+    let path = Catalog::open(&dir.path().join("packages"))
+        .unwrap()
+        .install(&package)
+        .unwrap();
+    activate(&mut manager, &package, &[GrantKind::ReadSummary]);
+    let mut pool = Pool::new(&host, Default::default()).unwrap();
+    let revision = manager.revision();
+    for delete in [false, true] {
+        let session = pool
+            .start(&mut manager, &mut host, ID, &[], revision)
+            .unwrap();
+        pool.maintain(&manager, &mut host).unwrap();
+        assert!(pool.root(&session).is_ok());
+        if delete {
+            fs::remove_file(&path).unwrap();
+        } else {
+            let modified = fs::metadata(&path).unwrap().modified().unwrap();
+            let mut bytes = package.archive().to_vec();
+            *bytes.last_mut().unwrap() ^= 1;
+            fs::write(&path, bytes).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+        }
+        pool.maintain(&manager, &mut host).unwrap();
+        assert!(pool.root(&session).is_err());
+        fs::write(&path, package.archive()).unwrap();
+        pool.maintain(&manager, &mut host).unwrap();
+        assert!(pool.root(&session).is_err());
+        pool.close(&mut host, &session).unwrap();
+    }
+    let session = pool
+        .start(&mut manager, &mut host, ID, &[], revision)
+        .unwrap();
+    pool.maintain(&manager, &mut host).unwrap();
+    assert!(pool.root(&session).is_ok());
+    manager
+        .approve(ID, package.digest(), BTreeSet::new(), revision)
+        .unwrap();
+    pool.maintain(&manager, &mut host).unwrap();
+    assert!(pool.root(&session).is_err());
+    pool.close(&mut host, &session).unwrap();
+}
+#[test]
 fn close_retires_bounded_host_records_and_corrupt_package_cannot_reconnect() {
     let (dir, mut manager, mut host, package) = setup();
     activate(&mut manager, &package, &[]);

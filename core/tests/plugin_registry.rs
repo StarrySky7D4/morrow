@@ -275,7 +275,15 @@ fn corrupt_selected_package_refuses_resolution_and_reopen() {
             registry.revision(),
         )
         .unwrap();
+    assert_eq!(registry.matches_enabled(&first), Ok(true));
+    let other = package("org.example.test", "2.0.0", vec![]);
+    fs::write(&path, other.archive()).unwrap();
+    assert_eq!(registry.matches_enabled(&first), Err(Error::Integrity));
     fs::write(path, b"corrupt package").unwrap();
+    assert_eq!(
+        registry.matches_enabled(&first).err(),
+        registry.resolve_enabled("org.example.test").err()
+    );
     assert!(registry.resolve_enabled("org.example.test").is_err());
     drop(registry);
     assert!(reopen(&dir).is_err());

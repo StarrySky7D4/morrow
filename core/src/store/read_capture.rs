@@ -336,7 +336,10 @@ impl Store {
         }
         Ok(values)
     }
-    #[allow(clippy::too_many_arguments)]
+    /// An append batch is bounded independently of the archive's lifetime quotas.
+    pub const MAX_READ_CAPTURE_BATCH_PARTS: usize = 64;
+    pub const MAX_READ_CAPTURE_BATCH_BYTES: usize = 2 * crate::read_archive::MAX_PART_BYTES;
+
     pub fn append_read_capture(
         &mut self,
         subject: &str,
@@ -346,36 +349,68 @@ impl Store {
         type_id: &str,
         data: &[u8],
     ) -> Result<State> {
+        self.append_read_capture_batch(subject, operation, token, ordinal, &[(type_id, data)])
+    }
+
+    /// Append consecutive (type, data) pairs atomically. The caller's token
+    /// identifies the starting state. Exact replays consume no new revision or
+    /// quota. Resolve an uncertain commit by looking up the original capture.
+    pub fn append_read_capture_batch(
+        &mut self,
+        subject: &str,
+        operation: &str,
+        token: &Token,
+        first_ordinal: u32,
+        parts: &[(&str, &[u8])],
+    ) -> Result<State> {
+        if parts.is_empty() || parts.len() > Self::MAX_READ_CAPTURE_BATCH_PARTS {
+            return Err(Error::Limit);
+        }
+        // A singleton already has a stricter per-part limit in append_in.
+        // Leave its original validation and conflict ordering unchanged.
+        if parts.len() > 1 {
+            let mut remaining = Self::MAX_READ_CAPTURE_BATCH_BYTES;
+            for (_, data) in parts {
+                remaining = remaining.checked_sub(data.len()).ok_or(Error::Limit)?;
+            }
+        }
         let tx = sql(self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate))?;
-        let old = load(&tx, subject, operation)?.ok_or(Error::NotFound)?;
-        old.check(token)?;
-        if old.phase() != Phase::Preparing {
+        let mut state = load(&tx, subject, operation)?.ok_or(Error::NotFound)?;
+        state.check(token)?;
+        if state.phase() != Phase::Preparing {
             return Err(Error::OperationConflict);
         }
-        verify_state(&tx, &old)?;
-        let before = read_archive::load(&tx, subject, operation)?
-            .ok_or(Error::Integrity)?
-            .status();
-        let after = read_archive::append_in(
-            &tx,
-            subject,
-            operation,
-            ordinal,
-            type_id,
-            data,
-            Default::default(),
-            self.retention_budget,
-        )?;
-        let state = if after.count == before.count {
-            old
-        } else {
-            old.advance(Phase::Preparing, None, "")?
-        };
-        save(&tx, &state)?;
-        boundary("capture-after-append-state");
         verify_state(&tx, &state)?;
+        let mut count = read_archive::load(&tx, subject, operation)?
+            .ok_or(Error::Integrity)?
+            .status()
+            .count;
+        for (offset, &(type_id, data)) in parts.iter().enumerate() {
+            let ordinal = first_ordinal
+                .checked_add(offset as u32)
+                .ok_or(Error::Limit)?;
+            let after = read_archive::append_in(
+                &tx,
+                subject,
+                operation,
+                ordinal,
+                type_id,
+                data,
+                Default::default(),
+                self.retention_budget,
+            )?;
+            if after.count != count {
+                state = state.advance(Phase::Preparing, None, "")?;
+                count = after.count;
+            }
+            // The next append reads this binding, including the new revision.
+            // Only the outer commit is shared, never the individual checks.
+            save(&tx, &state)?;
+            boundary("capture-after-append-state");
+            verify_state(&tx, &state)?;
+        }
         boundary("capture-before-append-commit");
         tx.commit().map_err(|_| Error::CommitUnknown)?;
         boundary("capture-after-append-commit");

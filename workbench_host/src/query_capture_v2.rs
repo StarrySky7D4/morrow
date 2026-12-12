@@ -6,7 +6,7 @@ use morrow_core::{
     lifecycle::{GrantKind, InstancePhase},
     read_archive::{Budget, Finish, Plan},
     read_capture::{Phase, State},
-    store::{CardReadSnapshot, FrozenCard},
+    store::{CardReadSnapshot, FrozenCard, Store},
     task::{Invocation, Transform},
 };
 use morrow_workbench_plugin::{
@@ -20,6 +20,9 @@ pub(crate) const SUBJECT: &str = "morrow.workbench.query.v2";
 const CONTEXT: &str = "morrow.query.context.v2";
 const RESULT: &str = "morrow.query.result.v2";
 const TOTAL_FUEL: u64 = 10_000_000_000;
+// A durable result may span many 128 KiB delivery frames. This bounds ID
+// allocation independently of the journal byte and source archive budgets.
+pub(crate) const MAX_RESULT_IDS: usize = 100_000;
 
 fn failure(message: impl Into<String>, terminal: bool) -> Box<dyn std::error::Error> {
     Box::new(QueryFailure {
@@ -47,12 +50,61 @@ struct Capture<'a> {
     snapshot: CardReadSnapshot,
     state: State,
     pending: std::vec::IntoIter<FrozenCard>,
+    // Owned entries from the current page only. Never retain a write
+    // transaction across a snapshot read, plugin check or guest invocation.
+    sources: Vec<(Vec<u8>, FrozenCard)>,
+    source_bytes: usize,
     eof: bool,
     ordinal: u32,
     observations: u64,
     remaining: u64,
 }
 impl Capture<'_> {
+    fn queue_source(&mut self, entry: FrozenCard) -> Result<()> {
+        let fact = proto::SourceFact {
+            operation_id: entry.latest_operation_id().into(),
+            sequence: entry.latest_sequence(),
+            commit_sha256: entry.latest_commit_sha256().to_vec(),
+        }
+        .encode_to_vec();
+        let pair_bytes = fact.len() + entry.original_bytes().len();
+        if self.sources.len() >= Store::MAX_READ_CAPTURE_BATCH_PARTS / 2
+            || self.source_bytes + pair_bytes > Store::MAX_READ_CAPTURE_BATCH_BYTES
+        {
+            self.flush_sources()?;
+        }
+        self.sources.push((fact, entry));
+        self.source_bytes += pair_bytes;
+        Ok(())
+    }
+
+    fn flush_sources(&mut self) -> Result<()> {
+        if self.sources.is_empty() {
+            return Ok(());
+        }
+        let mut parts = Vec::with_capacity(self.sources.len() * 2);
+        for (fact, entry) in &self.sources {
+            // Keep original V2 part boundaries and the fact immediately before its card.
+            parts.push(("morrow.query.source-fact.v2", fact.as_slice()));
+            parts.push(("morrow.query.card.v2", entry.original_bytes()));
+        }
+        let next = self
+            .ordinal
+            .checked_add(u32::try_from(parts.len())?)
+            .ok_or("query ordinal exhausted")?;
+        self.state = self.host.host.store_local_mut().append_read_capture_batch(
+            SUBJECT,
+            &self.state.plan().operation_id,
+            &self.state.token(),
+            self.ordinal,
+            &parts,
+        )?;
+        self.ordinal = next;
+        self.sources.clear();
+        self.source_bytes = 0;
+        Ok(())
+    }
+
     fn append(&mut self, kind: &str, raw: &[u8]) -> Result<()> {
         // Any uncertain write stops capture. The outer boundary resolves the durable
         // state before ending it, so no new source/ordinal is guessed after an error.
@@ -120,22 +172,14 @@ impl query_plan_v2::Backend for Capture<'_> {
                 } else {
                     None
                 };
-                self.append(
-                    "morrow.query.source-fact.v2",
-                    &proto::SourceFact {
-                        operation_id: entry.latest_operation_id().into(),
-                        sequence: entry.latest_sequence(),
-                        commit_sha256: entry.latest_commit_sha256().to_vec(),
-                    }
-                    .encode_to_vec(),
-                )?;
-                // Separate source facts keep a maximum-sized original card within one part.
-                self.append("morrow.query.card.v2", entry.original_bytes())?;
+                self.queue_source(entry)?;
                 if candidate.is_some() {
                     return Ok(candidate);
                 }
                 continue;
             }
+            // Flush even pages containing only non-queryable card types.
+            self.flush_sources()?;
             if self.eof {
                 return Ok(None);
             }
@@ -145,6 +189,9 @@ impl query_plan_v2::Backend for Capture<'_> {
         }
     }
     fn invoke(&mut self, phase: query_plan_v2::Phase, request: Request) -> Result<Response> {
+        // The planner can invoke mid-page, after reading one candidate ahead.
+        // Its input and all read-ahead provenance must be durable before dispatch.
+        self.flush_sources()?;
         self.host.check_query_access_v2()?;
         self.host.counter = self
             .host
@@ -417,6 +464,8 @@ impl WorkbenchState {
             snapshot,
             state,
             pending: vec![].into_iter(),
+            sources: Vec::new(),
+            source_bytes: 0,
             eof: false,
             ordinal: 0,
             observations: 0,
@@ -424,6 +473,7 @@ impl WorkbenchState {
         };
         capture.append("morrow.query.package.v2", &archive)?;
         let ids = query_plan_v2::execute(conditions, &mut capture)?;
+        let response = encode_result_v2(ids)?;
         let census = capture.snapshot.finish()?;
         let observations = capture.observations;
         let state = capture.state;
@@ -457,11 +507,7 @@ impl WorkbenchState {
                 operation,
                 &state.token(),
                 &Finish {
-                    response: proto::QueryResult {
-                        schema_version: 2,
-                        ids,
-                    }
-                    .encode_to_vec(),
+                    response,
                     part_count: status.count,
                     logical_bytes: status.logical_bytes,
                     chain_sha256: status.chain_sha256,
@@ -517,11 +563,28 @@ impl WorkbenchState {
         Ok(result.ids)
     }
 }
+// A new operation must fail while still Preparing if its response could
+// never pass delivery preflight. An existing Ready record remains immutable.
+fn encode_result_v2(ids: Vec<String>) -> Result<Vec<u8>> {
+    let result = proto::QueryResult {
+        schema_version: 2,
+        ids,
+    };
+    if result.ids.len() > MAX_RESULT_IDS
+        || result.encoded_len() > morrow_core::read_journal::MAX_VALUE_BYTES
+    {
+        return Err("query result budget".into());
+    }
+    let raw = result.encode_to_vec();
+    validate_result_wire_v2(&raw)?;
+    Ok(raw)
+}
+
 // Preflight before prost's repeated-string allocation. Retained results are bounded
 // separately from the smaller final UI frame, whose failure cannot undo Ready.
 fn validate_result_wire_v2(mut raw: &[u8]) -> Result<()> {
     use prost::encoding::{WireType, decode_key, decode_varint};
-    if raw.len() > 4 * 1024 * 1024 {
+    if raw.len() > morrow_core::read_journal::MAX_VALUE_BYTES {
         return Err("query result byte budget".into());
     }
     let mut ids = 0;
@@ -538,7 +601,7 @@ fn validate_result_wire_v2(mut raw: &[u8]) -> Result<()> {
             (2, WireType::LengthDelimited) => {
                 ids += 1;
                 let len = usize::try_from(decode_varint(&mut raw)?)?;
-                if ids > 4096 || len == 0 || len > 256 || len > raw.len() {
+                if ids > MAX_RESULT_IDS || len == 0 || len > 256 || len > raw.len() {
                     return Err("query result ID budget".into());
                 }
                 raw = &raw[len..];

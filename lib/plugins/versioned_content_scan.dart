@@ -1,4 +1,63 @@
+import 'dart:convert';
+
 import 'versioned_content.dart';
+
+/// Collects one frozen V2 query in delivery order. Only a terminal page makes
+/// the result available. A malformed reply invalidates the entire collection.
+final class VersionedQueryCollector {
+  final _ids = <String>{};
+  final _seenCursors = <String>{};
+  String _cursor = '';
+  bool _complete = false;
+  bool _failed = false;
+  int _encodedBytes = 2; // QueryResult.schema_version = 2.
+
+  String get cursor => _cursor;
+  int get limit => _cursor.isEmpty ? 128 : 4096;
+
+  void addPage(Iterable<String?> page, String nextCursor) {
+    if (_complete || _failed) throw StateError('Query collection is closed');
+    _failed = true;
+    var count = 0;
+    for (final id in page) {
+      if (++count > limit) {
+        throw const FormatException('Query page exceeds limit');
+      }
+      if (id == null || id.isEmpty || id.length > 256) {
+        throw const FormatException('Invalid query ID');
+      }
+      final bytes = utf8.encode(id).length;
+      if (bytes > 256) throw const FormatException('Invalid query ID');
+      // Each protobuf field 2 uses one tag byte and a varint UTF-8 length.
+      _encodedBytes += 1 + (bytes < 128 ? 1 : 2) + bytes;
+      if (_encodedBytes > 4 * 1024 * 1024 ||
+          _ids.length >= 100000 ||
+          !_ids.add(id)) {
+        throw const FormatException('Repeated or oversized query result');
+      }
+    }
+    if (nextCursor.isNotEmpty) {
+      if (count == 0) {
+        throw const FormatException('Empty nonterminal query page');
+      }
+      // Match the host's cursor_offset budget before retaining the token.
+      if (nextCursor.length > 80 || utf8.encode(nextCursor).length > 80) {
+        throw const FormatException('Invalid query cursor');
+      }
+      if (!_seenCursors.add(nextCursor)) {
+        throw const FormatException('Repeated query cursor');
+      }
+    }
+    _cursor = nextCursor;
+    _complete = nextCursor.isEmpty;
+    _failed = false;
+  }
+
+  List<String> finish() {
+    if (!_complete) throw StateError('Incomplete query result');
+    return List<String>.unmodifiable(_ids);
+  }
+}
 
 /// Reads the entire typed content library without creating migration or edit intents.
 ///

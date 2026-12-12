@@ -163,7 +163,7 @@ fn envelope_retains_full_uint64_revisions() {
 }
 #[test]
 fn query_pages_fit_actual_outer_frame_and_cursor_binds_identity() {
-    let ids: Vec<String> = (0..4096)
+    let ids: Vec<String> = (0..10_000)
         .map(|n| format!("id-{n:04}-{}", "x".repeat(240)))
         .collect();
     let payload = encode_query(&conditions());
@@ -202,6 +202,12 @@ fn query_pages_fit_actual_outer_frame_and_cursor_binds_identity() {
     assert!(cursor_offset("v1:010:bad", "operation", &payload).is_err());
     assert!(query_page(&ids, ids.len() + 1, 128, "operation", &payload, false, None).is_err());
     assert!(query_page(&ids, 0, 4097, "operation", &payload, false, None).is_err());
+    for offset in [4095, 4096, 4097, 9999] {
+        let (page, _) = query_page(&ids, offset, 128, "operation", &payload, false, None).unwrap();
+        assert_eq!(page[0], ids[offset]);
+    }
+    let excess = vec!["a".to_owned(); crate::query_capture_v2::MAX_RESULT_IDS + 1];
+    assert!(query_page(&excess, 0, 128, "operation", &payload, false, None).is_err());
 }
 
 #[cfg(target_os = "windows")]

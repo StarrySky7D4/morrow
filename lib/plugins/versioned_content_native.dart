@@ -198,48 +198,20 @@ final class NativeVersionedContent implements VersionedContentControl {
       text,
       sort,
     );
-    final ids = <String>[];
-    final seenIds = <String>{};
-    final seenCursors = <String>{};
-    var cursor = '';
+    final result = VersionedQueryCollector();
     do {
-      final page = await _owner
-          ._callDecoded<({List<String> ids, String cursor})>(
-            host.Action.queryVersioned,
-            configure: (request) {
-              request.operation = operation;
-              request.payload = payload;
-              request.cursor = cursor;
-              request.limit = 128;
-            },
-            decode: (reply) {
-              final pageIds = <String>[];
-              for (final id in reply.ids ?? <String?>[]) {
-                if (id == null || id.isEmpty) {
-                  throw const FormatException('Invalid query ID');
-                }
-                pageIds.add(id);
-              }
-              if (pageIds.length > 128) {
-                throw const FormatException('Query page exceeds limit');
-              }
-              return (ids: pageIds, cursor: reply.cursor ?? '');
-            },
-          );
-      for (final id in page.ids) {
-        if (!seenIds.add(id) || ids.length >= 4096) {
-          throw const FormatException('Repeated or oversized query result');
-        }
-        ids.add(id);
-      }
-      cursor = page.cursor;
-      if (cursor.isNotEmpty && page.ids.isEmpty) {
-        throw const FormatException('Empty nonterminal query page');
-      }
-      if (cursor.isNotEmpty && !seenCursors.add(cursor)) {
-        throw const FormatException('Repeated query cursor');
-      }
-    } while (cursor.isNotEmpty);
-    return List.unmodifiable(ids);
+      await _owner._callDecoded<void>(
+        host.Action.queryVersioned,
+        configure: (request) {
+          request.operation = operation;
+          request.payload = payload;
+          request.cursor = result.cursor;
+          request.limit = result.limit;
+        },
+        decode: (reply) =>
+            result.addPage(reply.ids ?? const <String?>[], reply.cursor ?? ''),
+      );
+    } while (result.cursor.isNotEmpty);
+    return result.finish();
   }
 }

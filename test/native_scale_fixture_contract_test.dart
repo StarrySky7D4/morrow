@@ -19,6 +19,7 @@ class _Host extends Fake implements RustWorkbench {
   bool failClose = false;
   bool failNarrow = false;
   bool omitBroadHit = false;
+  bool wrongOrder = false;
 
   Future<RustWorkbench> open(Directory library) async {
     if (opened.isEmpty) {
@@ -83,12 +84,13 @@ class _Host extends Fake implements RustWorkbench {
     operations.add(operation!);
     if (text.isNotEmpty && failNarrow) throw StateError('reply lost');
     if (text.isEmpty && wideError != null) throw wideError!;
-    return [
+    final hits = [
       for (final row in rows.values)
         if (row.description.contains(text) &&
             !(omitBroadHit && text.isEmpty && row.id == rows.keys.first))
           row.id,
     ];
+    return wrongOrder ? hits : hits.reversed.toList();
   }
 }
 
@@ -226,6 +228,16 @@ void main() {
       expect(await sentinel.readAsString(), 'untouched');
     },
   );
+
+  test('equal membership in the wrong order fails the wide query', () async {
+    final host = _Host()..wrongOrder = true;
+    final result = await run(host);
+    expect(result['queries_passed'], isFalse);
+    final samples = (await report())['queries'] as List;
+    expect(samples.last['hits'], 3);
+    expect(samples.last['status'], 'mismatch');
+    expect(host.operations, isNot(contains('c10-wide-warm')));
+  });
 
   test(
     'terminal, uncertain and incomplete query outcomes remain distinct',

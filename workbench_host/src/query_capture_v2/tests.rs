@@ -335,7 +335,7 @@ fn replay_production(
     )?;
     let result = proto::QueryResult::decode(observation.data().response.as_slice())?;
     assert_eq!(result.schema_version, 2);
-    assert!(result.ids.len() <= 4096);
+    assert!(result.ids.len() <= super::MAX_RESULT_IDS);
     assert_eq!(result.ids, ids);
     if !observations.is_empty() {
         assert!(
@@ -349,6 +349,31 @@ fn replay_production(
         );
     }
     Ok((ids, end.observation_count))
+}
+
+#[test]
+fn query_result_budget_is_independent_of_page_limit_and_checked_before_publish() {
+    let ids: Vec<_> = (0..10_000)
+        .map(|i| format!("{i:05}{}", "x".repeat(251)))
+        .collect();
+    let raw = super::encode_result_v2(ids.clone()).unwrap();
+    assert_eq!(raw.len(), 2_590_002);
+    super::validate_result_wire_v2(&raw).unwrap();
+    assert_eq!(proto::QueryResult::decode(raw.as_slice()).unwrap().ids, ids);
+
+    let mut short: Vec<_> = (0..super::MAX_RESULT_IDS).map(|i| i.to_string()).collect();
+    super::encode_result_v2(short.clone()).unwrap();
+    short.push("overflow".into());
+    assert!(super::encode_result_v2(short.clone()).is_err());
+    let excess = proto::QueryResult {
+        schema_version: 2,
+        ids: short,
+    }
+    .encode_to_vec();
+    assert!(super::validate_result_wire_v2(&excess).is_err());
+    assert!(super::encode_result_v2(vec!["x".repeat(256); 17_000]).is_err());
+    assert!(super::encode_result_v2(vec!["x".repeat(257)]).is_err());
+    assert!(super::encode_result_v2(vec![String::new()]).is_err());
 }
 
 #[test]

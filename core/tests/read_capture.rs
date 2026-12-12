@@ -2,7 +2,7 @@
 // These are synthetic trusted-local lifecycle records, not guest execution proofs.
 use morrow_core::{
     Error,
-    read_archive::{Budget, Finish, Plan},
+    read_archive::{Budget, Finish, MAX_PART_BYTES, Plan},
     read_capture::{Phase, Token},
     store::Store,
 };
@@ -175,6 +175,173 @@ fn preparing_is_not_a_read_and_cas_cannot_be_bypassed_by_generic_archive_writes(
     assert_eq!(count(&path, "operations"), 0);
     store.integrity_check().unwrap();
 }
+#[test]
+fn batch_replays_and_a_new_suffix_match_individual_commits() {
+    let (_dir, path, mut store) = setup();
+    let (_other_dir, _, mut serial) = setup();
+    let p = plan("batch");
+    let (subject, op) = ("review.query", "batch");
+    let parts: &[(&str, &[u8])] = &[
+        ("review.fact", b"first"),
+        ("review.card", b"second"),
+        ("review.result", b"third"),
+    ];
+    let initial = store
+        .begin_read_capture(&p, "review.context", b"facts", [7; 32])
+        .unwrap();
+    let mut other = Store::open_existing(&path, Default::default()).unwrap();
+    let next = store
+        .append_read_capture_batch(subject, op, &initial.token(), 0, &parts[..2])
+        .unwrap();
+    assert_eq!(next.revision(), 3);
+    assert_eq!(next.phase(), Phase::Preparing);
+    assert_eq!(count(&path, "operations"), 0);
+    assert_eq!(
+        other
+            .append_read_capture_batch(subject, op, &initial.token(), 2, &parts[2..])
+            .unwrap_err(),
+        Error::RevisionConflict
+    );
+    let wrong_owner = Token {
+        owner: [9; 32],
+        ..next.token()
+    };
+    assert_eq!(
+        other
+            .append_read_capture_batch(subject, op, &wrong_owner, 2, &parts[2..])
+            .unwrap_err(),
+        Error::OperationConflict
+    );
+    let usage = store.read_archive_retention_usage().unwrap();
+    let retry = store
+        .append_read_capture_batch(subject, op, &next.token(), 0, &parts[..2])
+        .unwrap();
+    assert_eq!(retry.container(), next.container());
+    assert_eq!(store.read_archive_retention_usage().unwrap(), usage);
+    let changed = [parts[0], ("review.card", b"changed".as_slice())];
+    assert_eq!(
+        store
+            .append_read_capture_batch(subject, op, &next.token(), 0, &changed)
+            .unwrap_err(),
+        Error::OperationConflict
+    );
+    assert_eq!(
+        store
+            .append_read_capture_batch(subject, op, &next.token(), 3, parts)
+            .unwrap_err(),
+        Error::OperationConflict
+    );
+    let tail = store
+        .append_read_capture_batch(subject, op, &next.token(), 1, &parts[1..])
+        .unwrap();
+    assert_eq!(tail.revision(), 4);
+    let mut expected = serial
+        .begin_read_capture(&p, "review.context", b"facts", [7; 32])
+        .unwrap();
+    for (i, &(kind, data)) in parts.iter().enumerate() {
+        expected = serial
+            .append_read_capture(subject, op, &expected.token(), i as u32, kind, data)
+            .unwrap();
+    }
+    assert_eq!(tail.container(), expected.container());
+    assert_eq!(completion(&store, op), completion(&serial, op));
+    assert_eq!(
+        store.read_archive_retention_usage().unwrap(),
+        serial.read_archive_retention_usage().unwrap()
+    );
+    let (ready, _) = store
+        .finish_read_capture_local_authorized(
+            subject,
+            op,
+            &tail.token(),
+            &completion(&store, op),
+            &[],
+            || Ok(()),
+        )
+        .unwrap();
+    assert_eq!(ready.revision(), 5);
+    assert_eq!(
+        store
+            .append_read_capture_batch(subject, op, &ready.token(), 0, parts)
+            .unwrap_err(),
+        Error::OperationConflict
+    );
+    store.integrity_check().unwrap();
+}
+
+#[test]
+fn batch_failure_rolls_back_parts_revision_and_both_budgets() {
+    let (_dir, path, mut store) = setup();
+    let (subject, op) = ("review.query", "batch");
+    let mut p = plan(op);
+    p.budget.max_parts = 2;
+    let initial = store
+        .begin_read_capture(&p, "review.context", b"facts", [7; 32])
+        .unwrap();
+    let state = store
+        .append_read_capture(subject, op, &initial.token(), 0, "review.fact", b"kept")
+        .unwrap();
+    let before = completion(&store, op);
+    let preparation = store.read_archive_preparation_usage().unwrap();
+    let retention = store.read_archive_retention_usage().unwrap();
+    let part = ("review.card", b"new".as_slice());
+    assert_eq!(
+        store
+            .append_read_capture_batch(subject, op, &state.token(), 1, &[part, part])
+            .unwrap_err(),
+        Error::Limit
+    );
+    assert_eq!(count(&path, "read_archive_parts"), 1);
+    assert_eq!(completion(&store, op), before);
+    assert_eq!(
+        store
+            .lookup_read_capture(subject, op)
+            .unwrap()
+            .unwrap()
+            .container(),
+        state.container()
+    );
+    assert_eq!(store.read_archive_preparation_usage().unwrap(), preparation);
+    assert_eq!(store.read_archive_retention_usage().unwrap(), retention);
+    store.integrity_check().unwrap();
+}
+
+#[test]
+fn batch_size_and_count_limits_allow_both_exact_boundaries() {
+    let (_dir, path, mut store) = setup();
+    let (subject, op) = ("review.query", "batch");
+    let initial = store
+        .begin_read_capture(&plan(op), "review.context", b"facts", [7; 32])
+        .unwrap();
+    let small = ("review.part", b"x".as_slice());
+    let data = vec![0; MAX_PART_BYTES + 1];
+    let large = ("review.part", &data[..MAX_PART_BYTES]);
+    assert_eq!(Store::MAX_READ_CAPTURE_BATCH_PARTS, 64);
+    assert_eq!(Store::MAX_READ_CAPTURE_BATCH_BYTES, 2 * MAX_PART_BYTES);
+    for invalid in [
+        &[][..],
+        &[small; 65][..],
+        &[large, large, small][..],
+        &[small, ("review.part", data.as_slice())][..],
+    ] {
+        assert_eq!(
+            store
+                .append_read_capture_batch(subject, op, &initial.token(), 0, invalid)
+                .unwrap_err(),
+            Error::Limit
+        );
+        assert_eq!(count(&path, "read_archive_parts"), 0);
+    }
+    let next = store
+        .append_read_capture_batch(subject, op, &initial.token(), 0, &[small; 64])
+        .unwrap();
+    let tail = store
+        .append_read_capture_batch(subject, op, &next.token(), 64, &[large, large])
+        .unwrap();
+    assert_eq!(tail.revision(), 67);
+    assert_eq!(completion(&store, op).part_count, 66);
+}
+
 #[test]
 fn terminal_failure_cancel_and_restart_interrupt_keep_intent_but_release_unpublished_bytes() {
     for phase in [Phase::Failed, Phase::Cancelled, Phase::Interrupted] {
@@ -378,7 +545,8 @@ fn ready_publishes_exact_root_and_read_together_and_retry_rechecks_current_guard
 }
 
 fn install_commit_failure(path: &Path, table: &str) {
-    rusqlite::Connection::open(path).unwrap().execute_batch(&format!("CREATE TABLE review_parent(id INTEGER PRIMARY KEY);CREATE TABLE review_deferred(id INTEGER PRIMARY KEY,parent INTEGER REFERENCES review_parent(id) DEFERRABLE INITIALLY DEFERRED);CREATE TRIGGER review_failure AFTER INSERT ON {table} BEGIN INSERT INTO review_deferred(id,parent) VALUES(1,99);END;")).unwrap();
+    // Multiple inserts must all reach COMMIT before the deferred FK fails.
+    rusqlite::Connection::open(path).unwrap().execute_batch(&format!("CREATE TABLE review_parent(id INTEGER PRIMARY KEY);CREATE TABLE review_deferred(id INTEGER PRIMARY KEY,parent INTEGER REFERENCES review_parent(id) DEFERRABLE INITIALLY DEFERRED);CREATE TRIGGER review_failure AFTER INSERT ON {table} BEGIN INSERT INTO review_deferred(parent) VALUES(99);END;")).unwrap();
 }
 fn remove_commit_failure(path: &Path) {
     rusqlite::Connection::open(path)
@@ -387,6 +555,42 @@ fn remove_commit_failure(path: &Path) {
             "DROP TRIGGER review_failure;DROP TABLE review_deferred;DROP TABLE review_parent;",
         )
         .unwrap();
+}
+#[test]
+fn batch_commit_unknown_resolves_to_the_whole_previous_state() {
+    let (_dir, path, mut store) = setup();
+    let (subject, op) = ("review.query", "batch");
+    let initial = store
+        .begin_read_capture(&plan(op), "review.context", b"facts", [7; 32])
+        .unwrap();
+    let before = completion(&store, op);
+    let usage = store.read_archive_retention_usage().unwrap();
+    install_commit_failure(&path, "read_archive_parts");
+    assert_eq!(
+        store
+            .append_read_capture_batch(
+                subject,
+                op,
+                &initial.token(),
+                0,
+                &[("review.fact", b"fact"), ("review.card", b"card")],
+            )
+            .unwrap_err(),
+        Error::CommitUnknown
+    );
+    assert_eq!(
+        store
+            .lookup_read_capture(subject, op)
+            .unwrap()
+            .unwrap()
+            .container(),
+        initial.container()
+    );
+    assert_eq!(completion(&store, op), before);
+    assert_eq!(store.read_archive_retention_usage().unwrap(), usage);
+    assert_eq!(count(&path, "read_archive_parts"), 0);
+    remove_commit_failure(&path);
+    store.integrity_check().unwrap();
 }
 #[test]
 fn actual_commit_unknown_rolls_back_begin_append_and_ready_without_partial_state() {
@@ -809,6 +1013,21 @@ fn read_capture_crash_child() {
                 )
                 .unwrap();
         }
+        "batch" => {
+            let s = store
+                .lookup_read_capture("review.query", "operation")
+                .unwrap()
+                .unwrap();
+            store
+                .append_read_capture_batch(
+                    "review.query",
+                    "operation",
+                    &s.token(),
+                    0,
+                    &[("review.fact", b"fact"), ("review.card", b"card")],
+                )
+                .unwrap();
+        }
         "final" => {
             let s = store
                 .lookup_read_capture("review.query", "operation")
@@ -1198,6 +1417,10 @@ fn process_crashes_do_not_publish_partial_sources_and_committed_ready_is_retriev
         ("append", "capture-after-append-state", false),
         ("append", "capture-before-append-commit", false),
         ("append", "capture-after-append-commit", true),
+        ("batch", "archive-after-part", false),
+        ("batch", "capture-after-append-state", false),
+        ("batch", "capture-before-append-commit", false),
+        ("batch", "capture-after-append-commit", true),
         ("final", "capture-after-ready-state", false),
         ("final", "capture-before-finish-commit", false),
         ("final", "capture-after-finish-commit", true),
@@ -1260,6 +1483,12 @@ fn process_crashes_do_not_publish_partial_sources_and_committed_ready_is_retriev
         );
         if mode == "append" {
             assert_eq!(count(&path, "read_archive_parts"), i64::from(committed));
+        }
+        if mode == "batch" {
+            let parts = if committed { 2 } else { 0 };
+            assert_eq!(count(&path, "read_archive_parts"), parts);
+            assert_eq!(state.revision(), parts as u64 + 1);
+            assert_eq!(completion(&store, "operation").part_count, parts as u32);
         }
         if mode == "end" {
             assert_eq!(count(&path, "read_archive_parts"), i64::from(!committed));

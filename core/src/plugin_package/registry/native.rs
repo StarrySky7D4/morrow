@@ -88,6 +88,9 @@ impl RegistryStorage for FileStorage {
     fn load_package(&self, digest: [u8; 32]) -> Result<Package> {
         self.catalog.load(digest)
     }
+    fn revalidate_package(&self, known: &Package) -> Result<()> {
+        self.catalog.revalidate(known)
+    }
     fn install_package(&self, package: &Package) -> Result<()> {
         self.catalog.install(package).map(|_| ())
     }

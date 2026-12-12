@@ -77,6 +77,14 @@ pub trait RegistryStorage: Send {
     fn read(&self) -> Result<Option<Vec<u8>>>;
     fn publish(&mut self, bytes: &[u8]) -> Result<()>;
     fn load_package(&self, digest: [u8; 32]) -> Result<Package>;
+    /// Re-read the installed archive. Only exact byte equality permits reuse of a
+    /// previously decoded package. Other adapters keep their full load checks.
+    fn revalidate_package(&self, known: &Package) -> Result<()> {
+        if self.load_package(known.digest())?.archive() != known.archive() {
+            return Err(Error::Integrity);
+        }
+        Ok(())
+    }
     fn install_package(&self, package: &Package) -> Result<()>;
 }
 
@@ -344,6 +352,10 @@ impl Registry {
     }
     fn load(&self, selection: &Selection) -> Result<Package> {
         let package = self.storage.load_package(selection.digest)?;
+        Self::validate_selection(selection, &package)?;
+        Ok(package)
+    }
+    fn validate_selection(selection: &Selection, package: &Package) -> Result<()> {
         if package.manifest().package_id != selection.package_id
             || !selection.approved.is_subset(package.capabilities())
             || !selection.approved_io.is_subset(package.io_capabilities())
@@ -352,7 +364,7 @@ impl Registry {
         {
             return Err(Error::Integrity);
         }
-        Ok(package)
+        Ok(())
     }
     pub fn dependency(&self, caller: &str, slot: &str) -> Option<&LockedDependency> {
         self.dependencies.get(&(caller.into(), slot.into()))
@@ -420,6 +432,27 @@ impl Registry {
         }
         Ok(())
     }
+    fn enabled_selection(&self, id: &str) -> Result<&Selection> {
+        let selection = self.selections.get(id).ok_or(Error::NotFound)?;
+        if !selection.enabled {
+            return Err(Error::Invalid("plugin disabled"));
+        }
+        Ok(selection)
+    }
+    /// Recheck a live instance's package. Changed selections and all dependency
+    /// graphs still go through full resolution, including the original error paths.
+    pub fn matches_enabled(&self, known: &Package) -> Result<bool> {
+        self.ensure_ready()?;
+        let id = &known.manifest().package_id;
+        let selection = self.enabled_selection(id)?;
+        if selection.digest != known.digest() || !known.manifest().dependencies.is_empty() {
+            let (current, _) = self.resolve_enabled(id)?;
+            return Ok(current.digest() == known.digest());
+        }
+        self.storage.revalidate_package(known)?;
+        Self::validate_selection(selection, known)?;
+        Ok(true)
+    }
     /// Returns a fresh validated package and a ceiling snapshot, not an execution permit.
     /// Every required edge must resolve; optional edges never gate starting the caller.
     pub fn resolve_enabled(&self, id: &str) -> Result<(Package, Selection)> {
@@ -440,10 +473,7 @@ impl Registry {
             if !active.insert(current.clone()) {
                 return Err(Error::Invalid("required dependency cycle"));
             }
-            let selection = self.selections.get(&current).ok_or(Error::NotFound)?;
-            if !selection.enabled {
-                return Err(Error::Invalid("plugin disabled"));
-            }
+            let selection = self.enabled_selection(&current)?;
             let package = self.load(selection)?;
             pending.push((current.clone(), true));
             for requirement in &package.manifest().dependencies {

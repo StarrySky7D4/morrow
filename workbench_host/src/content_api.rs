@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use std::io::Cursor;
 
 const MAX_FRAME: usize = 128 * 1024;
+const MAX_QUERY_PAGE_IDS: u32 = 4096;
 pub fn digest() -> [u8; 32] {
     Sha256::digest(
         include_str!("../schemas/content_api.capnp")
@@ -667,8 +668,8 @@ fn query_page<'a>(
     read_only: bool,
     warning: Option<&str>,
 ) -> Result<(&'a [String], String)> {
-    if ids.len() > 4096
-        || requested > 4096
+    if ids.len() > crate::query_capture_v2::MAX_RESULT_IDS
+        || requested > MAX_QUERY_PAGE_IDS
         || offset > ids.len()
         || (offset == ids.len() && offset != 0)
     {
@@ -730,7 +731,7 @@ fn validate_query_page_request(
     offset: usize,
     requested: u32,
 ) -> Result<()> {
-    if requested > 4096 || offset >= 4096 {
+    if requested > MAX_QUERY_PAGE_IDS || offset >= crate::query_capture_v2::MAX_RESULT_IDS {
         return Err("invalid query page boundary".into());
     }
     if offset != 0 {

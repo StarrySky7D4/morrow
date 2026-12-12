@@ -99,6 +99,7 @@ fn incomplete_required_configuration_can_reopen_but_cannot_resolve() {
     f.install(&b);
     f.enable("a", true);
     assert!(f.registry.resolve_enabled("a").is_err());
+    assert_eq!(f.registry.matches_enabled(&a), Err(Error::NotFound));
     let Fixture { dir, registry } = f;
     let revision = registry.revision();
     drop(registry);
@@ -107,8 +108,13 @@ fn incomplete_required_configuration_can_reopen_but_cannot_resolve() {
     let mut f = Fixture { dir, registry };
     f.approve("a", "worker", "b").unwrap(); // Disabled provider may be approved.
     assert!(f.registry.resolve_enabled("a").is_err());
+    assert_eq!(
+        f.registry.matches_enabled(&a),
+        Err(Error::Invalid("plugin disabled"))
+    );
     assert!(f.registry.resolve_dependency("a", "worker").is_err());
     f.enable("b", true);
+    assert_eq!(f.registry.matches_enabled(&a), Ok(true));
     let (lock, resolved, selection) = f.registry.resolve_dependency("a", "worker").unwrap();
     assert_eq!(lock.caller_digest, a.digest());
     assert_eq!(lock.provider_digest, b.digest());

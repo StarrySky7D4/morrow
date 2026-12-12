@@ -70,6 +70,8 @@ fn sqlite_and_native_decisions_persist_identical_envelopes() {
         .unwrap();
         r.set_enabled("org.example.test", first.digest(), true, 2)
             .unwrap();
+        assert_eq!(r.matches_enabled(&first), Ok(true));
+        assert_eq!(r.matches_enabled(&next), Ok(false));
     }
     assert_eq!(
         native.persisted_snapshot().unwrap(),
@@ -79,6 +81,10 @@ fn sqlite_and_native_decisions_persist_identical_envelopes() {
         r.select(next.digest(), 3).unwrap();
         let selected = r.selection("org.example.test").unwrap();
         assert!(!selected.enabled);
+        assert_eq!(
+            r.matches_enabled(&next),
+            Err(Error::Invalid("plugin disabled"))
+        );
         assert_eq!(selected.approved, BTreeSet::from([GrantKind::Rename]));
         assert_eq!(
             r.set_enabled("org.example.test", first.digest(), true, 4),
@@ -233,6 +239,10 @@ fn unknown_commit_blocks_even_noop_confirmation_until_reopen() {
         registry.resolve_enabled("org.example.test"),
         Err(Error::CommitUnknown)
     ));
+    assert_eq!(
+        registry.matches_enabled(&package),
+        Err(Error::CommitUnknown)
+    );
     drop(registry);
     let reopened = open(&path, false).unwrap();
     assert_eq!(reopened.revision(), 3);

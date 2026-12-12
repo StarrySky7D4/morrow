@@ -827,14 +827,17 @@ pub mod catalog {
     pub struct Catalog {
         root: PathBuf,
     }
-    pub fn read_file(path: &Path) -> Result<Package> {
-        let mut bytes = Vec::new();
+    fn read_bytes(path: &Path, capacity: usize) -> Result<Vec<u8>> {
+        let mut bytes = Vec::with_capacity(capacity);
         fs::File::open(path)
             .map_err(|_| Error::Io)?
             .take(MAX_PACKAGE_BYTES as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(|_| Error::Io)?;
-        Package::decode(&bytes)
+        Ok(bytes)
+    }
+    pub fn read_file(path: &Path) -> Result<Package> {
+        Package::decode(&read_bytes(path, 0)?)
     }
     impl Catalog {
         pub fn open(root: &Path) -> Result<Self> {
@@ -852,7 +855,7 @@ pub mod catalog {
                     .collect::<String>()
             ))
         }
-        pub fn load(&self, digest: [u8; 32]) -> Result<Package> {
+        fn read_installed(&self, digest: [u8; 32], capacity: usize) -> Result<Vec<u8>> {
             let path = self.path(digest);
             if !fs::symlink_metadata(&path)
                 .map_err(|_| Error::Io)?
@@ -861,11 +864,24 @@ pub mod catalog {
             {
                 return Err(Error::Invalid("package file type"));
             }
-            let package = read_file(&path)?;
+            read_bytes(&path, capacity)
+        }
+        pub fn load(&self, digest: [u8; 32]) -> Result<Package> {
+            let package = Package::decode(&self.read_installed(digest, 0)?)?;
             if package.digest() != digest {
                 return Err(Error::Integrity);
             }
             Ok(package)
+        }
+        pub(super) fn revalidate(&self, known: &Package) -> Result<()> {
+            // Reserve room for the EOF probe, but always read to the normal package bound.
+            let bytes = self.read_installed(known.digest(), known.archive().len() + 1)?;
+            if bytes != known.archive() {
+                // Preserve the original decoder error for malformed or oversized files.
+                Package::decode(&bytes)?;
+                return Err(Error::Integrity);
+            }
+            Ok(())
         }
         /// Publish a complete synced file without overwriting another digest. Activation is separate.
         pub fn install(&self, package: &Package) -> Result<PathBuf> {

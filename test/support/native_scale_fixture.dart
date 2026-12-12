@@ -267,12 +267,13 @@ class NativeScaleFixture {
         operation: operation,
       );
       clock.stop();
-      final unique = ids.toSet();
+      // Each ID is unique and created in increasing order. A dropped,
+      // repeated or transposed page must fail even with the same hit count.
       final valid = narrow
           ? ids.length == 1 && ids.single == _id(cards - 1)
           : ids.length == cards &&
-                unique.length == cards &&
-                Iterable.generate(cards, _id).every(unique.contains);
+                Iterable<int>.generate(cards)
+                    .every((i) => ids[i] == _id(cards - 1 - i));
       sample['hits'] = ids.length;
       sample['status'] = valid ? 'ok' : 'mismatch';
     } catch (error) {

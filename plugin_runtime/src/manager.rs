@@ -591,10 +591,7 @@ impl Manager {
         {
             return Err(Error::Invalid("inactive managed instance").into());
         }
-        let (package, _) = self
-            .registry
-            .resolve_enabled(&instance.package.package().manifest().package_id)?;
-        if package.digest() != instance.package.package().digest() {
+        if !self.registry.matches_enabled(instance.package.package())? {
             return Err(Error::Invalid("stale managed package").into());
         }
         Ok(())
