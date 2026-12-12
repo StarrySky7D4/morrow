@@ -369,8 +369,8 @@ fn uncertain_watch_approval_blocks_second_decision_and_noop() {
     assert_eq!(r.revision(), rev + 1);
 }
 #[test]
-fn old_registry_versions_cannot_smuggle_watch_or_silently_downgrade_v4() {
-    for version in [1, 2, 3, 5] {
+fn unsupported_registry_versions_cannot_smuggle_watch_or_rewrite_the_snapshot() {
+    for version in [1, 2, 3, 6] {
         let p = package("1.0.0");
         let (s, mut r) = setup(&p);
         r.approve_fs_watch(ID, p.digest(), true, r.revision())
@@ -387,6 +387,30 @@ fn old_registry_versions_cannot_smuggle_watch_or_silently_downgrade_v4() {
         assert_eq!(s.lock().unwrap().bytes, Some(bytes));
     }
 }
+#[test]
+fn v5_retains_watch_approval_and_does_not_downgrade_on_revocation() {
+    let p = package("1.0.0");
+    let (s, mut r) = setup(&p);
+    r.approve_fs_watch(ID, p.digest(), true, r.revision())
+        .unwrap();
+    let mut raw = snapshot(&r);
+    assert_eq!(raw.schema_version, 4);
+    raw.schema_version = 5;
+    drop(r);
+    let original = pack(&raw);
+    s.lock().unwrap().bytes = Some(original.clone());
+    let mut r = Registry::from_storage(Box::new(Storage(s.clone()))).unwrap();
+    assert_eq!(s.lock().unwrap().bytes, Some(original));
+    assert!(r.selection(ID).unwrap().approved_fs_watch);
+    r.approve_fs_watch(ID, p.digest(), false, r.revision())
+        .unwrap();
+    assert_eq!(snapshot(&r).schema_version, 5);
+    drop(r);
+    let reopened = Registry::from_storage(Box::new(Storage(s))).unwrap();
+    assert!(!reopened.selection(ID).unwrap().approved_fs_watch);
+    assert_eq!(snapshot(&reopened).schema_version, 5);
+}
+
 #[test]
 fn actual_native_registry_reopen_preserves_only_the_exact_package_ceiling() {
     use morrow_core::plugin_package::catalog::Catalog;

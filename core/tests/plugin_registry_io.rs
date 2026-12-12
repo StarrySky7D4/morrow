@@ -315,13 +315,18 @@ fn legacy_with_io_unknown_duplicate_out_of_order_and_excess_approvals_are_reject
     drop(r);
     legacy(&d, &p, 1);
     let original = read(&d);
+    let mut excessive = original.clone();
+    excessive.schema_version = 2;
+    excessive.selections[0].approved_io_capabilities = vec![1; io::MAX_CAPABILITIES + 1];
+    let bytes = store(&d, &excessive);
+    assert!(matches!(open(&d), Err(Error::Limit)));
+    assert_eq!(fs::read(path(&d)).unwrap(), bytes);
     for (version, values) in [
         (1, vec![1]),
         (2, vec![0]),
         (2, vec![99]),
         (2, vec![1, 1]),
         (2, vec![6, 1]),
-        (2, vec![1; 11]),
         (2, vec![9]),
     ] {
         let mut bad = original.clone();
@@ -406,8 +411,8 @@ fn io_approval_actual_publication_failure_preserves_memory_and_file() {
     .unwrap();
 }
 #[test]
-fn all_ten_io_categories_roundtrip_without_touching_content_namespace() {
-    let caps = (1..=10)
+fn all_io_categories_roundtrip_without_touching_content_namespace() {
+    let caps = (1..=io::MAX_CAPABILITIES as i32)
         .map(|n| IoCapability::from_number(n).unwrap())
         .collect::<Vec<_>>();
     let (d, mut r) = setup();
@@ -419,14 +424,14 @@ fn all_ten_io_categories_roundtrip_without_touching_content_namespace() {
     let state = read(&d);
     assert_eq!(
         state.selections[0].approved_io_capabilities,
-        (1..=10).collect::<Vec<_>>()
+        (1..=io::MAX_CAPABILITIES as i32).collect::<Vec<_>>()
     );
     assert!(state.selections[0].approved_capabilities.is_empty());
     drop(r);
-    assert_eq!(
-        open(&d).unwrap().selection(ID).unwrap().approved_io.len(),
-        10
-    );
+    let reopened = open(&d).unwrap();
+    let approvals = &reopened.selection(ID).unwrap().approved_io;
+    assert_eq!(approvals.len(), io::MAX_CAPABILITIES);
+    assert!(approvals.contains(&IoCapability::FileRename));
 }
 #[test]
 fn dependency_locks_never_inherit_caller_io_approval() {
