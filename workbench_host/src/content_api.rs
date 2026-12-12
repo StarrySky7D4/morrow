@@ -16,12 +16,15 @@ use std::io::Cursor;
 const MAX_FRAME: usize = 128 * 1024;
 const MAX_QUERY_PAGE_IDS: u32 = 4096;
 pub fn digest() -> [u8; 32] {
-    Sha256::digest(
-        include_str!("../schemas/content_api.capnp")
-            .replace("\r\n", "\n")
-            .as_bytes(),
-    )
-    .into()
+    static DIGEST: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+    *DIGEST.get_or_init(|| {
+        Sha256::digest(
+            include_str!("../schemas/content_api.capnp")
+                .replace("\r\n", "\n")
+                .as_bytes(),
+        )
+        .into()
+    })
 }
 fn text(value: capnp::Result<capnp::text::Reader<'_>>) -> Result<String> {
     Ok(value?.to_str()?.to_owned())

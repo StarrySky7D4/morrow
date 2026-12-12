@@ -11,6 +11,26 @@ use morrow_workbench_host::{
     Workbench, content_api_capnp as content, host_capnp as wire, protocol,
 };
 use morrow_workbench_plugin::{Idea, PACKAGE_VERSION};
+#[test]
+fn concurrent_frames_use_the_digest_of_each_normalized_schema() {
+    use sha2::{Digest, Sha256};
+    let expected = |schema: &str| -> [u8; 32] {
+        Sha256::digest(schema.replace("\r\n", "\n").as_bytes()).into()
+    };
+    let host = expected(include_str!("../schemas/host.capnp"));
+    let content = expected(include_str!("../schemas/content_api.capnp"));
+    assert_ne!(host, content);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for _ in 0..16 {
+                    assert_eq!(protocol::digest(), host);
+                    assert_eq!(morrow_workbench_host::content_api::digest(), content);
+                }
+            });
+        }
+    });
+}
 fn package() -> Package {
     let module = std::fs::read(
         std::env::var("MORROW_WORKBENCH_WASM").expect("real compiled Rust guest path"),

@@ -49,12 +49,15 @@ mod browser;
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub fn host_protocol_digest() -> [u8; 32] {
     use sha2::{Digest, Sha256};
-    Sha256::digest(
-        include_str!("../schemas/host.capnp")
-            .replace("\r\n", "\n")
-            .as_bytes(),
-    )
-    .into()
+    static DIGEST: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+    *DIGEST.get_or_init(|| {
+        Sha256::digest(
+            include_str!("../schemas/host.capnp")
+                .replace("\r\n", "\n")
+                .as_bytes(),
+        )
+        .into()
+    })
 }
 pub mod capture_provenance;
 #[cfg(not(target_arch = "wasm32"))]
