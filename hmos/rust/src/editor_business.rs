@@ -2,7 +2,7 @@
 //! One ordinary Core transaction owns the final body, tasks, assets and compact
 //! marker. This is neither protected capture nor a business-draft handoff.
 use crate::{
-    CardView, Engine, Reply, Request, Result, TaskView, attachment_bridge, create_todos,
+    CardView, Engine, Reply, Request, Result, TaskView, attachment_bridge, card_time::CreationTime, create_todos,
     draft_bridge, editor_draft, editor_field, err, hex, unhex,
 };
 use morrow_core::{
@@ -90,6 +90,8 @@ struct Business {
     favorite: Option<bool>,
     #[serde(default, deserialize_with = "create_color", skip_serializing_if = "Option::is_none")]
     color: Option<u32>,
+    #[serde(default, deserialize_with = "CreationTime::supplied", skip_serializing_if = "Option::is_none")]
+    created_at_unix_ms: Option<CreationTime>,
 }
 // Only omission selects the original uncolored wire. An explicit null is invalid.
 fn create_color<'de, D: serde::Deserializer<'de>>(
@@ -211,6 +213,7 @@ fn validate_submission(value: &Submission) -> Result<()> {
         || r.id.starts_with("morrow-host-")
         || r.id.is_empty()
         || r.operation.is_empty()
+        || (r.created_at_unix_ms.is_some() && value.mode != Mode::Create)
         || r.color.is_some_and(|color| value.mode != Mode::Create || color != DEFAULT_CREATE_COLOR)
         || (value.mode == Mode::Create
             && (r.action != "create" || !r.source.is_empty() || value.continuation.is_some()))
@@ -825,6 +828,10 @@ fn prepare_using(
             &published.attachments,
         )
         .map_err(err)?;
+        let result = match r.created_at_unix_ms {
+            Some(time) => time.stamp_new(result)?,
+            None => result,
+        };
         return Ok(Prepared {
             command: transaction::create_command(&r.operation, &result).map_err(err)?,
             result,
@@ -952,6 +959,7 @@ fn card_view(card: &CardRecord) -> Result<CardView> {
         format_version: None,
         icon: None,
         color: None,
+        created_at_unix_ms: None,
         title: s.title,
         description: p.description,
         hypothesis: p.hypothesis,

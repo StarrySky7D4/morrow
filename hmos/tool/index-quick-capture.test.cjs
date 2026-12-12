@@ -40,6 +40,7 @@ test('confirmed creation from the editor or a reviewed Codex proposal clears onl
       if (request.action === 'editor_intent_close') { issued.resolve(); await receipt.promise; }
       return route();
     });
+    const before = Date.now();
     const saving = page.save();
     await issued.promise;
     assert.equal(page.search, 'old query');
@@ -47,6 +48,9 @@ test('confirmed creation from the editor or a reviewed Codex proposal clears onl
     receipt.resolve();
     await saving;
     assert.equal(requests(h, 'editor_save').length, 1);
+    const created = JSON.parse(requests(h, 'editor_save')[0].editor_save.request_json).business.created_at_unix_ms;
+    assert.match(created, /^[1-9][0-9]+$/);
+    assert.ok(Number(created) >= before && Number(created) <= Date.now());
     assert.equal(page.businessSession.phase, 'closed', page.message);
     assert.equal(page.editorOpen, false);
     assert.equal(page.search, '');
@@ -128,6 +132,7 @@ test('returning through the draft journal and editing existing cards do not rese
   Object.assign(edit.page, { section: '概览', filter: '含附件', search: 'same card' });
   await edit.page.save();
   assert.equal(edit.page.businessSession.phase, 'closed', edit.page.message);
+  assert.ok(!Object.hasOwn(JSON.parse(requests(edit, 'editor_save')[0].editor_save.request_json).business, 'created_at_unix_ms'));
   assert.equal(edit.page.search, 'same card');
   assert.equal(edit.page.filter, '含附件');
 });
@@ -204,6 +209,7 @@ test('quick capture directly saves a project through the original draft and inte
   assert.equal(publication[0].draft.values.todos.text, '');
   assert.equal(requests(h, 'editor_save').length, 1);
   assert.equal(JSON.parse(requests(h, 'editor_save')[0].editor_save.request_json).business.color, 0xff9d87d4);
+  assert.match(JSON.parse(requests(h, 'editor_save')[0].editor_save.request_json).business.created_at_unix_ms, /^[1-9][0-9]+$/);
   assert.equal(requests(h, 'editor_intent_close').length, 1);
   assert.equal(h.page.editorOpen, false);
   assert.equal(h.page.capture, '');

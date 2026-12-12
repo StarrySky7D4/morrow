@@ -17,6 +17,7 @@ fn current_card(e: &Engine) -> crate::CardView {
         format_version: None,
         icon: None,
         color: None,
+        created_at_unix_ms: None,
         title: s.title,
         description: p.description,
         hypothesis: p.hypothesis,

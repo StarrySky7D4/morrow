@@ -46,6 +46,7 @@ pub mod clipboard;
 pub mod editor_field;
 pub mod editor_input;
 mod create_todos;
+mod card_time;
 mod editor_business;
 mod editor_intent;
 mod editor_handoff;
@@ -167,6 +168,8 @@ pub struct CardView {
     icon: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     color: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    created_at_unix_ms: Option<card_time::CreationTime>,
     title: String,
     description: String,
     hypothesis: String,
@@ -201,8 +204,10 @@ impl CardView {
                 byte_length: asset.bytes.to_string(), sha256: hex(&outer.sha256), media_type: outer.media_type.clone(),
             })
         }).collect::<Result<Vec<_>>>()?;
+        let bytes = card.encode();
         Ok(Self {
-            id: summary.id, revision: summary.revision.to_string(), source: hex(&card.encode()),
+            id: summary.id, revision: summary.revision.to_string(), source: hex(&bytes),
+            created_at_unix_ms: card_time::CreationTime::read(&bytes),
             content_kind: Some(if properties.origin.is_some() { "legacy" } else { "v2" }),
             format_version: Some(summary.format_version),
             icon: Some(properties.icon), color: Some(properties.color),

@@ -59,7 +59,8 @@ import { AppearanceSnapshot, InputAppearance, MaterialChoice, TipItem, TipTexts,
 import { workspaceTipItems, replaceWorkspaceTips, moveTipItem, moveTipRelative, tipTextOverflow } from '../model/WorkspaceTips';
 import { WorkspaceTipEditor } from './WorkspaceTipEditor';
 import { CardBadgePaint, cardBadgePaint, cardGlyph } from '../model/CardAppearance';
-import { defaultCardColor } from '../model/CardDefaults';
+import { cardCreationMillis, defaultCardColor } from '../model/CardDefaults';
+import { CardCreationTime } from './CardCreationTime';
 import { RotatingTip } from './RotatingTip';
 import { AppearancePreferences, AppearancePreferenceView, appearancePreferenceStatus, appearancePreferenceName,
   appearancePreferenceKey, decodeAppearancePreferences, encodeAppearancePreferences, validateAppearanceCandidate } from '../model/AppearancePreferences';
@@ -113,6 +114,7 @@ import { CodexAssistant } from './CodexAssistant';
 import { HardwareKeyboard } from './HardwareKeyboard';
 import { mergeWorkspaceCard } from '../model/WorkspaceCatalog';
 import { CardDataSource, WorkspaceCard } from '../model/CardDataSource';
+import { FavoriteMark } from './FavoriteMark';
 import { cardAttachmentLabel, cardCoverKey, cardCoverTargets, firstCardImage } from '../model/CardAttachments';
 import { CardDragBounds, CardDragPoint, CardOrderPreferences, DragInsertion, cardDragScrollDelta, cardDropSide,
   cardOrderPage, dragPayloadMatches, moveRelative } from '../model/CardOrder';
@@ -785,8 +787,10 @@ struct Index {
     // Keep only the current grid mounted during a blocking query. Membership
     // for ordering, menus and attachment reads comes from the live query.
     if (!this.workspaceQueryPending() || this.workspaceResultScope !== scope) {
+      const visible = this.workspaceResultScope === scope && this.foreground && !this.textureMotionReduced &&
+        !this.settingsOpen && !this.settingsTransitionBusy ? this.visibleCardNodes : undefined;
       this.workspaceResultScope = scope;
-      this.workspaceCards.replace(this.section, cards);
+      this.workspaceCards.replace(this.section, cards, visible);
     }
     const page = cardOrderPage(this.section);
     if (page) { this.cardOrder.setView(page, this.pageCards().map((c: CardView): string => c.id),
@@ -4491,6 +4495,8 @@ struct Index {
       if (mode === 'create') {
         if (values.initial_favorite !== undefined) { business.favorite = values.initial_favorite; }
         business.color = defaultCardColor;
+        // Freeze once with this request. A retry or recovery sends its saved bytes.
+        business.created_at_unix_ms = Date.now().toString();
       }
       const hooks = this.businessHooks(binding), prepareOperation = util.generateRandomUUID(true);
       const session = mode === 'continued_todos' && this.ownedTodosBaseline ?
@@ -5924,6 +5930,9 @@ struct Index {
     this.beginStudioExit('detail', () => {
       if (!this.pageAlive || this.busy || this.detailId !== card) { return; }
       this.editorInputEpoch++; this.finishSavedTaskDrag();
+      // Losing foreground can invalidate a task reply before it sets a message.
+      // Keep the workspace's original-request action reachable after dismissal.
+      if (this.pending && !this.message) { this.message = '操作结果尚未确认。请核对原记录，不要重复操作。'; }
       this.detailPluginCard = ''; this.detailId = ''; this.selected = ''; this.updateMarkdown();
       afterClose?.();
     });
@@ -6990,7 +6999,10 @@ struct Index {
   private rememberCardNode(item: WorkspaceCard, visible: boolean): void {
     const saved = this.visibleCardNodes.get(item.key);
     if (visible && saved !== item) { this.visibleCardNodes.set(item.key, item); }
-    else if (!visible && saved === item) { this.visibleCardNodes.delete(item.key); }
+    else if (!visible && saved === item) {
+      this.visibleCardNodes.delete(item.key);
+      item.favoriteSwap?.cancel();
+    }
     else { return; }
     if (this.section === '收藏') { this.refreshWorkspaceCovers(); }
   }
@@ -7766,6 +7778,13 @@ struct Index {
         .fontColor(onAccent(this.accent())).enabled(this.builtinWritable && this.ready && !this.busy).onClick(() => this.newCard())
     }.width('100%')
   }
+  private heroTrailingInset(): number {
+    if (this.themeView.presentation) { return 25; }
+    // The orb extends about 100 vp left of its center, which sits 1 or
+    // 126 vp from the right. Let translated text wrap before the rings.
+    // Keep 220 vp for copy where possible, even with a narrow split view.
+    return Math.max(25, Math.min(this.contentWidth - 25 - 220, this.contentWidth < 520 ? 102 : 227));
+  }
   @Builder
   Hero() {
     Stack({ alignContent: Alignment.TopStart }) {
@@ -7781,7 +7800,8 @@ struct Index {
           }, (theme: ThemePresentation): string => theme.entry.digest)
         } else {
           IdeaOrb({ themeColor: this.compassPreviewFor('theme') || this.themeColor, toneGray: this.theme === '自定义' ? this.toneGray : undefined,
-            accent: this.accent() }).position({ right: this.contentWidth < 520 ? -145 : -20, top: -70 }).opacity(this.contentWidth < 520 ? .24 : 1)
+            accent: this.accent() }).id('hero-orb')
+            .position({ right: this.contentWidth < 520 ? -145 : -20, top: 0 }).opacity(this.contentWidth < 520 ? .24 : 1)
         }
       }.width('100%').height(Math.max(this.themeView.presentation ? 254 : 214, this.heroContentHeight))
         .borderRadius(this.glassCorner(23, 'panel:hero')).clip(true).hitTestBehavior(HitTestMode.None)
@@ -7791,13 +7811,23 @@ struct Index {
           Text(this.themeView.presentation?.description.caption[this.locale] ??
             this.themeView.presentation?.description.caption['en'] ?? this.t('让可能性发生'))
             .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(8).letterSpacing(1.6).fontColor(this.accent())
+            .wordBreak(WordBreak.BREAK_WORD).flexShrink(1)
         }
         Text(this.t('还没成形，也没关系。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(21).fontWeight(FontWeight.Medium).fontColor(this.ink()).margin({ top: 20 })
         Text(this.t('一个念头、一件小事、一个「万一呢」。\n这里是它们开始的地方。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).lineHeight(20.35).fontColor(this.muted()).margin({ top: 10 })
-        Row({ space: 10 }) { Text(this.t('记录此刻的想法')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontWeight(FontWeight.Medium).fontColor(this.accent()); this.Glyph(() => 0xf57a, 15, () => this.accent()) }
-          .padding({ top: 5, bottom: 5 }).margin({ top: 20 }).opacity(this.builtinWritable ? 1 : 0.45)
-          .enabled(this.builtinWritable).onClick(() => this.newCard())
-      }.alignItems(HorizontalAlign.Start).padding(25).width('100%').height(LayoutPolicy.wrapContent)
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 10 }) {
+            Text(this.t('记录此刻的想法')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11)
+              .fontWeight(600).fontColor(this.accent()).wordBreak(WordBreak.BREAK_WORD).flexShrink(1)
+            this.Glyph(() => 0xf57a, 15, () => this.accent())
+          }.hitTestBehavior(HitTestMode.None)
+        }.id('hero-capture').accessibilityText(this.t('记录此刻的想法'))
+          .backgroundColor(Color.Transparent).borderRadius(this.round(8)).height(LayoutPolicy.wrapContent)
+          .padding({ top: 5, bottom: 5, left: 0, right: 0 }).margin({ top: 20 }).focusBox(this.appearanceFocusBox())
+          .onFocus(() => this.trackWorkbenchFocus('hero-capture', true)).onBlur(() => this.trackWorkbenchFocus('hero-capture', false))
+          .enabled(this.builtinWritable && this.ready && !this.busy).onClick(() => this.newCard())
+      }.alignItems(HorizontalAlign.Start).padding({ top: 25, bottom: 25, left: 25, right: this.heroTrailingInset() })
+        .width('100%').height(LayoutPolicy.wrapContent)
         .onAreaChange((_, area: Area): void => {
           const height = Number(area.height);
           if (Number.isFinite(height) && height > 0 && height !== this.heroContentHeight) { this.heroContentHeight = height; }
@@ -7982,15 +8012,18 @@ struct Index {
       this.theme === '自定义' ? this.toneGray : undefined);
   }
   @Builder
-  IdeaCard(c: CardView) {
+  IdeaCard(c: CardView, placement: WorkspaceCard) {
     Column() {
       Row() {
         Row() { this.Glyph(() => cardGlyph(c.icon), 19, () => this.overviewBadge(c).icon) }.justifyContent(FlexAlign.Center)
           .width(34).height(34).backgroundColor(this.overviewBadge(c).iconBackground).borderRadius(this.round(11))
         Blank()
         this.CardMore(c)
-        Button({ type: ButtonType.Normal }) { this.Glyph(() => c.favorite ? 0xf5d1 : 0xf5cf, 17, () => c.favorite ? this.accent() : alpha(this.muted(), .5)) }
-          .width(32).height(32).backgroundColor(Color.Transparent).id('card-favorite:' + c.id)
+        Button({ type: ButtonType.Normal }) {
+          FavoriteMark({ favorite: c.favorite, revision: c.revision, swap: placement.favoriteSwap,
+            active: this.liquidMotionEnabled() && this.workbenchShortcutAvailable() && !this.workspaceQueryPending(),
+            selectedColor: this.accent(), idleColor: alpha(this.muted(), .5) })
+        }.width(32).height(32).padding(0).backgroundColor(Color.Transparent).id('card-favorite:' + c.id)
           .accessibilityText(this.cardFavoriteLabel(c)).accessibilitySelected(c.favorite)
           .bindTips(this.cardFavoriteLabel(c))
           .enabled(this.canChangeCard(c)).onClick(() => this.favoriteCard(c))
@@ -8008,7 +8041,14 @@ struct Index {
         Text(this.t(c.category)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).fontColor(this.overviewBadge(c).category)
           .padding({ left: 7, right: 7, top: 4, bottom: 4 }).backgroundColor(this.overviewBadge(c).categoryBackground)
           .borderRadius(this.round(5))
-        Text(this.t(c.stage)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).fontColor(this.muted())
+        if (cardCreationMillis(c.created_at_unix_ms) !== undefined) {
+          CardCreationTime({ created: cardCreationMillis(c.created_at_unix_ms)!, locale: this.locale,
+            labelId: 'card-time:' + c.id, family: this.fontFamily || 'HarmonyOS Sans', muted: this.muted(),
+            active: this.foreground && !this.settingsPaneVisible && !this.workspaceQueryPending() &&
+              !this.detailId && !this.editorOpen })
+        } else {
+          Text(this.t(c.stage)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).fontColor(this.muted())
+        }
       }.width('100%').margin({ top: 19 })
       if (this.section !== '概览' && c.tasks.length > 0) {
         Text(`待办  ${c.tasks.filter((t: TaskView) => t.completion === 1).length} / ${c.tasks.length}`).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(10).fontColor(this.muted()).margin({ top: 12 })
@@ -8134,7 +8174,7 @@ struct Index {
   }
   @Builder
   private WorkspaceCardBody(card: CardView, placement: WorkspaceCard) {
-    if (this.section === '概览') { this.IdeaCard(card) }
+    if (this.section === '概览') { this.IdeaCard(card, placement) }
     else { this.SpecializedCard(card, placement) }
   }
   @Builder
@@ -8368,7 +8408,7 @@ struct Index {
           Row({ space: 8 }) {
             this.StageMenu(c)
             Text(this.taskProgress(c)).fontFamily(this.fontFamily || 'HarmonyOS Sans')
-              .fontSize(11).fontColor(this.muted()).textAlign(TextAlign.End).maxLines(2).layoutWeight(1)
+              .fontSize(11).fontColor(this.muted()).textAlign(TextAlign.End).layoutWeight(1)
           }.width('100%').margin({ top: 12, bottom: 8 })
           Progress({ value: c.tasks.filter((t: TaskView) => t.completion === 1).length, total: Math.max(1, c.tasks.length), type: ProgressType.Linear })
             .color(this.accent()).backgroundColor(this.line()).style({ strokeWidth: 5 }).width('100%').margin({ bottom: 12 })
@@ -10388,6 +10428,7 @@ struct Index {
   private DetailCopy(card: CardView) {
     Button(this.t('复制'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
       .studioAction().borderRadius(this.round(10)).onClick(() => this.copyCard(card)).id('detail-copy')
+      .nextFocus(this.pending && !this.busy ? { backward: 'detail-task-retry', forward: 'detail-done' } : {})
   }
   private canSelectDetailText(): boolean {
     return this.foreground && this.topStudioDialog() === 'detail' && !this.studioClosing;
@@ -10414,7 +10455,9 @@ struct Index {
         this.StudioHeader(cardGlyph(c.icon), c.title || this.t('还没起名字的想法'), 'detail-title',
           'detail-close', () => '关闭详情', () => !this.busy, () => this.closeDetail(),
           !c.deleted && this.hasVersionedTasks(c) && this.detailPluginCard !== c.id ? 'detail-soft-keyboard' : '')
-        this.StudioSubtitle(this.detailPluginCard === c.id ? '插件任务' : '留住细节，让下一步更清楚。')
+        if (!this.compactDetailReceipt()) {
+          this.StudioSubtitle(this.detailPluginCard === c.id ? '插件任务' : '留住细节，让下一步更清楚。')
+        }
       }.width('100%').flexShrink(0)
       Scroll(this.detailScroller) {
         Column({ space: 18 }) {
@@ -10425,7 +10468,15 @@ struct Index {
                 radius: this.round(11), fontFamily: this.fontFamily || 'HarmonyOS Sans' },
               onCommitted: (cardId: string): Promise<void> => this.refreshPluginCard(cardId) })
           } else {
-            Text(this.t(c.category)).fontSize(12).fontColor(this.accent()).width('100%')
+            Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, justifyContent: FlexAlign.SpaceBetween,
+              space: { main: LengthMetrics.vp(12), cross: LengthMetrics.vp(4) } }) {
+              Text(this.t(c.category)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.accent())
+              if (cardCreationMillis(c.created_at_unix_ms) !== undefined) {
+                CardCreationTime({ created: cardCreationMillis(c.created_at_unix_ms)!, full: true,
+                  active: this.foreground, locale: this.locale, labelId: 'detail-created-at',
+                  family: this.fontFamily || 'HarmonyOS Sans', muted: this.muted() })
+              }
+            }.width('100%')
             this.PreviewCleanupNotice()
             this.FileOpenNotice()
             if (this.markdownLoading) { Text(this.t('正在生成预览…')).fontSize(12).fontColor(this.muted()) }
@@ -10470,10 +10521,6 @@ struct Index {
                 '已超过共享核心的 8 秒撤销删除期限，卡片保持删除状态。')).fontSize(12).fontColor(this.muted()).width('100%')
                 .id('detail-delete-status')
             }
-            if (this.message) { Text(this.t(this.message)).fontSize(12).lineHeight(20).fontColor(this.muted()).width('100%').id('detail-message') }
-            if (this.pending && !this.busy) {
-              Button(this.t('核对')).id('detail-task-retry').fontSize(12).backgroundColor(this.accent()).onClick(() => this.retry())
-            }
             if (!c.deleted) { this.DetailUtilityActions(c) }
           }
         }.alignItems(HorizontalAlign.Start).width('100%')
@@ -10512,10 +10559,50 @@ struct Index {
     }.width('100%').id('detail-utility-actions')
   }
 
+  private detailReceiptText(): string {
+    // The rename dialog has its own status and Check button.
+    if (this.detailTaskRename || this.busy) { return ''; }
+    const message = this.t(this.message);
+    if (!this.pending || this.message.startsWith('保存未确认：')) { return message; }
+    const warning = this.t('操作结果尚未确认。请核对原记录，不要重复操作。');
+    if (!message || message === warning || this.message === '回复未确认。请用原请求核对，不会创建新的操作。') { return warning; }
+    // Copy and other read-only actions can replace the shared message.
+    return warning + ' ' + message;
+  }
+  private compactDetailReceipt(): boolean {
+    return (this.workspaceKeyboardVisible || this.studioDialogHeight() < 480) && !!this.detailReceiptText();
+  }
+  private canRetryDetail(c: CardView, original: string): boolean {
+    if (!this.pageAlive || !this.ready || !this.canSelectDetailText() || this.attachmentPreviewClosing ||
+      this.selectFieldMenu || this.workbenchMenuOpen() || this.busy || !original || this.pending !== original ||
+      this.detailId !== c.id || this.selected !== c.id) { return false; }
+    try { return (JSON.parse(original) as Command).id === c.id; } catch (_) { return false; }
+  }
+  @Builder
+  private DetailReceipt(c: CardView) {
+    Row({ space: 8 }) {
+      Scroll() {
+        Text(this.detailReceiptText()).fontFamily(this.fontFamily || 'HarmonyOS Sans')
+          .fontSize(12).lineHeight(20).fontColor(this.ink()).width('100%').wordBreak(WordBreak.BREAK_WORD).id('detail-message')
+      }.height(LayoutPolicy.wrapContent).layoutWeight(1).constraintSize({ maxHeight: this.compactDetailReceipt() ? 40 : 80 })
+        .align(Alignment.TopStart).scrollBar(BarState.Auto).id('detail-message-scroll')
+      if (this.pending) { this.DetailRetry(c, this.pending) }
+    }.width('100%').margin({ bottom: this.compactDetailReceipt() ? 4 : 8 }).id('detail-receipt')
+  }
+  @Builder
+  private DetailRetry(c: CardView, original: string) {
+    Button(this.t('核对'), { type: ButtonType.Normal }).id('detail-task-retry')
+      .fontSize(12).fontColor(this.accent()).backgroundColor(alpha(this.accent(), .12)).studioAction().borderRadius(this.round(12))
+      .accessibilityDescription(this.detailReceiptText())
+      .nextFocus({ backward: this.lastSavedTaskControl(c, '', this.editorInputEpoch) || 'detail-close', forward: 'detail-copy' })
+      .enabled(this.canRetryDetail(c, original))
+      .onClick((): void => { if (this.canRetryDetail(c, original)) { this.retry(); } })
+  }
   @Builder
   private DetailFooter(c: CardView) {
     Column() {
-      Divider().color(this.line()).margin({ top: 20, bottom: 16 })
+      Divider().color(this.line()).margin({ top: this.compactDetailReceipt() ? 4 : 20, bottom: this.compactDetailReceipt() ? 4 : 16 })
+      if (this.detailReceiptText()) { this.DetailReceipt(c) }
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End,
         space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
         if (this.detailPluginCard === c.id) {
@@ -10530,7 +10617,7 @@ struct Index {
               .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).studioAction().borderRadius(this.round(10))
               .enabled(this.builtinWritable && !this.busy && !this.pending).onClick(() => this.restoreDeleted(c))
           }
-        } else {
+        } else if (!this.pending || !this.compactDetailReceipt()) {
           Button(this.locale.startsWith('zh') ? '问 Codex' : 'Ask Codex', { type: ButtonType.Normal }).id('detail-codex')
             .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).studioAction().borderRadius(this.round(10))
             .enabled(this.canAskCodexFromDetail(c)).onClick(() => this.askCodexFromDetail(c))
@@ -10543,6 +10630,7 @@ struct Index {
         }
         Button(this.t('完成'), { type: ButtonType.Normal }).id('detail-done').fontSize(12).fontColor(this.ink())
           .backgroundColor(alpha(this.accent(), .12)).studioAction().borderRadius(this.round(12))
+          .nextFocus(this.pending && !this.busy ? { backward: 'detail-copy' } : {})
           .enabled(!this.busy).onClick(() => this.closeDetail())
       }.width('100%').id('detail-primary-actions')
     }.width('100%').flexShrink(0)

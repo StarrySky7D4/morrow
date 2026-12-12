@@ -155,6 +155,10 @@ fn strict_create_marker_and_full_historical_receipt_are_one_actual_store_commit(
     assert_eq!(original.result.encode(), actual(&engine).encode());
     let fields = serde_json::to_value(parse(&wire).unwrap().business).unwrap();
     assert!(fields.get("color").is_none());
+    assert!(fields.get("created_at_unix_ms").is_none());
+    assert!(view["historical_card"].get("created_at_unix_ms").is_none());
+    assert!(serde_json::to_value(engine.read_card(CARD).unwrap())
+        .unwrap().get("created_at_unix_ms").is_none());
     assert_eq!(CardView::from_record(&original.result).unwrap().color, Some(0));
     assert!(view["historical_card"].get("color").is_none());
     assert!(marker(&original.result.body()).unwrap().is_some());
@@ -171,6 +175,118 @@ fn strict_create_marker_and_full_historical_receipt_are_one_actual_store_commit(
     );
     assert_eq!(usage(&engine), before);
     engine.host.store_local().integrity_check().unwrap();
+}
+
+#[test]
+fn creation_time_is_frozen_in_core_and_survives_reopen_edits_and_exact_replay() {
+    let (_directory, path, mut engine) = fixture();
+    let mut fields = business(ROOT_OP, "", "one");
+    fields["color"] = json!(DEFAULT_CREATE_COLOR);
+    let proof = publish(&mut engine, &fields, "time-draft", "time-save");
+    let old = submission("create", fields.clone(), proof.clone(), Value::Null);
+    let ms = 1_787_654_321_012_u64;
+    fields["created_at_unix_ms"] = json!(ms.to_string());
+    let wire = submission("create", fields.clone(), proof.clone(), Value::Null);
+    fields["created_at_unix_ms"] = json!((ms + 1).to_string());
+    let changed = submission("create", fields, proof, Value::Null);
+
+    let receipt = serde_json::to_value(save(&mut engine, &wire).unwrap().editor_commit.unwrap()).unwrap();
+    assert!(receipt["historical_card"].get("created_at_unix_ms").is_none());
+    let check = |engine: &Engine| {
+        let bytes = actual(engine).encode();
+        let mut raw = Vec::new();
+        encode_key(11, WireType::Varint, &mut raw);
+        encode_varint(ms, &mut raw);
+        let outer = super::fields(&bytes).unwrap();
+        let times: Vec<_> = outer.iter().filter(|entry| entry.0 == 11).map(|entry| entry.2).collect();
+        assert_eq!(times, [raw.as_slice()]);
+        let current = serde_json::to_value(engine.read_card(CARD).unwrap()).unwrap();
+        assert_eq!(current["created_at_unix_ms"], ms.to_string());
+        assert_eq!(current["source"], hex(&bytes));
+    };
+    check(&engine);
+    drop(engine);
+    let mut engine = Engine::open(&path).unwrap();
+    check(&engine);
+    let before = usage(&engine);
+    let inspected = inspect(&mut engine, &wire, "1").unwrap().editor_commit.unwrap();
+    assert_eq!(serde_json::to_value(inspected).unwrap(), receipt);
+    for different in [&old, &changed] {
+        assert_eq!(save(&mut engine, different).unwrap_err(), "EditorOriginalCommandMismatch");
+        assert_eq!(engine.effect, "committed");
+    }
+    assert_eq!(usage(&engine), before);
+    let next = continued(&mut engine, &wire, &receipt, "time-next", "time-todos", "one\ntwo");
+    assert_eq!(save(&mut engine, &next).unwrap().receipt_revision, "2");
+    check(&engine);
+    let mut edit = business("time-edit", &hex(&actual(&engine).encode()), "");
+    edit["title"] = json!("renamed");
+    let proof = publish(&mut engine, &edit, "time-edit-draft", "time-edit-save");
+    let edit_wire = submission("current_v2", edit, proof, Value::Null);
+    assert_eq!(save(&mut engine, &edit_wire).unwrap().receipt_revision, "3");
+    check(&engine);
+    let live = actual(&engine).encode();
+    let before = usage(&engine);
+    let replay = save(&mut engine, &wire).unwrap().editor_commit.unwrap();
+    assert_eq!(replay.live_revision, "3");
+    assert_eq!(serde_json::to_value(replay.historical_card).unwrap(), receipt["historical_card"]);
+    assert_eq!(actual(&engine).encode(), live);
+    assert_eq!(usage(&engine), before);
+    engine.host.store_local().integrity_check().unwrap();
+}
+
+#[test]
+fn creation_time_requires_a_canonical_positive_string_and_only_on_create() {
+    let (_directory, _path, mut engine) = fixture();
+    let mut fields = business(ROOT_OP, "", "");
+    let proof = publish(&mut engine, &fields, "time-invalid", "time-invalid-save");
+    let before = usage(&engine);
+    for invalid in [
+        Value::Null, json!(1), json!(false), json!([]), json!(""), json!("+1"),
+        json!(" 1"), json!("1 "), json!("01"), json!("0"), json!("-1"), json!("1.0"),
+        json!("1e3"), json!("253402300800000"), json!("18446744073709551616"),
+    ] {
+        fields["created_at_unix_ms"] = invalid;
+        let wire = submission("create", fields.clone(), proof.clone(), Value::Null);
+        assert!(intent_identity(&wire).is_err());
+        assert!(save(&mut engine, &wire).is_err());
+    }
+    assert_eq!(usage(&engine), before);
+    assert!(engine.host.store_local().card(CARD).unwrap().is_none());
+    let (root, first) = strict_root(&mut engine, "");
+    let mut edit = business("no-restamp", first["historical_card"]["source"].as_str().unwrap(), "");
+    edit["created_at_unix_ms"] = json!("1");
+    let proof = publish(&mut engine, &edit, "no-restamp-draft", "no-restamp-save");
+    let before = usage(&engine);
+    for mode in ["edit", "current_v2", "continued_todos"] {
+        let continuation = if mode == "continued_todos" { context(&root, &first) } else { Value::Null };
+        let wire = submission(mode, edit.clone(), proof.clone(), continuation);
+        assert_eq!(save(&mut engine, &wire).unwrap_err(), "EditorSubmissionMode");
+    }
+    assert_eq!(usage(&engine), before);
+}
+
+#[test]
+fn creation_time_on_import_is_read_only_and_unusable_dates_are_omitted() {
+    let (_directory, _path, mut engine) = fixture();
+    strict_root(&mut engine, "");
+    let original = actual(&engine).encode();
+    assert!(super::fields(&original).unwrap().iter().all(|entry| entry.0 != 11));
+    for ms in [-1_i64, 0, 1, 253_402_300_799_999, 253_402_300_800_000, i64::MAX] {
+        let mut bytes = original.clone();
+        encode_key(11, WireType::Varint, &mut bytes);
+        encode_varint(ms as u64, &mut bytes);
+        let card = CardRecord::decode(&bytes).unwrap();
+        let view = serde_json::to_value(CardView::from_record(&card).unwrap()).unwrap();
+        if (1..=253_402_300_799_999).contains(&ms) {
+            assert_eq!(view["created_at_unix_ms"], ms.to_string());
+        } else {
+            assert!(view.get("created_at_unix_ms").is_none());
+        }
+        assert_eq!(view["source"], hex(&bytes));
+        assert_eq!(card.encode(), bytes);
+    }
+    assert_eq!(actual(&engine).encode(), original);
 }
 
 #[test]

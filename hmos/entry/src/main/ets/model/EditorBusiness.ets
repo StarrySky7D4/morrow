@@ -3,7 +3,7 @@ import { util } from '@kit.ArkTS';
 import { CardView } from './Workbench';
 import { DraftRecord, Values, copyRecord, copyValues, nextGeneration, sameValues, validGeneration, validateRecord } from './EditorDraft';
 import { EditorFieldPolicy } from './EditorFieldPolicy';
-import { defaultCardColor } from './CardDefaults';
+import { cardCreationMillis, defaultCardColor } from './CardDefaults';
 
 // Isolated trusted-development editor protocol. Native reconstructs the exact
 // original Core command/history. This module does not grant protected capture,
@@ -16,6 +16,7 @@ export class EditorBusinessFields {
   todos: string = ''; category: string = ''; stage: string = '';
   favorite?: boolean;
   color?: number;
+  created_at_unix_ms?: string;
 }
 export class EditorPublicationProof {
   draft_id: string = ''; generation: string = ''; save_operation: string = ''; request_sha256: string = '';
@@ -147,6 +148,10 @@ function validateSubmission(value: EditorBusinessSubmission): void {
   }
   if (field.color !== undefined && (value.mode !== 'create' || field.color !== defaultCardColor)) {
     throw new Error('Only a new card can specify the default color');
+  }
+  if (field.created_at_unix_ms !== undefined &&
+    (value.mode !== 'create' || cardCreationMillis(field.created_at_unix_ms) === undefined)) {
+    throw new Error('Invalid card creation time');
   }
   if ((value.mode === 'edit' || value.mode === 'current_v2') && (field.todos !== '' || value.continuation !== null)) {
     throw new Error('Existing V2 editor does not accept legacy todos');

@@ -109,6 +109,29 @@ fn builtin_disabled_retains_intent_history_and_recovery_without_advancing_pendin
 }
 
 #[test]
+fn creation_time_in_issued_save_survives_cold_recovery() {
+    let (_dir, path, mut e) = fixture();
+    let (wire, _) = publish(&mut e, json!([]));
+    let mut value: Value = serde_json::from_str(&wire).unwrap();
+    value["business"]["created_at_unix_ms"] = json!("253402300799999");
+    let wire = serde_json::to_string(&value).unwrap();
+    let proof = prepared(&mut e, &wire)["proof"].clone();
+    run(&mut e, issue_json(&proof));
+    drop(e);
+    let mut e = Engine::open(&path).unwrap();
+    let pending = recovery_detail(&mut e, &proof, "read", "");
+    let saved = recovery_detail(&mut e, &proof, "resume", pending["observed"].as_str().unwrap());
+    assert_eq!(saved["row"]["status"], "committed");
+    assert!(saved["current"].get("created_at_unix_ms").is_none());
+    let current = serde_json::to_value(e.read_card(CARD).unwrap()).unwrap();
+    assert_eq!(current["created_at_unix_ms"], "253402300799999");
+    let before = usage(&e);
+    let same = recovery_detail(&mut e, &proof, "read", "");
+    assert_eq!(same["observed"], saved["observed"]);
+    assert_eq!(usage(&e), before);
+}
+
+#[test]
 fn save_recovery_resumes_exactly_once_and_acknowledges_the_presented_card() {
     let (_dir, path, mut e) = fixture();
     let (wire, parent) = publish(&mut e, json!([]));

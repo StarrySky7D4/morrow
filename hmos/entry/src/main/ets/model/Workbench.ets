@@ -12,6 +12,7 @@ export interface TaskView { id: string; text: string; completion: number; }
 export interface CardView {
   id: string; revision: string; source: string; title: string; description: string;
   icon?: number; color?: number;
+  created_at_unix_ms?: string;
   content_kind?: string;
   format_version?: number;
   hypothesis: string; conclusion: string; category: string; stage: string;

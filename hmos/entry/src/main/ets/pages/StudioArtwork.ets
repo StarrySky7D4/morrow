@@ -58,7 +58,11 @@ export struct IdeaOrb {
   private paint(): void {
     const c = this.ctx;
     if (c.width <= 0 || c.height <= 0) { return; }
-    const x = c.width * .57; const y = c.height * .52;
+    // Flutter anchors a 340-wide painting on the right and extends it 70
+    // above and below the card. ArkUI can clamp its width on folded screens.
+    // Draw only the visible height, retaining the virtual painting's center.
+    const x = c.width - 340 * (1 - .57);
+    const y = (c.height + 140) * .52 - 70;
     c.clearRect(0, 0, c.width, c.height); c.save(); c.translate(x, y); c.rotate(-.47);
     c.save();
     c.filter = 'blur(21px)';
@@ -87,7 +91,10 @@ export struct IdeaOrb {
     c.moveTo(x + 88, y - 91); c.lineTo(x + 88, y - 79);
     c.moveTo(x + 82, y - 85); c.lineTo(x + 94, y - 85); c.stroke();
   }
-  build() { Canvas(this.ctx).width(340).height(354).onReady(() => this.paint()).hitTestBehavior(HitTestMode.None) }
+  build() {
+    Canvas(this.ctx).width(340).height('100%').onReady(() => this.paint())
+      .onSizeChange(() => this.paint()).hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
+  }
 }
 
 

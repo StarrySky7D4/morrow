@@ -110,6 +110,45 @@ test('prepare freezes all raw strings, full editing publication and exact origin
   h.ack(c, 0); await issued; assert.equal(c.qualified, true); assert.equal(c.mayConsume(c.publication.values), true);
 });
 
+test('a new creation time is frozen through recovery, replay and edit continuation', async () => {
+  for (const time of [undefined, '1', '1797060354123', '253402300799999']) {
+    const h = harness();
+    if (time !== undefined) h.business.created_at_unix_ms = time;
+    const pending = h.prepare();
+    h.business.created_at_unix_ms = '2';
+    const session = await pending;
+    const original = session.originalRequest;
+    assert.equal(JSON.parse(original).business.created_at_unix_ms, time);
+    const restored = await h.m.EditorBusinessCoordinator.restore(original, h.record, h.hooks);
+    assert.equal(restored.originalRequest, original);
+    assert.equal(restored.originalSave, session.originalSave);
+    const issued = session.save();
+    h.ack(session, 0);
+    await issued;
+    assert.equal(session.qualified, true);
+    const next = h.successor(session);
+    delete next.business.created_at_unix_ms;
+    const edit = await session.continueTodos(next.business, next.record, h.hooks);
+    assert.equal(edit.submission.business.created_at_unix_ms, undefined);
+    assert.equal(edit.submission.continuation.root_request_json, original);
+  }
+});
+
+test('invalid creation times and attempts to supply a new time on edit never dispatch', async () => {
+  for (const time of [null, true, 123, '', '0', '01', '+1', '1.5', ' 12', '9\n', '253402300800000', '9999999999999999']) {
+    const h = harness();
+    h.business.created_at_unix_ms = time;
+    await assert.rejects(h.prepare(), /creation time/);
+    assert.equal(h.calls.length, 0);
+  }
+  for (const mode of ['current_v2', 'edit']) {
+    const h = harness({ mode, revision: '3' });
+    h.business.created_at_unix_ms = '1797060354123';
+    await assert.rejects(h.prepare(), /creation time/);
+    assert.equal(h.calls.length, 0);
+  }
+});
+
 test('new card color is bound to the request while old requests restore without injecting a color', async () => {
   for (const color of [undefined, 0xff9d87d4]) {
     const h = harness();
