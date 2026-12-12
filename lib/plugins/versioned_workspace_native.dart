@@ -226,11 +226,20 @@ Future<List<Idea>> _loadWorkspaceContent(RustWorkbench owner) async {
   for (final record in scanned) {
     retain(await _workspaceRecord(owner, record));
   }
-  for (var attempt = 0; attempt < 3; attempt++) {
+  bool current(MapEntry<String, BigInt> entry) {
+    final shown = revisions[entry.key];
+    return shown != null && shown >= entry.value;
+  }
+
+  // The stable case has no awaits and needs no copy. Snapshot before each
+  // asynchronous repair, then check the live map again, including round three.
+  for (var repairs = 0; ; repairs++) {
+    if (owner._revisions.entries.every(current)) {
+      return List<Idea>.unmodifiable(visible.values.toList().reversed);
+    }
+    if (repairs == 3) throw StateError('Content changed during workspace scan');
     for (final entry in owner._revisions.entries.toList(growable: false)) {
-      final known = entry.value;
-      final shown = revisions[entry.key];
-      if (shown != null && shown >= known) continue;
+      if (current(entry)) continue;
       retain(
         await _workspaceRecord(
           owner,
@@ -238,15 +247,7 @@ Future<List<Idea>> _loadWorkspaceContent(RustWorkbench owner) async {
         ),
       );
     }
-    final complete = owner._revisions.entries.every((entry) {
-      final shown = revisions[entry.key];
-      return shown != null && shown >= entry.value;
-    });
-    if (complete) {
-      return List<Idea>.unmodifiable(visible.values.toList().reversed);
-    }
   }
-  throw StateError('Content changed during workspace scan');
 }
 
 void _requireVersionedIdea(RustWorkbench owner, String operation, Idea idea) {

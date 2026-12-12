@@ -19,6 +19,7 @@ final class Peer implements WorkbenchChannel {
   BigInt? configured;
   int reads = 0, closes = 0;
   bool failSend = false;
+  bool includeCard = false, deleted = false;
   final actions = <host.Action>[];
   @override
   Stream<List<int>> get output => frames.stream;
@@ -39,6 +40,7 @@ final class Peer implements WorkbenchChannel {
     reply.digest = Uint8List.fromList(contract.hostDigest);
     switch (request.action) {
       case host.Action.pageVersioned:
+        if (includeCard) reply.initIds(1)[0] = 'card';
         break;
       case host.Action.readVersioned:
         reads++;
@@ -63,6 +65,10 @@ final class Peer implements WorkbenchChannel {
         card.hypothesis = '';
         card.conclusion = '';
         card.projectedStage = '待整理';
+        if (deleted) {
+          card.deleted = true;
+          card.deletedAtBigInt = BigInt.one;
+        }
         reply.payload = inner.serialize();
       case host.Action.pluginState:
         reply.revisionBigInt = revision;
@@ -95,6 +101,31 @@ final class Peer implements WorkbenchChannel {
 }
 
 void main() {
+  test(
+    'stable workspace revisions publish once and preserve tombstones',
+    () async {
+      final peer = Peer();
+      final owner = await RustWorkbench.connect(peer);
+      try {
+        peer.includeCard = true;
+        final rows = await owner.loadWorkspaceContent();
+        expect(rows.single.id, 'card');
+        expect(rows.single.contentRevision, peer.revision);
+        expect(() => rows.clear(), throwsUnsupportedError);
+        expect(peer.reads, 1);
+        peer.revision += BigInt.one;
+        peer.deleted = true;
+        expect(await owner.loadWorkspaceContent(), isEmpty);
+        expect(owner.knownContentRevision('card'), peer.revision);
+        expect(owner.knownContentDeleted('card'), isTrue);
+        expect(peer.reads, 2);
+      } finally {
+        await owner.close();
+      }
+      expect(peer.closes, 1);
+    },
+  );
+
   test(
     'shared controller keeps exact revisions and never publishes an older read',
     () async {

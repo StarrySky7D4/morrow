@@ -1769,6 +1769,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   List<Idea> _calculateVisibleIdeas() {
     pluginProjection();
     if (_usesHostQueries) {
+      if (_queries.ids.isEmpty) return <Idea>[];
       final byId = {for (final idea in ideas) idea.id: idea};
       return [
         for (final id in _queries.ids)
@@ -1804,9 +1805,16 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     if (sort == WorkbenchSort.favoritesFirst) {
       result.sort((a, b) => (b.favorite ? 1 : 0).compareTo(a.favorite ? 1 : 0));
     }
+    const maxCachedCards = 20000;
+    if (result.length > maxCachedCards) {
+      // This newest view would evict every older view and then itself.
+      _localViews.clear();
+      return result;
+    }
     _localViews[conditions] = List.unmodifiable(result);
     while (_localViews.length > 8 ||
-        _localViews.values.fold<int>(0, (n, v) => n + v.length) > 20000) {
+        _localViews.values.fold<int>(0, (n, v) => n + v.length) >
+            maxCachedCards) {
       _localViews.remove(_localViews.keys.first);
     }
     return result;
