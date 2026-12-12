@@ -6,6 +6,15 @@ use crate::{
 use sha2::{Digest, Sha256};
 const MAGIC: &[u8; 8] = b"MORROWC1";
 const HEADER: usize = 50; // magic + version(u16) + raw/packed lengths(u32) + SHA-256
+const RAW_LENGTH: std::ops::Range<usize> = 10..14;
+
+/// Untrusted scheduling hint only. Even a matching length says nothing about
+/// the validity of the envelope or the amount of memory it may be granted.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn raw_length_hint(bytes: &[u8]) -> Option<usize> {
+    Some(u32::from_le_bytes(bytes.get(RAW_LENGTH)?.try_into().ok()?) as usize)
+}
+
 pub const MAX_CONTAINER_BYTES: usize = MAX_RECORD_BYTES + MAX_RECORD_BYTES / 255 + 128;
 pub fn encode(card: &CardRecord) -> Result<Vec<u8>> {
     pack(MAGIC, &card.encode(), MAX_RECORD_BYTES)
@@ -72,6 +81,18 @@ pub(crate) fn unpack_with_digest(
     limit: usize,
     prefix: Option<&mut PrefixHash>,
 ) -> Result<(Vec<u8>, [u8; 32])> {
+    unpack_reusing(magic, bytes, limit, prefix, Vec::new())
+}
+
+/// The caller gives up the allocation on error. No raw bytes are returned
+/// until the same envelope checks as a fresh decode have completed.
+pub(crate) fn unpack_reusing(
+    magic: &[u8; 8],
+    bytes: &[u8],
+    limit: usize,
+    prefix: Option<&mut PrefixHash>,
+    mut raw: Vec<u8>,
+) -> Result<(Vec<u8>, [u8; 32])> {
     if bytes.len() > limit + limit / 255 + 128 {
         return Err(Error::Limit);
     }
@@ -81,7 +102,7 @@ pub(crate) fn unpack_with_digest(
     if u16::from_le_bytes(bytes[8..10].try_into().unwrap()) != 1 {
         return Err(Error::UnsupportedVersion);
     }
-    let raw_len = u32::from_le_bytes(bytes[10..14].try_into().unwrap()) as usize;
+    let raw_len = u32::from_le_bytes(bytes[RAW_LENGTH].try_into().unwrap()) as usize;
     let packed_len = u32::from_le_bytes(bytes[14..18].try_into().unwrap()) as usize;
     if raw_len > limit {
         return Err(Error::Limit);
@@ -89,7 +110,14 @@ pub(crate) fn unpack_with_digest(
     if bytes.len() - HEADER != packed_len {
         return Err(Error::Invalid("container length"));
     }
-    let mut raw = vec![0; raw_len];
+    if raw.capacity() < raw_len {
+        drop(raw);
+        raw = vec![0; raw_len];
+    } else {
+        // Match a fresh zeroed destination, even for a malformed LZ4 block.
+        raw.clear();
+        raw.resize(raw_len, 0);
+    }
     let written = lz4_flex::block::decompress_into(&bytes[HEADER..], &mut raw)
         .map_err(|_| Error::Invalid("lz4"))?;
     if written != raw_len {
@@ -108,6 +136,48 @@ pub(crate) fn unpack_with_digest(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn length_hint_only_reads_the_available_length_word() {
+        let mut bytes = pack(MAGIC, &[42; 513], 1024).unwrap();
+        for end in 0..14 {
+            assert_eq!(raw_length_hint(&bytes[..end]), None);
+        }
+        assert_eq!(raw_length_hint(&bytes[..14]), Some(513));
+        bytes[10..14].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(raw_length_hint(&bytes), Some(u32::MAX as usize));
+        assert_eq!(unpack(MAGIC, &bytes, 1024), Err(Error::Limit));
+        bytes[0] ^= 1;
+        assert_eq!(raw_length_hint(&bytes), Some(u32::MAX as usize));
+        assert_eq!(
+            unpack(MAGIC, &bytes, 1024),
+            Err(Error::Invalid("container header"))
+        );
+    }
+
+    #[test]
+    fn reused_destination_preserves_length_lz4_and_digest_failures() {
+        let good = pack(MAGIC, &[17; 512], 1024).unwrap();
+        let mut wrong_length = good.clone();
+        wrong_length[10..14].copy_from_slice(&513u32.to_le_bytes());
+        let mut truncated = good[..HEADER + 1].to_vec();
+        truncated[14..18].copy_from_slice(&1u32.to_le_bytes());
+        truncated[HEADER] = 0xf0;
+        let mut wrong_digest = good.clone();
+        wrong_digest[18] ^= 1;
+        for (bytes, expected) in [
+            (wrong_length, Error::Invalid("decoded length")),
+            (truncated, Error::Invalid("lz4")),
+            (wrong_digest, Error::Integrity),
+        ] {
+            assert_eq!(unpack(MAGIC, &bytes, 1024).unwrap_err(), expected);
+            assert_eq!(
+                unpack_reusing(MAGIC, &bytes, 1024, None, vec![0xa5; 1024]).unwrap_err(),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn invalid_first_header_never_seeds_a_digest_decision() {
