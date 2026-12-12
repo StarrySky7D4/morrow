@@ -252,7 +252,14 @@ test('the new-card category selector preserves experiment input and writes the F
   assert.equal(page.editorDraft.current.stage, '待验证');
   h.adopt('hypothesis', 'Test hypothesis 🧪');
   h.adopt('conclusion', 'An observation');
+  page.leaseFocusChanged(owner, 'hypothesis', true);
+  page.chooseDraftCategory('previous-editor', 1);
+  assert.equal(page.lastDraftField, 'hypothesis');
+  assert.equal(page.editorFieldFocused(owner, 'hypothesis'), true);
   page.chooseDraftCategory(owner, 1);
+  assert.equal(page.lastDraftField, 'description');
+  assert.equal(page.editorFieldFocused(owner, 'hypothesis'), false);
+  assert.equal(page.draftFocusedFields.size, 0);
   assert.equal(page.editorDraft.current.stage, '推进中');
   assert.equal(await page.flushDraft(), true);
   const values = requests(h, 'draft_save').at(-1).draft.values;
@@ -260,6 +267,20 @@ test('the new-card category selector preserves experiment input and writes the F
   assert.equal(values.stage, '推进中');
   assert.equal(values.hypothesis.text, 'Test hypothesis 🧪');
   assert.equal(values.conclusion.text, 'An observation');
+});
+
+test('leaving Lab keeps the paste target when the field stays visible', t => {
+  const h = workbench(t, '实验'), page = h.page;
+  assert.equal(page.newCard(), true);
+  const owner = page.editorViewOwner;
+  page.editorLeaseMounted(owner);
+  for (const name of ['title', 'description', 'todos']) {
+    page.chooseDraftCategory(owner, 2);
+    page.focusDraftField(name);
+    page.chooseDraftCategory(owner, 0);
+    assert.equal(page.lastDraftField, name);
+    assert.deepEqual([...page.draftFocusedFields], [name]);
+  }
 });
 
 test('restored new-card drafts preserve whether they started in Favorites', async t => {

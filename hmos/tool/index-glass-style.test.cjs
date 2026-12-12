@@ -101,6 +101,28 @@ test('the live material and draft preview use the theme radius after restoring i
   assert.equal(p.material('hero').color, '#224466');
 });
 
+test('quick capture uses its imported panel for fill, rim, border and animated paint', () => {
+  const { p, material, nodes, animations } = page();
+  const footer = source.slice(source.indexOf('  WorkspaceFooter() {'), source.indexOf('  WorkspaceCardContent('));
+  const id = 'quick-capture', panel = 'panel:' + id;
+  for (const expression of ["glassPaint('panel:quick-capture').blur", "glassPaint('panel:quick-capture').gradient",
+    "Rim('quick-capture', 17)", "rememberSurface('quick-capture', 17, area)",
+    "glassCorner(17, 'panel:quick-capture')", "glassBorder('quick-capture')"]) {
+    assert.ok(footer.includes(expression), expression);
+  }
+  p.materials = [material(id, { mode: '液体玻璃', blur: 7, radius: 10, color: '#224466', opacity: 50 })];
+  p.surfaceAreas[id + ':17'] = [316, 64];
+  p.Rim(id, 17);
+  assert.equal(nodes[0].attributes.width[0], 316);
+  assert.equal(nodes[2].props.intensity, 1);
+  assert.equal(nodes[2].props.radius, 8.5);
+  assert.equal(p.glassPaint(panel).gradient.colors[0][0], '#80224466');
+  p.animateGlass(() => { p.materials = [material(id, { blur: 13 })]; });
+  animations[0].onFrame(.5);
+  assert.equal(p.glassPaint(panel).blur, 10);
+  assert.equal(p.glassPaint(panel).liquid, .5);
+});
+
 test('the floating footer is clear until its own material is enabled', () => {
   const { p, material } = page();
   p.mode = '液体玻璃';
@@ -528,7 +550,7 @@ test('outer casts follow the displayed material through style changes and interr
 test('actual normal Glass has no extra relief Canvas; search retains its real shared inset', () => {
   for (const style of appearance.visualStyles) {
     const h = page(); h.p.visualStyle = style;
-    for (const id of ['navigation', 'hero', 'appearance', 'daily', 'music', 'quick', 'summary', 'card:one', '']) {
+    for (const id of ['navigation', 'hero', 'appearance', 'daily', 'music', 'quick-capture', 'summary', 'query-status', 'card:one', '']) {
       h.nodes.length = 0; h.p.Rim(id);
       assert.deepEqual(h.nodes.map(n => n.type), ['Stack', 'GlassShadows', 'GlassMaterialRim'], `${id} ${style}: ordinary Glass uses only its prescribed material layers`);
       assert.equal(h.nodes[2].props.intensity, 0);
@@ -538,6 +560,54 @@ test('actual normal Glass has no extra relief Canvas; search retains its real sh
     const inset = h.nodes[2].props; assert.equal(inset.depthMultiplier, -1); assert.equal(inset.frame.depth, .4);
     assert.equal(inset.radius, 3.6); assert.equal(inset.frame.surface, h.p.surface());
   }
+});
+
+test('pending and failed queries use the same measured, nonblocking Glass layers as an empty result', () => {
+  const h = page(); h.p.mode = '液体玻璃'; h.p.visualStyle = 'neumorphism';
+  const workspace = source.slice(source.indexOf('  WorkspaceStatus() {'), source.indexOf('  // The dock and its top gap'));
+  for (const id of ['query-status', 'empty']) {
+    assert.ok(workspace.includes(".overlay(this.Rim('" + id + "', 20))"));
+    assert.ok(workspace.includes("this.rememberSurface('" + id + "', 20, area)"));
+    h.nodes.length = 0;
+    h.p.surfaceAreas[id + ':20'] = [449, 160];
+    h.p.Rim(id, 20);
+    const [stack, shadows, rim] = h.nodes;
+    assert.equal(stack.attributes.hitTestBehavior[0], 'transparent');
+    assert.equal(shadows.props.panelWidth, 449);
+    assert.equal(shadows.props.panelHeight, 160);
+    assert.ok(shadows.props.shadows.length);
+    assert.equal(rim.props.intensity, 1);
+  }
+});
+
+test('material choices paint Flutter inset or edge only, including depth and disabled contrast', () => {
+  const relief = path.join(path.dirname(file), 'RecessedGlassRelief.ets');
+  const body = fs.readFileSync(relief, 'utf8');
+  const code = body.slice(body.indexOf('  private color('), body.indexOf('  private cast('));
+  const out = {};
+  vm.runInNewContext(compile('export class Choice {\n' + code + '\n}', relief), { exports: out });
+  const calls = [];
+  const choice = Object.assign(new out.Choice(), {
+    ctx: { width: 95, height: 40, clearRect: () => { calls.length = 0; } },
+    paintOutset: 0, style: 'neumorphism', controlEnabled: true, depth: 1,
+    choiceSelected: true, dark: false,
+    inset: (...args) => calls.push(['inset', ...args]), edge: (...args) => calls.push(['edge', ...args]),
+  });
+  choice.draw();
+  assert.deepEqual(calls, [['inset', 'rgba(0,0,0,0.22)', 'rgba(255,255,255,0.72)', 1.5, 3]]);
+  choice.choiceSelected = false;
+  choice.draw();
+  assert.deepEqual(calls, [['edge', 1.2, 'rgba(255,255,255,0.75)', 'rgba(0,0,0,0.22)', 1.2]]);
+  choice.depth = 2; choice.dark = true; choice.controlEnabled = false;
+  choice.draw();
+  assert.deepEqual(calls, [['edge', 2.4, 'rgba(255,255,255,' + .18 * .38 + ')', 'rgba(0,0,0,' + .48 * .38 + ')', 2.4]]);
+  choice.choiceSelected = true; choice.depth = .5;
+  choice.draw();
+  assert.deepEqual(calls, [['inset', 'rgba(0,0,0,' + .48 * .19 + ')', 'rgba(255,255,255,' + .14 * .19 + ')', .75, 3]]);
+  for (const depth of [0, -1, NaN, Infinity]) {
+    choice.depth = depth; choice.draw(); assert.deepEqual(calls, []);
+  }
+  choice.depth = 1; choice.style = 'flat'; choice.draw(); assert.deepEqual(calls, []);
 });
 
 test('actual Liquid rim remains optical and Footer/preview keep their separate material guards', () => {

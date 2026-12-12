@@ -102,6 +102,42 @@ test('all four solid tints survive a save, a custom override and a return to the
   }
   assert.equal(f.counts().puts, 12);
 });
+test('Windows quick capture and followers keep Flutter IDs through edits and restart', () => {
+  const appearance = snapshot({ materials: [material('quick-capture', { enabled: true, radius: 8, inheritRadius: false }),
+    material('hero', { follow: 'quick-capture' })] });
+  const raw = windowsAppearanceSeed({ version: 1, locale: 'zh', font: null, appearance });
+  const restored = decode(raw);
+  assert.deepEqual(plain(restored.materials), plain(appearance.materials));
+  restored.materials[0].radius = 16;
+  assert.deepEqual(plain(decode(encode(restored, raw)).materials), plain(restored.materials));
+});
+test('old HMOS quick capture is migrated on write while preserving literal extension values from both rows', async () => {
+  const legacy = material('quick', { enabled: true, opacity: 47 });
+  const imported = material('quick-capture', { enabled: true, opacity: 51 });
+  for (const materials of [[legacy], [legacy, imported], [imported, legacy]]) {
+    const raw = JSON.stringify(snapshot({ materials: [...materials, material('hero', { follow: 'quick' })] }))
+      .replace('"id":"quick"', '"id":"quick","local":{"integer":9007199254740993},"shared":17')
+      .replace('"id":"quick-capture"', '"id":"quick-capture","imported":[1e309,-0],"shared":7');
+    const f = fixture({ raw });
+    assert.equal(await f.model.restore(), true);
+    assert.equal(f.backend.disk, raw);
+    assert.equal(f.counts().puts, 0);
+    const next = f.model.view().current;
+    assert.equal(next.materials[0].opacity, 47);
+    next.materials[0].opacity = 32;
+    const saved = encode(next, raw);
+    assert.ok(saved.includes('"local":{"integer":9007199254740993}'));
+    if (materials.length === 2) assert.ok(saved.includes('"imported":[1e309,-0]'));
+    assert.equal(JSON.parse(saved).materials[0].shared, 17);
+    assert.deepEqual(plain(decode(saved).materials), plain([material('quick-capture', { enabled: true, opacity: 32 }),
+      material('hero', { follow: 'quick-capture' })]));
+    assert.equal(encode(decode(saved), saved), saved);
+  }
+  assert.equal(validate(snapshot({ materials: [legacy] })).materials[0].id, 'quick-capture');
+  const incomplete = plain(imported);
+  delete incomplete.inheritRadius;
+  assert.throws(() => validate(snapshot({ materials: [legacy, incomplete] })), /Incomplete material/);
+});
 test('Windows seeds preserve the tint separately from custom color and accept older profiles', () => {
   const profile = { version: 1, locale: 'ja', font: null };
   for (const solidTint of [0, 1, 2, 3]) {

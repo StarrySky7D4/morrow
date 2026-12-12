@@ -181,6 +181,37 @@ export function blockedMaterialSources(materials: MaterialChoice[], id: string, 
   const known = new Map<string, boolean>([[id, false]]);
   return new Set<string>(sources.filter((source: string): boolean => !followAllowed(entries, known, source)));
 }
+
+// Run only on validated, acyclic copies. Older HMOS could save a local 'quick'
+// alongside the imported Flutter row. Prefer the row HMOS actually displayed,
+// unless it already followed the other row (possibly through other components).
+function migrateQuickCapture(rows: MaterialChoice[], links: Map<string, string>): MaterialChoice[] {
+  const legacy = 'quick', canonical = 'quick-capture';
+  if (!links.has(legacy) && !rows.some((row: MaterialChoice) => row.follow === legacy)) { return rows; }
+  let keep = links.has(legacy) ? legacy : canonical;
+  const other = keep === legacy ? canonical : legacy;
+  let next = links.get(keep);
+  while (next && next !== other) { next = links.get(next); }
+  const reachesOther = next === other;
+  if (reachesOther && links.has(other)) { keep = other; }
+  const result: MaterialChoice[] = [];
+  for (const row of rows) {
+    if (row.id === legacy || row.id === canonical) {
+      if (row.id !== keep) { continue; }
+      row.id = canonical;
+      if (reachesOther && !links.has(other)) {
+        // A dangling chain previously resolved to the theme. Renaming its
+        // missing endpoint would close a loop. Keep dormant custom parameters.
+        row.follow = '';
+        row.enabled = false;
+      }
+    }
+    if (row.follow === legacy) { row.follow = canonical; }
+    result.push(row);
+  }
+  return result;
+}
+
 // Accept dev.3/4 fields with explicit defaults. Reject corrupt numbers and graphs
 // before any preferences are applied; disabled links also participate in cycles.
 export function normalizeMaterials(input: MaterialChoice[]): MaterialChoice[] {
@@ -212,7 +243,7 @@ export function normalizeMaterials(input: MaterialChoice[]): MaterialChoice[] {
     }
     visiting.forEach((id: string) => { checked.add(id); });
   }
-  return out;
+  return migrateQuickCapture(out, links);
 }
 export function mix(a: string, b: string, t: number): string {
   const aa = parseInt(a.substring(1), 16); const bb = parseInt(b.substring(1), 16);

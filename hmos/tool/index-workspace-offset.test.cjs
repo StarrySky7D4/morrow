@@ -9,7 +9,7 @@ const layoutFrame = source.match(/^class AfterLayoutFrame extends FrameCallback 
 assert.ok(layoutFrame);
 const methods = ['acceptWorkspaceQuery', 'rememberWorkspace', 'restoreWorkspace', 'workspaceHasRestorableLayout',
   'cancelWorkspaceRestore', 'workspaceQueryPending', 'updateWorkspaceCards', 'navigate', 'animateWorkspacePanels',
-  'revealWorkspace', 'stopWorkspaceReveal', 'workspaceFooterInset', 'quickCaptureBottom'].map(name => member(name));
+  'revealWorkspace', 'stopWorkspaceReveal', 'workspaceFooterInset', 'quickCaptureBottom', 'visibleCards'].map(name => member(name));
 const motionChanged = member('textureMotionChanged', true);
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
@@ -87,6 +87,61 @@ function viewport() {
 
 const loading = { phase: 'loading', ids: [], refreshing: false };
 const ready = { phase: 'ready', ids: ['card'], refreshing: false };
+
+test('all six workbench sections keep their scroll positions across a full round trip', () => {
+  const { view, frames } = viewport();
+  view.refreshWorkspaceCovers = () => {};
+  const sections = ['概览', '灵感', '进行中', '实验', '收藏', '回收站'];
+  const visit = section => {
+    view.navigate(section);
+    if (section !== '回收站') {
+      view.acceptWorkspaceQuery(loading);
+      view.acceptWorkspaceQuery(ready);
+    }
+    for (const frame of frames.splice(0)) frame.onIdle(0);
+  };
+  for (const [index, section] of sections.entries()) {
+    if (index) visit(section);
+    view.currentOffset = 487 + index * 20;
+  }
+  for (const [index, section] of sections.entries()) {
+    visit(section);
+    assert.equal(view.currentOffset, 487 + index * 20, section);
+  }
+});
+
+test('trash searches the same text fields and all attachment names as the live query', () => {
+  const card = { title: 'Alpha', description: 'Beta', hypothesis: '假设', conclusion: '结果',
+    deleted: true, favorite: false, assets: [{ name: '图像.png' }, { name: 'CaseStudy.PDF' }] };
+  const view = Object.assign(new exportsObject.WorkspaceView(), {
+    section: '回收站', sort: '默认顺序', cards: [
+      { ...card, id: 'live', deleted: false },
+      { ...card, id: 'text', title: 'Zeta', assets: [] },
+      { ...card, id: 'files', favorite: true }
+    ]
+  });
+  const ids = search => {
+    view.search = search;
+    return Array.from(view.visibleCards(), item => item.id);
+  };
+  assert.deepEqual(ids(''), ['text', 'files']);
+  assert.deepEqual(ids('casestudy.pdf'), ['files']);
+  assert.deepEqual(ids('alpha BETA'), ['files']);
+  assert.deepEqual(ids('假设 结果'), ['text', 'files']);
+  assert.deepEqual(ids('结果 图像'), ['files']);
+  assert.deepEqual(ids('missing'), []);
+  view.sort = '标题';
+  assert.deepEqual(ids('beta'), ['files', 'text']);
+  view.sort = '收藏优先';
+  assert.deepEqual(ids('beta'), ['files', 'text']);
+});
+
+test('overview category and time use Flutter wrap spacing on both axes', () => {
+  const category = source.indexOf('Text(this.t(c.category))', source.indexOf('  IdeaCard('));
+  const wrap = source.slice(source.lastIndexOf('Flex(', category), category);
+  assert.match(wrap, /wrap: FlexWrap\.Wrap/);
+  assert.match(wrap, /main: LengthMetrics\.vp\(12\),\s*cross: LengthMetrics\.vp\(12\)/);
+});
 
 test('choosing a section releases workspace typing before changing category and preserves both inputs', () => {
   for (const id of ['workbench-search', 'quick-capture-input', 'card-open:one', '']) {

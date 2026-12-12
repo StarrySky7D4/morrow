@@ -898,12 +898,8 @@ struct Index {
     if (this.restoringWorkspace || this.settingsOpen || this.settingsTransitionBusy || this.queryNeedsRestore ||
       this.workspaceQueryPending()) { return; }
     const y = Math.max(0, this.workspaceScroller.currentOffset().yOffset);
-    this.workspaceOffsets.delete(this.section);
+    // One entry per navigation section, including Trash. Switching libraries clears the map.
     this.workspaceOffsets.set(this.section, y);
-    // Match Flutter WorkspaceViewport: retain at most five page positions.
-    if (this.workspaceOffsets.size > 5) {
-      this.workspaceOffsets.delete(Array.from(this.workspaceOffsets.keys())[0]);
-    }
   }
   private restoreWorkspace(): void {
     if (!this.workspaceHasRestorableLayout()) { return; }
@@ -1432,8 +1428,13 @@ struct Index {
     if (this.section === '回收站') {
       // Deleted rows have their own restore workflow; normal query_v2 excludes
       // them by contract. Keep this explicitly separate from live queries.
-      const items = this.cards.filter((c: CardView): boolean => c.deleted &&
-        `${c.title}\n${c.description}\n${c.hypothesis}\n${c.conclusion}`.toLowerCase().includes(this.search.toLowerCase()));
+      const needle = this.search.toLowerCase();
+      const items = this.cards.filter((c: CardView): boolean => {
+        if (!c.deleted || needle.length === 0) { return c.deleted; }
+        // Match query_v2::v2_matches using the attachment metadata retained on deletion.
+        const names = c.assets.map((asset: AssetView): string => asset.name).join(' ');
+        return [c.title, c.description, c.hypothesis, c.conclusion, names].join(' ').toLowerCase().includes(needle);
+      });
       if (this.sort === '标题') { items.sort((a: CardView, b: CardView): number => a.title < b.title ? -1 : a.title > b.title ? 1 : 0); }
       if (this.sort === '收藏优先') { items.sort((a: CardView, b: CardView): number => Number(b.favorite) - Number(a.favorite)); }
       return items;
@@ -4172,6 +4173,12 @@ struct Index {
     const category = this.cardCategories()[index];
     if (!category || category === this.category || !this.editorMetadataReady(owner) || this.busy || this.pending) { return; }
     this.editorInputEpoch++;
+    // The paste button remembers its target across blur. A hidden experiment
+    // field keeps its draft and selection, but must no longer receive a paste.
+    if (category !== '实验' && (this.lastDraftField === 'hypothesis' || this.lastDraftField === 'conclusion')) {
+      this.leaseFocusChanged(owner, this.lastDraftField, false);
+      this.lastDraftField = 'description';
+    }
     this.category = category;
     this.dirty = true;
     this.editorValues.category = category;
@@ -5868,7 +5875,7 @@ struct Index {
     if (id === 'corner-tips') { return this.t('侧栏提示'); }
     const pluginTitles = this.pluginMaterialTitles();
     if (Object.keys(pluginTitles).includes(id)) { return this.t(pluginTitles[id]); }
-    const ids = ['navigation', 'search', 'hero', 'appearance', 'daily', 'music', 'footer', 'quick', 'summary', 'empty'];
+    const ids = ['navigation', 'search', 'hero', 'appearance', 'daily', 'music', 'footer', 'quick-capture', 'summary', 'empty'];
     const names = ['侧边导航', '搜索框', '首页引导', '空间外观', '此刻的小事', '随身听', '底部提示与歌词', '快捷记录', '分区摘要', '没有找到匹配的想法'];
     return this.t(names[ids.indexOf(id)] ?? id);
   }
@@ -7721,9 +7728,11 @@ struct Index {
         () => writable() && this.musicView.canWrite && show !== this.musicView.library.show_lyrics,
         () => { this.musicAction('lyrics_toggle', '', show ? 1 : 0); }));
     }
-    if (this.canConfigureMaterial(id)) {
+    // Keep the existing keyboard/menu anchor separate from Flutter's persisted component ID.
+    const materialId = id === 'quick' ? 'quick-capture' : id;
+    if (this.canConfigureMaterial(materialId)) {
       items.push(this.actionItem('组件与卡片 · 独立设置', 0xe683,
-        () => writable() && this.canConfigureMaterial(id), () => this.beginMaterial(id)));
+        () => writable() && this.canConfigureMaterial(materialId), () => this.beginMaterial(materialId)));
     }
     return items;
   }
@@ -8203,7 +8212,7 @@ struct Index {
           .width('100%').margin({ top: 10 }).id('card-attachment-hint:' + c.id)
       }
       Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, justifyContent: FlexAlign.SpaceBetween,
-        space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(4) } }) {
+        space: { main: LengthMetrics.vp(12), cross: LengthMetrics.vp(12) } }) {
         Text(this.t(c.category)).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).fontColor(this.overviewBadge(c).category)
           .padding({ left: 7, right: 7, top: 4, bottom: 4 }).backgroundColor(this.overviewBadge(c).categoryBackground)
           .borderRadius(this.round(5))
@@ -8268,7 +8277,10 @@ struct Index {
         }
       }.width('100%').height(160).justifyContent(FlexAlign.Center).backgroundColor(this.glass())
         .borderRadius(this.glassCorner(20, 'panel:query-status')).backdropBlur(this.backdropRadius(this.glassPaint('panel:query-status').blur))
-        .linearGradient(this.glassPaint('panel:query-status').gradient).border(this.glassBorder('query-status'))
+        .linearGradient(this.glassPaint('panel:query-status').gradient)
+        .overlay(this.Rim('query-status', 20))
+        .onAreaChange((_, area: Area) => this.rememberSurface('query-status', 20, area))
+        .border(this.glassBorder('query-status'))
     } else if (this.visibleCards().length === 0) {
       Column({ space: 12 }) {
         this.Glyph(() => 0xf013c, 24, () => this.muted())
@@ -8318,10 +8330,10 @@ struct Index {
           .focusBox(this.appearanceFocusBox()).accessibilityText(this.t('记录灵感')).bindTips(this.t('记录灵感'))
           .id('quick-capture-save').enabled(this.canCaptureIdea()).onClick(() => { this.captureIdea(); })
       }.padding({ left: 16, right: 9, top: 8, bottom: 8 }).width('100%').backgroundColor(this.glass())
-        .backdropBlur(this.backdropRadius(this.glassPaint('panel:quick').blur)).linearGradient(this.glassPaint('panel:quick').gradient)
-        .overlay(this.Rim('quick', 17))
-        .onAreaChange((_, area: Area) => this.rememberSurface('quick', 17, area))
-        .borderRadius(this.glassCorner(17, 'panel:quick')).border(this.glassBorder('quick'))
+        .backdropBlur(this.backdropRadius(this.glassPaint('panel:quick-capture').blur)).linearGradient(this.glassPaint('panel:quick-capture').gradient)
+        .overlay(this.Rim('quick-capture', 17))
+        .onAreaChange((_, area: Area) => this.rememberSurface('quick-capture', 17, area))
+        .borderRadius(this.glassCorner(17, 'panel:quick-capture')).border(this.glassBorder('quick-capture'))
         .margin({ top: 22, bottom: this.quickCaptureBottom() })
         .id('component-menu-quick').focusable(true).onKeyEvent((event: KeyEvent) => this.showKeyboardMenu(event, 'quick'))
         .bindContextMenuByResponseType(this.ActionMenu('surface-context:quick', this.surfaceMenu('quick')),
@@ -9470,7 +9482,7 @@ struct Index {
   private changeMaterial(field: string, value: string): void {
     const v = JSON.parse(JSON.stringify(this.materialDraft)) as MaterialChoice;
     if (field === 'mode') {
-      if (!this.editingOwnMaterial() || !materialModes.includes(value)) { return; }
+      if (this.materialSaving || !this.editingOwnMaterial() || !materialModes.includes(value)) { return; }
       v.mode = value;
       if (value !== '跟随主题') {
         const preset = materialPreset(value, this.glassOpacity);
@@ -9486,7 +9498,7 @@ struct Index {
   }
   private materialIds(): string[] {
     const legacySummary = this.materials.some((m: MaterialChoice) => m.follow === 'summary') ? ['summary'] : [];
-    return Array.from(new Set<string>(['navigation', 'corner-tips', 'search', 'hero', 'quick', 'appearance',
+    return Array.from(new Set<string>(['navigation', 'corner-tips', 'search', 'hero', 'quick-capture', 'appearance',
       ...Object.keys(this.pluginMaterialTitles()), 'daily', 'music', 'footer', 'empty', ...summaryMaterialIds, ...legacySummary,
       ...this.cards.filter((c: CardView) => !c.deleted).map((c: CardView) => 'card:' + c.id), ...this.materials.map((m: MaterialChoice) => m.id)]));
   }
@@ -9801,16 +9813,29 @@ struct Index {
     }.padding(24).width('100%')
   }
   @Builder
+  private MaterialModeRelief(mode: string) {
+    if (this.visualStyle === 'neumorphism' && this.styleDepth > 0) {
+      RecessedGlassRelief({ style: this.visualStyle, depth: this.styleDepth, dark: this.dark, radius: 20,
+        choiceSelected: this.materialDraft.mode === mode, controlEnabled: this.editingOwnMaterial() && !this.materialSaving })
+        .width(this.surfaceAreas['control:component-mode:' + mode + ':0']?.[0] ?? 0).height(40)
+        .hitTestBehavior(HitTestMode.None)
+    }
+  }
+  @Builder
   private MaterialModeChips() {
     Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
       ForEach(materialModes, (mode: string, index: number) => {
         Button(this.materialDraft.mode === mode ? this.t('✓') + ' ' + this.t(mode) : this.t(mode),
           { type: ButtonType.Normal }).id('component-mode-' + index).accessibilityText(this.t(mode))
           .accessibilitySelected(this.materialDraft.mode === mode).fontSize(13).height(40).padding({ left: 14, right: 14 })
+          .fontFamily(this.fontFamily || 'HarmonyOS Sans').focusBox(this.appearanceFocusBox())
           .fontColor(this.materialDraft.mode === mode ? this.accent() : this.ink())
           .backgroundColor(this.materialDraft.mode === mode ? alpha(this.accent(), .15) : Color.Transparent)
-          .border({ width: this.styleEdgeWidth(), color: this.materialDraft.mode === mode ? alpha(this.accent(), .5) : this.line(),
-            radius: this.round(11) }).enabled(this.editingOwnMaterial())
+          .border({ width: this.styleEdgeWidth(), color: this.materialDraft.mode === mode ? Color.Transparent : this.line(),
+            radius: this.visualStyle === 'neumorphism' ? 20 : this.round(11) })
+          .overlay(this.MaterialModeRelief(mode))
+          .onAreaChange((_, area: Area) => this.rememberSurface('control:component-mode:' + mode, 0, area))
+          .enabled(this.editingOwnMaterial() && !this.materialSaving)
           .onClick(() => this.changeMaterial('mode', mode))
       }, (mode: string): string => mode)
     }.width('100%').id('component-mode-choices')
@@ -11796,7 +11821,9 @@ struct Index {
       onKeyDown: (event: KeyEvent): boolean => this.pasteFromKeyboard(owner, name, event),
       onText: (value: string, preview?: PreviewText): void => this.leaseTextChanged(owner, name, value, preview),
       onRange: (start: number, end: number): void => this.leaseSelectionChanged(owner, name, start, end),
-      onFieldFocus: (focused: boolean): void => this.leaseFocusChanged(owner, name, focused),
+      onFieldFocus: (focused: boolean): void => {
+        if (!focused || this.category === '实验') { this.leaseFocusChanged(owner, name, focused); }
+      },
       onUncaptured: (event: string): void => this.leaseUncaptured(owner, name, event) })
   }
   @Builder

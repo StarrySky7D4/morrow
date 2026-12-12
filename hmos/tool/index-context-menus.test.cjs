@@ -358,6 +358,33 @@ test('escape closes the keyboard task menu without dismissing its owning dialog'
   }
 });
 
+test('quick capture menu, catalog and source picker edit one Flutter component including existing imports', () => {
+  for (const id of ['quick', 'quick-capture']) {
+    const materials = normalizeMaterials([Object.assign(new MaterialChoice(), { id, enabled: true, opacity: 41 }),
+      Object.assign(new MaterialChoice(), { id: 'hero', follow: id })]);
+    const { view } = page({ materials });
+    const quick = 'quick-capture';
+    assert.deepEqual(Array.from(view.materialIds()).filter(x => x.startsWith('quick')), [quick]);
+    item(view.surfaceMenu('quick'), '组件与卡片 · 独立设置').action();
+    assert.equal(view.materialDraft.id, quick);
+    assert.equal(view.settingsPage, '材质 / 快捷记录');
+    assert.equal(view.previewMaterial().opacity, 41);
+    assert.equal(view.materialSourceOptions(quick).find(x => x.optionKey === 'hero').disabled, true);
+    view.changeMaterial('follow', 'hero');
+    assert.equal(view.materialDraft.follow, '');
+    view.setMaterialValue('opacity', 29);
+    view.applyMaterial();
+    assert.equal(view.material('hero').opacity, 29);
+    assert.equal(view.material(quick).opacity, 29);
+    assert.equal(view.materials.length, 2);
+    view.beginMaterial('hero');
+    const options = Array.from(view.materialSourceOptions('hero')).filter(x => x.optionKey.startsWith('quick'));
+    assert.equal(options.length, 1);
+    assert.equal(options[0].optionKey, quick);
+    assert.equal(options[0].value, '快捷记录');
+  }
+});
+
 test('quick capture menu delegates only with input and the footer uses the existing lyrics setting', () => {
   const { view, actions } = page({ capture: '  ' });
   assert.equal(item(view.surfaceMenu('quick'), '新建灵感').enabled, false);

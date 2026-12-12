@@ -28,7 +28,9 @@ const methods = [
   section('  private draftTextChanged(', '  private draftSelectionChanged('),
   section('  private draftSelectionChanged(', '  private restoreSelection('),
   section('  private blurDraftField(', '  private ownsEditorView('),
-  section('  private ownsEditorView(', '  private leaseFocusChanged('),
+  section('  private ownsEditorView(', '  private leaseTaskRenameChanged('),
+  section('  private editorFieldFocused(', '  private editorTextEnabled('),
+  section('  private editorMetadataReady(', '  private newCard('),
   section('  private editorInputChanged(', '  private select('),
   section('  private async loadImports():', '  private importBoundary('),
   section('  private async acceptPreparedImport(', '  private async retryAttachment('),
@@ -319,6 +321,35 @@ test('text selection insertion uses actual Index + draft methods for every edita
     try { const result = await h.paste(); assert.equal(result.values[target].text, 'before 粘贴😀');
       assert.equal(result.values[target].selection_base, result.values[target].text.length); assert.match(result.message, /内容已保留/);
       assert.equal(h.events.filter(item => item.kind === 'native-import').length, 0);
+    } finally { h.close(); }
+  }
+});
+test('leaving Lab pastes into the body selection and keeps both experiment fields intact', async () => {
+  for (const target of ['hypothesis', 'conclusion']) {
+    const h = harness([{ 'text/plain': '粘贴😀' }], { target, realDirectInput: true });
+    const page = h.page, owner = page.editorViewOwner;
+    try {
+      await settle();
+      const original = plain(h.draft.current);
+      page.draftFocusedFields = new Set([target]);
+      page.editorFieldFocus = { owner, name: target };
+      assert.equal(page.pasteTargetName(), target === 'hypothesis' ? '假设' : '结论');
+      if (target === 'conclusion') page.leaseFocusChanged(owner, target, false);
+      page.chooseDraftCategory(owner, target === 'hypothesis' ? 0 : 1);
+      assert.equal(page.pasteTargetName(), '正文');
+      assert.equal(page.editorFieldFocus, null);
+      assert.equal(page.draftFocusedFields.size, 0);
+      assert.equal(page.pasteFromKeyboard(owner, target, keyboardPasteEvent()), false);
+      assert.equal(page.canPaste(), true);
+      const result = await h.paste();
+      assert.equal(result.message, '内容已保留 · 正文');
+      assert.equal(result.values.description.text, 'before 粘贴😀');
+      assert.equal(result.values.description.selection_extent, result.values.description.text.length);
+      assert.deepEqual(result.values.hypothesis, original.hypothesis);
+      assert.deepEqual(result.values.conclusion, original.conclusion);
+      assert.deepEqual(plain(h.draft.confirmed.values), result.values);
+      page.chooseDraftCategory(owner, 2);
+      assert.equal(page.pasteTargetName(), '正文');
     } finally { h.close(); }
   }
 });

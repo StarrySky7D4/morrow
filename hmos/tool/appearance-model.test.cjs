@@ -45,6 +45,41 @@ test('old material preferences retain values and inherit depth', () => {
   assert.equal(loaded.inheritRadius, false);
   for (const key of Object.keys(old)) assert.equal(loaded[key], old[key]);
 });
+test('quick capture keeps the local HMOS override and maps both follower IDs to the Flutter row', () => {
+  const local = material('quick', { enabled: true, blur: 3, opacity: 21, depth: 0 });
+  const imported = material('quick-capture', { enabled: true, blur: 36 });
+  for (const inputs of [[local], [local, imported], [imported, local]]) {
+    const rows = normalizeMaterials([...inputs, material('hero', { follow: 'quick' }),
+      material('search', { follow: 'quick-capture' }), material('card:quick', { follow: 'hero' })]);
+    assert.deepEqual(Array.from(rows, x => x.id), ['quick-capture', 'hero', 'search', 'card:quick']);
+    for (const id of ['hero', 'search', 'card:quick', 'quick-capture']) {
+      assert.equal(resolveMaterial(rows, id).blur, 3);
+      assert.equal(canFollow(rows, 'quick-capture', id), false);
+    }
+    assert.deepEqual(normalizeMaterials(rows), rows);
+  }
+  assert.equal(local.id, 'quick');
+  assert.equal(imported.blur, 36);
+  assert.equal(normalizeMaterials([material('hero', { follow: 'quick' })])[0].follow, 'quick-capture');
+});
+test('quick capture alias migration preserves terminal materials without closing direct or indirect loops', () => {
+  for (const [first, last] of [['quick', 'quick-capture'], ['quick-capture', 'quick']]) {
+    for (const via of [[], [material('hero', { follow: last })]]) {
+      const source = material(first, { enabled: true, follow: via.length ? 'hero' : last, opacity: 49 });
+      const terminal = material(last, { enabled: true, opacity: 7 });
+      const rows = normalizeMaterials([source, ...via, terminal]);
+      const dangling = normalizeMaterials([source, ...via]);
+      for (const id of ['quick-capture', ...via.map(x => x.id)]) {
+        assert.equal(resolveMaterial(rows, id).opacity, 7);
+        assert.equal(resolveMaterial(dangling, id), undefined);
+      }
+      assert.equal(dangling[0].opacity, 49);
+      assert.deepEqual(normalizeMaterials(dangling), dangling);
+      assert.throws(() => normalizeMaterials([source, ...via, material(last, { follow: first })]), /cycle/);
+    }
+  }
+  assert.throws(() => normalizeMaterials([material('quick'), material('quick')]), /Invalid material/);
+});
 test('follow resolves complete terminal material even through disabled links', () => {
   const target = material('b', { enabled:true, depth:0, radius:0, inheritRadius:false, opacity:0, blur:0, color:'#123456' });
   const chain = normalizeMaterials([material('a', {follow:'b'}), target, material('c', {follow:'a'})]);

@@ -22,6 +22,7 @@ export struct RecessedGlassRelief {
   @Prop @Watch('draw') paintOutset: number = 0;
   @Prop @Watch('draw') inputBorder: InputBorderPaint | undefined = undefined;
   @Prop @Watch('draw') insetPaint: InsetPaint | undefined = undefined;
+  @Prop @Watch('draw') choiceSelected: boolean | undefined = undefined;
   @Prop @Watch('draw') controlEnabled: boolean = true;
   @Prop @Watch('draw') labelGapStart: number = 0;
   @Prop @Watch('draw') labelGapWidth: number = 0;
@@ -67,9 +68,28 @@ export struct RecessedGlassRelief {
     }
     c.restore();
   }
+  // Flutter's _NeumorphicChipBorder paints only inside the stadium. An
+  // unselected choice has a directional edge, without a raised outer cast.
+  private drawChoice(selected: boolean): void {
+    if (this.style !== 'neumorphism' || !Number.isFinite(this.depth) || this.depth <= 0) { return; }
+    const strength = Math.min(2, this.depth);
+    const opacity = Math.min(1, strength) * (this.controlEnabled ? 1 : .38);
+    const shade = this.color('#000000', (this.dark ? .48 : .22) * opacity);
+    if (selected) {
+      this.inset(shade, this.color('#FFFFFF', (this.dark ? .14 : .72) * opacity), 1.5 * strength, 3);
+    } else {
+      const width = 1.2 * strength;
+      this.edge(Math.min(width, Math.min(this.ctx.width, this.ctx.height) / 5),
+        this.color('#FFFFFF', (this.dark ? .18 : .75) * opacity), shade, width);
+    }
+  }
   private draw(): void {
     const c = this.ctx; c.clearRect(0, 0, c.width, c.height);
     if (!Number.isFinite(c.width) || !Number.isFinite(c.height) || Math.min(c.width, c.height) < 8 + 2 * this.paintOutset) { return; }
+    if (this.choiceSelected !== undefined) {
+      this.drawChoice(this.choiceSelected);
+      return;
+    }
     if (this.insetPaint) {
       this.inset(this.insetPaint.shade, this.insetPaint.light, this.insetPaint.shift, this.insetPaint.blur);
       return;

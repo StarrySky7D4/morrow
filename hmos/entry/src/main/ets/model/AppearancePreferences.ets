@@ -221,10 +221,9 @@ export function validateAppearanceCandidate(value: AppearanceSnapshot): Appearan
     throw new Error('Incomplete appearance candidate');
   }
   const result = checked(value);
-  for (const material of result.materials) {
+  for (const original of value.materials) {
     // Historic optional defaults apply only while decoding old records. A UI
-    // candidate must explicitly own every field, including inherited radius.
-    const original = value.materials.find((item: MaterialChoice): boolean => item.id === material.id)!;
+    // candidate must own every field even on rows merged by ID migration.
     const keys = Object.keys(original);
     if (keys.length !== materialKeys.length || materialKeys.some((key: string): boolean => !keys.includes(key))) {
       throw new Error('Incomplete material candidate');
@@ -250,6 +249,14 @@ function mergeFields(previous: string, next: string, allowed: string[]): string 
 function mergeRows(previous: string | undefined, replacement: string, keys: string[]): string {
   const retained = new Map<string, string>();
   for (const raw of values(previous ?? '[]')) { retained.set((JSON.parse(raw) as TipItem).id, raw); }
+  if (keys === materialKeys && retained.has('quick')) {
+    // Carry literal extension values across the rename. When both rows exist,
+    // retain fields from both and give local HMOS values priority on conflicts.
+    const local = retained.get('quick')!;
+    const imported = retained.get('quick-capture');
+    retained.set('quick-capture', imported === undefined ? local :
+      mergeFields(imported, local, fields(local).map((field: JsonField): string => field.key)));
+  }
   const rows: string[] = [];
   for (const raw of values(replacement)) {
     const id = (JSON.parse(raw) as TipItem).id;
