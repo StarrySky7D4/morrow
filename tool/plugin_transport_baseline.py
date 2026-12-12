@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = ROOT / "sdk/compat/transport-v1-rc1"
@@ -18,6 +19,29 @@ STEMS = {f"{language}-{kind}" for language in ("rust", "c", "cpp") for kind in (
 NAMES = {f"{stem}.{ext}" for stem in STEMS for ext in ("wasm", "mplugin")} | {
     "contracts/io.capnp", "contracts/service.capnp", "contracts/service_resources.capnp",
     "provenance.json", "SOURCE_SHA256SUMS",
+}
+
+# Keep this inventory independent of Cargo discovery: a renamed test, a changed
+# #[ignore] or an empty substring match can all produce a successful exit.
+REQUIRED_TESTS = {
+    "sdk_transport_frozen": {
+        "six_original_transport_packages_keep_modules_profiles_and_bounded_budgets",
+    },
+    "sdk_service_guest": {
+        "generated_original_packages_serve_seven_methods_and_enforce_grants",
+        "generated_runs_renew_without_reset_and_reopen_observed_and_unknown_without_resend",
+    },
+    "managed_http": {
+        "sdk_http_guest::credential_injection_and_http_error_are_observed_without_secret_in_request_material",
+        "sdk_http_guest::dropped_response_is_unknown_not_retried_and_survives_store_reopen",
+        "sdk_http_guest::seven_methods_preserve_binary_bytes_headers_and_durable_receipts",
+        "sdk_http_guest::unapproved_endpoint_method_and_credential_never_send_or_create_intent",
+    },
+}
+WINDOWS_HTTP_TESTS = {
+    "sdk_http_guest::frozen_packages_preserve_real_tls_dpapi_and_durable_exact_response",
+    "sdk_http_guest::frozen_packages_reject_wrong_tls_hostname_before_application_dispatch",
+    "sdk_http_guest::frozen_packages_reject_wrong_tls_root_before_application_dispatch",
 }
 
 
@@ -94,25 +118,80 @@ def capture(args):
     print("Captured", verify(folder), "original files at", folder)
 
 
+def check_results(suite, stdout):
+    expected = REQUIRED_TESTS[suite]
+    if suite == "managed_http" and sys.platform == "win32":
+        expected = expected | WINDOWS_HTTP_TESTS
+    count = len(expected)
+    lines = stdout.decode("utf-8", errors="replace").splitlines()
+    headers = [line for line in lines if line.startswith("running ")]
+    results = [line for line in lines if line.startswith("test result:")]
+    actual = [line for line in lines if line.startswith("test ") and not line.startswith("test result:")]
+    required = [f"test {name} ... ok" for name in expected]
+    if sorted(actual) != sorted(required):
+        missing = sorted(set(required) - set(actual))
+        raise RuntimeError(f"{suite}: missing, duplicate or unsuccessful tests: missing={missing}, actual={actual}")
+    # managed_http also contains unrelated tests outside the sdk_http_guest filter.
+    filtered = r"\d+" if suite == "managed_http" else "0"
+    summary = (rf"test result: ok\. {count} passed; 0 failed; 0 ignored; 0 measured; "
+               rf"{filtered} filtered out;(?: finished in .+)?")
+    if (headers != [f"running {count} test{'s' if count != 1 else ''}"]
+            or len(results) != 1 or not re.fullmatch(summary, results[0])):
+        raise RuntimeError(f"{suite}: incomplete or inconsistent libtest report: {headers}, {results}")
+
+
+def run_suite(command, env, logs):
+    suite = command[command.index("--test") + 1]
+    out = logs / f"{suite}.stdout.log"
+    err = logs / f"{suite}.stderr.log"
+    # --nocapture TLS diagnostics go to stderr and may interrupt libtest lines
+    # in a combined log. Retain both byte streams even when Cargo exits nonzero.
+    with out.open("xb") as stdout, err.open("xb") as stderr:
+        result = subprocess.run(command, cwd=ROOT, env=env, stdout=stdout, stderr=stderr, check=False)
+    report = out.read_bytes()
+    for stream, raw in ((sys.stderr, err.read_bytes()), (sys.stdout, report)):
+        if hasattr(stream, "buffer"):
+            stream.buffer.write(raw)
+            stream.buffer.flush()
+        else:
+            stream.write(raw.decode("utf-8", errors="replace"))
+    result.check_returncode()
+    check_results(suite, report)
+
+
 def run(args):
+    pin = args.directory.with_suffix(".sha256")
+    original_pin = pin.read_bytes()
     verify(args.directory)
-    env = os.environ.copy()
     folder = args.directory.resolve()
+    # Relative Cargo targets have always been interpreted from the repo root.
+    build = (ROOT / args.build_root).resolve()
+    for path in (build, (build / "target-runtime").resolve(), (build / "target-network").resolve()):
+        if path == folder or folder in path.parents:
+            raise ValueError("transport build and logs must be outside the original baseline")
+    build.mkdir(parents=True, exist_ok=True)
+    logs = Path(tempfile.mkdtemp(prefix="transport-run-", dir=build))
+    print("Transport logs:", logs, flush=True)
+    env = os.environ.copy()
     env["MORROW_TRANSPORT_BASELINE"] = str(folder)
     for language in ("rust", "c", "cpp"):
         env["MORROW_SERVICE_PACKAGE_" + language.upper()] = str(folder / (language + "-service.mplugin"))
         env["MORROW_SDK_IO_PACKAGE_" + language.upper()] = str(folder / (language + "-io.mplugin"))
     cargo = ["cargo", "test", "--locked", *([] if args.allow_network else ["--offline"])]
-    subprocess.run([*cargo, "--manifest-path", "plugin_runtime/Cargo.toml", "--features", "packages",
-                    "--target-dir", str(args.build_root / "target-runtime"), "--test", "sdk_transport_frozen"],
-                   cwd=ROOT, env=env, check=True)
-    for test, selector in (("sdk_service_guest", None), ("managed_http", "sdk_http_guest")):
-        command = [*cargo, "--manifest-path", "network_node/Cargo.toml", "--features", "plugin-adapter",
-                   "--target-dir", str(args.build_root / "target-network"), "--test", test]
-        if selector:
-            command.append(selector)
-        subprocess.run([*command, "--", "--ignored", "--nocapture"], cwd=ROOT, env=env, check=True)
-    verify(args.directory)
+    try:
+        run_suite([*cargo, "--manifest-path", "plugin_runtime/Cargo.toml", "--features", "packages",
+                   "--target-dir", str(build / "target-runtime"), "--test", "sdk_transport_frozen"], env, logs)
+        for test, selector in (("sdk_service_guest", None), ("managed_http", "sdk_http_guest")):
+            command = [*cargo, "--manifest-path", "network_node/Cargo.toml", "--features", "plugin-adapter",
+                       "--target-dir", str(build / "target-network"), "--test", test]
+            if selector:
+                command.append(selector)
+            run_suite([*command, "--", "--ignored", "--nocapture"], env, logs)
+    finally:
+        verified = verify(args.directory, original_pin.decode("ascii").strip())
+        if pin.read_bytes() != original_pin:
+            raise ValueError("transport baseline root pin changed during run")
+        print(f"Rechecked {verified} pinned transport originals after run", flush=True)
     print("PASS: six original transport packages through current host; no guest build/repack")
 
 
