@@ -35,6 +35,7 @@ EditorDraftWriteRequest _request(
   String id, {
   String draft = 'new-draft',
   String operation = 'draft-one',
+  String commitOperation = '',
   BigInt? generation,
   String description = '',
   List<EditorDraftAssetSelection> assets = const [],
@@ -43,6 +44,7 @@ EditorDraftWriteRequest _request(
   cardId: id,
   draftId: draft,
   operation: operation,
+  commitOperation: commitOperation,
   expectedGeneration: generation ?? BigInt.zero,
   sourceRevision: BigInt.zero,
   predecessorOperation: '',
@@ -234,10 +236,29 @@ void main() {
           directory: directory,
         );
         const id = 'future-collision';
-        final first = _request(id, description: 'Keep my unsaved input');
+        final first = _request(
+          id,
+          commitOperation: 'original-create',
+          description: 'Keep my unsaved input',
+        );
         await host.editorDrafts.save(first);
         await _seed(host, id);
         final before = (await host.loadWorkspaceContent()).single;
+        final review = await host.inspectEditorDraft(
+          (await host.editorDrafts.list()).single,
+        );
+        expect(review.commit, isNull);
+        expect(review.hasOriginalCommitOperation, isTrue);
+        expect(host.knownContentRevision(id), BigInt.one);
+        expect(review.mayStartResume(host.knownContentRevision(id)), isFalse);
+        await expectLater(
+          host.resumeEditorDraft(review),
+          throwsA(isA<StateError>().having(
+            (error) => error.message,
+            'reason',
+            'Business source changed; review the saved draft',
+          )),
+        );
         await expectLater(
           host.editorDrafts.save(
             _request(id, draft: 'another-draft', operation: 'collision'),
@@ -248,6 +269,7 @@ void main() {
           _request(
             id,
             operation: 'keep-draft',
+            commitOperation: 'original-create',
             generation: BigInt.one,
             description: 'Keep even after another writer created target',
           ),

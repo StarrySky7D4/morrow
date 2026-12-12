@@ -60,7 +60,11 @@ class CrashFixtureTest(unittest.TestCase):
                            ('business_submissions', 2), ('save_error_visible', False)]:
             with self.subTest(key=key), self.assertRaises(ValueError):
                 fixture.validate({**proof, key: value}, 'seed', self.nonce, 'committed')
-        recovered = dict(proof, phase='recover', acknowledged=True, remaining_recoveries=0)
+        recovered = dict(proof, phase='recover', acknowledged=True, remaining_recoveries=0,
+                         committed_draft_read_only=True, resume_rejected=True)
+        for key in ('committed_draft_read_only', 'resume_rejected'):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                fixture.validate({**recovered, key: False}, 'recover', self.nonce, 'committed')
         fixture.validate(recovered, 'recover', self.nonce, 'committed')
         for key, value in [('acknowledged', False), ('remaining_recoveries', 1)]:
             with self.subTest(key=key), self.assertRaises(ValueError):

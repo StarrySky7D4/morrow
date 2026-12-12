@@ -19,6 +19,13 @@ final class EditorDraftReview {
   // A fresh editor must reserve the previous editor's business operation.
   bool get hasOriginalCommitOperation =>
       record.request.commitOperation.isNotEmpty;
+
+  // These observations can rule out opening a new capture. Missing evidence
+  // is never authority to write. The host still validates the saved source.
+  bool mayStartResume(BigInt? knownRevision) =>
+      hasOriginalCommitOperation &&
+      commit == null &&
+      (knownRevision == null || knownRevision <= record.request.sourceRevision);
 }
 
 abstract interface class WorkbenchEditorDraftRecovery {

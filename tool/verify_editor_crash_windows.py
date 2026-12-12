@@ -158,6 +158,8 @@ def validate(proof, phase, nonce, scenario='autosave'):
                     proof['save_error_visible'] is True, 'missing lost-reply observation')
         else:
             require(proof['acknowledged'] is True and
+                    proof['committed_draft_read_only'] is True and
+                    proof['resume_rejected'] is True and
                     type(proof['remaining_recoveries']) is int and proof['remaining_recoveries'] == 0,
                     'original recovery was not acknowledged')
         return

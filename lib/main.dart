@@ -4925,6 +4925,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         // Inspection/export remain available when a live view cannot attach.
       }
     }
+    final knownRevision = switch (backend) {
+      WorkbenchContentRevisionSource source =>
+        source.knownContentRevision(review.record.request.cardId),
+      _ => null,
+    };
     final editor = DialogRoute<bool>(
       context: context,
       builder: (_) => NewIdeaDialog(
@@ -4932,7 +4937,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         recoveryRuntime: runtime,
         canResumeSavedDraft: retained != null ||
             (backend is WorkbenchEditorDraftResumeSupport &&
-                review.hasOriginalCommitOperation),
+                review.mayStartResume(knownRevision)),
         isCurrent: current,
       ),
     );

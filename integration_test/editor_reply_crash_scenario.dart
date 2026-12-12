@@ -352,15 +352,114 @@ Future<void> _confirmInWorkbench(
   );
 }
 
+Future<void> _checkCommittedDraft(
+  WidgetTester tester,
+  RustWorkbench host,
+  EditorRecovery row,
+  EditorDraftRecord original,
+  String body,
+  AppLocalizations l,
+) async {
+  // Acknowledging the business edit must leave the exact parent journal
+  // available for review/export. It grants no authority to save it again.
+  final draftId = original.request.draftId;
+  void checkOriginal(EditorDraftRecord record) {
+    expect(record.active && record.currentActive, isTrue);
+    expect(record.generation, original.generation);
+    expect(record.currentGeneration, original.generation);
+    expect(record.requestSha256, orderedEquals(original.requestSha256));
+    expect(record.request.cardId, row.id);
+    expect(record.request.draftId, draftId);
+    expect(record.request.operation, original.request.operation);
+    expect(record.request.commitOperation, row.operation);
+    expect(record.request.sourceRevision, row.sourceRevision);
+    expect(record.request.values.title.text, row.title);
+    expect(record.request.values.description.text, body);
+    // V2 tasks must not be flattened into the draft's legacy checklist.
+    expect(record.request.values.todos.text, isEmpty);
+  }
+
+  expect(await host.inspectEditorRecoveries(), isEmpty);
+  await tapVisible(tester, _key('editor-recovery-open'));
+  await tapVisible(tester, _key('editor-recovery-menu-drafts'));
+  await tapVisible(tester, _key('draft-journal-$draftId'));
+  final dialog = find.byType(NewIdeaDialog);
+  await waitForUi(
+    tester,
+    () => dialog.evaluate().length == 1,
+    reason: 'read-only original journal after business acknowledgement',
+  );
+  final view = tester.widget<NewIdeaDialog>(dialog);
+  expect(view.recoveryRuntime, same(host));
+  expect(view.editor, isNull);
+  expect(view.draftOwner, isNull);
+  final review = view.savedDraft!;
+  checkOriginal(review.record);
+  final commit = review.commit!;
+  expect(commit.id, row.id);
+  expect(commit.operation, row.operation);
+  expect(commit.digest, orderedEquals(row.digest));
+  expect(commit.sourceRevision, row.sourceRevision);
+  expect(commit.committedRevision, row.currentRevision);
+  final title = tester.widget<TextField>(_key('idea-title'));
+  final description = tester.widget<TextField>(_key('idea-description'));
+  expect(title.readOnly && description.readOnly, isTrue);
+  expect(title.controller!.text, row.title);
+  expect(description.controller!.text, body);
+  expect(_key('idea-save'), findsNothing);
+  expect(_key('idea-resume-live-draft'), findsNothing);
+  expect(
+    tester.widget<OutlinedButton>(_key('idea-export-draft')).onPressed,
+    isNotNull,
+  );
+  expect(
+    tester.widget<TextButton>(_key('idea-retire-saved-draft')).onPressed,
+    isNotNull,
+  );
+
+  // The host must also refuse direct callers before opening a capture or
+  // adopting a successor. The outer test subsequently requires orderly EOF.
+  expect(host.editorDraftWorkspace.sessions, isEmpty);
+  await expectLater(
+    () => host.resumeEditorDraft(review),
+    throwsA(
+      isA<StateError>().having(
+        (error) => error.message,
+        'reason',
+        'Saved draft business operation is already committed',
+      ),
+    ),
+  );
+  expect(host.retainedEditorDraft(row.id), isNull);
+  expect(host.editorDraftWorkspace.sessions, isEmpty);
+  await tapVisible(
+    tester,
+    find.descendant(of: dialog, matching: find.text(l.mainNotNow)),
+  );
+  await waitForUi(
+    tester,
+    () => dialog.evaluate().isEmpty,
+    reason: 'original journal dismissed',
+  );
+  final remaining = (await host.editorDrafts.list()).single;
+  expect(remaining.cardId, row.id);
+  expect(remaining.draftId, draftId);
+  expect(remaining.generation, original.generation);
+  checkOriginal((await host.editorDrafts.read(row.id, draftId))!);
+}
+
 Future<void> _checkPresented(
   WidgetTester tester,
   EditorRecovery row,
   String body,
+  String taskId,
   AppLocalizations l,
 ) async {
   final card = _displayedCard(tester, row.id);
   expect(card.contentRevision, row.currentRevision);
   expect(card.versioned!.revision, row.currentRevision);
+  expect(card.versioned!.source.tasks.single.id, taskId);
+  expect(card.versioned!.tasks.single.text, 'Preserve this task');
   expect(card.title, row.title);
   expect(card.description, body);
   final dynamic studio = tester.state(find.byType(Studio));
@@ -468,13 +567,16 @@ Future<Map<String, Object?>> runEditorReplyCrash(
   }
   expect(find.byType(NewIdeaDialog), findsNothing);
   await _confirmInWorkbench(tester, host, row, l);
-  await _checkPresented(tester, row, body, l);
+  await _checkCommittedDraft(tester, host, row, draft, body, l);
+  await _checkPresented(tester, row, body, proof['task_id'] as String, l);
   expect(await _inspect(host, row, title, body), proof);
   final remaining = await host.inspectEditorRecoveries();
   expect(remaining, isEmpty);
   return {
     ...identities,
     'acknowledged': true,
+    'committed_draft_read_only': true,
+    'resume_rejected': true,
     'remaining_recoveries': remaining.length,
   };
 }

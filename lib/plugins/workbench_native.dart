@@ -297,6 +297,19 @@ class RustWorkbench
     }
     final record = original.record;
     final key = (record.request.cardId, record.request.draftId);
+    // A confirmed parent stays available for inspection and export. Starting
+    // another capture for it (especially Create) could strand a close blocker.
+    // Existing attempts must still reconcile their own outstanding dispatch.
+    if (!_draftResumes.containsKey(key) &&
+        !original.mayStartResume(knownContentRevision(key.$1))) {
+      return Future.error(
+        StateError(
+          original.commit != null
+              ? 'Saved draft business operation is already committed'
+              : 'Business source changed; review the saved draft',
+        ),
+      );
+    }
     final attempt = _draftResumes.putIfAbsent(
       key,
       () => _NativeDraftResumeAttempt(this, record),
