@@ -108,15 +108,28 @@ def check_files(root, files, *, copy=False, before_build=True):
     """Match all input bytes, including non-lock inputs such as artifact pins."""
     plain(root, directory=True)
     plain(root / "sdk", directory=True)
-    if before_build:
-        actual = set()
-        for path in (root / "sdk").rglob("*"):
+    # The copy starts empty except for sdk/. Only these four projects have
+    # generated trees. An added Cargo config elsewhere can change later packs
+    # even if every pinned source file is still byte-for-byte identical.
+    outputs = set()
+    if copy:
+        require({p.name for p in root.iterdir()} == {"sdk"}, "Extra SDK copy inputs")
+        if not before_build:
+            outputs = {f"{Path(lock).parent.as_posix()}/{folder}"
+                       for lock in LOCKS for folder in ("build", "dist")}
+    actual = set()
+    pending = [root / "sdk"]
+    while pending:
+        for path in pending.pop().iterdir():
+            relative = path.relative_to(root).as_posix()
             if path.is_dir():
                 plain(path, directory=True)
+                if relative not in outputs:
+                    pending.append(path)
             else:
                 plain(path)
-                actual.add(path.relative_to(root).as_posix())
-        require(actual == files.keys(), "Extra or missing SDK files")
+                actual.add(relative)
+    require(actual == files.keys(), "Extra or missing SDK files")
     for name, expected in files.items():
         path = root / name
         require(path.resolve(strict=True) == path, "Redirected SDK path: " + name)

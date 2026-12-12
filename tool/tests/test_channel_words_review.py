@@ -1,6 +1,7 @@
 """Read-only checks on the reviewed checkout. Mutations use new temporary copies only."""
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -13,6 +14,40 @@ import sdk_channel_review as review
 
 
 class ReviewFailures(unittest.TestCase):
+    def test_optimized_python_rejected_before_processing_any_arguments(self):
+        runner = ROOT / "tool/windows/verify_sdk_channel_words.py"
+        for args in ([], ["--reviewed-sdk-tree", review.TREE]):
+            with self.subTest(args=args):
+                result = subprocess.run([sys.executable, "-B", "-O", str(runner), *args],
+                                        capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("requires Python assertions", result.stderr)
+
+    def test_post_build_exceptions_are_limited_to_fixture_output_trees(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "sdk").mkdir()
+            (root / "sdk/file").write_bytes(b"input")
+            files = {"sdk/file": b"input"}
+            for lock in review.LOCKS:
+                for folder in ("build", "dist"):
+                    output = (root / lock).parent / folder
+                    output.mkdir(parents=True)
+                    (output / "generated").write_bytes(b"output")
+            with self.assertRaisesRegex(ValueError, "Extra or missing"):
+                review.check_files(root, files, copy=True)
+            review.check_files(root, files, copy=True, before_build=False)
+            for name in ("sdk/.cargo/config.toml", "sdk/fixtures/other/dist/x",
+                         "sdk/fixtures/rust-channel-bounded-reusable-001/buildx/other",
+                         ".cargo/config.toml"):
+                with self.subTest(name=name):
+                    extra = root / name
+                    extra.parent.mkdir(parents=True, exist_ok=True)
+                    extra.write_bytes(b"drift")
+                    with self.assertRaisesRegex(ValueError, "Extra"):
+                        review.check_files(root, files, copy=True, before_build=False)
+                    extra.unlink()
+
     def test_wrong_tree_short_id_and_head_drift(self):
         for value in ("", review.TREE[:8], "a" * 40):
             with self.subTest(value=value), mock.patch.object(review, "git") as git:
@@ -57,10 +92,11 @@ class ReviewFailures(unittest.TestCase):
 
     def test_hardlinked_destination_is_not_a_copy(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp).resolve()
-            (root / "sdk").mkdir()
-            (root / "outside").write_bytes(b"original")
-            os.link(root / "outside", root / "sdk/file")
+            root = Path(tmp).resolve() / "copy"
+            (root / "sdk").mkdir(parents=True)
+            source = root.parent / "outside"
+            source.write_bytes(b"original")
+            os.link(source, root / "sdk/file")
             with self.assertRaisesRegex(ValueError, "Shared SDK copy"):
                 review.check_files(root, {"sdk/file": b"original"}, copy=True)
 

@@ -10,9 +10,9 @@ parser.add_argument('--evidence-root',type=Path,required=True)
 parser.add_argument('--refresh-copied-sdk-locks',action='store_true',required=True)
 parser.add_argument('--reviewed-sdk-tree',metavar='FULL_TREE_ID',
                     help='Opt in to the separately reviewed 3bcf02dc SDK tree (full Git tree ID required)')
+if not __debug__:
+    parser.error('Channel qualification requires Python assertions')
 args=parser.parse_args()
-if args.reviewed_sdk_tree is not None and not __debug__:
-    parser.error('The reviewed channel qualification requires Python assertions')
 assert re.fullmatch(r'[0-9]{4,8}',args.run_id)
 C=Path(__file__).resolve().parents[2];B=args.evidence_root.resolve()
 cache_root=Path('D:/build_cache')
