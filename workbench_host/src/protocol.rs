@@ -182,6 +182,21 @@ trait ResponseTarget {
     ) -> Result<()>;
     fn writable(&self) -> bool;
     fn warning(&self) -> Option<&str>;
+    #[cfg(windows)]
+    fn record_page_status(
+        &self,
+        request: wire::request::Reader<'_>,
+    ) -> Option<crate::content_api::PageStatus> {
+        // StateSlot can supply a different warning than its local owner.
+        // Capture the outer status after reclaim, before borrowing the owner.
+        // Staged requests select their own kind only once the frame is complete.
+        let possible = matches!(request.get_action(), Ok(wire::Action::CommandFrameFinish))
+            || crate::content_api::wants_page_records(request);
+        possible.then(|| crate::content_api::PageStatus {
+            read_only: !self.writable(),
+            warning: self.warning().map(str::to_owned),
+        })
+    }
 }
 
 pub fn respond(host: &mut Workbench, bytes: &[u8]) -> Result<Vec<u8>> {
@@ -719,13 +734,21 @@ impl ResponseTarget for Workbench {
         // the original state; malformed frames do not trigger recovery work.
         let _ = self.state.try_reclaim();
         if !is_scheduler_action(action) {
+            #[cfg(windows)]
+            let page_status = self.record_page_status(r);
             // Keep this gate outside service error redaction so Busy/RecoveryRequired survive.
             let state = if requires_writable_state(action) {
                 self.local_state_mut()?
             } else {
                 self.state.local_mut()?
             };
-            return handle_business(state, r, out);
+            return handle_business(
+                state,
+                r,
+                out,
+                #[cfg(windows)]
+                page_status,
+            );
         }
         if is_service_run_action(action) {
             return service_run::handle(self, r, out);
@@ -895,7 +918,15 @@ impl ResponseTarget for WorkbenchState {
         r: wire::request::Reader<'_>,
         out: wire::response::Builder<'_>,
     ) -> Result<()> {
-        handle_business(self, r, out)
+        #[cfg(windows)]
+        let page_status = self.record_page_status(r);
+        handle_business(
+            self,
+            r,
+            out,
+            #[cfg(windows)]
+            page_status,
+        )
     }
 }
 // Explicitly compiled fault fixture only. No environment/run-ID switch or new wire capability.
@@ -1202,6 +1233,7 @@ fn handle_business(
     host: &mut WorkbenchState,
     r: wire::request::Reader<'_>,
     mut out: wire::response::Builder<'_>,
+    #[cfg(windows)] page_status: Option<crate::content_api::PageStatus>,
 ) -> Result<()> {
     let action = r.get_action()?;
     #[cfg(target_arch = "wasm32")]
@@ -1238,7 +1270,13 @@ fn handle_business(
                 "versioned content does not accept incomplete editor capture metadata".into(),
             );
         }
-        return crate::content_api::handle(host, r, out);
+        return crate::content_api::handle(
+            host,
+            r,
+            out,
+            #[cfg(windows)]
+            page_status,
+        );
     }
     if crate::editor_draft_staging_api::is_action(action) {
         return crate::editor_draft_staging_api::handle(host, r, out);
@@ -1277,7 +1315,16 @@ fn handle_business(
                 if is_scheduler_action(action) || is_command_frame(action) {
                     return Err("nested scheduling or staging is forbidden".into());
                 }
-                return handle_business(host, inner, out);
+                #[cfg(windows)]
+                let page_status =
+                    page_status.filter(|_| crate::content_api::wants_page_records(inner));
+                return handle_business(
+                    host,
+                    inner,
+                    out,
+                    #[cfg(windows)]
+                    page_status,
+                );
             }
             wire::Action::CommandFrameAbort => host.command_frame.abort(&token),
             _ => unreachable!(),

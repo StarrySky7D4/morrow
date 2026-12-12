@@ -453,10 +453,53 @@ fn require_empty(bytes: &[u8]) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(windows)]
+mod page_records;
+#[cfg(windows)]
+pub(crate) use page_records::{PageStatus, wants_page_records};
+
+fn record_envelope(id: &str, record: &VersionedRecord) -> Result<(u64, Vec<u8>)> {
+    let revision = match record {
+        VersionedRecord::Legacy(v) => v.revision,
+        VersionedRecord::Tasks(v) => v.revision,
+    };
+    let bytes = encode_envelope(
+        wire::EnvelopeKind::Record,
+        id,
+        "",
+        revision,
+        revision,
+        false,
+        Some(record),
+    )?;
+    Ok((revision, bytes))
+}
+
+fn page_id(record: &VersionedRecord) -> &str {
+    match record {
+        VersionedRecord::Legacy(v) => &v.idea.id,
+        VersionedRecord::Tasks(v) => &v.id,
+    }
+}
+
+fn write_page(
+    mut out: host_wire::response::Builder<'_>,
+    records: &[VersionedRecord],
+    cursor: &str,
+) {
+    let mut ids = out.reborrow().init_ids(records.len() as u32);
+    for (i, record) in records.iter().enumerate() {
+        ids.set(i as u32, page_id(record));
+    }
+    out.set_cursor(cursor);
+}
+
 pub(crate) fn handle(
     host: &mut WorkbenchState,
     r: host_wire::request::Reader<'_>,
     mut out: host_wire::response::Builder<'_>,
+    #[cfg(windows)] page_status: Option<PageStatus>,
 ) -> Result<()> {
     let action = r.get_action()?;
     let id = text(r.get_id())?;
@@ -477,19 +520,8 @@ pub(crate) fn handle(
         host_wire::Action::ReadVersioned => {
             require_empty(payload)?;
             let record = host.read_versioned(&id)?;
-            let revision = match &record {
-                VersionedRecord::Legacy(v) => v.revision,
-                VersionedRecord::Tasks(v) => v.revision,
-            };
-            out.set_payload(&encode_envelope(
-                wire::EnvelopeKind::Record,
-                &id,
-                "",
-                revision,
-                revision,
-                false,
-                Some(&record),
-            )?);
+            let (revision, bytes) = record_envelope(&id, &record)?;
+            out.set_payload(&bytes);
             out.set_revision(revision);
         }
         host_wire::Action::PageVersioned => {
@@ -504,15 +536,14 @@ pub(crate) fn handle(
                 requested.min(128)
             };
             let (records, cursor) = host.page_versioned(&text(r.get_cursor())?, limit)?;
-            let mut ids = out.reborrow().init_ids(records.len() as u32);
-            for (i, record) in records.iter().enumerate() {
-                let id = match record {
-                    VersionedRecord::Legacy(v) => &v.idea.id,
-                    VersionedRecord::Tasks(v) => &v.id,
-                };
-                ids.set(i as u32, id);
+            write_page(out.reborrow(), &records, &cursor);
+            #[cfg(windows)]
+            if let Some(status) = page_status {
+                let prefix = page_records::encode(&records, &cursor, &status);
+                if !prefix.is_empty() {
+                    out.set_payload(&prefix);
+                }
             }
-            out.set_cursor(&cursor);
         }
         host_wire::Action::PlanTasksMigration => {
             require_empty(payload)?;

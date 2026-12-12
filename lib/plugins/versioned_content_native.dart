@@ -15,9 +15,14 @@ final class NativeVersionedContent implements VersionedContentControl {
   NativeVersionedContent(this._owner);
   final RustWorkbench _owner;
 
+  int _decodedPageRecords = 0;
+  @visibleForTesting
+  int get debugDecodedPageRecords => _decodedPageRecords;
+
   Future<VersionedContentRecord> _readCurrent(
     String id, {
     BigInt? minimum,
+    bool publish = true,
   }) async {
     if (id.isEmpty) throw const FormatException('Missing content ID');
     for (var attempt = 0; attempt < 3; attempt++) {
@@ -36,8 +41,7 @@ final class NativeVersionedContent implements VersionedContentControl {
         continue;
       }
       // No await between the last revision comparison and publication.
-      _owner._rememberRevision(id, current.revision);
-      _owner._knownDeleted[id] = current.deleted;
+      if (publish) _remember(current);
       return current;
     }
     throw StateError('Current versioned content changed during read');
@@ -46,37 +50,73 @@ final class NativeVersionedContent implements VersionedContentControl {
   @override
   Future<VersionedContentRecord> read(String id) => _readCurrent(id);
 
+  void _remember(VersionedContentRecord current) {
+    // Another read or edit may have completed while a page suffix was in
+    // flight. Never attach an older tombstone to the newer revision.
+    final known = _owner._revisions[current.id];
+    if (known != null && current.revision < known) return;
+    _owner._rememberRevision(current.id, current.revision);
+    _owner._knownDeleted[current.id] = current.deleted;
+  }
+
   @override
   Future<VersionedContentPage> page({
     String cursor = '',
     int limit = 128,
+  }) async => (await _page(cursor, limit, records: false)).page;
+
+  Future<VersionedScanPage> _page(
+    String cursor,
+    int limit, {
+    required bool records,
   }) async {
     if (limit < 1 || limit > 4096) {
       throw const FormatException('Invalid versioned page limit');
     }
-    final response = await _owner._callDecoded<VersionedContentPage>(
+    return _owner._callDecoded<VersionedScanPage>(
       host.Action.pageVersioned,
       configure: (request) {
         request.cursor = cursor;
         request.limit = limit;
+        if (records) request.kind = 'morrow.content.page.records.v1';
       },
       decode: (reply) {
-        final ids = <String>[];
-        final seen = <String>{};
-        for (final id in reply.ids ?? <String?>[]) {
-          if (id == null || id.isEmpty || !seen.add(id)) {
-            throw const FormatException('Invalid versioned page ID');
-          }
-          ids.add(id);
-        }
-        if (ids.length > limit) {
-          throw const FormatException('Versioned page exceeds limit');
-        }
-        return VersionedContentPage(ids: ids, nextCursor: reply.cursor ?? '');
+        final page = decodeVersionedPageHeader(
+          ids: reply.ids,
+          cursor: reply.cursor,
+          limit: limit,
+          records: records,
+          revision: reply.revisionBigInt,
+          uiCode: reply.uiCode,
+        );
+        final prefix = records
+            ? VersionedContentCodec.decodePagePrefix(
+                reply.payload,
+                ids: page.ids,
+              )
+            : const <VersionedContentRecord>[];
+        assert(() {
+          if (prefix.isNotEmpty) _decodedPageRecords += prefix.length;
+          return true;
+        }());
+        return (page: page, prefix: prefix);
       },
     );
-    return response;
   }
+
+  Future<List<VersionedContentRecord>> _scanWorkspace() => scanVersionedContent(
+    this,
+    knownRevisions: () => _owner._revisions,
+    pages: (
+      page: (cursor, limit) => _page(cursor, limit, records: true),
+      read: (id) => _readCurrent(id, publish: false),
+      publish: (rows) {
+        for (final row in rows) {
+          _remember(row);
+        }
+      },
+    ),
+  );
 
   @override
   Future<TasksMigrationPlan> planMigration(String id) {
