@@ -60,7 +60,279 @@ VersionedContentRecord _record(
   ambiguousCount: 0,
 );
 
+VersionedScanPage _terminal() =>
+    (page: VersionedContentPage(ids: [], nextCursor: ''), prefix: const []);
+
 void main() {
+  test('records require explicit ID and cursor fields even at end of scan', () {
+    VersionedContentPage header(
+      List<String?>? ids,
+      String? cursor, {
+      bool records = true,
+      int revision = 0,
+      int code = 0,
+    }) => decodeVersionedPageHeader(
+      ids: ids,
+      cursor: cursor,
+      limit: 128,
+      records: records,
+      revision: BigInt.from(revision),
+      uiCode: code,
+    );
+    expect(header([], '').ids, isEmpty);
+    expect(header(null, null, records: false).nextCursor, '');
+    expect(() => header(null, ''), throwsFormatException);
+    expect(() => header([], null), throwsFormatException);
+    expect(() => header([null], 'b'), throwsFormatException);
+    expect(() => header([], '', revision: 1), throwsFormatException);
+    expect(() => header([], '', code: 1), throwsFormatException);
+  });
+
+  test('records follow UTF-8 physical order across hidden rows', () async {
+    const ids = ['\ue000', '\u{10000}'];
+    final source = _Source(
+      onPage: (_, _) => throw StateError('unexpected plain page'),
+      onRead: (id) async => _record(id, BigInt.one),
+    );
+    final rows = await scanVersionedContent(
+      source,
+      pages: (
+        page: (cursor, limit) async => cursor.isEmpty
+            ? (
+                page: VersionedContentPage(ids: ids, nextCursor: '\u{10001}'),
+                prefix: const <VersionedContentRecord>[],
+              )
+            : _terminal(),
+        read: source.read,
+        publish: (_) {},
+      ),
+    );
+    expect(rows.map((r) => r.id), ids);
+  });
+
+  test('invalid physical pages stop before fallback or publication', () async {
+    for (final (ids, next) in [
+      (['b'], ''),
+      (['b', 'c'], 'b'),
+      (['c', 'b'], 'd'),
+      (['a'], 'b'),
+      (['0'], 'b'),
+      (['\u{10000}', '\ue000'], '\u{10001}'),
+      (['b/invalid'], 'c'),
+      (['b\u0085'], 'c'),
+      (['界' * 86], '\u{10001}'),
+      (<String>[], '0'),
+      (<String>[], 'b:invalid'),
+      (<String>[], '界' * 86),
+    ]) {
+      final source = _Source(
+        onPage: (_, _) => throw StateError('unexpected plain page'),
+        onRead: (id) async => _record(id, BigInt.one),
+      );
+      var pages = 0;
+      var published = 0;
+      await expectLater(
+        scanVersionedContent(
+          source,
+          pages: (
+            page: (cursor, limit) async {
+              pages++;
+              if (pages > 2) throw StateError('unexpected retry');
+              return (
+                page: cursor.isEmpty
+                    ? VersionedContentPage(ids: [], nextCursor: 'a')
+                    : VersionedContentPage(ids: ids, nextCursor: next),
+                prefix: const <VersionedContentRecord>[],
+              );
+            },
+            read: source.read,
+            publish: (_) {
+              published++;
+            },
+          ),
+        ),
+        throwsFormatException,
+      );
+      expect(pages, 2);
+      expect(published, 1);
+      expect(source.calls, isEmpty);
+    }
+  });
+
+  test(
+    'inline prefix avoids covered reads and empty pages can advance',
+    () async {
+      final source = _Source(
+        onPage: (_, _) => throw StateError('unexpected plain page'),
+        onRead: (id) async => _record(id, BigInt.one),
+      );
+      final published = <List<String>>[];
+      final cursors = <String>[];
+      final records = await scanVersionedContent(
+        source,
+        pages: (
+          page: (cursor, limit) async {
+            expect(limit, 128);
+            cursors.add(cursor);
+            return switch (cursor) {
+              '' => (
+                page: VersionedContentPage(ids: ['a', 'b'], nextCursor: 'b'),
+                prefix: [
+                  _record('a', BigInt.one),
+                  _record('b', BigInt.two, format: 2, deleted: true),
+                ],
+              ),
+              'b' => (
+                page: VersionedContentPage(ids: [], nextCursor: 'b-other'),
+                prefix: const <VersionedContentRecord>[],
+              ),
+              'b-other' => (
+                page: VersionedContentPage(ids: ['c', 'd'], nextCursor: 'd'),
+                prefix: [_record('c', BigInt.one)],
+              ),
+              'd' => (
+                page: VersionedContentPage(ids: ['e'], nextCursor: 'e-other'),
+                prefix: const <VersionedContentRecord>[],
+              ),
+              'e-other' => _terminal(),
+              _ => throw StateError('unexpected cursor'),
+            };
+          },
+          read: source.read,
+          publish: (rows) => published.add([for (final row in rows) row.id]),
+        ),
+      );
+      expect(cursors, ['', 'b', 'b-other', 'd', 'e-other']);
+      expect(records.map((r) => r.id), ['a', 'b', 'c', 'd', 'e']);
+      expect(records[1].deleted, isTrue);
+      expect(source.calls, ['read:d', 'read:e']);
+      expect(published, [
+        ['a', 'b'],
+        [],
+        ['c', 'd'],
+        ['e'],
+        [],
+      ]);
+    },
+  );
+
+  test(
+    'malformed prefix, page or suffix never publishes a partial page',
+    () async {
+      for (final fault in ['prefix', 'suffix', 'duplicate', 'transport']) {
+        final source = _Source(
+          onPage: (_, _) => throw StateError('unexpected plain page'),
+          onRead: (id) async => _record(id == 'c' ? 'wrong' : id, BigInt.one),
+        );
+        var requests = 0;
+        var publications = 0;
+        final scanning = scanVersionedContent(
+          source,
+          pages: (
+            page: (cursor, limit) async {
+              requests++;
+              if (fault == 'transport') throw TimeoutException('no reply');
+              return (
+                page: VersionedContentPage(
+                  ids: ['a', 'b', fault == 'duplicate' ? 'a' : 'c'],
+                  nextCursor: 'c',
+                ),
+                prefix: [
+                  _record('a', BigInt.one, deleted: true),
+                  if (fault == 'prefix') _record('wrong', BigInt.one),
+                ],
+              );
+            },
+            read: source.read,
+            publish: (_) {
+              publications++;
+            },
+          ),
+        );
+        await expectLater(
+          scanning,
+          fault == 'transport'
+              ? throwsA(isA<TimeoutException>())
+              : throwsFormatException,
+        );
+        expect(requests, 1);
+        expect(publications, 0);
+        expect(
+          source.calls,
+          fault == 'suffix' ? ['read:b', 'read:c'] : isEmpty,
+        );
+      }
+    },
+  );
+
+  test(
+    'current reads repair stale prefixes and concurrent additions',
+    () async {
+      final known = <String, BigInt>{'a': BigInt.two};
+      final source = _Source(
+        onPage: (_, _) => throw StateError('unexpected plain page'),
+        onRead: (id) async {
+          if (id == 'a') known['added'] = BigInt.one;
+          return _record(id, known[id]!);
+        },
+      );
+      final rows = await scanVersionedContent(
+        source,
+        knownRevisions: () => known,
+        pages: (
+          page: (cursor, limit) async => cursor.isNotEmpty
+              ? _terminal()
+              : (
+                  page: VersionedContentPage(ids: ['a', 'b'], nextCursor: 'b'),
+                  prefix: [
+                    _record('a', BigInt.one, deleted: true),
+                    _record('b', BigInt.one),
+                  ],
+                ),
+          read: (_) => throw StateError('all IDs covered by prefix'),
+          publish: (_) {},
+        ),
+      );
+      expect(source.calls, ['read:a', 'read:added']);
+      expect(rows.map((r) => r.id), ['a', 'b', 'added']);
+      expect(rows.first.revision, BigInt.two);
+      expect(rows.first.deleted, isFalse);
+    },
+  );
+
+  test(
+    'continued changes to prefetched records retain the three-round fence',
+    () async {
+      final known = <String, BigInt>{'a': BigInt.two};
+      final source = _Source(
+        onPage: (_, _) => throw StateError('unexpected plain page'),
+        onRead: (id) async {
+          final revision = known[id]!;
+          known[id] = revision + BigInt.one;
+          return _record(id, revision);
+        },
+      );
+      await expectLater(
+        scanVersionedContent(
+          source,
+          knownRevisions: () => known,
+          pages: (
+            page: (cursor, limit) async => cursor.isNotEmpty
+                ? _terminal()
+                : (
+                    page: VersionedContentPage(ids: ['a'], nextCursor: 'a'),
+                    prefix: [_record('a', BigInt.one)],
+                  ),
+            read: (_) => throw StateError('unexpected suffix'),
+            publish: (_) {},
+          ),
+        ),
+        throwsStateError,
+      );
+      expect(source.calls, ['read:a', 'read:a', 'read:a']);
+    },
+  );
+
   test(
     'retains mixed formats, tombstones, and full unsigned u64 revisions',
     () async {

@@ -201,7 +201,17 @@ Future<Idea> _workspaceRecord(
 }
 
 Future<List<Idea>> _loadWorkspaceContent(RustWorkbench owner) async {
-  final scanned = await owner.loadVersioned();
+  // Only the supervised Windows desktop opts in. The initial limit=1
+  // admission probe and ordinary page requests retain their original wire.
+  final content = owner.versionedContent;
+  final scanned =
+      owner._nativeProcess != null &&
+          owner.channel is SupervisedWorkbenchChannel &&
+          Platform.isWindows &&
+          owner._qualification == null &&
+          content is NativeVersionedContent
+      ? await content._scanWorkspace()
+      : await owner.loadVersioned();
   final visible = <String, Idea>{};
   final revisions = <String, BigInt>{};
   void retain(Idea idea) {

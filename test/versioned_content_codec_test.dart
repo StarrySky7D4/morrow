@@ -14,6 +14,7 @@ Uint8List recordFrame(
   int formatVersion = 1,
   bool badDigest = false,
   String envelopeId = 'card-1',
+  String cardId = 'card-1',
   int? completeCount,
   int ambiguousCompletion = 2,
   BigInt? assetBytes,
@@ -30,7 +31,7 @@ Uint8List recordFrame(
   envelope.sourceRevisionBigInt = revision;
   envelope.revisionBigInt = revision;
   final card = envelope.initRecord();
-  card.id = 'card-1';
+  card.id = cardId;
   card.title = 'title';
   card.revisionBigInt = revision;
   card.formatVersion = formatVersion;
@@ -64,7 +65,7 @@ Uint8List recordFrame(
     second.legacyDuplicates = 2;
     final bytes = Uint8List.fromList([0x08, 0x01, 0xa2, 0x06, 0x01, 0xff]);
     final origin = card.initOrigin();
-    origin.cardId = 'card-1';
+    origin.cardId = cardId;
     origin.sourceRevisionBigInt = revision - BigInt.one;
     origin.sourceSha256 = Uint8List.fromList(sha256.convert(bytes).bytes);
     origin.migratorVersion = 1;
@@ -118,7 +119,109 @@ Uint8List commitFrame(
   return message.serialize();
 }
 
+Uint8List _prefix(List<(BigInt, Uint8List)> rows) {
+  final builder = BytesBuilder();
+  final header = ByteData(8)
+    ..setUint32(0, 0x4d565031, Endian.big)
+    ..setUint32(4, rows.length, Endian.little);
+  builder.add(header.buffer.asUint8List());
+  for (final (revision, frame) in rows) {
+    final entry = ByteData(12)
+      ..setUint32(0, revision.toUnsigned(32).toInt(), Endian.little)
+      ..setUint32(4, (revision >> 32).toInt(), Endian.little)
+      ..setUint32(8, frame.length, Endian.little);
+    builder.add(entry.buffer.asUint8List());
+    builder.add(frame);
+  }
+  return builder.takeBytes();
+}
+
 void main() {
+  test('MVP1 preserves mixed record order and exact unsigned revisions', () {
+    final maximum = VersionedContentCodec.maxU64;
+    final large = (BigInt.one << 63) + BigInt.from(17);
+    final bytes = _prefix([
+      (large, recordFrame(large)),
+      (
+        maximum,
+        recordFrame(maximum, formatVersion: 2, envelopeId: 'b', cardId: 'b'),
+      ),
+    ]);
+    const ids = ['card-1', 'b', 'uncovered'];
+    final records = VersionedContentCodec.decodePagePrefix(bytes, ids: ids);
+    expect(records.map((r) => r.id), ['card-1', 'b']);
+    expect(records.map((r) => r.revision), [large, maximum]);
+    expect(records.last.ambiguousCount, 1);
+    expect(VersionedContentCodec.decodePagePrefix(null, ids: ids), isEmpty);
+    expect(
+      VersionedContentCodec.decodePagePrefix(Uint8List(0), ids: ids),
+      isEmpty,
+    );
+    expect(
+      () => VersionedContentCodec.decodePagePrefix(bytes, ids: ['b', 'card-1']),
+      throwsFormatException,
+    );
+  });
+
+  test('MVP1 rejects bad framing and bad records anywhere in the prefix', () {
+    final revision = BigInt.from(3);
+    final first = (revision, recordFrame(revision));
+    final valid = _prefix([first]);
+    Uint8List change(int offset, int word) {
+      final bytes = Uint8List.fromList(valid);
+      ByteData.sublistView(bytes).setUint32(offset, word, Endian.little);
+      return bytes;
+    }
+
+    for (final bytes in [
+      Uint8List(7),
+      Uint8List.sublistView(valid, 0, 19),
+      Uint8List.sublistView(valid, 0, valid.length - 1),
+      Uint8List.fromList([...valid, 0]),
+      change(0, 0),
+      change(4, 0),
+      change(4, 3),
+      change(8, 0),
+      change(8, 4),
+      change(16, 0),
+      change(16, 0xffffffff),
+      _prefix([first, (revision, recordFrame(revision, envelopeId: 'b'))]),
+      _prefix([
+        first,
+        (
+          revision,
+          recordFrame(revision, envelopeId: 'b', cardId: 'b', badDigest: true),
+        ),
+      ]),
+      _prefix([(revision, planFrame(revision))]),
+    ]) {
+      expect(
+        () =>
+            VersionedContentCodec.decodePagePrefix(bytes, ids: ['card-1', 'b']),
+        throwsFormatException,
+      );
+    }
+  });
+
+  test('MVP1 enforces the 128-record prefix limit', () {
+    final ids = List.generate(129, (i) => 'id-$i');
+    final rows = [
+      for (final id in ids)
+        (BigInt.one, recordFrame(BigInt.one, envelopeId: id, cardId: id)),
+    ];
+    expect(
+      VersionedContentCodec.decodePagePrefix(
+        _prefix(rows.sublist(0, 128)),
+        ids: ids,
+      ),
+      hasLength(128),
+    );
+    expect(
+      () => VersionedContentCodec.decodePagePrefix(_prefix(rows), ids: ids),
+      throwsFormatException,
+    );
+  });
+
   test('exact u64 fields preserve the top bit and adjacent revisions', () {
     final top = BigInt.one << 63;
     final max = VersionedContentCodec.maxU64;

@@ -278,6 +278,58 @@ abstract final class VersionedContentCodec {
     return result;
   }
 
+  /// An optional prefix of the IDs in a PageVersioned reply. The envelope
+  /// for each row is exactly the one returned by ReadVersioned.
+  static List<VersionedContentRecord> decodePagePrefix(
+    Uint8List? bytes, {
+    required List<String> ids,
+  }) {
+    if (bytes == null || bytes.isEmpty) return const [];
+    if (bytes.length < 8 ||
+        bytes.length > 128 * 1024 ||
+        bytes[0] != 0x4d || // MVP1
+        bytes[1] != 0x56 ||
+        bytes[2] != 0x50 ||
+        bytes[3] != 0x31) {
+      throw const FormatException('Invalid versioned page prefix');
+    }
+    final view = ByteData.sublistView(bytes);
+    final count = view.getUint32(4, Endian.little);
+    if (count == 0 || count > 128 || count > ids.length) {
+      throw const FormatException('Invalid versioned page prefix count');
+    }
+    var offset = 8;
+    final records = <VersionedContentRecord>[];
+    for (var i = 0; i < count; i++) {
+      if (bytes.length - offset < 12) {
+        throw const FormatException('Truncated versioned page entry');
+      }
+      // Two exact halves also preserve revisions above 2^63 on the Dart VM.
+      final low = view.getUint32(offset, Endian.little);
+      final high = view.getUint32(offset + 4, Endian.little);
+      final revision = (BigInt.from(high) << 32) | BigInt.from(low);
+      final length = view.getUint32(offset + 8, Endian.little);
+      offset += 12;
+      if (revision == BigInt.zero ||
+          length < 8 ||
+          length > bytes.length - offset) {
+        throw const FormatException('Invalid versioned page entry');
+      }
+      records.add(
+        decodeRecord(
+          Uint8List.sublistView(bytes, offset, offset + length),
+          id: ids[i],
+          outerRevision: revision,
+        ),
+      );
+      offset += length;
+    }
+    if (offset != bytes.length) {
+      throw const FormatException('Trailing versioned page bytes');
+    }
+    return List.unmodifiable(records);
+  }
+
   static TasksMigrationPlan decodePlan(
     Uint8List bytes, {
     required String id,

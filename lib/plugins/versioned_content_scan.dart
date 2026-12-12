@@ -59,6 +59,100 @@ final class VersionedQueryCollector {
   }
 }
 
+typedef VersionedScanPage = ({
+  VersionedContentPage page,
+  List<VersionedContentRecord> prefix,
+});
+
+/// Opt-in workspace reader. Neither read publishes versions or tombstones.
+/// `publish` receives a complete page only after IDs, cursor, prefix and
+/// all missing rows have been checked. The normal single-read API stays live
+/// for the final revision fence.
+typedef VersionedScanPages = ({
+  Future<VersionedScanPage> Function(String cursor, int limit) page,
+  Future<VersionedContentRecord> Function(String id) read,
+  void Function(List<VersionedContentRecord> rows) publish,
+});
+
+/// Both the old and new desktop hosts explicitly write the ID list and
+/// physical cursor, including on the empty terminal page. A missing pointer
+/// must never turn a truncated scan into a successful empty page.
+VersionedContentPage decodeVersionedPageHeader({
+  required Iterable<String?>? ids,
+  required String? cursor,
+  required int limit,
+  required bool records,
+  required BigInt revision,
+  required int uiCode,
+}) {
+  if (records &&
+      (ids == null ||
+          cursor == null ||
+          revision != BigInt.zero ||
+          uiCode != 0)) {
+    throw const FormatException('Invalid versioned scan page header');
+  }
+  final seen = <String>{};
+  for (final id in ids ?? const <String?>[]) {
+    if (id == null || id.isEmpty || !seen.add(id)) {
+      throw const FormatException('Invalid versioned page ID');
+    }
+    if (seen.length > limit) {
+      throw const FormatException('Versioned page exceeds limit');
+    }
+  }
+  return VersionedContentPage(ids: seen.toList(), nextCursor: cursor ?? '');
+}
+
+List<int> _identityBytes(String id) {
+  if (id.isEmpty || id.length > 256) {
+    throw const FormatException('Invalid workspace scan identity');
+  }
+  final bytes = utf8.encode(id);
+  if (bytes.length > 256 ||
+      id.runes.any(
+        (c) =>
+            c < 32 ||
+            (c >= 127 && c <= 159) ||
+            c == 47 ||
+            c == 92 ||
+            c == 58 ||
+            (c >= 0xd800 && c <= 0xdfff),
+      )) {
+    throw const FormatException('Invalid workspace scan identity');
+  }
+  return bytes;
+}
+
+int _compareBytes(List<int> a, List<int> b) {
+  for (var i = 0; i < a.length && i < b.length; i++) {
+    if (a[i] != b[i]) return a[i].compareTo(b[i]);
+  }
+  return a.length.compareTo(b.length);
+}
+
+void _checkPhysicalPage(VersionedContentPage page, String cursor) {
+  if (page.ids.length > 128 ||
+      (page.ids.isNotEmpty && page.nextCursor.isEmpty)) {
+    throw const FormatException('Invalid workspace scan boundary');
+  }
+  if (page.nextCursor.isEmpty) return;
+  // SQLite orders physical IDs by UTF-8 bytes, not Dart UTF-16 code units.
+  // Non-idea rows may advance the cursor beyond the last visible ID.
+  var previous = cursor.isEmpty ? const <int>[] : utf8.encode(cursor);
+  for (final id in page.ids) {
+    final current = _identityBytes(id);
+    if (_compareBytes(previous, current) >= 0) {
+      throw const FormatException('Invalid workspace ID order');
+    }
+    previous = current;
+  }
+  final comparison = _compareBytes(previous, _identityBytes(page.nextCursor));
+  if (comparison > 0 || (comparison == 0 && page.ids.isEmpty)) {
+    throw const FormatException('Invalid workspace scan cursor');
+  }
+}
+
 /// Reads the entire typed content library without creating migration or edit intents.
 ///
 /// [knownRevisions] is a synchronous snapshot of revisions observed by another
@@ -68,6 +162,7 @@ Future<List<VersionedContentRecord>> scanVersionedContent(
   VersionedContentControl content, {
   Map<String, BigInt> Function()? knownRevisions,
   int pageLimit = 128,
+  VersionedScanPages? pages,
 }) async {
   if (pageLimit < 1 || pageLimit > 4096) {
     throw const FormatException('Invalid versioned scan page limit');
@@ -84,8 +179,7 @@ Future<List<VersionedContentRecord>> scanVersionedContent(
     }
   }
 
-  Future<void> readInto(String id) async {
-    final record = await content.read(id);
+  void retain(String id, VersionedContentRecord record) {
     if (record.id != id) {
       throw const FormatException('Versioned read returned a different ID');
     }
@@ -101,20 +195,35 @@ Future<List<VersionedContentRecord>> scanVersionedContent(
   }
 
   while (true) {
-    final page = await content.page(cursor: cursor, limit: pageLimit);
+    final batch = pages == null ? null : await pages.page(cursor, pageLimit);
+    final page =
+        batch?.page ?? await content.page(cursor: cursor, limit: pageLimit);
+    final prefix = batch?.prefix ?? const <VersionedContentRecord>[];
     if (page.ids.length > pageLimit) {
       throw const FormatException('Versioned page exceeds requested limit');
+    }
+    if (prefix.length > page.ids.length || prefix.length > 128) {
+      throw const FormatException('Versioned page prefix exceeds limit');
+    }
+    if (batch != null) _checkPhysicalPage(page, cursor);
+    if (page.nextCursor.isNotEmpty && !seenCursors.add(page.nextCursor)) {
+      throw StateError('Versioned page cursor cycle');
     }
     for (final id in page.ids) {
       if (id.isEmpty || !seenIds.add(id)) {
         throw const FormatException('Duplicate or empty versioned page ID');
       }
-      await readInto(id);
     }
+    for (var i = 0; i < prefix.length; i++) {
+      retain(page.ids[i], prefix[i]);
+    }
+    for (var i = prefix.length; i < page.ids.length; i++) {
+      final id = page.ids[i];
+      retain(id, await (pages == null ? content.read(id) : pages.read(id)));
+    }
+    pages?.publish([for (final id in page.ids) records[id]!]);
+    // A page can contain only non-idea cards and still advance the cursor.
     if (page.nextCursor.isEmpty) break;
-    if (!seenCursors.add(page.nextCursor)) {
-      throw StateError('Versioned page cursor cycle');
-    }
     cursor = page.nextCursor;
   }
 
@@ -135,7 +244,7 @@ Future<List<VersionedContentRecord>> scanVersionedContent(
       for (final entry in known.entries) {
         final scanned = records[entry.key];
         if (scanned != null && scanned.revision >= entry.value) continue;
-        await readInto(entry.key);
+        retain(entry.key, await content.read(entry.key));
       }
       // The provider is synchronous. Nothing can interleave between this
       // comparison and returning the immutable snapshot.
