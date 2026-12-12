@@ -57,7 +57,13 @@ abstract class BuildMorrowAndroidCore extends DefaultTask {
                 .tokenize(' ').join(flagSeparator)
         }
         // A linked dependency can produce its own cdylib. It needs the same Android linker target.
-        def rustFlags = [inheritedFlags, "-Clink-arg=${clangArgument}"].findAll { it }.join(flagSeparator)
+        def linkFlags = [inheritedFlags]
+        if (target == 'aarch64-linux-android') {
+            linkFlags.addAll(['-C', 'link-arg=-Wl,-z,max-page-size=16384',
+                '-C', 'link-arg=-Wl,-z,common-page-size=16384'])
+        }
+        linkFlags.add("-Clink-arg=${clangArgument}")
+        def rustFlags = linkFlags.findAll { it }.join(flagSeparator)
         def libraries = ['core': 'libmorrow_core.so', 'android_host': 'libmorrow_android_host.so']
         def bundledModules = [:]
         if (embeddedWorkbench.get()) {

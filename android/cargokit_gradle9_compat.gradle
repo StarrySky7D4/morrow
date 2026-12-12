@@ -7,9 +7,43 @@ abstract class CargokitExecServices {
     abstract ExecOperations getExecOperations()
 }
 
+// The pinned Irondash 0.5.5 ARM64 binary has 4 KiB LOAD segments. Rust
+// previews already require Cargo, so relink its dependency-free crate with
+// the app's NDK. Only replace the build output, never the signed cache.
+def rebuildIrondash = { task, ExecOperations operations ->
+    def crate = task.project.file('rust')
+    def output = new File(task.buildDir, 'morrow-16k')
+    def toolchains = new File(task.sdkDirectory, "ndk/${task.ndkVersion}/toolchains/llvm/prebuilt")
+    def suffix = System.getProperty('os.name').startsWith('Windows') ? '.exe' : ''
+    def clang = toolchains.listFiles()?.collect { new File(it, "bin/clang${suffix}") }?.findAll { it.isFile() }
+    if (clang?.size() != 1) {
+        throw new GradleException("Expected one installed NDK LLVM toolchain in ${toolchains}.")
+    }
+    def triple = 'aarch64-linux-android'
+    operations.exec {
+        workingDir crate
+        environment 'CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER', clang.first().absolutePath
+        commandLine 'cargo', 'rustc', '--offline', '--locked', '--release', '--lib',
+            '--target-dir', output.absolutePath, '--target', triple, '--',
+            '-C', "link-arg=--target=${triple}${task.minSdkVersion}".toString(),
+            '-C', 'link-arg=-Wl,-z,max-page-size=16384',
+            '-C', 'link-arg=-Wl,-z,common-page-size=16384'
+    }
+    def name = 'libirondash_engine_context_native.so'
+    java.nio.file.Files.copy(new File(output, "${triple}/release/${name}").toPath(),
+        new File(task.outputDir, "arm64-v8a/${name}").toPath(),
+        java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    task.logger.lifecycle('Built 16 KiB ARM64 Irondash from the locked Flutter plugin source.')
+}
+
 // Cargokit bundled by these pinned plugins still calls Project.exec, removed in
 // Gradle 9. Keep this bridge local until both plugins migrate to ExecOperations.
 if (GradleVersion.current() >= GradleVersion.version('9.0')) {
+    def entry = providers.gradleProperty('target').orNull
+    def flutterProject = rootProject.projectDir.parentFile
+    def arm64Core = providers.gradleProperty('target-platform').orNull == 'android-arm64' &&
+        entry && flutterProject.toPath().resolve(entry).toFile().canonicalFile ==
+            new File(flutterProject, 'lib/main_android_core.dart').canonicalFile
     subprojects { target ->
         if (target.name in ['irondash_engine_context', 'super_native_extensions']) {
             def operations = target.objects.newInstance(CargokitExecServices).execOperations
@@ -28,6 +62,11 @@ if (GradleVersion.current() >= GradleVersion.version('9.0')) {
             })
             target.tasks.configureEach { task ->
                 if (task.name.startsWith('cargokitCargoBuild')) {
+                    if (arm64Core && target.name == 'irondash_engine_context') {
+                        task.inputs.dir(target.file('rust/src'))
+                        task.inputs.files(target.file('rust/Cargo.toml'), target.file('rust/Cargo.lock'))
+                        task.doLast { rebuildIrondash(task, operations) }
+                    }
                     task.doFirst {
                         // The Windows launcher writes here before running pub get.
                         new File(task.buildDir, 'build_tool/.dart_tool').mkdirs()
