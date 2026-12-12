@@ -241,16 +241,16 @@ impl Part {
             previous_sha256: previous.to_vec(),
         };
         let raw = value.encode_to_vec();
-        let container = pack(PART_MAGIC, &raw)?;
+        let (container, digest) = pack(PART_MAGIC, &raw)?;
         Ok(Self {
             value,
-            digest: sha(&raw),
+            digest,
             raw,
             container,
         })
     }
     pub fn decode(container: &[u8]) -> Result<Self> {
-        let raw = unpack(PART_MAGIC, container)?;
+        let (raw, digest) = unpack(PART_MAGIC, container)?;
         preflight(&raw, Kind::Part)?;
         let value = proto::Part::decode(raw.as_slice()).map_err(|_| Error::Integrity)?;
         if value.schema_version != 1 {
@@ -265,7 +265,7 @@ impl Part {
         }
         Ok(Self {
             value,
-            digest: sha(&raw),
+            digest,
             raw,
             container: container.to_vec(),
         })
@@ -391,24 +391,24 @@ impl Manifest {
     fn from_value(value: proto::Manifest) -> Result<Self> {
         let plan = Self::validate(&value)?;
         let raw = value.encode_to_vec();
-        let container = pack(MANIFEST_MAGIC, &raw)?;
+        let (container, digest) = pack(MANIFEST_MAGIC, &raw)?;
         Ok(Self {
             value,
             plan,
-            digest: sha(&raw),
+            digest,
             raw,
             container,
         })
     }
     pub fn decode(container: &[u8]) -> Result<Self> {
-        let raw = unpack(MANIFEST_MAGIC, container)?;
+        let (raw, digest) = unpack(MANIFEST_MAGIC, container)?;
         preflight(&raw, Kind::Manifest)?;
         let value = proto::Manifest::decode(raw.as_slice()).map_err(|_| Error::Integrity)?;
         let plan = Self::validate(&value)?;
         Ok(Self {
             value,
             plan,
-            digest: sha(&raw),
+            digest,
             raw,
             container: container.to_vec(),
         })
@@ -504,7 +504,7 @@ fn preflight(mut raw: &[u8], kind: Kind) -> Result<()> {
     }
     Ok(())
 }
-fn pack(magic: &[u8; 8], raw: &[u8]) -> Result<Vec<u8>> {
+fn pack(magic: &[u8; 8], raw: &[u8]) -> Result<(Vec<u8>, [u8; 32])> {
     if raw.len() > MAX_RAW_BYTES {
         return Err(Error::Limit);
     }
@@ -514,14 +514,15 @@ fn pack(magic: &[u8; 8], raw: &[u8]) -> Result<Vec<u8>> {
     out.extend_from_slice(&1u16.to_le_bytes());
     out.extend_from_slice(&(raw.len() as u32).to_le_bytes());
     out.extend_from_slice(&(packed.len() as u32).to_le_bytes());
-    out.extend_from_slice(&sha(raw));
+    let digest = sha(raw);
+    out.extend_from_slice(&digest);
     out.extend_from_slice(&packed);
     if out.len() > MAX_CONTAINER_BYTES {
         return Err(Error::Limit);
     }
-    Ok(out)
+    Ok((out, digest))
 }
-fn unpack(magic: &[u8; 8], container: &[u8]) -> Result<Vec<u8>> {
+fn unpack(magic: &[u8; 8], container: &[u8]) -> Result<(Vec<u8>, [u8; 32])> {
     if container.len() > MAX_CONTAINER_BYTES {
         return Err(Error::Limit);
     }
@@ -544,8 +545,94 @@ fn unpack(magic: &[u8; 8], container: &[u8]) -> Result<Vec<u8>> {
     let mut raw = vec![0; len];
     let actual = lz4_flex::block::decompress_into(&container[50..], &mut raw)
         .map_err(|_| Error::Integrity)?;
-    if actual != len || container[18..50] != sha(&raw) {
+    if actual != len {
         return Err(Error::Integrity);
     }
-    Ok(raw)
+    // The chain uses the exact protobuf bytes, including unknown fields.
+    let digest = sha(&raw);
+    if container[18..50] != digest {
+        return Err(Error::Integrity);
+    }
+    Ok((raw, digest))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{envelope, read_capture::State};
+
+    #[test]
+    fn chain_and_capture_digests_match_original_bytes_and_reject_forged_headers() {
+        let plan = Plan {
+            operation_id: "query".into(),
+            subject: "cards".into(),
+            request_type: "test.request".into(),
+            request: b"request".to_vec(),
+            response_type: "test.response".into(),
+            budget: Budget::default(),
+        };
+        let state = State::new(&plan, "context", b"snapshot", [1; 32]).unwrap();
+        let initial = Manifest::for_capture(&plan, state.binding()).unwrap();
+        let part = Part::new(0, "test.bytes", b"payload", initial.initial_chain()).unwrap();
+        let manifest = initial.append(&part).unwrap();
+        assert_eq!(manifest.status().chain_sha256, sha(part.raw()));
+        assert_eq!(
+            part.container(),
+            envelope::pack(PART_MAGIC, part.raw(), MAX_RAW_BYTES).unwrap()
+        );
+        assert_eq!(
+            manifest.container(),
+            envelope::pack(MANIFEST_MAGIC, manifest.raw(), MAX_RAW_BYTES).unwrap()
+        );
+
+        let mut encoded = part.container().to_vec();
+        assert_eq!(Part::decode(&encoded).unwrap().digest(), sha(part.raw()));
+        encoded[18] ^= 1;
+        assert_eq!(Part::decode(&encoded).unwrap_err(), Error::Integrity);
+
+        let mut encoded = manifest.container().to_vec();
+        let decoded = Manifest::decode(&encoded).unwrap();
+        assert_eq!(decoded.digest(), sha(manifest.raw()));
+        assert_eq!(decoded.digest(), manifest.digest());
+        encoded[49] ^= 1;
+        assert_eq!(Manifest::decode(&encoded).unwrap_err(), Error::Integrity);
+
+        let mut encoded = state.container().to_vec();
+        assert_eq!(State::decode(&encoded).unwrap().digest(), sha(state.raw()));
+        encoded[18] ^= 1;
+        assert_eq!(State::decode(&encoded).unwrap_err(), Error::Integrity);
+    }
+
+    #[test]
+    fn part_digest_includes_unknown_fields_and_is_independent_of_data_digest() {
+        let part = Part::new(0, "test.bytes", b"payload", [2; 32]).unwrap();
+        let mut raw = part.raw().to_vec();
+        raw.extend_from_slice(&[0xa0, 0x06, 42]); // Unknown varint field 100.
+        let encoded = envelope::pack(PART_MAGIC, &raw, MAX_RAW_BYTES).unwrap();
+        let decoded = Part::decode(&encoded).unwrap();
+        assert_eq!(decoded.digest(), sha(&raw));
+        assert_ne!(decoded.digest(), part.digest());
+        assert_eq!(decoded.data(), part.data());
+
+        let mut value = part.value;
+        value.data[0] ^= 1;
+        let repacked = envelope::pack(PART_MAGIC, &value.encode_to_vec(), MAX_RAW_BYTES).unwrap();
+        assert_eq!(Part::decode(&repacked).unwrap_err(), Error::Integrity);
+    }
+
+    #[test]
+    fn part_header_is_verified_before_protobuf_version() {
+        let mut encoded = envelope::pack(PART_MAGIC, &[8, 2], MAX_RAW_BYTES).unwrap();
+        assert_eq!(
+            Part::decode(&encoded).unwrap_err(),
+            Error::UnsupportedVersion
+        );
+        encoded[18] ^= 1;
+        assert_eq!(Part::decode(&encoded).unwrap_err(), Error::Integrity);
+        encoded[8] = 2;
+        assert_eq!(
+            Part::decode(&encoded).unwrap_err(),
+            Error::UnsupportedVersion
+        );
+    }
 }

@@ -244,7 +244,8 @@ impl State {
         })
     }
     pub fn decode(container: &[u8]) -> Result<Self> {
-        let raw = crate::envelope::unpack(MAGIC, container, MAX_RAW_BYTES)?;
+        let (raw, digest) =
+            crate::envelope::unpack_with_digest(MAGIC, container, MAX_RAW_BYTES, None)?;
         preflight(&raw)?;
         let value = proto::State::decode(raw.as_slice()).map_err(|_| Error::Integrity)?;
         let plan = Self::validate(&value)?;
@@ -254,7 +255,7 @@ impl State {
         Ok(Self {
             value,
             plan,
-            digest: Sha256::digest(&raw).into(),
+            digest,
             raw,
             container: container.into(),
         })
