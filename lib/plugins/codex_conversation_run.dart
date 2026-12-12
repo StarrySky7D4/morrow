@@ -146,6 +146,7 @@ class CodexConversationRun {
         final body = {
           'model': model,
           'stream': true,
+          if (chat && config.disableThinking) 'reasoning_effort': 'none',
           if (chat)
             'messages': transcript
           else ...{

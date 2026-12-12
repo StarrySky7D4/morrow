@@ -305,7 +305,11 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
       hits++;
       final body = await utf8.decoder.bind(request).join();
       if (request.method != 'POST' ||
-          request.uri.path != '/v1/responses' ||
+          !const {
+            '/v1/responses',
+            '/limit',
+            '/deadline',
+          }.contains(request.uri.path) ||
           body != '{"model":"morrow-fixture"}' ||
           request.headers.value(HttpHeaders.authorizationHeader) !=
               'Bearer morrow-android-credential-qualification-replaced') {
@@ -314,8 +318,20 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
         return;
       }
       final response = request.response;
+      // Leave this request open until the client deadline, then close it with
+      // the fixture server. The host must not infer that the POST was undone.
+      if (request.uri.path == '/deadline') return;
       response.headers.contentType = ContentType('text', 'event-stream');
       response.bufferOutput = false;
+      if (request.uri.path == '/limit') {
+        try {
+          response.add(Uint8List(endpoint.policy.maxResponseBytes + 1));
+          await response.close();
+        } on SocketException {
+          // The client can close as soon as the size limit is exceeded.
+        }
+        return;
+      }
       response.write(first);
       await response.flush();
       await finish.future;
@@ -324,7 +340,7 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
     });
     try {
       final random = Random.secure();
-      final request = HttpTaskRequest(
+      HttpTaskRequest attempt(String path, int timeoutMs) => HttpTaskRequest(
         submission: Uint8List.fromList(
           List.generate(32, (_) => random.nextInt(256)),
         ),
@@ -333,7 +349,7 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
         packageDigest: transport.digest,
         registryRevision: catalog.revision,
         method: 'POST',
-        target: '/v1/responses',
+        target: path,
         headers: [
           HttpTaskHeader(
             name: 'accept',
@@ -341,8 +357,9 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
           ),
         ],
         body: Uint8List.fromList(utf8.encode('{"model":"morrow-fixture"}')),
-        timeoutMs: 5000,
+        timeoutMs: timeoutMs,
       );
+      final request = attempt('/v1/responses', 5000);
       final started = await host.startHttp(request);
       final key = started.key!;
       final deadline = Stopwatch()..start();
@@ -389,6 +406,37 @@ class _AndroidWorkbenchPreviewState extends State<AndroidWorkbenchPreview> {
         throw StateError('Android HTTP replay was not rejected');
       }
       debugPrint('Morrow Android authorized HTTP and live SSE verified.');
+      for (final (path, timeout, expected) in [
+        ('/limit', 5000, IoExecutionFault.limits),
+        ('/deadline', 1000, IoExecutionFault.deadline),
+      ]) {
+        final previousHits = hits;
+        final attemptRequest = attempt(path, timeout);
+        final task = await host.startHttp(attemptRequest);
+        final taskKey = task.key!;
+        final timer = Stopwatch()..start();
+        while ((await host.pollIo(taskKey)).exit == null &&
+            timer.elapsed < const Duration(seconds: 7)) {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+        final reply = await host.readIo(taskKey);
+        final failed = reply.result;
+        if (reply.snapshot.exit == null ||
+            !listEquals(reply.snapshot.submission, attemptRequest.submission) ||
+            !listEquals(reply.snapshot.key, taskKey) ||
+            failed == null ||
+            !failed.unknown ||
+            failed.cancelled ||
+            failed.executionFault != expected ||
+            failed.http != null ||
+            hits != previousHits + 1) {
+          throw StateError('Android HTTP fault verification failed for $path');
+        }
+        await host.acknowledgeIo(taskKey);
+      }
+      debugPrint(
+        'Morrow Android HTTP limits and deadline verified with unknown delivery.',
+      );
     } finally {
       if (!finish.isCompleted) finish.complete();
       await server.close(force: true);

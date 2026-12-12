@@ -32,6 +32,7 @@ class _CodexConnectionDialogState extends State<CodexConnectionDialog> {
   late bool login =
       widget.androidFiles == null && widget.connection.subscription;
   late CodexApi api = widget.connection.api;
+  late bool disableThinking = widget.connection.disableThinking;
   final secret = TextEditingController();
   late final url = TextEditingController(text: widget.connection.url);
   late final model = TextEditingController(text: widget.connection.model);
@@ -58,6 +59,10 @@ class _CodexConnectionDialogState extends State<CodexConnectionDialog> {
     if (ref == null) return;
     setState(() {
       selected = ref;
+      disableThinking =
+          ref.isNotEmpty &&
+          ref == widget.connection.reference &&
+          widget.connection.disableThinking;
       secret.clear();
       error = '';
       if (ref.isEmpty) {
@@ -67,9 +72,12 @@ class _CodexConnectionDialogState extends State<CodexConnectionDialog> {
       final endpoint = widget.endpoints.singleWhere(
         (e) => CodexConnection.ref(e) == ref,
       );
-      url.text = ref == widget.connection.reference
-          ? widget.connection.url
-          : endpoint.policy.origin;
+      if (ref == widget.connection.reference) {
+        url.text = widget.connection.url;
+        api = widget.connection.api;
+      } else {
+        url.text = endpoint.policy.origin;
+      }
     });
   }
 
@@ -118,6 +126,10 @@ class _CodexConnectionDialogState extends State<CodexConnectionDialog> {
           url: address.origin + address.target,
           model: name,
           api: address.api,
+          disableThinking:
+              widget.androidFiles != null &&
+              address.api == CodexApi.chat &&
+              disableThinking,
         );
       }
       await next.save(widget.library, androidFiles: widget.androidFiles);
@@ -245,7 +257,12 @@ class _CodexConnectionDialogState extends State<CodexConnectionDialog> {
                     onChanged: (v) {
                       try {
                         final inferred = CodexAddress.parse(v, api).api;
-                        if (inferred != api) setState(() => api = inferred);
+                        if (inferred != api) {
+                          setState(() {
+                            api = inferred;
+                            disableThinking = false;
+                          });
+                        }
                       } on FormatException {
                         /* Keep partial text while editing. */
                       }
@@ -283,6 +300,7 @@ class _CodexConnectionDialogState extends State<CodexConnectionDialog> {
                                   break;
                                 }
                               }
+                              if (api != v) disableThinking = false;
                               api = v;
                             });
                           },
@@ -317,6 +335,24 @@ class _CodexConnectionDialogState extends State<CodexConnectionDialog> {
                             ),
                     ),
                   ),
+                  if (widget.androidFiles != null && api == CodexApi.chat)
+                    SwitchListTile(
+                      key: const ValueKey('codex-disable-thinking'),
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        t('请求关闭思考输出', 'Ask the model to skip thinking'),
+                      ),
+                      subtitle: Text(
+                        t(
+                          '仅在此连接的模型支持 reasoning_effort=none 时启用，可减少流式回复的数据量。',
+                          'Use only if this connection supports reasoning_effort=none. This can reduce streamed data.',
+                        ),
+                      ),
+                      value: disableThinking,
+                      onChanged: busy
+                          ? null
+                          : (v) => setState(() => disableThinking = v),
+                    ),
                   const SizedBox(height: 12),
                   Text(
                     t(

@@ -385,6 +385,9 @@ final class CodexAssist {
   }
 }
 
+/// The host knows why it stopped waiting, not whether the provider ran the request.
+enum CodexTransferFailure implements Exception { limit, deadline }
+
 final class CodexRequest {
   CodexRequest(this.io);
   final WorkbenchIoTaskControl io;
@@ -561,10 +564,21 @@ final class CodexRequest {
       final result = read.result;
       readTerminal = result != null;
       if (!listEquals(read.snapshot.key, key) ||
+          !listEquals(read.snapshot.submission, identity) ||
           result == null ||
           _cancelled ||
-          result.cancelled ||
-          result.unknown ||
+          result.cancelled) {
+        throw StateError('Unconfirmed request outcome');
+      }
+      if (result.unknown && result.http == null) {
+        if (result.executionFault == IoExecutionFault.limits) {
+          throw CodexTransferFailure.limit;
+        }
+        if (result.executionFault == IoExecutionFault.deadline) {
+          throw CodexTransferFailure.deadline;
+        }
+      }
+      if (result.unknown ||
           result.exitCode != 0 ||
           result.executionFault != IoExecutionFault.none ||
           result.http?.status != IoHttpStatus.completed) {

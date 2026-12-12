@@ -105,7 +105,6 @@ fn io_result_reply(
     value: &morrow_plugin_runtime::io_jobs::JobReport,
     mut out: wire::io_result::Builder<'_>,
 ) -> Result<()> {
-    use morrow_plugin_runtime::Fault;
     out.set_present(true);
     out.set_cancelled(value.cancelled);
     out.set_unknown(value.unknown);
@@ -113,22 +112,28 @@ fn io_result_reply(
     out.set_charged_bytes(value.bytes);
     match &value.task.execution.outcome {
         Ok(code) => out.set_exit_code(*code),
-        Err(fault) => out.set_execution_fault(match fault {
-            Fault::TaskProtocol => 1,
-            Fault::Deadline => 2,
-            Fault::PackageBinding => 3,
-            Fault::InactiveConnection => 4,
-            Fault::InvalidModule => 5,
-            Fault::UnsupportedAbi => 6,
-            Fault::Limits => 7,
-            Fault::Cancelled => 8,
-            Fault::Trap => 9,
-        }),
+        Err(fault) => out.set_execution_fault(io_fault(fault)),
     }
     if let Some(http) = &value.http_response {
         http_outcome_reply(http, out)?;
     }
     Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn io_fault(fault: &morrow_plugin_runtime::Fault) -> u16 {
+    use morrow_plugin_runtime::Fault;
+    match fault {
+        Fault::TaskProtocol => 1,
+        Fault::Deadline => 2,
+        Fault::PackageBinding => 3,
+        Fault::InactiveConnection => 4,
+        Fault::InvalidModule => 5,
+        Fault::UnsupportedAbi => 6,
+        Fault::Limits => 7,
+        Fault::Cancelled => 8,
+        Fault::Trap => 9,
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -349,13 +354,16 @@ fn android_http_reply(
                     }
                 }
                 wire::Action::IoRead => {
-                    if let Some((outcome, cancelled)) = host.android_http.read(key)? {
+                    if let Some(read) = host.android_http.read(key)? {
                         let mut result = out.reborrow().init_io_result();
                         result.set_present(true);
-                        result.set_cancelled(cancelled);
-                        result.set_unknown(outcome.is_none());
+                        result.set_cancelled(read.cancelled);
+                        result.set_unknown(read.outcome.is_none());
+                        if let Some(fault) = &read.fault {
+                            result.set_execution_fault(io_fault(fault));
+                        }
                         result.set_calls(1);
-                        if let Some(outcome) = &outcome {
+                        if let Some(outcome) = &read.outcome {
                             http_outcome_reply(outcome, result)?;
                         }
                     }

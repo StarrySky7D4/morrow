@@ -9,8 +9,11 @@ use morrow_core::{
     io::{self, Header, HttpOutcome, HttpSubmission, Status},
     outbound_authority::proto::record::Kind,
 };
-use morrow_network_node::{HttpRequest, stored_http::android_client};
-use morrow_plugin_runtime::io_jobs::{JobError, Poll};
+use morrow_network_node::{Error as NetworkError, HttpRequest, stored_http::android_client};
+use morrow_plugin_runtime::{
+    Fault,
+    io_jobs::{JobError, Poll},
+};
 use std::{
     collections::BTreeSet,
     sync::{Arc, Mutex},
@@ -20,7 +23,7 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 const MAX_ATTEMPTS: usize = 512;
-type Worker = JoinHandle<Option<HttpOutcome>>;
+type Worker = JoinHandle<morrow_network_node::Result<HttpOutcome>>;
 
 #[derive(Default)]
 pub(crate) struct AndroidHttp {
@@ -37,7 +40,13 @@ struct Task {
     outcome: Option<HttpOutcome>,
     consumed: bool,
     interrupted: bool,
-    failed: bool,
+    failure: Option<NetworkError>,
+}
+
+pub(crate) struct HttpRead {
+    pub outcome: Option<HttpOutcome>,
+    pub cancelled: bool,
+    pub fault: Option<Fault>,
 }
 
 impl Drop for Task {
@@ -153,40 +162,39 @@ impl Workbench {
         let worker = thread::Builder::new()
             .name("morrow-android-http".into())
             .spawn(move || {
-                let execute = || -> Result<HttpOutcome> {
-                    let observe = |chunk: &[u8]| {
-                        if let Ok(mut bytes) = worker_preview.lock() {
-                            let take = chunk.len().min(io::MAX_PAYLOAD_BYTES - bytes.len());
-                            bytes.extend_from_slice(&chunk[..take]);
-                        }
-                    };
-                    let observer = stream.then_some(&observe as &(dyn Fn(&[u8]) + Send + Sync));
-                    let response = runtime
-                        .block_on(client.send_android(outbound, worker_cancel, observer))
-                        .map_err(|_| "Android HTTP delivery unconfirmed")?;
-                    let outcome = HttpOutcome {
-                        status: Status::Completed,
-                        http_status: response.status,
-                        headers: response
-                            .headers
-                            .into_iter()
-                            .map(|(name, value)| Header { name, value })
-                            .collect(),
-                        body: response.body,
-                    };
-                    io::validate_http_outcome(&outcome)?;
-                    let bytes = outcome.body.len()
-                        + outcome
-                            .headers
-                            .iter()
-                            .map(|h| h.name.len() + h.value.len())
-                            .sum::<usize>();
-                    if bytes as u64 > response_limit {
-                        return Err("Android HTTP response exceeded its frame limit".into());
+                let observe = |chunk: &[u8]| {
+                    if let Ok(mut bytes) = worker_preview.lock() {
+                        let take = chunk.len().min(io::MAX_PAYLOAD_BYTES - bytes.len());
+                        bytes.extend_from_slice(&chunk[..take]);
                     }
-                    Ok(outcome)
                 };
-                execute().ok()
+                let observer = stream.then_some(&observe as &(dyn Fn(&[u8]) + Send + Sync));
+                let response =
+                    runtime.block_on(client.send_android(outbound, worker_cancel, observer))?;
+                let outcome = HttpOutcome {
+                    status: Status::Completed,
+                    http_status: response.status,
+                    headers: response
+                        .headers
+                        .into_iter()
+                        .map(|(name, value)| Header { name, value })
+                        .collect(),
+                    body: response.body,
+                };
+                io::validate_http_outcome(&outcome).map_err(|error| match error {
+                    morrow_core::Error::Limit => NetworkError::Limit,
+                    _ => NetworkError::Invalid,
+                })?;
+                let bytes = outcome.body.len()
+                    + outcome
+                        .headers
+                        .iter()
+                        .map(|h| h.name.len() + h.value.len())
+                        .sum::<usize>();
+                if bytes as u64 > response_limit {
+                    return Err(NetworkError::Limit);
+                }
+                Ok(outcome)
             })?;
         self.android_http.task = Some(Task {
             key,
@@ -197,7 +205,7 @@ impl Workbench {
             outcome: None,
             consumed: false,
             interrupted: false,
-            failed: false,
+            failure: None,
         });
         Ok(())
     }
@@ -217,8 +225,10 @@ impl AndroidHttp {
             && let Some(worker) = task.worker.take()
         {
             match worker.join() {
-                Ok(Some(outcome)) if !task.interrupted => task.outcome = Some(outcome),
-                _ => task.failed = true,
+                _ if task.interrupted => task.failure = Some(NetworkError::Cancelled),
+                Ok(Ok(outcome)) => task.outcome = Some(outcome),
+                Ok(Err(error)) => task.failure = Some(error),
+                Err(_) => task.failure = Some(NetworkError::Closed),
             }
         }
     }
@@ -260,10 +270,10 @@ impl AndroidHttp {
                             Poll::Ready
                         },
                         Some(ExitStatus {
-                            execution: if task.failed {
-                                Err(JobError::Unavailable)
-                            } else {
-                                Ok(())
+                            execution: match task.failure {
+                                Some(NetworkError::Limit) => Err(JobError::Limit),
+                                Some(_) => Err(JobError::Unavailable),
+                                None => Ok(()),
                             },
                             disconnect: Ok(()),
                             maintenance: Ok(()),
@@ -287,7 +297,7 @@ impl AndroidHttp {
         let task = self.checked(key)?;
         if let Some(offset) = offset
             && !task.interrupted
-            && !task.failed
+            && task.failure.is_none()
             && let Ok(bytes) = task.preview.lock()
         {
             return Ok(bytes
@@ -301,13 +311,22 @@ impl AndroidHttp {
         Ok(vec![])
     }
 
-    pub(crate) fn read(&mut self, key: TaskKey) -> Result<Option<(Option<HttpOutcome>, bool)>> {
+    pub(crate) fn read(&mut self, key: TaskKey) -> Result<Option<HttpRead>> {
         let task = self.checked(key)?;
         if task.worker.is_some() || task.consumed {
             return Ok(None);
         }
         task.consumed = true;
-        Ok(Some((task.outcome.take(), task.interrupted)))
+        // Only the local stop reason is known. The remote effect remains unknown.
+        Ok(Some(HttpRead {
+            outcome: task.outcome.take(),
+            cancelled: task.interrupted,
+            fault: match task.failure {
+                Some(NetworkError::Limit) => Some(Fault::Limits),
+                Some(NetworkError::Timeout) => Some(Fault::Deadline),
+                _ => None,
+            },
+        }))
     }
 
     pub(crate) fn cancel(&mut self, key: TaskKey) -> Result<()> {

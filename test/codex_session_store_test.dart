@@ -29,6 +29,7 @@ void main() {
     final initial = await CodexConnection.load(null, androidFiles: first);
     expect(initial.subscription, isFalse);
     expect(initial.url, isEmpty);
+    expect(initial.disableThinking, isFalse);
 
     const connection = CodexConnection(
       subscription: false,
@@ -36,6 +37,7 @@ void main() {
       url: 'https://models.example.invalid/v1/chat/completions',
       model: 'library-model',
       api: CodexApi.chat,
+      disableThinking: true,
     );
     await connection.save(null, androidFiles: first);
     final reopened = await CodexConnection.load(
@@ -45,6 +47,22 @@ void main() {
     expect(reopened.reference, connection.reference);
     expect(reopened.model, connection.model);
     expect(reopened.api, CodexApi.chat);
+    expect(reopened.disableThinking, isTrue);
+    final old = (await first.read('connection'))!..remove('disableThinking');
+    await first.write('connection', old);
+    expect(
+      (await CodexConnection.load(null, androidFiles: first)).disableThinking,
+      isFalse,
+    );
+    await first.write('connection', {
+      ...old,
+      'api': 'responses',
+      'disableThinking': true,
+    });
+    expect(
+      (await CodexConnection.load(null, androidFiles: first)).disableThinking,
+      isFalse,
+    );
     expect((await CodexConnection.load(null, androidFiles: other)).url, isEmpty);
     expect((await CodexConnection.load(null)).model, 'desktop-model');
     await expectLater(

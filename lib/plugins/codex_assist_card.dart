@@ -471,6 +471,18 @@ class _CodexAssistCardState extends State<CodexAssistCard> {
   }
 
   String message(Object error) {
+    if (error == CodexTransferFailure.limit) {
+      return t(
+        '数据量超出连接上限，未能确认完整回复。可缩短问题或要求模型简短回答。本次请求未自动重发。',
+        'The connection reached its data limit. A complete reply could not be confirmed. Try a shorter question or ask for a brief reply. No automatic retry was made.',
+      );
+    }
+    if (error == CodexTransferFailure.deadline) {
+      return t(
+        '等待模型响应超时，服务可能仍在处理。本次请求未自动重发。',
+        'The request timed out. The service may still be processing it. No automatic retry was made.',
+      );
+    }
     final s = error.toString();
     if (s.contains('codex_missing')) {
       return t(

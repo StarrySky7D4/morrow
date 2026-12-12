@@ -77,6 +77,7 @@ class CodexConnection {
     this.url = '',
     this.model = '',
     this.api = CodexApi.responses,
+    this.disableThinking = false,
   });
   String get modelKey => subscription
       ? 'codex'
@@ -84,6 +85,7 @@ class CodexConnection {
   final bool subscription;
   final String reference, url, model;
   final CodexApi api;
+  final bool disableThinking;
   CodexConnection useLogin() => CodexConnection(
     subscription: true,
     reference: reference,
@@ -117,6 +119,10 @@ class CodexConnection {
       url: data['url'] as String,
       model: data['model'] as String,
       api: CodexApi.values.byName(data['api'] as String),
+      disableThinking:
+          androidFiles != null &&
+          data['api'] == CodexApi.chat.name &&
+          data['disableThinking'] == true,
     );
   }
 
@@ -130,6 +136,9 @@ class CodexConnection {
     };
     if (androidFiles != null) {
       if (subscription) throw StateError('Android requires an API connection');
+      if (api == CodexApi.chat && disableThinking) {
+        data['disableThinking'] = true;
+      }
       await androidFiles.write('connection', data);
       return;
     }
