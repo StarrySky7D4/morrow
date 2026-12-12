@@ -1,5 +1,61 @@
 # Android 构建
 
+## test.58 ARM64 工作台模拟器验证（2026-12-12）
+
+当前开发只使用 Android Emulator。源码为 `codex/android-continuation` 的 `1b1a3fc0df321dfa8db950b61c08335c45ca79f1`。普通工作台供交互使用，增加 `-AuditQualification` 后才会在独立资料库执行随包检查。两种构建默认都使用调试包名 `dev.starrysky7d4.daemon.preview`，请使用不同的 AVD 保存不同环境。
+
+```powershell
+rustup target add aarch64-linux-android wasm32-unknown-unknown
+./tool/build_android.ps1 -Architecture android-arm64 -WithRustCore -AndroidWorkbench
+./tool/build_android.ps1 -Architecture android-arm64 -WithRustCore -AndroidWorkbench -AuditQualification
+$apk = 'dist/morrow-0.1.9-test.58-android-arm64-debug-rust-core-workbench-preview-audit-qualification.apk'
+./tool/verify_android_workbench.ps1 -Serial emulator-5586 -PageSize 4096 -Apk $apk
+```
+
+用 `adb devices -l` 确认已启动的空白 AVD，按实际序列号替换示例。16 KiB 镜像使用 `-PageSize 16384`。脚本检查构建回执、包名、架构、ZIP 对齐和实际页大小，在安装前拒绝已有预览包的模拟器。它只观察本次启动的进程，分别核对首次创建和强停重开，保留应用数据和原有日志。两个 AVD 可依次复用同一 APK。
+
+构建沿用 Flutter 3.50.0、Dart 3.14.0、NDK `28.2.13676358` 和 Cap’n Proto 编译器。本机使用已准备好的 Flutter Maven、媒体、Cargokit 和 Cargo 缓存，跨盘构建增加 `-Offline -DisableKotlinIncremental` 和本机 Maven 初始化脚本。详见下文的[媒体预取](#预取-android-媒体库)。从 `1c2e703e` 起，ARM64 Rust 预览会用锁定的 Irondash 0.5.5 源码重新链接原生库，Gradle 同时为 Rust 核心、宿主和执行器设置 16 KiB 对齐。无需单独替换 Irondash，也不会覆写上游签名缓存。未启用 Rust 核心的旧入口仍保留原构建行为。
+
+### 产物和启动记录
+
+普通工作台和验证包均为 `0.1.9-test.58-preview`，版本码 2062，minSdk 24，targetSdk 36。两包均通过 APK v2 调试签名、`zipalign -c -P 16 4` 和 11 个 AArch64 ELF 的 `LOAD` 及 GNU RELRO 检查。[Android 页面大小说明](https://developer.android.com/guide/practices/page-sizes)
+
+| 包或模块 | SHA-256 |
+| --- | --- |
+| 验证包 `.preview` | `e665b339097e50a4d3f03655bc272badd75b7695f17ab0500a0211bd487d9d3d` |
+| 普通工作台，本机调试后缀 `.armflow` | `b397df52c3cf502480d7c609f6618c085e0bdddc97231b29e46f133ed507d64c` |
+| `morrow_codex_assist.wasm` | `6f36fa20cd80b4b4b659a5e9809b38000c7a0dfd481e186cff601c0f1bb80ded` |
+| `morrow_http_forward_plugin.wasm` | `b1bd7435f6d67d817462ec43ca0a728b0dcdc0c5bae7221ca55c87fd0fc2477e` |
+| `morrow_workbench_plugin.wasm` | `0c5910e01d1bbbebe148b409a20bb94741ad2ac8f0b8c683c6e048afec024ac6` |
+
+在两包的 `libmorrow_android_host.so` 中逐字节核对了这三个模块，`libmorrow_android_runner.so` 中也核对了 Codex 和工作台模块。普通包另用本机 Gradle 初始化脚本修改调试后缀，便于与验证包并存。
+
+启动环境均为 API 36 Google APIs x86_64 r7，使用 `libndk_translation.so`，包管理器选择 `arm64-v8a`。以下记录使用同一份验证包。
+
+| AVD | 实测页大小 | 进程与结果 |
+| --- | --- | --- |
+| `Morrow_API36_ps16k` | 16,384 字节 | PID 15076 创建通过，PID 16074 重开通过。宿主 UID 10216，两轮隔离 UID 为 99042–99060 和 99061–99068。 |
+| `Morrow_API36_clean4k` | 4,096 字节 | 两个 AVD 并行时，PID 3180 的第二次隔离调用在 `AndroidIsolatedRunner.exchange` 等待 15 秒后超时。保留原库并单独运行，PID 5915 重开通过，宿主 UID 10216，首次完成任务的隔离 UID 99003。 |
+| `Morrow_API36_verify4k` | 4,096 字节 | 在另一个空白 AVD 上使用上面的脚本。PID 3635 创建通过，PID 6458 重开通过。宿主 UID 10216，两轮隔离 UID 为 99001–99019 和 99020–99027，日志中共 27 次确认拒绝读取宿主私有文件及连接环回套接字。 |
+
+验证内容包含 Rust ABI、卡片写入与附件、版本化编辑和 TaskId、旧卡复制重试、隔离 Codex 转换和歌词、凭据、端点审批、HTTP 与实时 SSE、响应超限及超时。首次 16 KiB AVD 启动曾出现系统界面无响应，等待后恢复。4 KiB 并行运行中的超时保留为失败，未延长插件的执行期限。这里没有覆盖共享内存映射回收、多域调度、后台恢复和渠道发布验收，详见 [AND-01–06](ANDROID_PLUGIN_RUNTIME.md#5-and-0106-实施任务)。
+
+### Codex 长对话、传输限制和升级恢复
+
+Android 的 Chat Completions 连接新增「请求关闭思考输出」，默认关闭。模型支持时可主动启用，向提供方发送 `reasoning_effort=none`。关闭后省略该字段，Responses 和原有默认配置保持不变。[Ollama 接口说明](https://docs.ollama.com/api/openai-compatibility)
+
+以下交互在 16 KiB AVD 的前一份普通工作台包上完成，SHA-256 为 `5328cc272662c75f2a537bbe1873d84b4dfca384c9f8d63276858b20214d80d3`。
+
+- 环回服务返回 65,536 字节 SSE 时完整结束，65,537 字节时保留预览并提示数据超限。服务端等待 34 秒的用例触发 30 秒超时，界面提示服务可能仍在处理。两种失败都将远端结果保留为未知。另两次请求分别核对开关开启和关闭时的请求字段，五个用例均只收到一次 POST。
+- 通过 ADB 端口转发直连本机 Ollama 的 `qwen3:0.6b`，无中间程序改写请求。输入 18,878 字符，模型回复 452 字符，命中原文中段及末尾标记。首次抓取界面时键盘遮住部分内容，收起后核对了同一次回复。强停重开后问题和回复摘要一致，模型仅收到一次 POST。
+- 关闭开关后，在另一个合成会话中验证取消删除会保留草稿和记录，确认删除只移除选中会话。随后用表中 `.armflow` 包覆盖安装，PID 16724 恢复了原会话、两个标记和已关闭的开关。问题、回复及另外四条测试记录逐字核对一致，无额外请求。
+
+相关八个 Dart 文件静态分析通过。Codex 传输、会话存储、卡片、文档、界面及 HTTP 任务测试有 40 项通过，两个需要 Windows PDF 辅助程序或原生插件包的用例跳过。另有 16 项 Android 布局、共享界面、主题颜色及画布测试通过。
+
+### Windows 对照（2026-12-12）
+
+对照 [Windows test.58 预览](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.58-windows-prebuild.1) 的 `fb901c5b`，Android 工作台已在模拟器上验证 API 模型选择、长输入、流式回复、卡片与附件引用、会话管理和重启恢复。下文分别记录 45,531 字符的环回分页、各格式附件及本机模型的验证范围。Android 当前使用 API 连接，本轮没有使用桌面登录或远端提供方。[Windows 验收单 #3](https://github.com/StarrySky7D4/morrow/issues/3) 仍开放，SDK4700 的历史 ACK 保持 `Unknown`。
+
 ## 模拟器开发（2026-12-11）
 
 当前 Android 开发与日常验证使用 Android Emulator。Windows 上的开发 AVD 为 `Morrow_API36_x64`，系统镜像为 API 36 Google APIs x86_64（r7），页面大小为 4 KiB。模拟器使用 WHPX、4 GiB 数据分区和宿主 GLES。最初的 SwiftShader 配置下宿主进程退出，使用 `-gpu host -feature -Vulkan` 后完成启动复测。[Android Emulator 图形排错](https://developer.android.com/studio/run/emulator-troubleshooting)
@@ -116,7 +172,7 @@ Android 的 PDF 引用通过只读文件描述符把已导出的附件交给隔�
 
 在另一个会话中引用带合成核对标记的卡片。Qwen 实际发出 `morrow_read` 工具调用。Android 把引用卡片的内容作为工具结果提交到下一轮，模型回复中的标记与原卡片一致。
 
-### 当前 ARM64 工作台调试验证
+### ARM64 工作台调试验证（2026-12-11）
 
 从 `e656ac56` 离线编译了启用工作台和审计验证的 ARM64 APK。验证包使用独立应用 ID `dev.starrysky7d4.daemon.armqual`，版本码 `2062`。APK 的 SHA-256 为 `aab8ff7671e9874007900a265a276132899928da6f2d500cdfc6c638c66349e2`。APK v2 签名、ZIP 的 16 KiB 对齐及包内 11 个 AArch64 ELF 的 `LOAD`／GNU RELRO 检查均通过。Irondash 沿用锁定源码重建的 16 KiB ARM64 动态库。[Android 页面大小检查](https://developer.android.com/guide/practices/page-sizes)
 
@@ -140,11 +196,7 @@ APK 通过 API 36 x86_64 模拟器的 `libndk_translation.so` 安装，系统选
 上述调试包通过 `zipalign -c -P 16`，但其中 `irondash_engine_context` 0.5.5 的官方预编译库 `libirondash_engine_context_native.so` 的 ELF `LOAD` 段仅有 4 KiB 对齐。用同版锁定源码、Rust 1.95.0 和 NDK `28.2.13676358` 重新链接该库，目标为 `aarch64-linux-android24`，链接参数为 `-Wl,-z,max-page-size=16384` 和 `-Wl,-z,common-page-size=16384`。新库保留原有四个导出符号和 `libandroid.so` 动态依赖。本地 Gradle init 脚本将新库放进 ARM64 调试构建，沿用原构建的其余依赖。[Android 对齐检查](https://developer.android.com/guide/practices/page-sizes)
 
 - 本地候选包为 `dist/morrow-0.1.9-test.58-android-arm64-debug-16k-candidate.apk`，SHA-256 为 `fdd4a57065f68e7db72ef899ebc97f1e17bb28ba1c107bc0846022504eca630f`。候选包通过 APK v2 签名、ZIP 对齐及全部 8 个原生库的 `LOAD` 和 GNU RELRO 静态检查。逐条比较 APK 内的文件时，只有 Irondash ARM64 库的内容发生变化。
-- 原始调试包仍可用于基线对照。候选包使用本机临时 Gradle 配置，真机安装、冷启动和 16 KiB 设备运行均待验证。
-
-### Windows 对照（2026-12-11）
-
-GitHub 最新公开 Windows 应用预览仍是 `v0.1.9-test.58-windows-prebuild.1`，源码为 `fb901c5b`。发布记录涵盖模型选择、长输入、流式回复、引用卡片及附件和重启恢复会话。Windows 验收单仍开放，SDK4700 的历史 ACK 仍记为 `Unknown`。Android 工作台在模拟器上已验证随包 Rust 核心和经审计的内容宿主，Codex 界面在原生 x86_64 和转译 ARM64 模拟器上均有环回验证记录。ARM64 模拟器也通过了本机 Ollama 的真实推理验证，远端模型服务及 16 KiB 运行仍待核对。[Windows 预览](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.58-windows-prebuild.1) · [Windows 验收单](https://github.com/StarrySky7D4/morrow/issues/3) · [Android 实施顺序](ANDROID_PLUGIN_RUNTIME.md#5-and-0106-实施任务)
+- 原始调试包仍可用于基线对照。当时的候选包使用本机临时 Gradle 配置。12 月 12 日的 Rust 工作台构建已将相关对齐步骤纳入项目，验证结果见本文开头。
 
 ## test.58 接手检查（2026-12-05 至 12-06）
 
