@@ -6,7 +6,7 @@ use crate::{
 };
 use morrow_core::{
     dispatch::HostRuntime,
-    store::{AuditBindingState, EventBudget, Store},
+    store::{ActivationCandidate, AuditBindingState, EventBudget, Store},
 };
 use std::{
     fs::File,
@@ -119,7 +119,7 @@ pub(crate) fn locked_database(database: &Path) -> Result<(PathBuf, File)> {
 }
 impl Session {
     pub fn open(database: &Path, budget: EventBudget, mode: OpenMode) -> Result<Self> {
-        Self::open_impl(database, budget, mode, None)
+        Self::open_impl(database, budget, mode, None, None)
     }
     /// Compare the independently selected identity while holding the database lease,
     /// before migration/binding or any audited writable open.
@@ -128,15 +128,35 @@ impl Session {
         budget: EventBudget,
         expected: &TrustedLog,
     ) -> Result<Self> {
-        Self::open_impl(database, budget, OpenMode::Existing, Some(expected))
+        Self::open_impl(database, budget, OpenMode::Existing, Some(expected), None)
+    }
+    pub(crate) fn open_activation(
+        database: &Path,
+        expected: &TrustedLog,
+        candidate: ActivationCandidate,
+    ) -> Result<Self> {
+        Self::open_impl(
+            database,
+            EventBudget::default(),
+            OpenMode::Existing,
+            Some(expected),
+            Some(candidate),
+        )
     }
     fn open_impl(
         database: &Path,
         budget: EventBudget,
         mode: OpenMode,
         expected: Option<&TrustedLog>,
+        activation: Option<ActivationCandidate>,
     ) -> Result<Self> {
-        let (database, lease) = locked_database(database)?;
+        let (database, lease) = match locked_database(database) {
+            Err(SessionError::Busy) if let Some(candidate) = &activation => {
+                candidate.check_contention()?;
+                return Err(SessionError::Busy);
+            }
+            result => result?,
+        };
         let key_path = key_path(&database)?;
         if !database.try_exists()? {
             if key_path.try_exists()? {
@@ -188,8 +208,17 @@ impl Session {
                 return Err(SessionError::KeyMismatch);
             }
         }
-        let sealer = Sealer::new(key)?;
-        let store = Store::open_audited(&database, budget, false, sealer.trust())?;
+        let sealer = match Sealer::new(key) {
+            Err(crate::identity::LeaseError::Busy) if let Some(candidate) = &activation => {
+                candidate.check_contention()?;
+                return Err(SessionError::IdentityBusy);
+            }
+            result => result?,
+        };
+        let store = match activation {
+            Some(candidate) => candidate.open(&database, budget, sealer.trust())?,
+            None => Store::open_audited(&database, budget, false, sealer.trust())?,
+        };
         boundary("bootstrap-after-binding");
         Ok(Self {
             host: HostRuntime::new(store)?,

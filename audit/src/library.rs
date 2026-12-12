@@ -4,7 +4,7 @@ use crate::{
     keys::Key,
     session::{OpenMode, Session, SessionError, key_path, reject_link},
 };
-use morrow_core::store::{EventBudget, Store};
+use morrow_core::store::{ActivationCandidate, EventBudget};
 use prost::Message;
 use sha2::{Digest, Sha256};
 use std::{
@@ -136,8 +136,17 @@ impl Registry {
             return Err(Error::Invalid);
         }
         let database = directory.join("workbench.db");
-        let trust = readonly_trust(&database)?;
-        let session = Session::open_expected(&database, EventBudget::default(), &trust)?;
+        let trust = protected_trust(&database)?;
+        let candidate =
+            ActivationCandidate::inspect(&database, &trust).map_err(SessionError::from)?;
+        // Hold the key stable through the independent, leased reread and
+        // registry publication. Never retry a failed writable open.
+        let _key_pin = File::options()
+            .read(true)
+            .share_mode(1)
+            .custom_flags(0x00200000) // FILE_FLAG_OPEN_REPARSE_POINT
+            .open(key_path(&database)?)?;
+        let session = Session::open_activation(&database, &trust, candidate)?;
         self.publish(&directory, &session.trust())
     }
     pub fn restore_key(&self, selected_key: &Path) -> Result<()> {
@@ -214,13 +223,6 @@ fn protected_trust(database: &Path) -> Result<TrustedLog> {
     let key = key_path(database)?;
     reject_link(&key)?;
     Ok(Key::load(&key).map_err(SessionError::from)?.trust())
-}
-fn readonly_trust(database: &Path) -> Result<TrustedLog> {
-    let trust = protected_trust(database)?;
-    // This constructor already performs a complete integrity check.
-    let _store =
-        Store::open_read_only_audited(database, trust.clone()).map_err(SessionError::from)?;
-    Ok(trust)
 }
 fn decode(bytes: &[u8]) -> Result<proto::Selection> {
     if bytes.len() < 44 || bytes.len() > MAX || &bytes[..8] != MAGIC {
