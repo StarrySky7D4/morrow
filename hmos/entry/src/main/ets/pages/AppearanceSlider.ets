@@ -76,6 +76,7 @@ export struct AppearanceSlider {
   @Prop @Watch('draw') accent: string = '#7662BA';
   onPreview: (value: number) => void = (_: number): void => {};
   onCommit: (value: number) => void = (_: number): void => {};
+  onCancel: () => void = (): void => {};
 
   private readonly context = new CanvasRenderingContext2D(new RenderingContextSettings(true));
   private frame: SliderFrame = sliderFrame('flat', false);
@@ -147,9 +148,11 @@ export struct AppearanceSlider {
     if (!this.acceptInput || (this.transport && (!this.ready || mode === SliderChangeMode.End && !this.pointer))) { return; }
     if (mode === SliderChangeMode.Begin) { this.pointer = true; }
     if (Number.isFinite(value) && Math.abs(value - this.displayedValue) > 1e-8) {
+      const dragging = this.pointer;
+      if (dragging) { this.edited = true; }
       this.displayedValue = value;
       this.onPreview(value);
-      if (this.pointer) { this.edited = true; } else { this.commitChange(); }
+      if (!dragging && (!this.transport || (this.acceptInput && this.ready))) { this.commitChange(); }
     }
     if (mode === SliderChangeMode.End) { this.endChange(); }
     this.draw();
@@ -169,8 +172,10 @@ export struct AppearanceSlider {
 
   private cancelOrFinishChange(): void {
     if (!this.transport) { this.endChange(); return; }
+    const abandon = this.pointer && this.edited;
     this.pointer = false;
     this.edited = false;
+    if (abandon) { this.onCancel(); }
     this.valueChanged();
   }
 

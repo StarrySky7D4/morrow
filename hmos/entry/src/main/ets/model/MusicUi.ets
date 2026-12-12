@@ -26,6 +26,8 @@ export class MusicSpoolView {
 export class MusicUiView {
   library: MusicLibraryView = new MusicLibraryView();
   playback: MusicPlaybackView = new MusicPlaybackView();
+  seekToken: string = '';
+  seekPositionMs: number = 0;
   spools: MusicSpoolView[] = [];
   working: boolean = false;
   error: string = '';
@@ -44,6 +46,9 @@ export class MusicUiView {
   canDiscardKnownMutation: boolean = false;
   diagnostics: string[] = [];
   lyricsOpen: boolean = false;
+  lyricsLoading: boolean = false;
+  lyricsFeedback: string = '';
+  canRetryLyrics: boolean = false;
   lyricsSearch: MusicLyricsSearchView | undefined = undefined;
   lyricsText: string = '';
   lyricsTitle: string = '';
@@ -57,5 +62,7 @@ export class MusicUiView {
 }
 export interface MusicUiCallbacks {
   action: (action: string, trackId: string, value: number, spoolId: string) => void;
+  seek?: (token: string, value: number, commit: boolean) => void;
+  cancelSeek?: (token: string) => void;
   reorder: (trackIds: string[]) => void;
 }

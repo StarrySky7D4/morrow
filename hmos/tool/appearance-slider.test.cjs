@@ -94,6 +94,44 @@ test('the player slider previews across playback ticks, commits once on release 
   assert.deepEqual(committed,[5000]);
 });
 
+test('transport interruptions discard only the active preview and cannot commit a late release', () => {
+  const events = [];
+  const { view } = slider({ transport: true, value: 1000, max: 30000,
+    onPreview: value => events.push(['preview', value]), onCommit: value => events.push(['commit', value]),
+    onCancel: () => events.push(['cancel']) });
+  view.change(1000, Begin);
+  view.cancelOrFinishChange();
+  assert.deepEqual(events, []);
+  view.change(1300, Begin);
+  view.change(2000, Moving);
+  view.cancelOrFinishChange();
+  view.cancelOrFinishChange();
+  view.change(2400, End);
+  assert.equal(view.displayedValue, 1000);
+  assert.deepEqual(events, [['preview', 1300], ['preview', 2000], ['cancel']]);
+  events.length = 0;
+  view.change(2500, Click);
+  view.change(2600, Begin);
+  view.acceptInput = false;
+  view.inputChanged();
+  view.change(2700, End);
+  view.acceptInput = true;
+  view.change(3000, Begin);
+  view.aboutToDisappear();
+  view.change(3200, Moving);
+  assert.deepEqual(events, [['preview', 2500], ['commit', 2500], ['preview', 2600], ['cancel'], ['preview', 3000], ['cancel']]);
+});
+
+test('a transport preview losing its input synchronously cannot turn into a click', () => {
+  const events = [];
+  const { view } = slider({ transport: true, value: 10,
+    onPreview: () => { view.acceptInput = false; view.inputChanged(); },
+    onCommit: () => events.push('commit'), onCancel: () => events.push('cancel') });
+  view.change(20, Begin);
+  assert.equal(view.displayedValue, 10);
+  assert.deepEqual(events, ['cancel']);
+});
+
 test('global slider previews each move, then saves once at release or for a standalone key event', async () => {
   const h = harness();
   await h.boot();

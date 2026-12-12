@@ -374,12 +374,13 @@ export class MusicLibrary {
       result.library_revision = this.snapshot.library_revision; result.order = this.snapshot.order.slice();
       result.selected_track_id = this.snapshot.selected_track_id; result.show_lyrics = this.snapshot.show_lyrics;
       result.online_lyrics = this.snapshot.online_lyrics;
-      const used = new Set(this.tracks.map((track: NativeMusicTrack): string => track.track_id));
+      const used = new Map<string, NativeMusicTrack>();
+      for (const track of this.tracks) { used.set(track.track_id, track); }
       result.windows_tracks = this.windowsTracks.filter((track: WindowsMusicTrack): boolean => !used.has(track.track_id))
         .map((track: WindowsMusicTrack): WindowsMusicTrack => ({ track_id: track.track_id, name: track.name,
           title: track.title, previous_selection: track.previous_selection, filename_sha256: track.filename_sha256 }));
       result.records = this.tracks.map((track: NativeMusicTrack): NativeMusicTrack => copyMusicTrack(track));
-      result.tracks = this.snapshot.order.map((id: string): NativeMusicTrack => copyMusicTrack(this.tracks.find((track: NativeMusicTrack): boolean => track.track_id === id)!)); result.loaded = true;
+      result.tracks = this.snapshot.order.map((id: string): NativeMusicTrack => copyMusicTrack(used.get(id)!)); result.loaded = true;
     }
     result.busy = this.working; result.error = this.error; result.unknown = this.unknown;
     result.original_read = this.policy?.original || this.detail?.original || this.page?.original || '';
@@ -521,6 +522,13 @@ export class MusicLibrary {
       this.detail = undefined; this.unknown = false; this.error = ''; this.notify();
     } catch (error) { this.fail(String(error)); }
     finally { this.finish(); }
+  }
+  // Pointer movement must not copy every track, or treat the seek's own
+  // in-flight policy read as a conflicting operation.
+  canSeekTrack(id: string, seeking: boolean): boolean {
+    return this.owned() && !!id && this.snapshot?.selected_track_id === id &&
+      !this.unknown && !this.page && !this.detail && !this.mutation && !this.plan &&
+      (!this.policy || seeking && this.policy.request.music_action === 'seek') && (!this.working || seeking);
   }
   async playbackPolicy(request: MusicPlaybackPolicyRequest): Promise<NativeMusicPlayback | undefined> {
     if (!this.snapshot || !this.owned() || this.working || this.page || this.detail || this.policy || this.mutation || this.plan?.unknown ||

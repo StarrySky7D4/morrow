@@ -43,13 +43,13 @@ function harness() {
   const searchSource = source('MusicLyricsSearchDialog');
   const helperStart = panelSource.indexOf('class MusicDragTicket {'), helperEnd = panelSource.indexOf('@Component', helperStart);
   assert.ok(helperStart >= 0 && helperEnd > helperStart, 'actual drag helper classes');
-  const components = panelSource.slice(helperStart, helperEnd) + '\n' + actualComponent('MusicPanelContent', panelSource, '\n  @Builder') + '\n' +
+  const components = panelSource.slice(helperStart, helperEnd) + '\n' + actualComponent('MusicPanelContent', panelSource, '\n  @Builder\n') + '\n' +
     actualComponent('MusicFooterContent', footerSource, '\n  build()') + '\n' + actualComponent('LyricsDialogContent', footerSource, '\n  build()') + '\n' +
     actualComponent('MusicLyricsSearchDialog', searchSource, '\n  @Builder');
   vm.runInNewContext(compile(components, path.join(pageRoot, 'MusicPanel.ets')), {
     ...globals, MusicUiView: ui.MusicUiView, MusicLyricsSearchView: ui.MusicLyricsSearchView,
     defaultInputAppearance: appearance.defaultInputAppearance,
-    uiText: strings.uiText, KeyboardAvoidMode: { OFFSET: 0, RESIZE: 1, NONE: 2 }
+    uiText: strings.uiText, ...load('MusicLabels'), KeyboardAvoidMode: { OFFSET: 0, RESIZE: 1, NONE: 2 }
   });
   const page = new globals.exports.MusicPanelContent(), footer = new globals.exports.MusicFooterContent(), dialog = new globals.exports.LyricsDialogContent();
   const callbacks = { action: (...args) => calls.push(args), reorder: ids => reorders.push([...ids]) };

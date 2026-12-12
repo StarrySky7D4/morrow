@@ -7,7 +7,7 @@ const ts = require(process.env.HMOS_TYPESCRIPT_PATH || 'C:/Program Files/Huawei/
 const { track, request, summary, reply, readyOperation, plain, sha, deferred } = require('./music-library-test-harness.cjs');
 const root = path.resolve(__dirname, '../entry/src/main/ets');
 const sourceNames = ['model/MusicWorkbench.ets','model/MusicUi.ets','model/MusicLibrary.ets','model/MusicFiles.ets','model/MusicLyricsSearch.ets',
-  'model/MusicPlayback.ets','pages/PlatformMusicPlayer.ets','model/Workbench.ets','model/EditorInputHash.ets',
+  'model/MusicPlayback.ets','model/MusicSeek.ets','pages/PlatformMusicPlayer.ets','model/Workbench.ets','model/EditorInputHash.ets',
   'model/TextureFiles.ets','model/TextureSource.ets','model/WorkspaceCatalog.ets'];
 async function settle() { for (let i=0; i<12; i++) await new Promise(resolve=>setImmediate(resolve)); }
 

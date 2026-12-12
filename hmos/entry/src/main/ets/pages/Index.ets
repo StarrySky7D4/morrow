@@ -14,6 +14,7 @@ import { AttachmentPlayback, PlaybackSource, PlaybackView } from '../model/Attac
 import { MusicWorkbench } from '../model/MusicWorkbench';
 import { MusicLyricsSearchView, MusicUiCallbacks, MusicUiView } from '../model/MusicUi';
 import { MusicPanelContent } from './MusicPanel';
+import { ActionMenuEntry } from './ActionMenuEntry';
 import { SurfaceInteraction } from './SurfaceInteraction';
 import { MusicFooterContent, LyricsDialogContent } from './MusicFooter';
 import { MusicLyricsSearchDialog } from './MusicLyricsSearchDialog';
@@ -190,7 +191,6 @@ class AfterLayoutFrame extends FrameCallback {
   onFrame(_time: number): void {}
   onIdle(_time: number): void { this.restore(); }
 }
-interface ActionMenuEntry extends MenuElement { glyph: number; }
 interface DetailTaskInput { incarnation: number; taskId: string; source: string; text: string; composing: boolean; }
 interface TaskConfirmation {
   command: Command;
@@ -518,6 +518,10 @@ struct Index {
   private mediaToggleWorking: boolean = false;
   private musicCallbacks: MusicUiCallbacks = {
     action: (action: string, trackId: string, value: number, spoolId: string): void => { this.musicAction(action, trackId, value, spoolId); },
+    seek: (token: string, value: number, commit: boolean): void => {
+      if (this.pageAlive && this.foreground) { this.music?.seek(token, value, commit); }
+    },
+    cancelSeek: (token: string): void => { this.music?.cancelSeek(token); },
     reorder: (trackIds: string[]): void => { this.musicReorder(trackIds); }
   };
   @State fileOpenState: AttachmentOpenState = new AttachmentOpenState();
@@ -8897,7 +8901,8 @@ struct Index {
         const owner = this.appearanceSurfaceId('music', settingsHome);
         if (dragging || this.musicDraggingFrom === owner) { this.musicDraggingFrom = dragging ? owner : ''; }
       },
-      extraMenu: (): MenuElement[] => this.surfaceMenu('music', settingsHome) })
+      extraMenu: (): ActionMenuEntry[] => this.surfaceMenu('music', settingsHome),
+      renderMenu: (anchor: string, items: ActionMenuEntry[]): void => { this.ActionMenu(anchor, items); } })
       .padding(16).width('100%').borderRadius(this.glassCorner(22, 'panel:music'))
       .backdropBlur(this.backdropRadius(this.glassPaint('panel:music').blur))
       .linearGradient(this.glassPaint('panel:music').gradient)

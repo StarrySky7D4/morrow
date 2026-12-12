@@ -152,11 +152,89 @@ test('actual collapse, cancellation and disappearance stop held reorder timers',
   assert.equal(h.timers.size, 0); assert.deepEqual(h.reorders, []); assert.equal(h.page.playlistVisited, true);
   h.page.togglePlaylist(); h.page.beginDrag(h.page.ticket(h.view.library.tracks[0])); h.page.aboutToDisappear(); assert.equal(h.timers.size, 0); assert.deepEqual(h.reorders, []);
 });
+test('only the current player receives drag previews and the final seek during its own read', () => {
+  const h = harness(), seeks = [];
+  h.page.callbacks.seek = (...args) => seeks.push(args);
+  h.view.playback.token = 'player';
+  h.page.sendSeek('player', 1555.7, false);
+  Object.assign(h.view, { seekToken: 'player', seekPositionMs: 62500, working: true, controlsEnabled: false });
+  Object.assign(h.view.library, { busy: true, original_read: 'policy' });
+  assert.equal(h.page.canSeek(), true);
+  assert.equal(h.page.positionMs(), 62500);
+  assert.equal(h.view.playback.positionMs, 1000);
+  assert.equal(h.page.status(), '2 / 3 · 已暂停');
+  h.page.sendSeek('player', 80000, false);
+  h.page.commitSeek('player', 125000);
+  h.page.sendSeek('stale', 1, false);
+  h.page.commitSeek('player', NaN);
+  for (const [obj, field] of [[h.view.playback,'background'], [h.view.library,'unknown']]) {
+    obj[field] = true;
+    assert.equal(h.page.canSeek(), false);
+    h.page.commitSeek('player', 5);
+    obj[field] = false;
+  }
+  h.page.surfaceActive = false;
+  h.page.commitSeek('player', 6);
+  h.page.surfaceActive = true;
+  h.view.playback.token = 'new';
+  assert.equal(h.page.positionMs(), 1000);
+  assert.equal(h.page.canSeek(), false);
+  h.page.sendSeek('new', 7, false);
+  assert.deepEqual(seeks, [['player',1556,false], ['player',80000,false], ['player',120000,true]]);
+  assert.deepEqual(h.calls, []);
+  assert.match(h.panelSource, /onCancel:.*cancelSeek/);
+});
+test('song tools retry only failed automatic lyrics on the selected song and preserve custom sources', () => {
+  const h = harness();
+  assert.equal(h.page.lyricsStatus(), '尚未读取到歌词');
+  h.view.library.online_lyrics = true;
+  assert.equal(h.page.lyricsStatus(), '播放时自动读取歌词');
+  Object.assign(h.view, { lyricsLoading: true, canRetryLyrics: true, lyricsFeedback: '未找到匹配歌词' });
+  assert.equal(h.page.lyricsStatus(), '正在匹配歌词…');
+  h.page.issue('lyrics_retry', 'track-b');
+  h.view.lyricsLoading = false;
+  assert.equal(h.page.lyricsStatus(), h.view.lyricsFeedback);
+  h.page.issue('lyrics_retry', 'track-a');
+  h.page.issue('lyrics_retry', 'track-b');
+  h.page.current().lyrics_byte_length = '42';
+  h.page.issue('lyrics_retry', 'track-b');
+  assert.deepEqual(h.calls, [['lyrics_retry','track-b',0,'']]);
+  h.dialog.locale = h.page.locale = 'en';
+  for (const source of ['音频内嵌', '歌词文件', '我的歌词文件.lrc']) {
+    h.page.current().lyric_source = h.view.lyricsSource = source;
+    assert.equal(h.page.lyricsStatus(), h.dialog.lyricsSource());
+    if (source.endsWith('.lrc')) assert.equal(h.page.lyricsStatus(), source);
+    else assert.notEqual(h.page.lyricsStatus(), source);
+  }
+});
+test('player menu uses Flutter glyphs and rejects stale play, expand and footer toggle callbacks', () => {
+  const h = harness(), menu = h.page.panelMenu();
+  assert.deepEqual(Array.from(menu, item=>item.glyph), [0xf161,0xe4cb,0xe5be,0xe5bd,0xe4fc,0xf06f9]);
+  assert.equal(h.footer.toggleLabel(), '底部显示歌词');
+  h.view.library.show_lyrics = true;
+  h.view.playback.phase = 'playing';
+  menu[1].action(); menu[5].action(); menu[4].action(); menu[4].action();
+  assert.deepEqual(h.calls, []);
+  assert.equal(h.page.expanded, true);
+  assert.equal(h.footer.toggleLabel(), '底部显示提示语');
+  assert.deepEqual(Array.from(h.page.panelMenu(), item=>item.glyph), [0xf161,0xe47c,0xe5be,0xe5bd,0xe4fc,0xe156]);
+});
+test('playlist row plays from the full target only while visible, idle and still the same import', () => {
+  const h = dragHarness(), track = h.view.library.tracks[0];
+  h.page.selectRow(track);
+  h.page.beginDrag(h.page.ticket(track)); h.page.selectRow(track); h.page.finishDrag(false);
+  h.page.togglePlaylist(); h.page.selectRow(track); h.page.togglePlaylist();
+  h.page.surfaceActive = false; h.page.selectRow(track); h.page.surfaceActive = true;
+  h.view.library.tracks[0] = { ...track, import_operation: 'another' };
+  h.page.selectRow(track);
+  assert.deepEqual(h.calls, [['select','track-a',0,'']]);
+});
 test('context actions use the menu track and refuse callbacks after an order or import change', () => {
   const h = dragHarness();
   const [first,second] = h.view.library.tracks;
   assert.deepEqual(Array.from(h.page.trackMenu(first), item=>[item.value,item.enabled]),
-    [['上移',false],['下移',true],['播放音乐',true],['移出播放列表',true]]);
+    [['上移歌曲',false],['下移歌曲',true],['播放音乐',true],['移出播放列表',true]]);
+  assert.deepEqual(Array.from(h.page.trackMenu(first), item=>item.glyph), [0xe0a0,0xe097,0xe4cb,0xf0551]);
   const items = h.page.trackMenu(second);
   items[0].action();
   items[2].action();
@@ -286,7 +364,10 @@ test('actual component source aligns Flutter scales and retained playlist layout
   assert.match(h.panelSource, /fontSize\(12\)\.fontWeight\(600\)/); assert.match(h.panelSource, /if \(this\.playlistVisited\) \{ this\.playlist\(\) \}/);
   assert.doesNotMatch(h.panelSource, /if \(this\.expanded\) \{ this\.playlist\(\) \}/);
   assert.match(h.panelSource, /CollapsiblePanel\(\{ expanded: this\.expanded, animate: this\.motion, vertical: true/);
-  assert.match(h.panelSource, /bindContextMenuWithResponse\(this\.trackMenu\(track\)\)/);
+  const row = h.panelSource.slice(h.panelSource.indexOf('private trackRow('), h.panelSource.indexOf('private windowsPlaylist('));
+  assert.match(row, /bindContextMenuByResponseType\(this\.trackActions\(track\), ResponseType\.RightClick\)/);
+  assert.match(row, /bindContextMenuByResponseType\(this\.trackActions\(track\), ResponseType\.LongPress\)/);
+  assert.match(h.panelSource, /this\.renderMenu\('music-track:' \+ track\.track_id, this\.trackMenu\(track\)\)/);
   assert.doesNotMatch(h.panelSource, /backdropBlur\(|\.shadow\(/);
   const footer = h.footerSource.slice(0, h.footerSource.indexOf('export struct LyricsDialogContent'));
   assert.doesNotMatch(footer, /backdropBlur\(|\.shadow\(|\.border\(|linearGradient\(/);

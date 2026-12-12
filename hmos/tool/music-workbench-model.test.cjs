@@ -470,6 +470,155 @@ test('closing during the original lyrics recheck never dispatches the selected c
   await f.controller.dispose();
 });
 
+const lyricRequests = f => f.trace.filter(row => row[0] === 'lyric-http').map(row => new URL(row[1]).searchParams.get('track_name'));
+const emptyLyrics = {responseCode:200, result:'[]'};
+function automaticState(f) {
+  const view = f.controller.view();
+  return [view.lyricsLoading, view.lyricsFeedback, view.canRetryLyrics];
+}
+
+test('automatic feedback follows the selected source, survives reorder and coalesces an explicit retry', async () => {
+  const first = deferred(), retry = deferred();
+  let calls = 0;
+  const f = fixture({initial:[ready('A'),ready('B')],online:true,lyricHttp:() => {
+    if (++calls === 1) { return first.promise; }
+    if (calls === 2) { return {responseCode:503, result:''}; }
+    return retry.promise;
+  },match:() => 0});
+  await f.controller.load();
+  assert.deepEqual(automaticState(f),[true,'',false]);
+  assert.ok(f.views.at(-1).lyricsLoading);
+  assert.equal(f.controller.view().working,false);
+  await f.controller.action('lyrics_retry','A');
+  first.resolve(emptyLyrics); await settle();
+  assert.deepEqual(automaticState(f),[false,'未找到歌词，可导入或重新搜索',true]);
+  assert.equal(f.controller.view().notice,'');
+  await f.controller.action('lyrics_retry','B');
+  await f.controller.reorder(['B','A']);
+  assert.deepEqual(lyricRequests(f),['A']);
+  await f.controller.action('select','B'); await settle();
+  assert.deepEqual(automaticState(f),[false,'无法连接歌词服务，请稍后重试或导入本地歌词。',true]);
+  await f.controller.action('select','A'); await settle();
+  assert.deepEqual(automaticState(f),[false,'未找到歌词，可导入或重新搜索',true]);
+  const active = f.controller.action('lyrics_retry','A');
+  await f.controller.action('lyrics_retry','A');
+  assert.deepEqual(automaticState(f),[true,'',false]);
+  assert.deepEqual(lyricRequests(f),['A','B','A']);
+  retry.resolve(lyricsResponse('A','Fixture artist'));
+  await active; await settle();
+  assert.equal(f.lyrics.get('A').source,'LRCLIB · Fixture artist');
+  assert.deepEqual(automaticState(f),[false,'',false]);
+  assert.equal(actions(f).filter(action => action === 'set_lyrics').length,1);
+  await f.controller.action('lyrics_retry','A');
+  assert.equal(lyricRequests(f).length,3);
+});
+
+test('a late automatic query cannot hide the new track feedback or overwrite a different import with the same ID', async () => {
+  const first = deferred(), replaced = deferred();
+  let calls = 0;
+  const f = fixture({initial:[ready('A'),ready('B')],online:true,lyricHttp:() => {
+    if (++calls === 1) { return first.promise; }
+    if (calls === 2) { return replaced.promise; }
+    if (calls === 3) {
+      return {responseCode:200,result:JSON.stringify(['One','Two'].map(artistName =>
+        ({trackName:'B',artistName,plainLyrics:'Ambiguous'})))};
+    }
+    return emptyLyrics;
+  },match:query => query.candidates.length > 1 ? -1 : 0});
+  await f.controller.load();
+  await f.controller.action('select','B'); await settle();
+  assert.deepEqual(lyricRequests(f),['A','B']);
+  assert.deepEqual(automaticState(f),[true,'',false]);
+  const next = {...f.records[1].request,operation_id:'replaced-B',sha256:sha('other file')};
+  f.records[1] = track(next, f.revision);
+  await f.controller.load(); await settle();
+  assert.deepEqual(lyricRequests(f),['A','B','B']);
+  assert.deepEqual(automaticState(f),[false,'存在多个版本，请在搜索中选择',true]);
+  first.resolve(lyricsResponse('A','First')); replaced.resolve(lyricsResponse('B','Old import'));
+  await settle();
+  assert.deepEqual(automaticState(f),[false,'存在多个版本，请在搜索中选择',true]);
+  assert.equal(actions(f).includes('set_lyrics'),false);
+  assert.equal(f.controller.view().notice,'');
+  f.records[1] = track({...next,operation_id:'third-B'},f.revision);
+  await f.controller.load(); await settle();
+  assert.deepEqual(automaticState(f),[false,'未找到歌词，可导入或重新搜索',true]);
+  assert.deepEqual(lyricRequests(f),['A','B','B','B']);
+});
+
+test('a cached no-match is published immediately when switching away from a pending search', async () => {
+  const delayed = deferred();
+  const f = fixture({initial:[ready('A'),ready('B')],online:true,lyricHttp:url =>
+    new URL(url).searchParams.get('track_name') === 'A' ? emptyLyrics : delayed.promise});
+  await f.controller.load(); await settle();
+  await f.controller.action('select','B'); await settle();
+  assert.deepEqual(automaticState(f),[true,'',false]);
+  await f.controller.action('select','A'); await settle();
+  assert.equal(f.views.at(-1).lyricsFeedback,'未找到歌词，可导入或重新搜索');
+  assert.equal(f.views.at(-1).canRetryLyrics,true);
+  delayed.resolve(lyricsResponse('B','Old artist')); await settle();
+  assert.deepEqual(lyricRequests(f),['A','B']);
+  assert.equal(actions(f).includes('set_lyrics'),false);
+  assert.equal(f.controller.view().notice,'');
+});
+
+test('manual search and background stop matching without accepting late results or a duplicate retry', async () => {
+  const before = deferred(), after = deferred();
+  let request = 0;
+  const f = fixture({initial:[ready('A')],online:true,lyricHttp:() => ++request === 1 ? before.promise : after.promise,match:() => 0});
+  await f.controller.load();
+  f.setForeground(false); await f.controller.background();
+  assert.deepEqual(automaticState(f),[false,'',false]);
+  f.setForeground(true); f.controller.foreground();
+  assert.deepEqual(automaticState(f),[true,'',false]);
+  before.resolve(lyricsResponse('A','Previous foreground')); await settle();
+  assert.deepEqual(automaticState(f),[true,'',false]);
+  await f.controller.action('lyrics_search_open');
+  assert.deepEqual(automaticState(f),[false,'',false]);
+  await f.controller.action('lyrics_retry','A');
+  after.resolve(lyricsResponse('A','Before manual search')); await settle();
+  assert.equal(f.controller.view().lyricsSearch.phase,'idle');
+  assert.deepEqual(lyricRequests(f),['A','A']);
+  assert.equal(actions(f).includes('match'),false);
+  assert.equal(actions(f).includes('set_lyrics'),false);
+  await f.controller.action('lyrics_search_close');
+  await f.controller.action('lyrics_online','',0);
+  await f.controller.action('lyrics_retry','A');
+  assert.deepEqual(lyricRequests(f),['A','A']);
+  assert.deepEqual(automaticState(f),[false,'',false]);
+});
+
+test('automatic match results cannot displace locally selected lyrics or recovery text', async () => {
+  for (const fail of [false,true]) {
+    const matching = deferred(), started = deferred();
+    const f = fixture({initial:[ready('A'),ready('B')],online:true,lyricHttp:() => lyricsResponse('A','Auto'),match:() => 0,
+      send:async (wire, receive) => {
+        const op = JSON.parse(wire).music;
+        if (op.action === 'match') {
+          const response = receive(wire); started.resolve(); await matching.promise; return response;
+        }
+        if (fail && op.action === 'set_lyrics') {
+          return JSON.stringify({ok:false,error:'conflict',effect:'not_committed',receipt_revision:''});
+        }
+        return receive(wire);
+      }});
+    f.put('content://lyrics','Local text','local.lrc'); f.select(['content://lyrics']);
+    await f.controller.load(); await started.promise;
+    const local = f.controller.action('lyrics_import','A');
+    await settle();
+    assert.equal(f.controller.view().lyricsLoading,false);
+    matching.resolve(); await local; await settle();
+    if (fail) { await f.controller.action('mutation_discard_known'); }
+    if (fail) {
+      await f.controller.action('select','B'); await settle();
+      assert.equal(f.controller.view().unsavedLyricsTrackId,'A');
+      assert.equal(f.controller.view().unsavedLyrics,'Local text');
+    } else { assert.equal(f.lyrics.get('A').text,'Local text'); }
+    assert.deepEqual(automaticState(f),[false,'',false]);
+    assert.deepEqual(lyricRequests(f),['A']);
+    assert.equal(actions(f).filter(action => action === 'set_lyrics').length,1);
+  }
+});
+
 test('automatic lyrics uses Rust match decisions and preserves lyrics across restart', async () => {
   const initial = {...ready('A'),artist:'Fixture artist',duration_ms:'21000'};
   const f = fixture({initial:[initial], lyricHttp:() => lyricsResponse('A','Fixture artist'), match:(request) => {
