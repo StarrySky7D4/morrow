@@ -906,6 +906,33 @@ void main() {
     },
   );
 
+  testWidgets(
+    'switching to rename hides content from the previous create draft',
+    (tester) async {
+      final backend = _Backend();
+      await tester.pumpWidget(
+        _screen(
+          backend,
+          budgeted: false,
+          pickDirectory: () async => r'C:\approved',
+          pickContent: () async => XFile(r'C:\approved\old-source.bin'),
+        ),
+      );
+      await tester.pump();
+      await _create(tester, budgeted: false);
+      await _tap(tester, 'pick-content');
+      await tester.pumpAndSettle();
+      expect(find.text('old-source.bin'), findsOneWidget);
+      await _tap(tester, 'disposition');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Rename files').last);
+      await tester.pumpAndSettle();
+      expect(_key('pick-content'), findsNothing);
+      expect(find.text('old-source.bin'), findsNothing);
+      expect(backend.starts, 0);
+    },
+  );
+
   testWidgets('rename confirms the source and destination before dispatch', (
     tester,
   ) async {

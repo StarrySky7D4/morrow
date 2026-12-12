@@ -1070,7 +1070,8 @@ class _GuestMutationExecutionManagerState
         ),
         if (_draft.directory != null) _note(_draft.directory!),
         if (_draft.file != null) _note(_draft.file!),
-        if (_draft.contentName != null) _note(_draft.contentName!),
+        if (_draft.disposition.writesContent && _draft.contentName != null)
+          _note(_draft.contentName!),
         if (_draft.disposition.requiresName)
           TextField(
             key: const ValueKey('guest-mutation-file-name'),

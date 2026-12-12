@@ -55,6 +55,22 @@ Future<void> _tap(WidgetTester tester, String name) async {
   await _click(tester, _key(name));
 }
 
+// The manager refreshes the session when a dropdown route closes. During
+// that refresh a field may be visible but unable to accept keyboard input.
+Future<void> _enterField(WidgetTester tester, String id, String text) async {
+  final field = _key(id);
+  await _wait(
+    tester,
+    () =>
+        field.evaluate().isNotEmpty &&
+        tester.widget<TextField>(field).enabled == true,
+    '$id enabled',
+  );
+  await tester.enterText(field, text);
+  await tester.pump();
+  expect(tester.widget<TextField>(field).controller!.text, text, reason: id);
+}
+
 Uint8List _content() {
   final target = 3 * GuestMutationValidation.maxChunkBytes + 37;
   final bytes = BytesBuilder(copy: false);
@@ -185,17 +201,19 @@ void main() {
         await tester.pump(const Duration(milliseconds: 300));
         await _click(tester, find.text(plugin.name).last);
         await _wait(tester, () => _enabled(tester, 'pick-target'), 'picker');
-        await tester.enterText(
-          _key('job-budget'),
+        await _enterField(
+          tester,
+          'job-budget',
           plugin.mutationBudget!.maxJobBytes.toString(),
         );
-        await tester.enterText(
-          _key('total-budget'),
+        await _enterField(
+          tester,
+          'total-budget',
           plugin.mutationBudget!.maxBytes.toString(),
         );
         await _tap(tester, 'pick-target');
         await _tap(tester, 'pick-content');
-        await tester.enterText(_key('file-name'), 'created.bin');
+        await _enterField(tester, 'file-name', 'created.bin');
         await _tap(tester, 'draft');
         await _wait(
           tester,
@@ -289,19 +307,32 @@ void main() {
         await _click(tester, _key('disposition'));
         await tester.pump(const Duration(milliseconds: 300));
         await _click(tester, find.text('Rename files').last);
+        await _wait(
+          tester,
+          () => _key('pick-content').evaluate().isEmpty,
+          'rename selected',
+        );
+        expect(find.text('source.bin'), findsNothing);
         await _click(tester, _key('package'));
         await tester.pump(const Duration(milliseconds: 300));
         await _click(tester, find.text(plugin.name).last);
-        await tester.enterText(
-          _key('job-budget'),
+        await _enterField(
+          tester,
+          'job-budget',
           plugin.mutationBudget!.maxJobBytes.toString(),
         );
-        await tester.enterText(
-          _key('total-budget'),
+        await _enterField(
+          tester,
+          'total-budget',
           plugin.mutationBudget!.maxBytes.toString(),
         );
         await _tap(tester, 'pick-target');
-        await tester.enterText(_key('file-name'), 'renamed.bin');
+        await _wait(
+          tester,
+          () => find.text(target.path).evaluate().isNotEmpty,
+          'rename source',
+        );
+        await _enterField(tester, 'file-name', 'renamed.bin');
         await _tap(tester, 'draft');
         await _wait(
           tester,
@@ -319,8 +350,9 @@ void main() {
           );
           expect(target.existsSync(), isTrue);
           expect(renamed.existsSync(), isFalse);
-          if (step == 'execute')
+          if (step == 'execute') {
             expect(find.text('Rename this file'), findsWidgets);
+          }
           await _click(tester, _key('confirm-$step'));
         }
         await _wait(tester, () => renamed.existsSync(), 'observed Rename');
