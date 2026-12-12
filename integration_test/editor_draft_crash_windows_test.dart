@@ -1,7 +1,6 @@
 // Two native Windows clients share only a new managed library and receipts.
 // The controller retains the actual processes and supplies the termination
 // evidence. A seed receipt alone never certifies an unexpected exit.
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -79,9 +78,19 @@ Future<WorkbenchOwnerPreview> _recoverOwner(
       .widget<WorkbenchRecovery>(find.byType(WorkbenchRecovery))
       .session!;
   expect(session.owner, isNotNull);
-  // The startup failure view can be replaced by the coordinator's
-  // unconfirmed-close view after the transport has already exited. Use
-  // the final recovery surface, not controls belonging to its predecessor.
+  // Preview on the initial failure screen. The same screen and approved
+  // resource identity must survive the close deadline without a second tap.
+  final initial = tester.element(find.byType(WorkbenchRecovery));
+  final phaseBefore = session.phase;
+  await tapVisible(tester, _key('preview-owner-recovery'));
+  final recover = _key('recover-owner');
+  await waitForUi(
+    tester,
+    () =>
+        recover.evaluate().length == 1 &&
+        tester.widget<OutlinedButton>(recover).onPressed != null,
+    reason: 'resource preview authorizes explicit owner recovery',
+  );
   await waitForUi(
     tester,
     () =>
@@ -96,14 +105,10 @@ Future<WorkbenchOwnerPreview> _recoverOwner(
         ),
     reason: 'retained owner reported by the close coordinator',
   );
-  await tapVisible(tester, _key('preview-owner-recovery'));
-  final recover = _key('recover-owner');
-  await waitForUi(
-    tester,
-    () =>
-        recover.evaluate().length == 1 &&
-        tester.widget<OutlinedButton>(recover).onPressed != null,
-    reason: 'resource preview authorizes explicit owner recovery',
+  expect(tester.element(find.byType(WorkbenchRecovery)), same(initial));
+  expect(tester.widget<OutlinedButton>(recover).onPressed, isNotNull);
+  debugPrint(
+    'Recovery preview retained: ${phaseBefore.name} -> ${session.phase.name}',
   );
   await tapVisible(tester, recover);
   final confirm = _key('confirm-owner-recovery');
@@ -406,7 +411,8 @@ void main() {
         _publish(receipt, result);
         // Leave the live editor mounted. The controller must terminate this
         // client; there is no graceful flush or fallback completion path.
-        await Completer<Never>().future;
+        await Future<void>.delayed(const Duration(minutes: 2));
+        fail('The external controller did not interrupt this test UI');
       }
       // Only the second client, after reading the original draft without
       // taking ownership or submitting it, performs an orderly shutdown.
@@ -416,6 +422,6 @@ void main() {
       expect(await host.process.exitCode, 0);
       _publish(receipt, {...result, 'normal_shutdown': true});
     },
-    timeout: first ? Timeout.none : const Timeout(Duration(minutes: 5)),
+    timeout: const Timeout(Duration(minutes: 5)),
   );
 }

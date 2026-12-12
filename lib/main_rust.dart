@@ -83,13 +83,18 @@ void _renderApplication(Widget child) => runApp(
     builder: (_, _, child) => ListenableBuilder(
       listenable: _sessions,
       builder: (_, _) {
+        // Keep the recovery screen at the same position when the close
+        // deadline expires. A new parent would discard the user's preview
+        // and any open confirmation dialog for this same session.
+        Widget surface = child!;
         if (!_applicationClose.requested &&
             (_sessions.phase == SessionPhase.closingUnconfirmed ||
                 _sessions.phase == SessionPhase.recoveryRequired) &&
             _sessions.closeError != null) {
-          return WorkbenchRecovery(
+          surface = WorkbenchRecovery(
             failure: _sessions.closeError,
             session: _sessions,
+            locale: child is WorkbenchRecovery ? child.locale : null,
             onRetry: () =>
                 _sessions.run(() => _startSession(_sessionArguments)),
             onPreviewOwner: _ownerManager == null ? null : _previewOwner,
@@ -105,7 +110,7 @@ void _renderApplication(Widget child) => runApp(
             onBackground: _applicationClose.shutdown.continueInBackground,
             windowError: _applicationClose.shutdown.windowError,
           ),
-          child: child!,
+          child: surface,
         );
       },
     ),

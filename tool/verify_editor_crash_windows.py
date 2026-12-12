@@ -167,6 +167,11 @@ def crash_seed(win, launcher, proof, save):
 
 
 def pins():
+    assets = BIN / 'data/flutter_assets'
+    assembled = ROOT / 'build/flutter_assets/kernel_blob.bin'
+    require(assets.resolve() == assets and
+            pin(assets / 'kernel_blob.bin')['sha256'] == pin(assembled)['sha256'],
+            'installed Windows kernel differs from Flutter assembly')
     files = [UI, SUPERVISOR, HOST, BIN / 'flutter_windows.dll',
              BIN / 'data/flutter_assets/kernel_blob.bin', BIN / 'plugins/workbench.morrowplugin']
     return [pin(path) for path in files]
