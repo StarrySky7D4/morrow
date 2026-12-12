@@ -1497,6 +1497,7 @@ pub(super) mod parallel_tests {
             ))
             .unwrap();
             assert!(!stable_chunks(&tx));
+            #[cfg(not(target_arch = "wasm32"))]
             assert!(!indexed_links(&tx).unwrap());
             verify(&tx, |_, _| {}).unwrap();
         }
