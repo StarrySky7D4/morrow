@@ -337,6 +337,39 @@ impl Pool {
         }
         prepared.finish(report, completion).map_err(Error::Evidence)
     }
+    // Only successful observations may be published. Retire a faulted session
+    // and finish cleanup before reporting the fault that caused its removal.
+    fn check_observation(
+        &mut self,
+        manager: &Manager,
+        host: &mut HostRuntime,
+        session: &Session,
+        digest: [u8; 32],
+        report: &TaskReport,
+    ) -> Result<&ManagedInstance> {
+        if let Err(fault @ (Fault::Trap | Fault::TaskProtocol | Fault::Limits)) =
+            &report.execution.outcome
+        {
+            self.entry(session)?.stop();
+            self.maintain(manager, host)?;
+            return Err(Error::Evidence(crate::replay::Error::Runtime(
+                fault.clone(),
+            )));
+        }
+        self.maintain(manager, host)?;
+        let root = self.root(session)?;
+        if root.package().package().digest() != digest {
+            return Err(Error::Denied);
+        }
+        if report.execution.outcome != Ok(0)
+            || report.response.is_some()
+            || report.failure.is_some()
+            || report.output.is_none()
+        {
+            return Err(Error::Evidence(crate::replay::Error::UnsupportedOutcome));
+        }
+        Ok(root)
+    }
     /// Capture a single successful actual call with a separately bound package.
     /// `fuel_budget` caps this invocation only; the caller must account for the
     /// complete query and stop instead of publishing an incomplete transcript.
@@ -366,24 +399,7 @@ impl Pool {
         )
         .map_err(Error::Evidence)?;
         let (report, completion) = prepared.execute(root.cancellation());
-        if matches!(
-            report.execution.outcome,
-            Err(Fault::Trap | Fault::TaskProtocol | Fault::Limits)
-        ) {
-            self.entry(session)?.stop();
-        }
-        self.maintain(manager, host)?;
-        let root = self.root(session)?;
-        if root.package().package().digest() != package_digest {
-            return Err(Error::Denied);
-        }
-        if report.execution.outcome != Ok(0)
-            || report.response.is_some()
-            || report.failure.is_some()
-            || report.output.is_none()
-        {
-            return Err(Error::Evidence(crate::replay::Error::UnsupportedOutcome));
-        }
+        let root = self.check_observation(manager, host, session, package_digest, &report)?;
         let observation = task_evidence::encode_observation(
             root.package().package(),
             prepared.observation(&report, completion),
@@ -472,21 +488,7 @@ impl Pool {
                 crate::replay::PreparedCapture::new_observation(&package, input, page_limits)
                     .map_err(Error::Evidence)?;
             let (report, completion) = prepared.execute(root.cancellation());
-            if matches!(
-                report.execution.outcome,
-                Err(Fault::Trap | Fault::TaskProtocol | Fault::Limits)
-            ) {
-                self.entry(session)?.stop();
-            }
-            self.maintain(manager, host)?;
-            self.root(session)?;
-            if report.execution.outcome != Ok(0)
-                || report.response.is_some()
-                || report.failure.is_some()
-                || report.output.is_none()
-            {
-                return Err(Error::Evidence(crate::replay::Error::UnsupportedOutcome));
-            }
+            self.check_observation(manager, host, session, package.digest(), &report)?;
             let consumed = page_limits
                 .fuel
                 .checked_sub(report.execution.fuel_remaining)

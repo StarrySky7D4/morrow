@@ -16,7 +16,7 @@ use morrow_core::{
 };
 use morrow_plugin_runtime::{
     Fault, Limits,
-    instance_pool::{Pool, Session},
+    instance_pool::{Error as PoolError, Pool, Session},
     manager::Manager,
     replay,
 };
@@ -558,19 +558,18 @@ fn batch_second_actual_trap_produces_no_partial_evidence_or_content() {
     let mut changed = input().transform().unwrap().clone();
     changed.input.push(7);
     let second = Invocation::new_transform("different", changed).unwrap();
-    assert!(
-        f.pool
-            .record_transform_batch(
-                &f.manager,
-                &mut f.host,
-                &f.session,
-                &[input(), second],
-                "test.intent",
-                b"intent",
-                200_000
-            )
-            .is_err()
-    );
+    assert!(matches!(
+        f.pool.record_transform_batch(
+            &f.manager,
+            &mut f.host,
+            &f.session,
+            &[input(), second],
+            "test.intent",
+            b"intent",
+            200_000
+        ),
+        Err(PoolError::Evidence(replay::Error::Runtime(Fault::Trap)))
+    ));
     assert!(f.pool.root(&f.session).is_err());
     f.unchanged();
     assert_eq!(f.host.store_local().pending_usage().unwrap().0, 1);
@@ -580,37 +579,49 @@ fn batch_total_fuel_exhaustion_stops_execution_and_business_failure_does_not_poi
     let mut baseline = Fixture::new(Mode::Success);
     let captured = baseline.capture().unwrap();
     let used = limits().fuel - captured.report().execution.fuel_remaining;
+    let mut exact = Fixture::new(Mode::Success);
+    assert!(matches!(
+        exact.pool.record_transform_batch(
+            &exact.manager,
+            &mut exact.host,
+            &exact.session,
+            &[input(), input()],
+            "test.intent",
+            b"intent",
+            used
+        ),
+        Err(PoolError::Limit)
+    ));
+    assert!(exact.pool.root(&exact.session).is_ok());
+    exact.unchanged();
     let mut f = Fixture::new(Mode::Success);
-    assert!(
-        f.pool
-            .record_transform_batch(
-                &f.manager,
-                &mut f.host,
-                &f.session,
-                &[input(), input()],
-                "test.intent",
-                b"intent",
-                used + 1
-            )
-            .is_err()
-    );
+    assert!(matches!(
+        f.pool.record_transform_batch(
+            &f.manager,
+            &mut f.host,
+            &f.session,
+            &[input(), input()],
+            "test.intent",
+            b"intent",
+            used + 1
+        ),
+        Err(PoolError::Evidence(replay::Error::Runtime(Fault::Limits)))
+    ));
     assert!(f.pool.root(&f.session).is_err());
     f.unchanged();
     let mut business = Fixture::new(Mode::Business);
-    assert!(
-        business
-            .pool
-            .record_transform_batch(
-                &business.manager,
-                &mut business.host,
-                &business.session,
-                &[input()],
-                "test.intent",
-                b"intent",
-                100_000
-            )
-            .is_err()
-    );
+    assert!(matches!(
+        business.pool.record_transform_batch(
+            &business.manager,
+            &mut business.host,
+            &business.session,
+            &[input()],
+            "test.intent",
+            b"intent",
+            100_000
+        ),
+        Err(PoolError::Evidence(replay::Error::UnsupportedOutcome))
+    ));
     assert!(business.pool.root(&business.session).is_ok());
     business.unchanged();
 }
@@ -754,48 +765,57 @@ fn incremental_observation_retains_original_bytes_and_replays_without_host() {
 
 #[test]
 fn incremental_capture_rejects_failure_and_revoked_current_binding() {
-    for mode in [
-        Mode::Business,
-        Mode::Trap,
-        Mode::AfterCompletionTrap,
-        Mode::Missing,
-        Mode::Fuel,
-        Mode::Exchange,
+    for (mode, expected) in [
+        (Mode::Business, None),
+        (Mode::Trap, Some(Fault::Trap)),
+        (Mode::AfterCompletionTrap, Some(Fault::Trap)),
+        (Mode::Missing, Some(Fault::TaskProtocol)),
+        (Mode::Fuel, Some(Fault::Limits)),
+        (Mode::Exchange, Some(Fault::TaskProtocol)),
     ] {
         let mut f = Fixture::new(mode);
-        assert!(
-            f.pool
-                .record_transform_observation(
-                    &f.manager,
-                    &mut f.host,
-                    &f.session,
-                    &input(),
-                    limits().fuel
-                )
-                .is_err()
+        let result = f.pool.record_transform_observation(
+            &f.manager,
+            &mut f.host,
+            &f.session,
+            &input(),
+            limits().fuel,
         );
+        match (result, expected) {
+            (Err(PoolError::Evidence(replay::Error::UnsupportedOutcome)), None) => {
+                assert!(f.pool.root(&f.session).is_ok());
+            }
+            (Err(PoolError::Evidence(replay::Error::Runtime(fault))), Some(expected)) => {
+                assert_eq!(fault, expected);
+                assert!(matches!(f.pool.root(&f.session), Err(PoolError::Denied)));
+                f.pool.close(&mut f.host, &f.session).unwrap();
+                assert_eq!(f.pool.usage().sessions, 0);
+            }
+            (other, expected) => panic!("expected {expected:?}, got {:?}", other.err()),
+        }
+        assert_eq!(f.host.store_local().pending_usage().unwrap().0, 1);
         f.unchanged();
     }
     let mut f = Fixture::new(Mode::Success);
-    assert!(
+    assert!(matches!(
         f.pool
-            .record_transform_observation(&f.manager, &mut f.host, &f.session, &input(), 0)
-            .is_err()
-    );
+            .record_transform_observation(&f.manager, &mut f.host, &f.session, &input(), 0),
+        Err(PoolError::Limit)
+    ));
+    assert!(f.pool.root(&f.session).is_ok());
     let digest = package(Mode::Success).digest();
     f.manager
         .set_enabled(ID, digest, false, f.manager.revision())
         .unwrap();
-    assert!(
-        f.pool
-            .record_transform_observation(
-                &f.manager,
-                &mut f.host,
-                &f.session,
-                &input(),
-                limits().fuel
-            )
-            .is_err()
-    );
+    assert!(matches!(
+        f.pool.record_transform_observation(
+            &f.manager,
+            &mut f.host,
+            &f.session,
+            &input(),
+            limits().fuel
+        ),
+        Err(PoolError::Denied)
+    ));
     f.unchanged();
 }
