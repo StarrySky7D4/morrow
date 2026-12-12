@@ -128,6 +128,10 @@ fn strict_create_marker_and_full_historical_receipt_are_one_actual_store_commit(
         hex(&hash(&original.result.encode()))
     );
     assert_eq!(original.result.encode(), actual(&engine).encode());
+    let fields = serde_json::to_value(parse(&wire).unwrap().business).unwrap();
+    assert!(fields.get("color").is_none());
+    assert_eq!(CardView::from_record(&original.result).unwrap().color, Some(0));
+    assert!(view["historical_card"].get("color").is_none());
     assert!(marker(&original.result.body()).unwrap().is_some());
     let before = usage(&engine);
     drop(engine);
@@ -142,6 +146,86 @@ fn strict_create_marker_and_full_historical_receipt_are_one_actual_store_commit(
     );
     assert_eq!(usage(&engine), before);
     engine.host.store_local().integrity_check().unwrap();
+}
+
+#[test]
+fn create_color_survives_reopen_continuation_body_edit_and_exact_replay() {
+    let (_directory, path, mut engine) = fixture();
+    let mut fields = business(ROOT_OP, "", "one");
+    fields["favorite"] = json!(true);
+    let publication = publish(&mut engine, &fields, "color-root-draft", "color-root-save");
+    let old_wire = submission("create", fields.clone(), publication.clone(), Value::Null);
+    fields["color"] = json!(0xff9d87d4_u32);
+    let root = submission("create", fields, publication, Value::Null);
+    let first = serde_json::to_value(save(&mut engine, &root).unwrap().editor_commit.unwrap()).unwrap();
+    assert_eq!(first["request_sha256"], hex(&hash(root.as_bytes())));
+    assert!(first["historical_card"].get("color").is_none());
+    assert!(first["historical_card"].get("format_version").is_none());
+    let check = |engine: &Engine| {
+        let card = actual(engine);
+        let p = tasks_v2::decode(CARD, &card.summary().title, &card.body()).unwrap();
+        assert_eq!(p.color, 0xff9d87d4);
+        assert!(p.favorite);
+        assert_eq!(CardView::from_record(&card).unwrap().color, Some(p.color));
+    };
+    check(&engine);
+    drop(engine);
+    let mut engine = Engine::open(&path).unwrap();
+    check(&engine);
+    let before = usage(&engine);
+    assert_eq!(save(&mut engine, &old_wire).unwrap_err(), "EditorOriginalCommandMismatch");
+    assert_eq!(
+        serde_json::to_value(inspect(&mut engine, &root, "1").unwrap().editor_commit.unwrap()).unwrap(),
+        first
+    );
+    assert_eq!(usage(&engine), before);
+
+    let next = continued(&mut engine, &root, &first, "color-continue", "color-todos", "one\ntwo");
+    assert_eq!(save(&mut engine, &next).unwrap().receipt_revision, "2");
+    check(&engine);
+    let mut edit = business("color-edit", &hex(&actual(&engine).encode()), "");
+    edit["title"] = json!("updated title");
+    let proof = publish(&mut engine, &edit, "color-edit-draft", "color-edit-save");
+    let wire = submission("current_v2", edit, proof, Value::Null);
+    assert_eq!(save(&mut engine, &wire).unwrap().receipt_revision, "3");
+    check(&engine);
+    let live = actual(&engine).encode();
+    let before = usage(&engine);
+    let replay = save(&mut engine, &root).unwrap().editor_commit.unwrap();
+    assert_eq!(replay.revision, "1");
+    assert!(!replay.live_matches);
+    assert_eq!(replay.live_revision, "3");
+    assert_eq!(serde_json::to_value(replay.historical_card).unwrap(), first["historical_card"]);
+    assert_eq!(actual(&engine).encode(), live);
+    assert_eq!(usage(&engine), before);
+}
+
+#[test]
+fn create_color_rejects_invalid_values_and_non_create_submissions() {
+    let (_directory, _path, mut engine) = fixture();
+    let mut fields = business(ROOT_OP, "", "");
+    let proof = publish(&mut engine, &fields, "color-draft", "color-publication");
+    let before = usage(&engine);
+    for color in [Value::Null, json!(-1), json!(0), json!(0xff123456_u32), json!("4288514004")] {
+        fields["color"] = color;
+        let wire = submission("create", fields.clone(), proof.clone(), Value::Null);
+        assert!(intent_identity(&wire).is_err());
+        assert!(save(&mut engine, &wire).is_err());
+    }
+    assert!(engine.host.store_local().card(CARD).unwrap().is_none());
+    assert_eq!(usage(&engine), before);
+
+    let (root, first) = strict_root(&mut engine, "");
+    let mut edit = business("edit-color", first["historical_card"]["source"].as_str().unwrap(), "");
+    edit["color"] = json!(DEFAULT_CREATE_COLOR);
+    let proof = publish(&mut engine, &edit, "invalid-color-draft", "invalid-color-save");
+    let before = usage(&engine);
+    for mode in ["edit", "current_v2", "continued_todos"] {
+        let continuation = if mode == "continued_todos" { context(&root, &first) } else { Value::Null };
+        let wire = submission(mode, edit.clone(), proof.clone(), continuation);
+        assert_eq!(save(&mut engine, &wire).unwrap_err(), "EditorSubmissionMode");
+    }
+    assert_eq!(usage(&engine), before);
 }
 
 #[test]

@@ -76,6 +76,7 @@ test('quick capture directly saves a project through the original draft and inte
   assert.equal(publication[0].draft.values.stage, '推进中');
   assert.equal(publication[0].draft.values.todos.text, '');
   assert.equal(requests(h, 'editor_save').length, 1);
+  assert.equal(JSON.parse(requests(h, 'editor_save')[0].editor_save.request_json).business.color, 0xff9d87d4);
   assert.equal(requests(h, 'editor_intent_close').length, 1);
   assert.equal(h.page.editorOpen, false);
   assert.equal(h.page.capture, '');
@@ -150,6 +151,7 @@ test('restored new-card drafts preserve whether they started in Favorites', asyn
     const saved = requests(h, 'editor_save');
     assert.equal(saved.length, 1, page.message);
     assert.equal(JSON.parse(saved[0].editor_save.request_json).business.favorite, favorite);
+    assert.equal(JSON.parse(saved[0].editor_save.request_json).business.color, 0xff9d87d4);
     assert.equal(page.businessSession.confirmed.historical_card.favorite, favorite ?? false);
     assert.equal(requests(h, 'draft_save').length, 1);
   }

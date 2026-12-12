@@ -10,8 +10,8 @@ const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEc
 const methods = [
   'topStudioDialog', 'foregroundSurfaceAvailable', 'settingsSurfaceVisible', 'workbenchShortcutAvailable', 'contextMenuAvailable', 'showKeyboardMenu',
   'keyboardMenuDismissed', 'workbenchMenuOpen', 'menuItem', 'canUseSurfaceAction', 'setDailyCompletion', 'dailyTaskMenu',
-  'surfaceMenu', 'cardMenu', 'workspaceQueryPending', 'workspaceSearchChanged', 'clearWorkspaceSearch', 'canCaptureIdea',
-  'beginMaterial', 'popSettings', 'backSettings', 'materialTitle',
+  'surfaceMenu', 'cardMenu', 'cardFavoriteLabel', 'workspaceQueryPending', 'workspaceSearchChanged', 'clearWorkspaceSearch', 'canCaptureIdea',
+  'canConfigureMaterial', 'beginMaterial', 'popSettings', 'backSettings', 'materialTitle',
   'escapeForegroundFromShortcut', 'onBackPress', 'themeOverridesMaterials', 'material', 'materialIds', 'materialSource', 'materialSourceOptions', 'previewMaterials',
   'previewMaterial', 'applyMaterial', 'changeMaterial', 'setMaterialValue', 'editingOwnMaterial', 'statLabel', 'statCount', 'loadTipDraft', 'dailyTipIds'
 ];
@@ -169,6 +169,24 @@ test('mode chips apply Flutter presets only to an independently editable draft',
   assert.deepEqual(actions, [['settings', '材质 / 首页引导']]);
 });
 
+test('theme takeover hides unavailable material actions but keeps editable tips and card actions', () => {
+  const card = { id: 'one', category: '灵感', source: 'abcd', title: 'Example' };
+  const { view, actions } = page({ cards: [card] });
+  const label = '组件与卡片 · 独立设置';
+  const oldSurface = item(view.surfaceMenu('hero'), label);
+  const oldCard = item(view.cardMenu(card), label);
+  view.themeView = { presentation: { entry: { overrideMaterials: true } } };
+  oldSurface.action();
+  oldCard.action();
+  assert.deepEqual(actions, []);
+  for (const target of ['hero', 'quick', 'search', 'appearance', 'music', 'empty', 'navigation', summaryMaterialId('实验')]) {
+    assert.ok(!view.surfaceMenu(target).some(entry => entry.value === label), target);
+  }
+  assert.ok(!view.cardMenu(card).some(entry => entry.value === label));
+  assert.equal(item(view.cardMenu(card), '编辑').enabled, true);
+  for (const target of ['daily', 'footer', 'corner-tips']) assert.equal(item(view.surfaceMenu(target), label).enabled, true);
+});
+
 test('a theme takeover leaves stored materials intact and still allows tip text to be saved', () => {
   const { view, actions } = page();
   view.beginMaterial('hero');
@@ -275,6 +293,17 @@ test('quick capture menu delegates only with input and the footer uses the exist
   view.capture = 'draft input';
   item(view.surfaceMenu('quick'), '新建灵感').action();
   assert.deepEqual(actions, [['lyrics_toggle', '', 1], ['capture', 'draft input']]);
+});
+
+test('the localized bookmark action names the card, preserving literal title text and fallback titles', () => {
+  const card = { id: 'one', title: '  Idea $& $$ {title}  ', category: '灵感', source: 'abcd', favorite: false };
+  const { view } = page({ cards: [card] });
+  assert.ok(item(view.cardMenu(card), '收藏 Idea $& $$ {title}').enabled);
+  card.favorite = true;
+  view.t = key => ({'取消收藏 {title}': 'Unfavorite {title}', '还没起名字的想法': 'Untitled'})[key] ?? key;
+  assert.ok(item(view.cardMenu(card), 'Unfavorite Idea $& $$ {title}').enabled);
+  card.title = '  ';
+  assert.ok(item(view.cardMenu(card), 'Unfavorite Untitled').enabled);
 });
 
 test('a card menu keeps revision and delete-state checks when the commands are reused', () => {

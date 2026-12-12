@@ -1,4 +1,5 @@
 import { alpha, mix, themeTint } from './Appearance';
+import { defaultCardColor } from './CardDefaults';
 
 // Flutter Idea.icons order, using the same MaterialIcons font.
 const cardGlyphs: number[] = [0xeea9, 0xf3bb, 0xf5c9, 0xf4c7];
@@ -18,7 +19,7 @@ export interface CardBadgePaint {
 export function cardBadgePaint(color: number | undefined, dark: boolean, secondary?: string,
   customAccent?: string, grayscale?: number): CardBadgePaint {
   // Older HMOS cards used the zero default for an unset ARGB field.
-  const argb = color !== undefined && Number.isInteger(color) && color > 0 && color <= 0xffffffff ? color : 0xff9d87d4;
+  const argb = color !== undefined && Number.isInteger(color) && color > 0 && color <= 0xffffffff ? color : defaultCardColor;
   const override = secondary ?? customAccent;
   const rgb = override ?? themeTint('#' + (argb & 0xffffff).toString(16).padStart(6, '0'), '', grayscale);
   const opacity = override === undefined ? (argb >>> 24) / 255 : 1;

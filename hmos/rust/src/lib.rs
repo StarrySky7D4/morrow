@@ -159,6 +159,9 @@ pub struct CardView {
     // migration-origin validation. Historical receipts keep their exact DTO.
     #[serde(skip_serializing_if = "Option::is_none")]
     content_kind: Option<&'static str>,
+    // A migrated idea retains its legacy provenance but now has v2 TaskIds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    format_version: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     icon: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -200,6 +203,7 @@ impl CardView {
         Ok(Self {
             id: summary.id, revision: summary.revision.to_string(), source: hex(&card.encode()),
             content_kind: Some(if properties.origin.is_some() { "legacy" } else { "v2" }),
+            format_version: Some(summary.format_version),
             icon: Some(properties.icon), color: Some(properties.color),
             title: summary.title, description: properties.description, hypothesis: properties.hypothesis,
             conclusion: properties.conclusion, category: properties.category, stage: properties.stage,

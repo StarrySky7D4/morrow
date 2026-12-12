@@ -14,6 +14,7 @@ fn current_card(e: &Engine) -> crate::CardView {
         revision: s.revision.to_string(),
         source: hex(&card.encode()),
         content_kind: None,
+        format_version: None,
         icon: None,
         color: None,
         title: s.title,

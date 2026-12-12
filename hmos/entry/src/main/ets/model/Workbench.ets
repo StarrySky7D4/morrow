@@ -13,6 +13,7 @@ export interface CardView {
   id: string; revision: string; source: string; title: string; description: string;
   icon?: number; color?: number;
   content_kind?: string;
+  format_version?: number;
   hypothesis: string; conclusion: string; category: string; stage: string;
   favorite: boolean; deleted: boolean; deleted_at: string; tasks: TaskView[]; assets: AssetView[];
 }

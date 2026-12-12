@@ -46,7 +46,7 @@ for (const name of ['editorIdleForRead', 'currentEditorCardComplete', 'recoverLi
   'prepareCurrentBusinessRecovery', 'installRecoveredBusinessChild']) if (!names.includes(name)) names.push(name);
 for (const name of ['taskCardComplete', 'taskContextCurrent', 'canTaskAction', 'taskAction', 'taskNoCommit', 'taskReplyCurrent', 'taskReceipt', 'taskRevisionLess',
   'taskMenu', 'detailTask', 'canChangeCard', 't']) if (!names.includes(name)) names.push(name);
-names.push('sameTaskRows', 'taskCardCurrent', 'taskWriteReady', 'canSubmitTask', 'taskStages', 'taskExpectedRows', 'renderedTaskEpoch',
+names.push('hasVersionedTasks', 'sameTaskRows', 'taskCardCurrent', 'taskWriteReady', 'canSubmitTask', 'taskStages', 'taskExpectedRows', 'renderedTaskEpoch',
   'bindDetailTasks', 'detailTaskReady', 'beginDetailTaskRename', 'detailTaskTextChanged', 'detailTaskInputCurrent',
   'finishDetailTaskInput', 'taskCommandForCard', 'submitDetailTaskText', 'detailTaskStageValue', 'chooseDetailTaskStage',
   'detailTaskInputEnabled', 'activeDetailTaskInput', 'detailTaskCanSave', 'activeTaskRenameToken', 'restoreTaskRenameFocus',
@@ -115,7 +115,7 @@ function harness(options = {}) {
       setTimeout: fn => { const id = ++timer; timers.set(id, fn); return id; }, clearTimeout: id => timers.delete(id),
       encodeURIComponent }, { filename: file }); return exports;
   }
-  const m = { ...load('EditorDraft'), ...load('EditorFieldPolicy'), ...load('EditorBusiness'), ...load('EditorBusinessSession'),
+  const m = { ...load('CardDefaults'), ...load('EditorDraft'), ...load('EditorFieldPolicy'), ...load('EditorBusiness'), ...load('EditorBusinessSession'),
     ...load('EditorDraftFork'), ...load('EditorPaste'), ...load('EditorBusinessHandoff'), ...load('EditorBusinessRecovery'),
     ...load('WorkspaceCatalog'), ...load('CardOrder'), ...load('CardDeletion') };
   const wb = load('Workbench'), actualSend = wb.workbench.send.bind(wb.workbench);

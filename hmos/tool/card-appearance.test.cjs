@@ -17,7 +17,9 @@ function loadModel(name, dependencies = {}) {
   return exports;
 }
 
-const { cardGlyph, cardBadgePaint } = loadModel('CardAppearance', { './Appearance': loadModel('Appearance') });
+const { cardGlyph, cardBadgePaint } = loadModel('CardAppearance', {
+  './Appearance': loadModel('Appearance'), './CardDefaults': loadModel('CardDefaults')
+});
 
 test('card icons follow Flutter Idea.icons and unknown indices use its first glyph', () => {
   assert.deepEqual([0, 1, 2, 3].map(cardGlyph), [0xeea9, 0xf3bb, 0xf5c9, 0xf4c7]);

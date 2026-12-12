@@ -33,18 +33,23 @@ fn native_properties() -> tasks_v2::Properties {
     }
 }
 fn fixture(migrated: bool) -> (tempfile::TempDir, std::path::PathBuf, Engine) {
+    fixture_with_legacy_tasks(migrated.then_some(["one", "two"]))
+}
+fn fixture_with_legacy_tasks(
+    legacy: Option<[&str; 2]>,
+) -> (tempfile::TempDir, std::path::PathBuf, Engine) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("hmos-development.sqlite");
     let mut e = Engine::open(&path).unwrap();
-    let (version, body) = if migrated {
+    let (version, body) = if let Some(todos) = legacy {
         let idea = Idea {
             id: CARD.into(),
             title: "original title".into(),
             description: "original body 汉字 🧪".into(),
             category: "灵感".into(),
             stage: "待整理".into(),
-            todos: vec!["one".into(), "two".into()],
-            completed: vec!["one".into()],
+            todos: todos.into_iter().map(str::to_owned).collect(),
+            completed: vec![todos[0].into()],
             ..Default::default()
         };
         (1, persistence::encode(&idea, None).unwrap())
@@ -56,7 +61,7 @@ fn fixture(migrated: bool) -> (tempfile::TempDir, std::path::PathBuf, Engine) {
         .store_local_mut()
         .create_local("seed", &original)
         .unwrap();
-    if migrated {
+    if legacy.is_some() {
         // Ordinary format1 was already unsupported; classification introduces
         // no migration, read fallback, or implicit legacy editing permission.
         assert_eq!(
@@ -102,6 +107,7 @@ fn list(e: &mut Engine, kind: &str) -> Value {
     let reply = run(e, json!({"action":"list"}));
     assert_eq!(reply["effect"], "not_committed");
     assert_eq!(reply["cards"][0]["content_kind"], kind);
+    assert_eq!(reply["cards"][0]["format_version"], 2);
     assert_eq!(reply["cards"][0]["source"], hex(&actual(e).encode()));
     assert_eq!(
         reply["cards"][0]["revision"],
@@ -187,6 +193,7 @@ fn history_keys(reply: &Value) {
         expected
     );
     assert!(!card.contains_key("content_kind"));
+    assert!(!card.contains_key("format_version"));
 }
 fn exercise(migrated: bool) -> Value {
     let (_dir, path, mut e) = fixture(migrated);
@@ -219,6 +226,7 @@ fn exercise(migrated: bool) -> Value {
         let reply = run(&mut e, request);
         assert_eq!(reply["effect"], "committed");
         assert_eq!(reply["cards"][0]["content_kind"], kind);
+        assert_eq!(reply["cards"][0]["format_version"], 2);
         assert_eq!(reply["cards"][0]["source"], hex(&actual(&e).encode()));
         assert_eq!(
             actual(&e).summary().revision,
@@ -275,6 +283,60 @@ fn native_v2_classification_follows_current_revisions_and_preserves_historical_c
 #[test]
 fn migrated_legacy_classification_follows_actual_migration_metadata_and_current_body_edits() {
     exercise(true);
+}
+#[test]
+fn migrated_duplicate_tasks_accept_independent_decisions_only_on_current_source() {
+    let (_dir, path, mut e) = fixture_with_legacy_tasks(Some(["同名", "同名"]));
+    e.workspace_mode = true;
+    let initial = list(&mut e, "legacy");
+    let card = &initial["cards"][0];
+    let first = &card["tasks"][0];
+    let second = &card["tasks"][1];
+    assert_ne!(first["id"], second["id"]);
+    assert_eq!(first["completion"], 2);
+    assert_eq!(second["completion"], 2);
+    let origin = tasks_v2::decode(CARD, "original title", &actual(&e).body())
+        .unwrap()
+        .origin
+        .unwrap();
+
+    let decide = |operation: &str, source: &Value, task: &Value, flag: bool| {
+        json!({"action":"task_toggle","id":CARD,"operation":operation,
+            "source":source,"task_id":task["id"],"flag":flag})
+    };
+    let done = run(&mut e, decide("done-first", &card["source"], first, true));
+    let updated = &done["cards"][0];
+    assert_eq!(done["effect"], "committed");
+    assert_eq!(updated["format_version"], 2);
+    assert_eq!(updated["content_kind"], "legacy");
+    assert_eq!(updated["tasks"][0]["completion"], 1);
+    assert_eq!(updated["tasks"][1], *second);
+
+    let usage = e.host.store_local().pending_usage().unwrap();
+    let stale = decide("stale-second", &card["source"], second, false);
+    assert!(e.execute(req(stale)).unwrap_err().contains("RevisionConflict"));
+    assert_eq!(e.effect, "not_committed");
+    assert_eq!(hex(&actual(&e).encode()), updated["source"]);
+    assert_eq!(e.host.store_local().pending_usage().unwrap(), usage);
+    assert!(
+        e.host.store_local().operation_commit(CARD, "stale-second").unwrap().is_none()
+    );
+
+    let resolved = run(&mut e, decide("open-second", &updated["source"], second, false));
+    assert_eq!(resolved["effect"], "committed");
+    drop(e);
+    let mut e = Engine::open(&path).unwrap();
+    let reopened = list(&mut e, "legacy");
+    assert_eq!(reopened["cards"], resolved["cards"]);
+    assert_eq!(reopened["cards"][0]["revision"], "4");
+    let tasks = &reopened["cards"][0]["tasks"];
+    assert_eq!(tasks[0]["id"], first["id"]);
+    assert_eq!(tasks[1]["id"], second["id"]);
+    assert_eq!(tasks[0]["completion"], 1);
+    assert_eq!(tasks[1]["completion"], 0);
+    let current = tasks_v2::decode(CARD, "original title", &actual(&e).body()).unwrap();
+    assert_eq!(current.origin.as_ref(), Some(&origin));
+    e.host.store_local().integrity_check().unwrap();
 }
 #[test]
 fn unknown_type_version_and_corrupt_origin_fail_closed_without_mutation_or_read_fallback() {

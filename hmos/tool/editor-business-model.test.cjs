@@ -110,6 +110,29 @@ test('prepare freezes all raw strings, full editing publication and exact origin
   h.ack(c, 0); await issued; assert.equal(c.qualified, true); assert.equal(c.mayConsume(c.publication.values), true);
 });
 
+test('new card color is bound to the request while old requests restore without injecting a color', async () => {
+  for (const color of [undefined, 0xff9d87d4]) {
+    const h = harness();
+    if (color !== undefined) h.business.color = color;
+    const session = await h.prepare();
+    assert.equal(JSON.parse(session.originalRequest).business.color, color);
+    const restored = await h.m.EditorBusinessCoordinator.restore(session.originalRequest, h.record, h.hooks);
+    assert.equal(restored.originalRequest, session.originalRequest);
+    assert.equal(restored.submission.business.color, color);
+  }
+  for (const color of [null, '4288514004', -1, 0, 0xff000001]) {
+    const h = harness();
+    h.business.color = color;
+    await assert.rejects(h.prepare(), /default color/);
+    assert.equal(h.calls.length, 0);
+  }
+  for (const mode of ['current_v2', 'edit']) {
+    const h = harness({ mode, revision: '2' });
+    h.business.color = 0xff9d87d4;
+    await assert.rejects(h.prepare(), /default color/);
+  }
+});
+
 test('create receipts must acknowledge the initial favorite and edits cannot provide it', async () => {
   const h = harness();
   h.business.favorite = true;

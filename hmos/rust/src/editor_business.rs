@@ -30,6 +30,7 @@ pub(crate) mod recovery;
 const MARKER_FIELD: u32 = 50_003;
 const MARKER_DOMAIN: &[u8] = b"morrow.hmos.editor-wire.v1\0";
 const PUBLICATION_DOMAIN: &[u8] = b"morrow.hmos.editor-publication.v1\0";
+const DEFAULT_CREATE_COLOR: u32 = 0xff9d87d4;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -87,6 +88,14 @@ struct Business {
     stage: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     favorite: Option<bool>,
+    #[serde(default, deserialize_with = "create_color", skip_serializing_if = "Option::is_none")]
+    color: Option<u32>,
+}
+// Only omission selects the original uncolored wire. An explicit null is invalid.
+fn create_color<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Option<u32>, D::Error> {
+    u32::deserialize(input).map(Some)
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -202,6 +211,7 @@ fn validate_submission(value: &Submission) -> Result<()> {
         || r.id.starts_with("morrow-host-")
         || r.id.is_empty()
         || r.operation.is_empty()
+        || r.color.is_some_and(|color| value.mode != Mode::Create || color != DEFAULT_CREATE_COLOR)
         || (value.mode == Mode::Create
             && (r.action != "create" || !r.source.is_empty() || value.continuation.is_some()))
         || (value.mode != Mode::Create
@@ -781,6 +791,8 @@ fn prepare_using(
             conclusion: r.conclusion.clone(),
             tasks: todos.tasks.clone(),
             favorite: r.favorite.unwrap_or(false),
+            // Rebuild old submissions with the same zero-valued protobuf field.
+            color: r.color.unwrap_or_default(),
             ..Default::default()
         };
         let mut body = cards_v2::apply(
@@ -937,6 +949,7 @@ fn card_view(card: &CardRecord) -> Result<CardView> {
         revision: s.revision.to_string(),
         source: hex(&card.encode()),
         content_kind: None,
+        format_version: None,
         icon: None,
         color: None,
         title: s.title,

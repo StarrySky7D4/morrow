@@ -7,7 +7,7 @@ const source=fs.readFileSync(path.resolve(__dirname,'../entry/src/main/ets/pages
 const ts=require('C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
 function fixture(t,options={}){
  const h=harness({mode:'edit'}),p=h.page;t.after(()=>{assertSourceUnchanged();h.dispose();});
- const card={...plain(p.cards[0]),content_kind:'v2',tasks:options.tasks||[{id:'task-a',text:'same',completion:2},{id:'task-b',text:'same',completion:2}]};
+ const card={...plain(p.cards[0]),content_kind:'v2',...options.format,tasks:options.tasks||[{id:'task-a',text:'same',completion:2},{id:'task-b',text:'same',completion:2}]};
  p.cards=[card];p.detailId=options.editor?'':card.id;p.editorOpen=!!options.editor;
  if(!options.clean) h.adopt('todos','independent raw todo');
  const history=new Map(),mutationWires=[];let stored=plain(card);
@@ -42,6 +42,47 @@ test('actual pending button callbacks send true/false per TaskId in detail and e
   if(editor)assert.ok(h.events.findIndex(e=>e.kind==='admit'&&e.action==='draft_save')<h.events.findIndex(e=>e.kind==='admit'&&e.action==='task_toggle'));
   assert.equal(h.draft.current.todos.text,'independent raw todo');assert.equal(h.p.taskText,'independent raw todo');
  }
+});
+test('migrated V2 cards resolve duplicate task names by ID in detail and editor and reject a stale callback', async t => {
+  for (const editor of [false, true]) {
+    const h = fixture(t, { editor, clean: true, format: { content_kind: 'legacy', format_version: 2 } });
+    const original = h.snapshot();
+    await h.decision(original, 'task-a', true);
+    await h.decision(original, 'task-b', false);
+    assert.equal(h.mutationWires.length, 1);
+    await h.decision(h.snapshot(), 'task-b', false);
+    assert.deepEqual(h.mutationWires.map(wire => JSON.parse(wire).task_id), ['task-a', 'task-b']);
+    assert.deepEqual(plain(h.p.cards[0].tasks).map(task => task.completion), [1, 0]);
+    assert.equal(h.p.cards[0].content_kind, 'legacy');
+    assert.equal(h.p.cards[0].format_version, 2);
+    assert.equal(h.p.pending, '');
+  }
+});
+test('missing migration format, unknown kinds and contradictory versions cannot authorize task changes', async t => {
+  for (const format of [{content_kind:'legacy'}, {content_kind:'legacy',format_version:1},
+    {content_kind:'legacy',format_version:'2'}, {content_kind:'v2',format_version:1},
+    {content_kind:undefined,format_version:2}, {content_kind:'unknown',format_version:2}]) {
+    const h = fixture(t, {format});
+    await h.decision(h.snapshot(), 'task-a', true);
+    assert.equal(h.mutationWires.length, 0);
+  }
+  const h = fixture(t, {format:{content_kind:'legacy',format_version:2}});
+  const snapshot = h.snapshot();
+  h.p.cards[0].content_kind = 'v2';
+  await h.decision(snapshot, 'task-a', true);
+  assert.equal(h.mutationWires.length, 0);
+});
+test('a migrated task receipt without its original versioned identity is not consumed', async t => {
+  for (const replacement of [{format_version:undefined}, {content_kind:'v2'}]) {
+    const h = fixture(t, { format: {content_kind:'legacy',format_version:2}, reply: (_wire, _cmd, receive) => {
+      const reply = receive();
+      Object.assign(reply.cards[0], replacement);
+      return reply;
+    }});
+    await h.decision(h.snapshot(), 'task-a', true);
+    assert.equal(h.p.pending, h.mutationWires[0]);
+    assert.equal(h.p.cards[0].tasks[0].completion, 2);
+  }
 });
 test('duplicate names are decided independently on actual revised snapshot, preserving order and distinct operations',async t=>{
  const h=fixture(t);await h.decision(h.snapshot(),'task-a',true);await h.decision(h.snapshot(),'task-b',false);assert.deepEqual(plain(h.p.cards[0].tasks).map(task=>[task.id,task.completion]),[['task-a',1],['task-b',0]]);

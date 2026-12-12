@@ -3,6 +3,7 @@ import { util } from '@kit.ArkTS';
 import { CardView } from './Workbench';
 import { DraftRecord, Values, copyRecord, copyValues, nextGeneration, sameValues, validGeneration, validateRecord } from './EditorDraft';
 import { EditorFieldPolicy } from './EditorFieldPolicy';
+import { defaultCardColor } from './CardDefaults';
 
 // Isolated trusted-development editor protocol. Native reconstructs the exact
 // original Core command/history. This module does not grant protected capture,
@@ -14,6 +15,7 @@ export class EditorBusinessFields {
   title: string = ''; description: string = ''; hypothesis: string = ''; conclusion: string = '';
   todos: string = ''; category: string = ''; stage: string = '';
   favorite?: boolean;
+  color?: number;
 }
 export class EditorPublicationProof {
   draft_id: string = ''; generation: string = ''; save_operation: string = ''; request_sha256: string = '';
@@ -142,6 +144,9 @@ function validateSubmission(value: EditorBusinessSubmission): void {
     field.action !== 'edit' || !source(field.source)) { throw new Error('Editor mode/source differs'); }
   if (field.favorite !== undefined && (value.mode !== 'create' || typeof field.favorite !== 'boolean')) {
     throw new Error('Initial favorite is valid only for a new card');
+  }
+  if (field.color !== undefined && (value.mode !== 'create' || field.color !== defaultCardColor)) {
+    throw new Error('Only a new card can specify the default color');
   }
   if ((value.mode === 'edit' || value.mode === 'current_v2') && (field.todos !== '' || value.continuation !== null)) {
     throw new Error('Existing V2 editor does not accept legacy todos');

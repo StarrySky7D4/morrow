@@ -55,6 +55,7 @@ import { AppearanceSnapshot, InputAppearance, MaterialChoice, TipItem, TipTexts,
   defaultDailyTipIds, maxTipItems, maxTipTextLength, tipComponentIds, tipCompletion } from '../model/Appearance';
 import { workspaceTipItems, replaceWorkspaceTips, moveTipItem } from '../model/WorkspaceTips';
 import { CardBadgePaint, cardBadgePaint, cardGlyph } from '../model/CardAppearance';
+import { defaultCardColor } from '../model/CardDefaults';
 import { RotatingTip } from './RotatingTip';
 import { AppearancePreferences, AppearancePreferenceView, appearancePreferenceStatus, appearancePreferenceName,
   appearancePreferenceKey, decodeAppearancePreferences, encodeAppearancePreferences, validateAppearanceCandidate } from '../model/AppearancePreferences';
@@ -4116,7 +4117,10 @@ struct Index {
       business.id = draft.scope.card_id; business.operation = util.generateRandomUUID(true); business.source = draft.scope.source;
       business.title = values.title.text; business.description = values.description.text; business.hypothesis = values.hypothesis.text;
       business.conclusion = values.conclusion.text; business.todos = values.todos.text; business.category = values.category; business.stage = values.stage;
-      if (mode === 'create' && values.initial_favorite !== undefined) { business.favorite = values.initial_favorite; }
+      if (mode === 'create') {
+        if (values.initial_favorite !== undefined) { business.favorite = values.initial_favorite; }
+        business.color = defaultCardColor;
+      }
       const hooks = this.businessHooks(binding), prepareOperation = util.generateRandomUUID(true);
       const session = mode === 'continued_todos' && this.ownedTodosBaseline ?
         await this.ownedTodosBaseline.continueTodos(business, publication, prepareOperation, hooks) :
@@ -5334,8 +5338,11 @@ struct Index {
   private glassCorner(base: number, paintId: string = 'panel:'): number {
     return base * this.glassPaint(paintId).radius / 20;
   }
+  private canConfigureMaterial(id: string): boolean {
+    return !this.themeOverridesMaterials() || tipComponentIds.includes(id);
+  }
   private beginMaterial(id: string, opener?: string): void {
-    if (this.themeOverridesMaterials() && !tipComponentIds.includes(id)) { return; }
+    if (!this.canConfigureMaterial(id)) { return; }
     const existing = this.materials.find((m: MaterialChoice) => m.id === id);
     const v = existing ? JSON.parse(JSON.stringify(existing)) as MaterialChoice : new MaterialChoice();
     if (!existing) {
@@ -5576,6 +5583,11 @@ struct Index {
       if (this.pageAlive) { this.message = '已复制卡片文字'; }
     } catch (_) { if (this.pageAlive) { this.message = '卡片文字未能复制，请重试。'; } }
   }
+  private hasVersionedTasks(c: CardView): boolean {
+    // Legacy denotes migration origin, not necessarily the current storage format.
+    if (c.content_kind === 'legacy') { return c.format_version === 2; }
+    return c.content_kind === 'v2' && (c.format_version === undefined || c.format_version === 2);
+  }
   private taskCardComplete(c: CardView): boolean {
     return this.currentEditorCardComplete(c) && c.id.length > 0 && new Set<string>(c.tasks.map((task: TaskView): string => task.id)).size === c.tasks.length &&
       c.tasks.every((task: TaskView): boolean => [0, 1, 2].includes(task.completion));
@@ -5585,12 +5597,13 @@ struct Index {
       task.id === right[index].id && task.text === right[index].text && task.completion === right[index].completion);
   }
   private taskCardCurrent(c: CardView, owner: string, epoch: number): boolean {
-    if (!this.pageAlive || !this.foreground || epoch !== this.editorInputEpoch || this.selected !== c.id || c.content_kind !== 'v2' ||
+    if (!this.pageAlive || !this.foreground || epoch !== this.editorInputEpoch || this.selected !== c.id || !this.hasVersionedTasks(c) ||
       !this.taskCardComplete(c)) { return false; }
     const candidates = this.cards.filter((value: CardView): boolean => value.id === c.id);
     if (candidates.length !== 1) { return false; }
     const actual = candidates[0];
-    if (!this.taskCardComplete(actual) || actual.content_kind !== 'v2' || actual.source !== c.source || actual.revision !== c.revision || actual.deleted ||
+    if (!this.taskCardComplete(actual) || !this.hasVersionedTasks(actual) || actual.content_kind !== c.content_kind ||
+      actual.source !== c.source || actual.revision !== c.revision || actual.deleted ||
       actual.category !== c.category || actual.stage !== c.stage || !this.sameTaskRows(c.tasks, actual.tasks)) { return false; }
     return owner ? this.editorOpen && this.ownsEditorView(owner) : !this.editorOpen && this.detailId === c.id && this.studioClosing !== 'detail';
   }
@@ -5686,14 +5699,14 @@ struct Index {
   }
   private taskReceipt(cmd: Command, reply: Reply): boolean {
     const original = this.submittedTaskCard;
-    if (!original || !this.taskCardComplete(original) || cmd.id !== original.id || cmd.source !== original.source ||
+    if (!original || !this.taskCardComplete(original) || !this.hasVersionedTasks(original) || cmd.id !== original.id || cmd.source !== original.source ||
       reply.ok !== true || reply.error !== '' || reply.effect !== 'committed' || typeof reply.receipt_revision !== 'string' ||
       !validGeneration(reply.receipt_revision) || reply.receipt_revision === '0' || !Array.isArray(reply.cards) ||
       !reply.cards.every((card: CardView): boolean => this.taskCardComplete(card)) ||
       new Set<string>(reply.cards.map((card: CardView): string => card.id)).size !== reply.cards.length) { return false; }
     const current = reply.cards.find((card: CardView): boolean => card.id === cmd.id);
     const expected = this.taskExpectedRows(original, cmd);
-    if (!expected || !current || current.content_kind !== 'v2' || current.source === original.source ||
+    if (!expected || !current || !this.hasVersionedTasks(current) || current.content_kind !== original.content_kind || current.source === original.source ||
       !this.taskRevisionLess(original.revision, reply.receipt_revision) || this.taskRevisionLess(current.revision, reply.receipt_revision)) { return false; }
     // Core's receipt may be historical while self.cards() is the latest view.
     // Accept that view as returned, including a removed task or later decision.
@@ -6080,7 +6093,7 @@ struct Index {
   }
   private lastSavedTaskControl(c: CardView, owner: string, epoch: number,
     task: TaskView | undefined = c.tasks[c.tasks.length - 1]): string {
-    if (!task || c.content_kind !== 'v2' || c.deleted) { return ''; }
+    if (!task || !this.hasVersionedTasks(c) || c.deleted) { return ''; }
     const decision = task.completion === 2 && this.canTaskAction(c, task, owner, this.renderedTaskEpoch(owner, epoch));
     return this.savedTaskControlId(owner, decision ? 'incomplete' : 'menu', task.id);
   }
@@ -6138,7 +6151,7 @@ struct Index {
     Stack() {
       Column({ space: 4 }) {
         Row({ space: 8 }) {
-          if (c.content_kind === 'v2' && !c.deleted) {
+          if (this.hasVersionedTasks(c) && !c.deleted) {
             Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf6e3, 19, () => this.muted()) }
               .width(36).height(40).padding(0).backgroundColor(Color.Transparent)
               .id(this.savedTaskControlId(owner, 'drag', task.id)).accessibilityText(this.t('拖拽排序') + '：' + task.text)
@@ -6152,7 +6165,7 @@ struct Index {
           Text(task.text).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(13).fontColor(this.ink()).layoutWeight(1)
             .copyOption(CopyOptions.LocalDevice).bindContextMenuByResponseType(this.taskMenu(c, task, owner, epoch, true), ResponseType.RightClick)
         }.width('100%')
-        if (c.content_kind === 'v2') { this.SavedTaskActions(c, task, owner, epoch) }
+        if (this.hasVersionedTasks(c)) { this.SavedTaskActions(c, task, owner, epoch) }
         this.TaskPendingDecision(c, task, owner, epoch)
       }.width('100%')
       if (this.savedTaskInsertion?.target === task.id && this.savedTaskDrag?.owner === owner) {
@@ -6350,7 +6363,7 @@ struct Index {
       Text(this.t('待办事项')).fontSize(13).fontWeight(600).fontColor(this.ink()).width('100%')
       Text(this.taskProgress(c)).fontSize(11).fontColor(this.muted()).width('100%')
       ForEach(c.tasks, (task: TaskView) => { this.SavedTaskRow(c, task, '', epoch) }, (task: TaskView): string => task.id + ':' + task.completion)
-      if (!c.deleted && c.content_kind === 'v2') {
+      if (!c.deleted && this.hasVersionedTasks(c)) {
         if (this.detailTaskAdd) {
           ForEach([this.detailTaskAdd], (input: DetailTaskInput) => { this.DetailTaskAddField(c, input, epoch) },
             (input: DetailTaskInput): string => input.incarnation.toString())
@@ -7015,7 +7028,9 @@ struct Index {
       items.push(this.menuItem('底部显示歌词', () => writable() && this.musicView.canWrite,
         () => { this.musicAction('lyrics_toggle', '', show ? 1 : 0); }));
     }
-    items.push(this.menuItem('组件与卡片 · 独立设置', writable, () => this.beginMaterial(id)));
+    if (this.canConfigureMaterial(id)) {
+      items.push(this.menuItem('组件与卡片 · 独立设置', writable, () => this.beginMaterial(id)));
+    }
     return items;
   }
   @Builder
@@ -7363,6 +7378,10 @@ struct Index {
   ReorderGuide(prefix: string, insertion: DragInsertion) {
     ReorderLine(prefix + insertion.side + ':' + insertion.target, insertion.side, this.accent())
   }
+  private cardFavoriteLabel(c: CardView): string {
+    const title = c.title?.trim() || this.t('还没起名字的想法');
+    return this.t(c.favorite ? '取消收藏 {title}' : '收藏 {title}').split('{title}').join(title);
+  }
   private cardMenu(c: CardView): MenuElement[] {
     const current = (): boolean => this.workbenchShortcutAvailable() && !this.workspaceQueryPending() &&
       this.workspaceCards.indexOf(this.section, c.id) !== -1 &&
@@ -7384,10 +7403,13 @@ struct Index {
       items.push(this.menuItem('转为项目', canChange, () => this.cardAction(c, 'category')));
     }
     if (!c.deleted) {
-      items.push(this.menuItem(c.favorite ? '取消收藏' : '收藏', canChange, () => this.favoriteCard(c)),
-        this.menuItem('移入回收站', canChange, () => this.deleteCard(c)),
-        this.menuItem('组件与卡片 · 独立设置', () => current() && this.canUseSurfaceAction(false),
-          () => this.beginMaterial('card:' + c.id, 'card-menu:' + c.id)));
+      items.push(this.menuItem(this.cardFavoriteLabel(c), canChange, () => this.favoriteCard(c)),
+        this.menuItem('移入回收站', canChange, () => this.deleteCard(c)));
+      const materialId = 'card:' + c.id;
+      if (this.canConfigureMaterial(materialId)) {
+        items.push(this.menuItem('组件与卡片 · 独立设置', () => current() && this.canUseSurfaceAction(false),
+          () => this.beginMaterial(materialId, 'card-menu:' + c.id)));
+      }
     } else {
       items.push(this.menuItem('撤销删除（8秒内）', () => current() && !this.busy && !this.pending, () => this.restoreDeleted(c)));
     }
@@ -7406,8 +7428,9 @@ struct Index {
           .width(34).height(34).backgroundColor(this.overviewBadge(c).iconBackground).borderRadius(this.round(11))
         Blank()
         this.CardMore(c)
-        Button({ type: ButtonType.Normal }) { this.Glyph(() => c.favorite ? 0xf5d1 : 0xf5cf,  17, () => c.favorite ? this.accent() : this.muted()) }
-          .width(32).height(32).backgroundColor(Color.Transparent).accessibilityText(c.favorite ? '取消收藏' : '收藏')
+        Button({ type: ButtonType.Normal }) { this.Glyph(() => c.favorite ? 0xf5d1 : 0xf5cf, 17, () => c.favorite ? this.accent() : alpha(this.muted(), .5)) }
+          .width(32).height(32).backgroundColor(Color.Transparent).id('card-favorite:' + c.id)
+          .accessibilityText(this.cardFavoriteLabel(c)).accessibilitySelected(c.favorite)
           .enabled(!this.busy && this.pending.length === 0 && !c.deleted).onClick(() => this.favoriteCard(c))
       }.width('100%')
       this.CardTitle(c, 14, 1, 14)
@@ -7653,7 +7676,8 @@ struct Index {
   @Builder
   Bookmark(c: CardView) {
     Button({ type: ButtonType.Normal }) { this.Glyph(() => c.favorite ? 0xf5d1 : 0xf5cf,  18, () => this.accent()) }
-      .width(34).height(34).backgroundColor(Color.Transparent).accessibilityText(c.favorite ? '取消收藏' : '收藏')
+      .width(34).height(34).backgroundColor(Color.Transparent).id('card-favorite:' + c.id)
+      .accessibilityText(this.cardFavoriteLabel(c)).accessibilitySelected(c.favorite)
       .enabled(!this.busy && this.pending.length === 0).onClick(() => this.favoriteCard(c))
   }
   @Builder
@@ -9525,7 +9549,7 @@ struct Index {
       Column() {
         this.StudioHeader(cardGlyph(c.icon), c.title || this.t('还没起名字的想法'), 'detail-title',
           'detail-close', () => '关闭详情', () => !this.busy, () => this.closeDetail(),
-          !c.deleted && c.content_kind === 'v2' && this.detailPluginCard !== c.id ? 'detail-soft-keyboard' : '')
+          !c.deleted && this.hasVersionedTasks(c) && this.detailPluginCard !== c.id ? 'detail-soft-keyboard' : '')
         this.StudioSubtitle(this.detailPluginCard === c.id ? '插件任务' : '留住细节，让下一步更清楚。')
       }.width('100%').flexShrink(0)
       Scroll(this.detailScroller) {
@@ -9545,7 +9569,6 @@ struct Index {
               Text(this.t('预览暂不可用') + ' · ' + this.t(this.markdownError)).fontSize(12).fontColor(this.muted())
               Button(this.t('重新生成预览'), { type: ButtonType.Normal }).fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).onClick(() => this.markdown.retry())
             }
-            if (!c.description.trim()) { Text(this.t('给这个念头，留一点生长的空间。')).fontSize(13).fontColor(this.muted()) }
             MarkdownPreview({ document: this.markdownDoc, ink: this.ink(), muted: this.muted(), accent: this.accent(),
               line: this.line(), family: this.fontFamily || 'HarmonyOS Sans', locale: this.locale,
               selectionEnabled: this.canSelectDetailText(),
@@ -9567,12 +9590,12 @@ struct Index {
                   const value = this.cardCategories()[index];
                   if (value && value !== c.category) { this.cardAction(c, 'category', value); }
               })
-              if (c.content_kind !== 'v2') {
+              if (!this.hasVersionedTasks(c)) {
                 this.CardStageField(c, (): string => c.stage, (): boolean => this.canChangeCard(c),
                   (index: number): void => this.chooseCardStage(c, index))
               }
             }
-            if (c.tasks.length > 0 || (c.content_kind === 'v2' && !c.deleted)) {
+            if (c.tasks.length > 0 || (this.hasVersionedTasks(c) && !c.deleted)) {
               ForEach([this.editorInputEpoch], (epoch: number) => {
                 this.DetailTaskPanel(c, epoch)
               }, (epoch: number): string => c.id + ':' + c.revision + ':' + epoch.toString())
@@ -9615,6 +9638,7 @@ struct Index {
             .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40).borderRadius(this.round(10))
             .id('detail-plugin-tasks').enabled(this.canChangeCard(c)).onClick(() => this.toggleDetailPlugin(c))
           Button(this.t(c.favorite ? '取消收藏' : '收藏'), { type: ButtonType.Normal })
+            .id('detail-favorite').accessibilityText(this.cardFavoriteLabel(c)).accessibilitySelected(c.favorite)
             .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40).borderRadius(this.round(10))
             .enabled(this.canChangeCard(c)).onClick(() => this.favoriteCard(c))
         }.width('100%').margin({ bottom: 8 }).id('detail-utility-actions')
@@ -9636,7 +9660,7 @@ struct Index {
             .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40).borderRadius(this.round(10))
             .enabled(this.canAskCodexFromDetail(c)).onClick(() => this.askCodexFromDetail(c))
           Button(this.t('删除'), { type: ButtonType.Normal }).id('detail-delete')
-            .fontSize(12).fontColor(this.muted()).backgroundColor(Color.Transparent).height(40).borderRadius(this.round(10))
+            .fontSize(12).fontColor(this.dark ? '#FFB4AB' : '#BA1A1A').backgroundColor(Color.Transparent).height(40).borderRadius(this.round(10))
             .enabled(this.canChangeCard(c)).onClick(() => this.deleteCard(c))
           Button(this.t('编辑'), { type: ButtonType.Normal })
             .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).height(40).borderRadius(this.round(10))
@@ -10626,10 +10650,11 @@ struct Index {
               }
             }
             Row({ space: 12 }) {
-              Button(this.current()?.favorite ? '取消收藏' : '收藏', { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
+              Button(this.t(this.current()?.favorite ? '取消收藏' : '收藏'), { type: ButtonType.Normal }).fontSize(11).fontColor(this.accent()).backgroundColor(Color.Transparent)
                 .onClick(() => this.mutate('favorite')).enabled(!this.pasteWorking && !this.attachmentWorking && !this.busy && this.pending.length === 0 && !this.current()?.deleted)
               Blank()
-              Button(this.current()?.deleted ? '撤销删除（8秒内）' : '移入回收站', { type: ButtonType.Normal }).fontSize(11).fontColor(this.muted()).backgroundColor(Color.Transparent)
+              Button(this.t(this.current()?.deleted ? '撤销删除（8秒内）' : '移入回收站'), { type: ButtonType.Normal }).fontSize(11)
+                .fontColor(this.current()?.deleted ? this.accent() : (this.dark ? '#FFB4AB' : '#BA1A1A')).backgroundColor(Color.Transparent)
                 .onClick(() => this.mutate(this.current()?.deleted ? 'restore' : 'delete')).enabled(!this.pasteWorking && !this.attachmentWorking && !this.busy && this.pending.length === 0)
             }.width('100%')
           }
@@ -10700,7 +10725,7 @@ struct Index {
         Button(this.t('保留草稿'), { type: ButtonType.Normal }).fontSize(12).height(38).fontColor(this.accent()).backgroundColor(Color.Transparent)
           .enabled(!this.pasteWorking && !this.attachmentWorking).onClick(() => this.closeEditor())
         Button(this.t(this.busy ? '正在保存…' : '保存灵感'), { type: ButtonType.Normal }).fontSize(12).height(38).padding({ left: 22, right: 22 })
-          .fontColor(this.dark ? '#302D43' : '#FFFFFF').backgroundColor(this.accent()).borderRadius(this.round(10))
+          .fontColor(onAccent(this.accent())).backgroundColor(this.accent()).borderRadius(this.round(10))
           .enabled(this.ready && !this.businessWorking && !this.businessPending() && !this.pasteWorking && !this.attachmentWorking && !this.fieldValidationWorking && !this.busy && !this.draftWorking && !this.draftConflict && !this.draftCaptureIncomplete && !this.draftRetirementUnknown && !this.editorDraft?.unknown && this.pending.length === 0 && !this.current()?.deleted && this.inputReadyFor(this.selected ? 'edit' : 'create')).onClick(() => this.save())
       }.padding({ left: 24, right: 24, top: 14, bottom: 14 }).width('100%').id('editor-actions')
       if (this.pending.length > 0 && !this.busy) {
