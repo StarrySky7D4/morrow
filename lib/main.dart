@@ -4925,19 +4925,18 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         // Inspection/export remain available when a live view cannot attach.
       }
     }
-    final knownRevision = switch (backend) {
-      WorkbenchContentRevisionSource source =>
-        source.knownContentRevision(review.record.request.cardId),
-      _ => null,
-    };
+    final action = retained == null && backend is WorkbenchEditorDraftResumeSupport
+        ? (backend as WorkbenchEditorDraftResumeSupport).draftResumeAction(
+            review,
+          )
+        : null;
     final editor = DialogRoute<bool>(
       context: context,
       builder: (_) => NewIdeaDialog(
         savedDraft: review,
         recoveryRuntime: runtime,
-        canResumeSavedDraft: retained != null ||
-            (backend is WorkbenchEditorDraftResumeSupport &&
-                review.mayStartResume(knownRevision)),
+        canResumeSavedDraft: retained != null || action != null,
+        inspectSavedDraftResume: action?.inspectOnly == true,
         isCurrent: current,
       ),
     );
@@ -4949,9 +4948,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       if (identical(_draftJournalRoute, editor)) _draftJournalRoute = null;
     }
     if (resume != true || !mounted || !current()) return;
+    if (retained == null && action == null) return;
     final drafts = backend as WorkbenchEditorDraftRuntime;
     try {
-      final owner = retained ?? await (backend as WorkbenchEditorDraftResumeSupport).resumeEditorDraft(review);
+      final owner = retained ?? await action!.run();
       if (!mounted || !current()) return;
       if (!identical(drafts.retainedEditorDraft(owner.session.cardId), owner)) {
         throw StateError('Original live draft owner changed');
@@ -5794,6 +5794,7 @@ class NewIdeaDialog extends StatefulWidget {
     this.savedDraft,
     this.recoveryRuntime,
     this.canResumeSavedDraft = false,
+    this.inspectSavedDraftResume = false,
     this.autofocusTitle = true,
     this.targetId,
     this.initialFavorite = false,
@@ -5811,6 +5812,7 @@ class NewIdeaDialog extends StatefulWidget {
   final EditorDraftReview? savedDraft;
   final WorkbenchEditorDraftRecovery? recoveryRuntime;
   final bool canResumeSavedDraft;
+  final bool inspectSavedDraftResume;
   final bool autofocusTitle;
   final String initialCategory;
   final Future<PastedContent> Function()? readClipboard;
@@ -7006,7 +7008,11 @@ class _NewIdeaDialogState extends State<NewIdeaDialog> {
               key: const ValueKey('idea-resume-live-draft'),
               onPressed: importing || saving || _journalRetirement?.started == true
                   ? null : () => Navigator.pop(context, true),
-              child: Text(l.mainEditorContinueDraft),
+              child: Text(
+                widget.inspectSavedDraftResume
+                    ? l.mainDraftHandoffRecoveryInspect
+                    : l.mainEditorContinueDraft,
+              ),
             ),
           if (!_readOnly)
             FilledButton(

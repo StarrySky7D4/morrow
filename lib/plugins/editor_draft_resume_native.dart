@@ -8,7 +8,10 @@ final class NativeEditorDraftResumeControl implements EditorDraftResumeControl {
       _owner.editorDrafts as NativeEditorDraftControl;
 
   @override
-  Future<EditorDraftRecord> resume(EditorDraftResumeRequest proposal) {
+  Future<EditorDraftRecord> resume(
+    EditorDraftResumeRequest proposal, {
+    void Function()? onDispatch,
+  }) {
     final Uint8List body;
     try {
       body = EditorDraftCodec.encodeResume(proposal);
@@ -71,6 +74,7 @@ final class NativeEditorDraftResumeControl implements EditorDraftResumeControl {
               request.draftId,
               BigInt.zero,
             );
+            onDispatch?.call();
           },
         );
         final (envelope, revision) = await _draft._download(reply);
@@ -193,6 +197,9 @@ final class _NativeDraftResumeAttempt {
   bool _started = false, _resumeDispatched = false, _retireDispatched = false;
   bool _ancestorDispatched = false;
   bool _openDispatched = false;
+
+  EditorDraftResumeRequest? get pendingProposal =>
+      _resumeDispatched && _adopted == null ? _proposal : null;
 
   bool get blocksClose =>
       _adopted == null &&
@@ -387,8 +394,9 @@ final class _NativeDraftResumeAttempt {
       ),
     );
     _proposal = proposal;
-    _resumeDispatched = true;
-    return _complete(await control.resume(proposal));
+    return _complete(
+      await control.resume(proposal, onDispatch: () => _resumeDispatched = true),
+    );
   }
 
   Future<EditorDraftOwner> _inspect() async {

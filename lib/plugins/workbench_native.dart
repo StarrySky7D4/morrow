@@ -288,6 +288,35 @@ class RustWorkbench
 
   final _draftOwners = <EditorDraftOwner>[];
   final _draftResumes = <(String, String), _NativeDraftResumeAttempt>{};
+
+  @override
+  EditorDraftResumeAction? draftResumeAction(EditorDraftReview original) {
+    final request = original.record.request;
+    final key = (request.cardId, request.draftId);
+    final attempt = _draftResumes[key];
+    // A temporarily read-only workspace can reject _current before _start.
+    // Only this unstarted placeholder can still take the fresh path.
+    if (attempt != null && attempt._started) {
+      return pendingDraftResumeAction(
+        original,
+        pending: () => identical(_draftResumes[key], attempt)
+            ? attempt.pendingProposal
+            : null,
+        inspect: attempt.run,
+      );
+    }
+    if (!original.mayStartResume(knownContentRevision(key.$1))) return null;
+    return (
+      inspectOnly: false,
+      run: () async {
+        if (!identical(_draftResumes[key], attempt) || attempt?._started == true) {
+          throw StateError('Original draft resume changed during review');
+        }
+        return resumeEditorDraft(original);
+      },
+    );
+  }
+
   @override
   Future<EditorDraftOwner> resumeEditorDraft(EditorDraftReview original) {
     if (!original.hasOriginalCommitOperation) {
@@ -300,7 +329,7 @@ class RustWorkbench
     // A confirmed parent stays available for inspection and export. Starting
     // another capture for it (especially Create) could strand a close blocker.
     // Existing attempts must still reconcile their own outstanding dispatch.
-    if (!_draftResumes.containsKey(key) &&
+    if (_draftResumes[key]?._started != true &&
         !original.mayStartResume(knownContentRevision(key.$1))) {
       return Future.error(
         StateError(
