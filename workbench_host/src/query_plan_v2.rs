@@ -172,10 +172,12 @@ pub fn execute(conditions: &Conditions, backend: &mut impl Backend) -> Result<Ve
     let mut filter_conditions = conditions.clone();
     filter_conditions.sort = "最近添加".into();
     let mut request = Request::Filter {
-        conditions: filter_conditions,
+        conditions: filter_conditions.clone(),
         candidates: vec![],
     };
-    let mut keys = BTreeMap::new();
+    // Recent-first only reverses the matching IDs. Still decode and validate
+    // every candidate before dispatch, but don't keep every title until EOF.
+    let mut keys = (conditions.sort != "最近添加").then(BTreeMap::new);
     let mut previous: Option<String> = None;
     let mut found = Vec::new();
     let mut filtered = false;
@@ -192,37 +194,36 @@ pub fn execute(conditions: &Conditions, backend: &mut impl Backend) -> Result<Ve
         // each addition before any previous batch is dispatched. Only recheck
         // size here. invoke still validates the entire request, and lookahead
         // stays exactly one candidate for archived V2 transcripts.
-        candidates.push(candidate.clone());
+        candidates.push(candidate);
         if !filter_fits(&request) {
             let Request::Filter { candidates, .. } = &mut request else {
                 unreachable!()
             };
-            candidates.pop();
+            let lookahead = candidates.pop().expect("just pushed a filter candidate");
             if candidates.is_empty() {
                 return Err("card exceeds query request budget".into());
             }
-            found.extend(invoke(backend, Phase::Filter, request.clone())?);
+            found.extend(invoke(backend, Phase::Filter, request)?);
             filtered = true;
             request = Request::Filter {
-                conditions: match request {
-                    Request::Filter { conditions, .. } => conditions,
-                    _ => unreachable!(),
-                },
-                candidates: vec![candidate.clone()],
+                conditions: filter_conditions.clone(),
+                candidates: vec![lookahead],
             };
             if !filter_fits(&request) {
                 return Err("card exceeds query request budget".into());
             }
         }
-        keys.insert(candidate.id, key);
+        if let Some(keys) = &mut keys {
+            keys.insert(key.id.clone(), key);
+        }
     }
     if count(&request) != 0 || !filtered {
         found.extend(invoke(backend, Phase::Filter, request)?);
     }
     found.reverse();
-    if conditions.sort == "最近添加" {
+    let Some(keys) = keys else {
         return Ok(found);
-    }
+    };
     let mut runs = Vec::new();
     let mut selected = Vec::new();
     for id in found {
