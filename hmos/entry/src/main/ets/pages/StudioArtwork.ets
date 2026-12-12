@@ -255,14 +255,53 @@ export struct GlassRim {
   }
 }
 
+// Dart VM Random(19) after seed mixing and four warm-up steps. AmbientPainter
+// restarts this sequence for each full canvas, including after a resize.
+class PaperGrain {
+  private low: number = 0xb350d98e;
+  private carry: number = 0x421cb2a6;
+
+  private step(): number {
+    // Multiply with carry by 2^32 - 9631 without rounding a 64-bit product.
+    const delta = this.carry - this.low * 9631;
+    this.carry = this.low + Math.floor(delta / 4294967296);
+    this.low = delta >>> 0;
+    return this.low;
+  }
+
+  next(): number {
+    return ((this.step() & 0x3ffffff) * 134217728 + (this.step() & 0x7ffffff)) / 9007199254740992;
+  }
+}
+
 @Component
 export struct PaperBackdrop {
-  @Prop dark: boolean = false;
+  @Prop @Watch('draw') dark: boolean = false;
+  @Prop @Watch('draw') ink: string = '#302D43';
   private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
+
   private draw(): void {
-    const c = this.ctx; c.clearRect(0, 0, c.width, c.height);
-    c.fillStyle = this.dark ? 'rgba(255,255,255,0.05)' : 'rgba(48,45,67,0.045)';
-    for (let y = 3; y < c.height; y += 6) { for (let x = 3; x < c.width; x += 6) { c.beginPath(); c.arc(x, y, .6, 0, Math.PI * 2); c.fill(); } }
+    const c = this.ctx, width = c.width, height = c.height;
+    if (width <= 0 || height <= 0) { return; }
+    c.clearRect(0, 0, width, height);
+    c.fillStyle = canvasColor(this.ink, this.dark ? .075 : .085);
+    const grain = new PaperGrain();
+    // Circles never overlap. One path per row avoids a fill per dot. Start a
+    // fresh subpath at each circle so the canvas does not connect the edges.
+    for (let y = 2; y < height; y += 7) {
+      c.beginPath();
+      for (let x = 2; x < width; x += 7) {
+        const cx = x + grain.next() * 2, cy = y + grain.next() * 2;
+        const r = .45 + grain.next() * .25;
+        c.moveTo(cx + r, cy);
+        c.arc(cx, cy, r, 0, Math.PI * 2);
+      }
+      c.fill();
+    }
   }
-  build() { Canvas(this.ctx).width('100%').height('100%').onReady(() => this.draw()).onAreaChange(() => this.draw()).hitTestBehavior(HitTestMode.None) }
+
+  build() {
+    Canvas(this.ctx).width('100%').height('100%').onReady(() => this.draw())
+      .onAreaChange(() => this.draw()).hitTestBehavior(HitTestMode.None).accessibilityLevel('no').id('canvas-paper-grain')
+  }
 }

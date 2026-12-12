@@ -160,6 +160,90 @@ test('a late Codex review cannot open an editor or dismiss a different settings 
   }
 });
 
+test('closing detail discards stale editor reads, including errors and a new visit to the same card', async t => {
+  for (const action of ['list', 'draft_list']) for (const fail of [false, true]) {
+    const h = context(t), p = h.page, c = card(), wait = deferred();
+    p.cards = [c]; p.openDetail(c);
+    const originalEpoch = p.editorInputEpoch;
+    routeFresh(h, card({ source: 'ab20', revision: '8' }));
+    h.setIntercept(async (_wire, request, route) => {
+      if (request.action === action) {
+        await wait.promise;
+        if (fail) throw Error('stale read failure');
+      }
+      return route();
+    });
+    const opening = p.openCardEditor(c); await settle();
+    assert.equal(p.businessWorking, true);
+    p.closeDetail();
+    assert.equal(p.businessWorking, false);
+    assert.equal(p.studioClosing, 'detail');
+    if (action === 'draft_list') {
+      p.finishStudioExit('detail'); p.openDetail(c);
+      assert.notEqual(p.editorInputEpoch, originalEpoch);
+    }
+    p.message = 'newer message'; wait.resolve(); await opening;
+    assert.equal(p.message, 'newer message'); assert.equal(p.detailId, c.id);
+    assert.equal(p.editorOpen, false); assert.equal(p.editorDraft, undefined);
+    assert.equal(p.cards[0].source, c.source);
+    assert.deepEqual(h.calls.map(w => JSON.parse(w).action), action === 'list' ? ['list'] : ['list', 'draft_list']);
+  }
+});
+
+test('a replacement editor read keeps its slot while an older request finishes', async t => {
+  const h = context(t), p = h.page, c = card(), first = deferred(), next = deferred();
+  p.cards = [c]; p.openDetail(c);
+  let reads = 0;
+  routeFresh(h, c);
+  h.setIntercept(async (_wire, request, route) => {
+    if (request.action === 'list') await (++reads === 1 ? first : next).promise;
+    return route();
+  });
+  const stale = p.openCardEditor(c); await settle();
+  p.closeDetail(); p.finishStudioExit('detail'); p.openDetail(c);
+  const opening = p.openCardEditor(c), id = p.editorOpenIdentity;
+  first.resolve(); await stale; await settle();
+  assert.ok(id); assert.equal(id, p.editorOpenIdentity); assert.equal(p.businessWorking, true);
+  assert.equal(p.editorOpen, false); assert.equal(p.detailId, c.id);
+  next.resolve(); await opening;
+  assert.equal(p.businessWorking, false); assert.equal(p.editorOpenIdentity, '');
+  assert.equal(p.editorOpen, true); assert.equal(p.editorDraft.scope.card_id, c.id);
+  assert.deepEqual(h.calls.map(w => JSON.parse(w).action), ['list', 'list', 'draft_list']);
+});
+
+test('a late detail read cannot switch libraries, replace another card, interrupt a dialog or leave plugin tasks', async t => {
+  for (const change of [
+    p => { p.libraryScope = 'library-222222'; },
+    p => { p.openDetail(p.cards[1]); },
+    p => { p.attachmentPreviewOpen = true; },
+    p => { p.toggleDetailPlugin(p.cards[0]); p.toggleDetailPlugin(p.cards[0]); },
+    p => { p.cards = [card({ source: '123abc', revision: '9' })]; }
+  ]) {
+    const h = context(t), p = h.page, c = card(), wait = deferred();
+    p.libraryScope = 'library-111111'; p.cards = [c, card({ id: 'second' })]; p.openDetail(c);
+    routeFresh(h, c);
+    h.setIntercept(async (_wire, request, route) => {
+      if (request.action === 'draft_list') await wait.promise;
+      return route();
+    });
+    const opening = p.openCardEditor(c); await settle(); change(p);
+    const active = p.detailId, cards = p.cards;
+    p.message = 'unrelated'; wait.resolve(); await opening;
+    assert.equal(p.detailId, active); assert.equal(p.cards, cards); assert.equal(p.message, 'unrelated');
+    assert.equal(p.editorOpen, false); assert.equal(p.editorDraft, undefined); assert.equal(p.businessWorking, false);
+  }
+});
+
+test('a failed detail draft validation cannot fall through to restoring the rejected record', async t => {
+  const h = context(t), p = h.page, c = card();
+  p.cards = [c]; p.openDetail(c);
+  routeFresh(h, c, [{ scope: { card_id: c.id }, active: true, current_active: true, generation: '1', current_generation: '1' }]);
+  let restored = 0; p.restoreDraft = () => { restored++; };
+  await p.openCardEditor(c);
+  assert.match(p.message, /重新编辑未打开/); assert.equal(restored, 0); assert.equal(p.businessWorking, false);
+  assert.equal(p.detailId, c.id); assert.equal(p.editorOpen, false); assert.equal(p.draftRecords.length, 0);
+});
+
 test('actual fresh read rejects missing or unknown content kind, regardless of task ids or editor markers', async t => {
   for (const kind of [undefined, '', 'unknown', 'editor-marker']) {
     const h = context(t), original = card(), bad = card({ content_kind: kind }); h.page.cards = [original]; routeFresh(h, bad);

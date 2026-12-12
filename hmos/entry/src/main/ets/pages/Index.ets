@@ -1463,6 +1463,7 @@ struct Index {
         return;
       }
       if (scope !== this.libraryScope) {
+        if (this.editorOpenIdentity) { this.releaseEditorRead(this.editorOpenIdentity); }
         this.codexWorkspace?.dispose();
         this.codexWorkspace = undefined;
         this.changesWatch?.dispose();
@@ -4078,18 +4079,33 @@ struct Index {
   private editorOpenCurrent(identity: string): boolean {
     return this.pageAlive && this.foreground && this.editorOpenIdentity === identity && this.editorIdleForRead() && !this.businessPending();
   }
+  private releaseEditorRead(identity: string): void {
+    // A closed detail may already have been reopened for the same card. Only
+    // the read that acquired this slot may release it, never a later save.
+    if (!identity || this.editorOpenIdentity !== identity) { return; }
+    this.editorOpenIdentity = ''; this.businessWorking = false;
+  }
   private async openCardEditor(c: CardView, proposal?: CodexProposal): Promise<void> {
     if (!this.builtinWritable) { return; }
+    const detail = this.detailId, epoch = this.editorInputEpoch, library = this.libraryScope;
+    const detailCurrent = (): boolean => this.detailId === detail && (!detail || (detail === c.id &&
+      this.editorInputEpoch === epoch && !this.studioClosing && !this.attachmentPreviewClosing &&
+      this.topStudioDialog() === 'detail' && this.detailPluginCard !== detail && !this.selectFieldMenu &&
+      this.cards.find((item: CardView): boolean => item.id === detail)?.source === c.source));
+    if (!detailCurrent()) { return; }
     if (this.businessWorking || this.businessPending()) { this.message = '请先核对原保存请求，当前编辑器仍保留。'; return; }
     if (!this.editorIdleForRead()) { this.message = '当前输入或文件步骤尚未完成，请先保留并核对。'; return; }
     if (this.editorOpen || this.busy || this.draftWorking || this.draftRetiring || this.draftRetirementUnknown || this.pending.length > 0) { return; }
     if (this.dirty) { this.message = '请先保存当前编辑，输入已保留。'; return; }
     if (this.cards.find((v: CardView) => v.id === c.id)?.source !== c.source || c.deleted) { return; }
     const identity = util.generateRandomUUID(true); this.editorOpenIdentity = identity; this.businessWorking = true;
+    const originCurrent = (): boolean => this.libraryScope === library && detailCurrent() &&
+      (!detail || this.editorOpenCurrent(identity)) && (!proposal || this.codexVisible());
     let recovered: DraftRecord | undefined = undefined;
     try {
       const read = new Command(); read.id = c.id;
       const reply = await workbench.send(JSON.stringify(read));
+      if (!originCurrent()) { return; }
       if (!reply.ok || reply.error !== '' || !Array.isArray(reply.cards)) { throw new Error(reply.error || 'Current card read is incomplete'); }
       const card = reply.cards.find((value: CardView): boolean => value.id === c.id);
       if (proposal && (!card || card.deleted || card.source !== c.source)) { throw new Error('CodexOriginalChanged'); }
@@ -4098,9 +4114,9 @@ struct Index {
       }
       const command = new Command(); command.action = 'draft_list';
       const drafts = await workbench.send(JSON.stringify(command));
+      if (!originCurrent()) { return; }
       if (!drafts.ok || drafts.error !== '' || !Array.isArray(drafts.drafts)) { throw new Error(drafts.error || 'Current draft list is incomplete'); }
       if (!this.editorOpenCurrent(identity)) { throw new Error('读取期间编辑归属已变化，未替换任何输入'); }
-      if (proposal && !this.codexVisible()) { return; }
       recovered = drafts.drafts.find((record: DraftRecord): boolean => record.scope.card_id === card.id && record.active &&
         record.current_active && record.generation === record.current_generation);
       if (proposal && recovered) {
@@ -4128,11 +4144,13 @@ struct Index {
         }
       }
     } catch (error) {
+      if (!originCurrent()) { return; }
       if (proposal) { throw error as Error; }
       this.message = '重新编辑未打开：' + String(error) + '。现有文字与任务未改变。';
+      return;
     }
-    finally { if (this.editorOpenIdentity === identity) { this.businessWorking = false; } }
-    if (recovered && this.editorOpenCurrent(identity)) { this.detailId = ''; this.restoreDraft(recovered); }
+    finally { this.releaseEditorRead(identity); }
+    if (recovered) { this.detailId = ''; this.restoreDraft(recovered); }
   }
   private editorMetadataReady(owner: string): boolean {
     return this.ownsEditorView(owner) && this.editorDraft?.scope.source_kind === 1 && !this.businessWorking &&
@@ -5663,7 +5681,7 @@ struct Index {
     if (this.canvasBackground === '纹理') {
       const texture = this.textureCanvas;
       if (texture && !this.textureRefractionReady(texture)) { return ''; }
-      return JSON.stringify([this.canvasBackground, base, this.dark, texture?.token ?? -1]);
+      return JSON.stringify([this.canvasBackground, base, this.dark, this.ink(), texture?.token ?? -1]);
     }
     return '';
   }
@@ -6009,6 +6027,7 @@ struct Index {
   }
   private closeDetail(afterClose?: () => void): void {
     if (this.busy || !this.detailId) { return; }
+    if (this.editorOpenIdentity) { this.releaseEditorRead(this.editorOpenIdentity); }
     const card = this.detailId;
     this.beginStudioExit('detail', () => {
       if (!this.pageAlive || this.busy || this.detailId !== card) { return; }
@@ -6034,6 +6053,7 @@ struct Index {
   }
   private toggleDetailPlugin(c: CardView): void {
     if (!this.canChangeCard(c) || this.detailId !== c.id) { return; }
+    if (this.editorOpenIdentity) { this.releaseEditorRead(this.editorOpenIdentity); }
     const opening = this.detailPluginCard !== c.id;
     if (opening) { this.detailBeforePluginOffset = this.detailOffset; }
     this.detailPluginCard = opening ? c.id : '';
@@ -12286,19 +12306,27 @@ struct Index {
     }
   }
 
+  private artworkDuration(): number {
+    // A refraction snapshot must sample the settled source, not a partly
+    // faded canvas. The media surface keeps its own playback lifecycle.
+    return this.ready && this.liquidMotionEnabled() && !this.canvasLiquid && !this.colorCompass ? 360 : 0;
+  }
   @Builder
   private CanvasArtwork() {
     if (this.themePalette() && (this.canvasBackground === '默认' || this.themeOverridesMaterials())) {
       Rect().width('100%').height('100%').fill(Color.Transparent).linearGradient({ direction: GradientDirection.RightBottom,
         colors: [[this.baseColor(), 0], [mix(this.baseColor(), this.themePalette()?.secondary ?? this.accent(), .05), 1]] })
         .hitTestBehavior(HitTestMode.None).id('theme-plugin-canvas')
+        .transition(TransitionEffect.opacity(0).animation({ duration: this.artworkDuration(), curve: Curve.Linear }))
     } else if (this.canvasBackground === '默认') {
       AmbientBackdrop({ dark: this.dark, clear: this.modeFor() === '超透',
         themeColor: this.themePalette()?.accent ?? (this.compassPreviewFor('theme') || this.themeColor),
         toneGray: this.theme === '自定义' ? this.toneGray : undefined, accent: this.accent() })
+        .transition(TransitionEffect.opacity(0).animation({ duration: this.artworkDuration(), curve: Curve.Linear }))
     }
     if (!this.themeOverridesMaterials() && this.canvasBackground === '纹理') {
-      if (this.dark) { PaperBackdrop({ dark: true }) } else { PaperBackdrop({ dark: false }) }
+      PaperBackdrop({ dark: this.dark, ink: this.ink() })
+        .transition(TransitionEffect.opacity(0).animation({ duration: this.artworkDuration(), curve: Curve.Linear }))
       if (this.textureCanvas) {
         ForEach([this.textureCanvas], (view: ResolvedTexture) => {
           TextureBackdrop({ uri: view.uri, kind: view.kind, online: view.online, token: view.token,
@@ -12325,7 +12353,7 @@ struct Index {
   private StudioUnderlay() {
     Stack() {
       CanvasBackdrop({ sampleKey: this.canvasRefractionKey(), fill: this.canvasBackgroundColorValue(),
-        motion: this.refractionMotion,
+        fillDuration: this.artworkDuration(), motion: this.refractionMotion,
         content: (): void => { this.CanvasArtwork(); } })
       if (!this.themeOverridesMaterials() && this.canvasBackground === '透明') {
         Rect().width('100%').height('100%').fill(Color.Transparent).backgroundColor(alpha(this.canvasTint(), this.canvasOpacity / 100))

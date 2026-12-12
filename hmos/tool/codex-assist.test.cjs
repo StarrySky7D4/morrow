@@ -943,6 +943,26 @@ test('a destination change is named at review, and a dismissed review cannot dis
   assert.equal(alerts[1].title, 'Confirm send');
 });
 
+test('consent cannot outlive a disabled assistant or a catalog change while checking links', async () => {
+  for (const when of ['before-confirm', 'during-refresh', 'during-card-read', 'catalog-replaced']) {
+    const { view, chat, alerts, admissions } = composerForTest(true);
+    await view.confirmSend();
+    assert.equal(alerts.length, 1);
+    const disable = () => { view.assistant = () => undefined; };
+    if (when === 'before-confirm') disable();
+    if (when === 'during-refresh') view.refresh = async () => disable();
+    view.readCard = async id => {
+      if (when === 'during-card-read') disable();
+      if (when === 'catalog-replaced') view.catalog.revision = '2';
+      return chat.links.find(link => link.id === id);
+    };
+    alerts[0].secondaryButton.action();
+    await new Promise(setImmediate);
+    assert.deepEqual(admissions, [], when);
+    assert.equal(view.question, 'Saved draft');
+  }
+});
+
 test('a renamed linked card is shown before consent, and a revision change after consent requires a fresh review', async () => {
   const { view, chat, alerts, sent, admissions } = composerForTest(true);
   chat.turns = [{ ...chat.turns[0], references: chat.links.slice() }];

@@ -126,6 +126,7 @@ export class BackdropRefractionPainter extends DrawModifier {
 export struct CanvasBackdrop {
   @Prop @Watch('sourceChanged') sampleKey: string = '';
   @Prop fill: ResourceColor = Color.Transparent;
+  @Prop fillDuration: number = 0;
   @BuilderParam content: () => void;
   motion?: RefractionMotion;
   private readonly painter: BackdropRefractionPainter = new BackdropRefractionPainter();
@@ -225,7 +226,8 @@ export struct CanvasBackdrop {
   build() {
     Stack() {
       Stack() { this.content() }
-        .width('100%').height('100%').backgroundColor(this.fill).id(sourceId)
+        .width('100%').height('100%').backgroundColor(this.fill)
+        .animation({ duration: this.fillDuration, curve: Curve.Linear }).id(sourceId)
       if (this.sampleKey.length > 0) {
         Stack() {}.width('100%').height('100%').drawModifier(this.painter)
           .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')

@@ -51,7 +51,7 @@ const methods = ['themePalette', 'themeOverridesMaterials', 'surfaceShadow', 'su
   'muted', 'accent', 'line', 'glassEdge', 'glassBorder', 'targetGlassBorder', 'materialBlur', 'backdropRadius', 'gradient',
   'materialGradient', 'hasLiquidRim', 'rimHitTest',
   'liquidMotionEnabled', 'appearancePaneActive', 'appearanceSurfaceId', 'dialogGradient', 'canvasBackgroundColorValue',
-  'textureRefractionReady', 'canvasRefractionKey',
+  'textureRefractionReady', 'canvasRefractionKey', 'artworkDuration',
   'studioDialogHeight', 'studioDialogWidth', 'compactStudioDialog', 'studioActionPadding',
   'studioBarrierColor', 'inputAppearanceTarget', 'inputAppearance', 'editorFieldFocused', 'leaseFocusChanged', 'glassPaintTarget',
   'captureGlassPaint', 'finishGlassPaint', 'animateGlass', 'glassPaint', 'glassCorner'];
@@ -715,6 +715,18 @@ test('shared backdrop blur converts logical sigma at the renderer boundary', () 
   }
 });
 
+test('canvas artwork fades only during a live motion-enabled switch outside refraction and color preview', () => {
+  const { p } = page();
+  Object.assign(p, { ready: true, pageAlive: true, foreground: true, settingsTransitionBusy: false,
+    textureMotionReduced: false, canvasLiquid: false, colorCompass: undefined });
+  assert.equal(p.artworkDuration(), 360);
+  for (const [key, value] of Object.entries({ready: false, pageAlive: false, foreground: false,
+    settingsTransitionBusy: true, textureMotionReduced: true, canvasLiquid: true, colorCompass: { target: 'solid' }})) {
+    const old = p[key]; p[key] = value;
+    assert.equal(p.artworkDuration(), 0, key); p[key] = old;
+  }
+});
+
 test('canvas refraction follows decoded images and the current presented GIF or video frame', () => {
   const { p } = page();
   assert.equal(p.canvasRefractionKey(), '');
@@ -725,6 +737,9 @@ test('canvas refraction follows decoded images and the current presented GIF or 
   assert.notEqual(p.canvasRefractionKey(), ambient);
   p.canvasBackground = '纹理';
   assert.ok(p.canvasRefractionKey(), 'procedural paper is available');
+  const paper = p.canvasRefractionKey();
+  p.ink = () => '#2C4831';
+  assert.notEqual(p.canvasRefractionKey(), paper, 'changing only the theme ink must replace the grain sample');
   p.textureCanvas = { token: 2, kind: 'image' };
   p.textureImageReady = 1;
   assert.equal(p.canvasRefractionKey(), '', 'a previous image cannot authorize its replacement');
@@ -765,7 +780,9 @@ function canvasArtwork() {
   const file = path.resolve(__dirname, '../entry/src/main/ets/pages/StudioArtwork.ets');
   const art = fs.readFileSync(file, 'utf8');
   const colors = art.slice(art.indexOf('function canvasColor'), art.indexOf('// Design geometry'));
-  const logic = ['AmbientBackdrop', 'IdeaOrb'].map(name => {
+  const grain = art.slice(art.indexOf('class PaperGrain'), art.indexOf('@Component\nexport struct PaperBackdrop'))
+    .replace('class PaperGrain', 'export class PaperGrain');
+  const logic = ['AmbientBackdrop', 'IdeaOrb', 'PaperBackdrop'].map(name => {
     const start = art.indexOf('export struct ' + name);
     return art.slice(start, art.indexOf('  build() {', start)).replace('export struct', 'export class')
       .replace(/@Prop |@Watch\('[^']+'\) /g, '') + '}';
@@ -791,20 +808,52 @@ function canvasArtwork() {
     translate() {}
     rotate() {}
     beginPath() {}
-    moveTo() {}
+    moveTo(x, y) { this.from = [x, y]; }
     lineTo() {}
     bezierCurveTo() {}
-    arc() {}
+    arc(...circle) { (this.arcs ??= []).push([this.from, ...circle]); }
     ellipse() {}
     fill() { this.fills.push({ style: this.fillStyle, filter: this.filter }); }
     stroke() { this.strokes.push({ style: this.strokeStyle, width: this.lineWidth }); }
   }
   const exports = {};
-  vm.runInNewContext(compile(colors + logic, file), {
+  vm.runInNewContext(compile(colors + grain + logic, file), {
     exports, ...appearance, CanvasRenderingContext2D: Drawing, RenderingContextSettings: class {}
   });
   return exports;
 }
+
+test('paper jitter matches the first 100000 triples of Dart VM Random(19)', () => {
+  const { PaperGrain } = canvasArtwork(), sequence = new PaperGrain();
+  const samples = Buffer.alloc(300000 * 8);
+  for (let i = 0; i < samples.length; i += 8) samples.writeDoubleLE(sequence.next(), i);
+  // Dart 3.12 VM, Float64List filled in order with Random(19).nextDouble().
+  assert.equal(require('node:crypto').createHash('sha256').update(samples).digest('hex'),
+    '99f689760c9b0f8030a49ab39ce595f48dddcea66c933c1488e6e18cf3e60488');
+});
+
+test('paper uses independent round grains on a seven vp grid, repeats after resize and follows theme ink', () => {
+  const { PaperBackdrop } = canvasArtwork(), art = new PaperBackdrop();
+  const c = art.ctx;
+  c.width = 32; c.height = 18;
+  art.draw();
+  assert.equal(c.arcs.length, 15);
+  assert.equal(c.fills.length, 3);
+  assert.equal(c.fills[0].style, 'rgba(48,45,67,0.085)');
+  const first = c.arcs;
+  for (const [i, [from, x, y, r, start, end]] of first.entries()) {
+    const left = 2 + i % 5 * 7, top = 2 + Math.floor(i / 5) * 7;
+    assert.ok(x >= left && x < left + 2 && y >= top && y < top + 2);
+    assert.ok(r >= .45 && r < .70);
+    assert.deepEqual(from, [x + r, y]);
+    assert.deepEqual([start, end], [0, 2 * Math.PI]);
+  }
+  assert.equal(new Set(first.map(dot => dot[3])).size, 15);
+  c.width = 22; c.arcs = []; art.draw(); assert.equal(c.arcs.length, 9);
+  c.width = 32; c.arcs = []; art.dark = true; art.ink = '#CCD0F0'; art.draw();
+  assert.deepEqual(c.arcs, first);
+  assert.equal(c.fills[0].style, 'rgba(204,208,240,0.075)');
+});
 
 test('ambient canvas repaints palette glows and uses the Flutter line alpha for clear glass', () => {
   const { AmbientBackdrop } = canvasArtwork();

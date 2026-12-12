@@ -27,6 +27,9 @@ function chromeSource() {
   assert.deepEqual(file.parseDiagnostics, []);
   const component = file.statements.find(n => n.name?.text === 'CodexAssistant');
   const methods = ['useSystemKeyboard', 'canEditSessions', 'requestBusy', 'chat', 'activeChats', 'ComposerIcon',
+    'serviceReady', 'assistant', 'loadLocalHistory', 'checkService', 'refresh', 'enable', 'loadModelOptions', 'review',
+    'openModelPicker', 'actionMenu', 'label', 'prompt', 'canConfirmSend', 'confirmSend', 'changeChat', 'addLink',
+    'promptChanged', 'editPrompt', 'flushDraft', 'initialChanged',
     't', 'message', 'save', 'useCurrentChat', 'createChat', 'selectChat', 'focusNewSessionPrompt', 'releaseNewSessionFocus', 'activityChanged',
     'ConversationHeader', 'referenceChips', 'removeLink', 'References', 'ComposerField', 'modelPickerLabel', 'Compose',
     'sessionLabel', 'SessionBar', 'build'];
@@ -45,7 +48,7 @@ function chromeSource() {
     for (const [offset, value] of insertions.sort((a, b) => b[0] - a[0])) {
       body = body.slice(0, offset) + value + body.slice(offset);
     }
-    return body;
+    return (member.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword) ? 'async ' : '') + body;
   });
   return compile('export class Chrome {\n' + bodies.join('\n') + '\n}');
 }
@@ -73,24 +76,32 @@ function mount(props = {}) {
     return chain;
   }
   const frames = [];
-  const globals = { exports: {}, ...translations, codexActions: ['ask'], alpha: color => color,
+  const globals = { exports: {}, ...translations, codexActions: ['ask', 'rewrite'], alpha: color => color,
+    codexPackageId: 'codex-assist', codexPackageVersion: '1', codexPackage: 'fixture.bundle',
+    readEndpointApprovals: revision => props.readApprovals?.(revision) ?? Promise.resolve([]),
+    canAskCodex: () => true, codexTransport: () => ({}), updateCodexChat: (chat, update) => ({ ...chat, ...update }),
+    CodexRun: class { constructor() { actions.push('network'); } },
+    codexProposal: () => actions.push('proposal'),
     setTimeout: callback => frames.push(callback),
     newCodexChat: () => ({ id: 'new-' + (++sequence), title: '', links: [], turns: [] }),
     ForEach: (items, draw, key) => items.forEach(item => {
       if (key) keys.set(item.id, key(item));
       draw(item);
     }) };
-  for (const name of [...containers, 'Text', 'Select', 'TextArea', 'StyledInputFrame', 'Divider', 'CodexTranscript', 'HardwareKeyboard']) {
+  for (const name of [...containers, 'Text', 'Select', 'TextArea', 'StyledInputFrame', 'Divider', 'CodexTranscript', 'HardwareKeyboard', 'LoadingProgress']) {
     globals[name] = arg => record(name, arg);
   }
   for (const name of ['FontWeight', 'Color', 'ButtonType', 'TextOverflow', 'TextAlign', 'HorizontalAlign', 'VerticalAlign',
     'FlexWrap', 'ItemAlign', 'Alignment', 'BarState', 'MaxLinesMode']) globals[name] = {};
   vm.runInNewContext(chrome, globals);
   const view = Object.assign(new globals.exports.Chrome(), {
-    locale: 'zh', active: true, alive: true, catalog: { ready: true }, digest: 'fixture', action: 'ask', cardListRevision: 0,
+    locale: 'zh', active: true, alive: true, digest: 'fixture', action: 'ask', cardListRevision: 0,
+    catalog: { ready: true, revision: '1', entries: [
+      { id: 'codex-assist', version: '1', digest: 'fixture', enabled: true, runnable: true }
+    ] },
     journal: { current: 'active', chats: [{ id: 'active', title: '', links: [], turns: [] }, { id: 'old', archived: true }] },
-    openKeyboardOnFocus: true, question: 'draft', assistant: () => true, selectedConnection: () => undefined,
-    canConfirmSend: () => true, flushDraft: () => true, onClose: () => actions.push('back'),
+    openKeyboardOnFocus: true, question: 'draft', selectedConnection: () => undefined, connectionEndpoint: () => ({}),
+    flushDraft: () => true, onClose: () => actions.push('back'),
     sessionMenu: () => ['manage'], actionMenu: id => [id], showConnection: () => actions.push('connect'),
     cancelDraftWrite() {}, clearSendReview() {}, closeLinkPicker() {}, readCurrentTurns() {}, initialChanged() {},
     closeSessionDialog() {}, closeMessageDialog() {}, closeModelPicker() {}, closeConnection() {},
@@ -114,6 +125,151 @@ function mount(props = {}) {
   }
   return { view, nodes, actions, keys, byId, icon, render, frame: () => frames.splice(0).forEach(run=>run()) };
 }
+
+test('offline conversations keep their transcript, local drafts and links without starting the service', async () => {
+  const { view, byId, nodes, render, frame, actions } = mount({
+    library: { refresh: async () => actions.push('refresh') },
+    selectedConnection: () => ({ model: 'saved' }), currentCardTitle: () => 'local card'
+  });
+  delete view.flushDraft;
+  delete view.openModelPicker;
+  delete view.actionMenu;
+  const staleAction = view.actionMenu('active')[0];
+  const transcript = () => nodes.find(node => node.type === 'CodexTranscript').value;
+  view.chat().turns.push({ question: 'previous', answer: 'saved locally' });
+  assert.equal(byId('send').enabled, true);
+  view.catalog.entries[0].enabled = false;
+  render();
+  assert.equal(byId('enable').enabled, true);
+  assert.equal(transcript().turns[0].answer, 'saved locally');
+  assert.equal(transcript().busy, true);
+  for (const id of ['sessions', 'new-session', 'session-menu', 'add-card', 'long-edit', 'prompt']) {
+    assert.equal(byId(id).enabled, true);
+  }
+  for (const id of ['model-picker', 'actions', 'send']) assert.equal(byId(id).enabled, false);
+  assert.equal(byId('model-picker').accessibilityText, '选择模型');
+  staleAction.action();
+  assert.equal(view.action, 'ask');
+  byId('model-picker').onClick();
+  await view.review(transcript().turns[0], true);
+  await view.confirmSend();
+  await assert.rejects(view.loadModelOptions({}, () => true), /CodexModelListUnavailable/);
+  assert.deepEqual(actions, []);
+  byId('prompt').onChange('only on this device');
+  frame();
+  assert.equal(view.chat().draft, 'only on this device');
+  view.addLink({ id: 'one', source: 'local', title: 'saved card' });
+  byId('new-session').onClick();
+  render();
+  assert.equal(view.journal.current, 'new-1');
+  byId('sessions').onSelect(1);
+  render();
+  assert.equal(view.question, 'only on this device');
+  assert.equal(byId('open-reference:one').enabled, true);
+  assert.ok(actions.every(action => action[0] === 'save'));
+});
+
+test('a failed book read retries once without consuming the initial card or subscribing twice', () => {
+  const handled = [];
+  const { view, byId, render } = mount({
+    journal: undefined, serviceFailed: true, currentCardTitle: () => 'linked',
+    initial: { link: { id: 'one', source: 'revision', title: 'linked' }, nonce: 'pending' },
+    onLinkHandled: nonce => handled.push(nonce)
+  });
+  delete view.initialChanged;
+  let subscriptions = 0;
+  view.workspace.subscribe = listener => {
+    if (++subscriptions === 1) throw Error('unavailable');
+    listener({ journal: { current: 'a', chats: [{ id: 'a', turns: [], draft: 'unsent', links: [] }] } });
+    return () => {};
+  };
+  view.loadLocalHistory();
+  view.initialChanged();
+  render();
+  assert.deepEqual(handled, []);
+  assert.equal(byId('sessions'), undefined);
+  const retry = byId('book-retry');
+  retry.onClick(); retry.onClick(); render();
+  assert.equal(subscriptions, 2);
+  assert.deepEqual(handled, ['pending']);
+  assert.equal(byId('book-retry'), undefined);
+  assert.equal(byId('prompt').value.text, 'unsent');
+  assert.equal(byId('open-reference:one').enabled, true);
+  assert.equal(byId('send').enabled, false);
+});
+
+test('local settings checks coalesce and fail closed, and only explicit activation enables the bundle', async () => {
+  const { view, byId, actions, render } = mount({
+    selectedConnection: () => ({ model: 'saved' }), endpoints: [{ reference: 'old' }],
+    library: {
+      async refresh() { actions.push('catalog'); },
+      async enableBundledTransform() { actions.push('enable'); view.catalog.entries[0].enabled = true; }
+    },
+    readApprovals: async revision => {
+      actions.push('approvals-' + revision);
+      if (revision === '1') throw Error('local read failed');
+      return [{ reference: 'new' }];
+    }
+  });
+  view.catalog.error = 'stale catalog';
+  const first = view.checkService();
+  view.checkService();
+  render();
+  assert.ok(byId('service-loading'));
+  assert.equal(byId('prompt').enabled, true);
+  assert.equal(byId('send').enabled, false);
+  await first;
+  render();
+  assert.equal(view.endpoints.length, 0);
+  assert.equal(byId('enable'), undefined);
+  view.catalog.error = '';
+  const retry = byId('service-retry');
+  retry.onClick(); retry.onClick();
+  await new Promise(setImmediate);
+  render();
+  assert.equal(view.endpoints.length, 0);
+  assert.equal(byId('send').enabled, false);
+  assert.equal(byId('connection').enabled, false);
+  assert.equal(byId('model-picker').enabled, false);
+  await view.enable();
+  assert.deepEqual(actions, ['catalog', 'catalog', 'approvals-1']);
+  view.catalog.revision = '2';
+  view.catalog.entries[0].enabled = false;
+  byId('service-retry').onClick();
+  await new Promise(setImmediate);
+  render();
+  assert.equal(byId('service-retry'), undefined);
+  assert.equal(byId('send').enabled, false);
+  assert.equal(view.endpoints[0].reference, 'new');
+  assert.deepEqual(actions, ['catalog', 'catalog', 'approvals-1', 'catalog', 'approvals-2']);
+  byId('enable').onClick();
+  await new Promise(setImmediate);
+  render();
+  assert.equal(byId('enable'), undefined);
+  assert.equal(byId('send').enabled, true);
+  assert.equal(actions.at(-1), 'enable');
+});
+
+test('digest failure leaves the conversation usable, and disabling during a model refresh blocks lookup', async () => {
+  const { view, actions, render, byId } = mount({
+    digest: '', selectedConnection: () => ({ model: 'configured' }),
+    library: { async refresh() { actions.push('catalog'); view.catalog.entries[0].enabled = false; } }
+  });
+  await view.checkService();
+  render();
+  assert.ok(byId('service-retry'));
+  assert.equal(byId('prompt').enabled, true);
+  assert.equal(byId('enable'), undefined);
+  assert.equal(byId('send').enabled, false);
+  assert.deepEqual(actions, []);
+  view.digest = 'fixture';
+  view.serviceFailed = false;
+  await assert.rejects(view.loadModelOptions({}, () => true), /CodexModelListUnavailable/);
+  render();
+  assert.deepEqual(actions, ['catalog']);
+  assert.ok(byId('enable'));
+  assert.equal(byId('model-picker').enabled, false);
+});
 
 test('the compact header uses the Flutter conversation title and a guarded flip back to appearance', () => {
   const { view, byId, icon, actions, nodes } = mount();

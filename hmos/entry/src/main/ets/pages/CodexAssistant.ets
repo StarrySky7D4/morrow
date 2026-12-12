@@ -85,6 +85,8 @@ export struct CodexAssistant {
   @State private catalog: PluginView = new PluginView();
   @State private endpoints: EndpointRecord[] = [];
   @State private digest: string = '';
+  @State private checkingService: boolean = false;
+  @State private serviceFailed: boolean = false;
   @State @Watch('initialChanged') private busy: boolean = false;
   @State private loadingTurns: boolean = false;
   @State private runningChat: string = '';
@@ -124,14 +126,19 @@ export struct CodexAssistant {
   private t(zh: string, en: string): string { return this.locale.startsWith('zh') ? zh : en; }
   private useSystemKeyboard(): boolean { return this.openKeyboardOnFocus || this.softKeyboard; }
   private canEditSessions(): boolean { return this.active && (!this.busy || !!this.runningChat); }
-  private requestBusy(): boolean { return this.busy || !!this.runningChat; }
+  private requestBusy(): boolean { return this.busy || this.checkingService || !!this.runningChat; }
   private chat(): CodexChat | undefined {
     return this.journal?.chats.find((item: CodexChat): boolean => item.id === this.journal?.current);
   }
   private activeChats(): CodexChat[] {
     return this.journal?.chats.filter((chat: CodexChat): boolean => !chat.archived) ?? [];
   }
+  private serviceReady(): boolean {
+    return !!this.digest && !this.checkingService && !this.serviceFailed &&
+      this.catalog.ready && !this.catalog.busy && !this.catalog.error;
+  }
   private assistant(): PluginEntry | undefined {
+    if (!this.serviceReady()) { return undefined; }
     return this.catalog.entries.find((entry: PluginEntry): boolean => !!this.digest && entry.id === codexPackageId &&
       entry.version === codexPackageVersion && entry.digest === this.digest && entry.enabled && entry.runnable);
   }
@@ -148,6 +155,12 @@ export struct CodexAssistant {
     this.updateKeyboardLayout(this.active);
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     this.library = new PluginWorkbench(context, (value: PluginView): void => { if (this.alive) { this.catalog = value; } }, true);
+    this.loadLocalHistory();
+    this.checkService();
+  }
+
+  private loadLocalHistory(): void {
+    if (!this.alive || this.unsubscribeWorkspace) { return; }
     try {
       if (!this.workspace) { throw new Error('CodexHistoryUnavailable'); }
       this.unsubscribeWorkspace = this.workspace.subscribe((view: CodexWorkspaceView): void => {
@@ -160,9 +173,7 @@ export struct CodexAssistant {
       this.initialChanged();
     } catch (_) {
       this.status = 'CodexHistoryUnavailable';
-      if (this.initial) { this.onLinkHandled(this.initial.nonce); }
     }
-    this.start(context);
   }
 
   aboutToDisappear(): void {
@@ -182,29 +193,53 @@ export struct CodexAssistant {
     this.library?.dispose();
   }
 
-  private async start(context: common.UIAbilityContext): Promise<void> {
+  // Only the explicit Enable button may install the bundle. Reading its digest
+  // and the locally approved endpoints must not block the conversation book.
+  private async checkService(): Promise<void> {
+    const library = this.library;
+    if (!this.alive || !library || this.checkingService || this.busy) { return; }
+    this.checkingService = true;
     try {
-      const md = cryptoFramework.createMd('SHA256');
-      await md.update({ data: await context.resourceManager.getRawFileContent(codexPackage) });
-      const hash = await md.digest();
-      if (!this.alive) { return; }
-      let digest = '';
-      for (const byte of hash.data) { digest += byte.toString(16).padStart(2, '0'); }
-      this.digest = digest;
+      if (!this.digest) {
+        const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+        const md = cryptoFramework.createMd('SHA256');
+        await md.update({ data: await context.resourceManager.getRawFileContent(codexPackage) });
+        const hash = await md.digest();
+        if (!this.alive || this.library !== library) { return; }
+        let digest = '';
+        for (const byte of hash.data) { digest += byte.toString(16).padStart(2, '0'); }
+        this.digest = digest;
+      }
       await this.refresh();
-    } catch (_) { if (this.alive) { this.status = 'PluginPreviewInvalid'; } }
+    } catch (_) {
+      if (this.alive && this.library === library) { this.serviceFailed = true; }
+    } finally {
+      if (this.library === library) { this.checkingService = false; }
+    }
   }
 
   private async refresh(): Promise<void> {
-    await this.library?.refresh();
-    if (!this.alive || !this.catalog.ready || this.catalog.error) { return; }
-    const revision = this.catalog.revision;
-    const endpoints = await readEndpointApprovals(revision);
-    if (this.alive && this.catalog.revision === revision) { this.endpoints = endpoints; }
+    const library = this.library;
+    try {
+      if (!library) { throw new Error('CodexServiceChanged'); }
+      await library.refresh();
+      if (!this.alive || this.library !== library || !this.catalog.ready || this.catalog.busy || this.catalog.error) {
+        throw new Error('CodexServiceChanged');
+      }
+      const revision = this.catalog.revision;
+      const endpoints = await readEndpointApprovals(revision);
+      if (!this.alive || this.library !== library || this.catalog.revision !== revision) { throw new Error('CodexServiceChanged'); }
+      this.endpoints = endpoints;
+      this.serviceFailed = false;
+    } catch (_) {
+      if (this.alive && this.library === library) { this.endpoints = []; this.serviceFailed = true; }
+      throw new Error('CodexServiceChanged');
+    }
   }
 
   private async enable(): Promise<void> {
-    if (!this.active || this.requestBusy() || !this.digest || !this.library) { return; }
+    if (!this.alive || !this.active || this.requestBusy() || !this.serviceReady() || this.assistant() ||
+      !this.journal || !this.library) { return; }
     this.busy = true;
     this.status = '';
     try {
@@ -249,7 +284,7 @@ export struct CodexAssistant {
     if (!this.alive) { return; }
     if (!this.active) { this.releaseNewSessionFocus(); }
     this.updateKeyboardLayout(this.active);
-    if (this.active) { this.readCurrentTurns(); this.initialChanged(); }
+    if (this.active) { this.readCurrentTurns(); this.initialChanged(); this.checkService(); }
     else {
       this.historyRead++;
       this.loadingTurns = false;
@@ -329,7 +364,7 @@ export struct CodexAssistant {
 
   private initialChanged(): void {
     const request = this.initial;
-    if (this.alive && this.canEditSessions() && request && request.nonce !== this.appliedInitial) {
+    if (this.alive && this.chat() && this.canEditSessions() && request && request.nonce !== this.appliedInitial) {
       this.appliedInitial = request.nonce;
       this.addLink(request.link);
       this.onLinkHandled(request.nonce);
@@ -549,13 +584,13 @@ export struct CodexAssistant {
   }
 
   private async loadModelOptions(connection: CodexConnection, ownsPicker: () => boolean): Promise<string[]> {
-    if (!ownsPicker() || this.requestBusy()) { throw new Error('CodexModelListUnavailable'); }
+    if (!ownsPicker() || !this.assistant() || this.requestBusy()) { throw new Error('CodexModelListUnavailable'); }
     this.busy = true;
     try {
       await this.refresh();
       const endpoint = this.connectionEndpoint(connection);
       const transport = endpoint ? codexTransport(endpoint, this.catalog.entries) : undefined;
-      if (!ownsPicker() || !this.catalog.ready || this.catalog.error || !endpoint || !transport) {
+      if (!ownsPicker() || !this.assistant() || !endpoint || !transport) {
         throw new Error('CodexModelListUnavailable');
       }
       const request = new CodexRun({ endpoint, transport, connection, revision: this.catalog.revision }, ownsPicker);
@@ -568,7 +603,7 @@ export struct CodexAssistant {
   }
 
   private openModelPicker(id: string): void {
-    if (!this.alive || !this.active || this.requestBusy() || this.journal?.current !== id ||
+    if (!this.alive || !this.active || this.requestBusy() || !this.assistant() || this.journal?.current !== id ||
       this.modelDialog || this.messageDialog || this.sessionDialog) { return; }
     const connection = this.journal.connection;
     const endpoint = connection ? this.connectionEndpoint(connection) : undefined;
@@ -719,7 +754,7 @@ export struct CodexAssistant {
 
   private actionMenu(id: string): MenuElement[] {
     return codexActions.slice(1).map((action: string): MenuElement => ({ value: this.label(action), action: (): void => {
-      if (!this.canEditSessions() || this.journal?.current !== id || this.promptComposing) { return; }
+      if (!this.assistant() || !this.canEditSessions() || this.journal?.current !== id || this.promptComposing) { return; }
       this.editPrompt(id, this.question, action);
       if (!this.useSystemKeyboard()) { this.getUIContext().getFocusController().requestFocus('codex-prompt'); }
     } }));
@@ -794,7 +829,7 @@ export struct CodexAssistant {
     const current = (): boolean => this.active && this.alive && this.chat() === review.chat &&
       !this.promptComposing && this.prompt() === review.turn.question && this.action === review.turn.action &&
       sameConnection(this.selectedConnection(), review.connection);
-    if (!current() || this.requestBusy() || !workspace || !this.library) { return; }
+    if (!current() || this.requestBusy() || !this.assistant() || !workspace || !this.library) { return; }
     this.busy = true;
     this.status = '';
     const turn = review.turn;
@@ -807,12 +842,14 @@ export struct CodexAssistant {
       if (!current()) { return; }
       if (!assistant || !this.catalog.ready || !endpoint || !transport ||
         review.origin !== endpoint.policy.origin) { throw new Error('CodexConnectionChanged'); }
+      const revision = this.catalog.revision;
       for (const reference of turn.references) {
         const card = await this.readCard(reference.id);
         if (!current()) { return; }
         if (!card || card.id !== reference.id || card.deleted || card.source !== reference.source) { throw new Error('CodexReferenceChanged'); }
       }
-      const provider: CodexProvider = { endpoint, transport, revision: this.catalog.revision, connection: review.connection };
+      if (!this.assistant() || this.catalog.revision !== revision) { throw new Error('CodexConnectionChanged'); }
+      const provider: CodexProvider = { endpoint, transport, revision, connection: review.connection };
       if (workspace.start({ chatId: review.chat.id, title, turn, provider, assistant,
         readCard: this.readCard, readAttachment: this.readAttachment })) { this.useCurrentChat(); }
     } catch (error) {
@@ -821,7 +858,7 @@ export struct CodexAssistant {
   }
 
   private async review(turn: CodexTurn, create: boolean): Promise<void> {
-    if (!this.active || this.requestBusy() || !this.library || (!create && !canReviewCodexOriginal(turn))) { return; }
+    if (!this.active || this.requestBusy() || !this.assistant() || !this.library || (!create && !canReviewCodexOriginal(turn))) { return; }
     this.busy = true;
     this.status = '';
     try {
@@ -926,7 +963,7 @@ export struct CodexAssistant {
       Button({ type: ButtonType.Normal }) { this.ComposerIcon(0xe683, 19, this.muted) }
         .id('codex-connection').width(48).height(48).padding(0).borderRadius(24).backgroundColor(Color.Transparent)
         .accessibilityText(uiText('模型连接', this.locale)).bindTips(uiText('模型连接', this.locale))
-        .enabled(!!this.digest && !this.requestBusy())
+        .enabled(this.serviceReady() && !this.requestBusy() && !!this.journal)
         .onClick(() => this.showConnection())
       Button({ type: ButtonType.Normal }) { this.ComposerIcon(0xf08a, 19, this.muted) }
         .id('codex-close').width(48).height(48).padding(0).borderRadius(24).backgroundColor(Color.Transparent)
@@ -1011,7 +1048,7 @@ export struct CodexAssistant {
   }
 
   private modelPickerLabel(): string {
-    const model = this.selectedConnection()?.model;
+    const model = this.assistant() ? this.selectedConnection()?.model : '';
     return uiText('选择模型', this.locale) + (model ? ' · ' + model : '');
   }
 
@@ -1041,16 +1078,17 @@ export struct CodexAssistant {
         Button({ type: ButtonType.Normal }) { this.ComposerIcon(0xeeab, 17, this.muted) }
           .id('codex-actions').accessibilityText(uiText('卡片操作', this.locale)).width(48).height(48).padding(0).borderRadius(24)
           .bindTips(uiText('卡片操作', this.locale))
-          .backgroundColor(Color.Transparent).enabled(this.canEditSessions() && !this.promptComposing).bindMenu(this.actionMenu(id))
+          .backgroundColor(Color.Transparent).enabled(!!this.assistant() && this.canEditSessions() && !this.promptComposing)
+          .bindMenu(this.actionMenu(id))
         Button({ type: ButtonType.Normal }) {
           Row() {
-            Text(this.selectedConnection()?.model || uiText('选择模型', this.locale))
+            Text((this.assistant() ? this.selectedConnection()?.model : '') || uiText('选择模型', this.locale))
               .fontFamily(this.family).fontSize(14).fontColor(this.accent).flexShrink(1)
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
             this.ComposerIcon(0xe098, 17, this.accent)
           }.width('100%')
         }.id('codex-model-picker').accessibilityText(this.modelPickerLabel()).bindTips(this.modelPickerLabel()).layoutWeight(1)
-          .backgroundColor(Color.Transparent).height(48).padding({ left: 8, right: 8 }).enabled(!this.requestBusy())
+          .backgroundColor(Color.Transparent).height(48).padding({ left: 8, right: 8 }).enabled(!this.requestBusy() && !!this.assistant())
           .onClick(() => this.openModelPicker(id))
         if (this.runningChat === id) {
           Button({ type: ButtonType.Normal }) {
@@ -1105,16 +1143,32 @@ export struct CodexAssistant {
       else if (this.workspaceSaveFailed) {
         Text(this.message('CodexHistoryUnavailable')).fontSize(12).fontColor(this.muted).width('100%')
       }
-      if (!this.assistant() && this.digest && this.catalog.ready) {
+      if (!this.journal && this.status === 'CodexHistoryUnavailable') {
+        Button(uiText('重试', this.locale), { type: ButtonType.Normal }).id('codex-book-retry')
+          .fontColor(this.accent).backgroundColor(Color.Transparent).enabled(this.active && !!this.workspace)
+          .onClick(() => { if (this.active) { this.loadLocalHistory(); } })
+      }
+      if (this.checkingService) {
+        LoadingProgress().width(22).height(22).color(this.accent).id('codex-service-loading')
+      } else if (this.serviceFailed || this.catalog.error) {
+        Row({ space: 8 }) {
+          Text(this.t('未能读取会话助手设置。', 'Could not load assistant settings.'))
+            .fontFamily(this.family).fontSize(12).fontColor(this.muted).layoutWeight(1)
+          Button(uiText('重试', this.locale), { type: ButtonType.Normal }).id('codex-service-retry')
+            .fontColor(this.accent).backgroundColor(Color.Transparent).enabled(this.active && !this.requestBusy())
+            .onClick(() => { if (this.active && !this.requestBusy()) { this.checkService(); } })
+        }.width('100%')
+      } else if (this.serviceReady() && !this.assistant()) {
         Button(uiText('启用会话助手', this.locale)).id('codex-enable').fontSize(13).backgroundColor(this.accent)
-          .enabled(!this.requestBusy() && !!this.journal).onClick(() => this.enable())
-      } else if (this.chat() && this.assistant()) {
+          .enabled(this.active && !this.requestBusy() && !!this.journal).onClick(() => this.enable())
+      }
+      if (this.chat()) {
         this.SessionBar()
         Divider().color(this.line).strokeWidth(1).margin({ top: 5.5, bottom: 5.5 })
         ForEach([this.chat()!], (chat: CodexChat) => {
           if (this.chat()?.turns) {
             CodexTranscript({ turns: this.chat()?.turns ?? [], preview: this.runningChat === chat.id ? this.preview : '',
-              busy: this.requestBusy(), locale: this.locale, codeRadius: this.codeRadius,
+              busy: this.requestBusy() || !this.assistant(), locale: this.locale, codeRadius: this.codeRadius,
               family: this.family, ink: this.ink, muted: this.muted, accent: this.accent, line: this.line,
               onReadQuestion: (turn: CodexTurn): void => this.openMessageDialog(chat.id, turn.question, false),
               onCopyAnswer: (text: string): void => { this.copyAnswer(text); }, onOpenLink: this.onOpenLink,
@@ -1133,7 +1187,7 @@ export struct CodexAssistant {
           Divider().color(this.line).strokeWidth(1).margin({ top: 4.5, bottom: 4.5 })
           this.Compose(chat.id)
         }, (chat: CodexChat): string => chat.id)
-      } else if (!this.status) { LoadingProgress().width(22).height(22).color(this.accent) }
+      }
     }.width('100%').height('100%').padding({ left: 12, top: 8, right: 12, bottom: 10 })
       .borderRadius(18).backgroundColor(this.surface)
       .alignItems(HorizontalAlign.Start).id('codex-assistant')
