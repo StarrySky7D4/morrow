@@ -15,6 +15,8 @@ use morrow_workbench_plugin::{
 };
 use prost::Message;
 
+mod source_batch;
+
 pub(crate) use crate::query_capture::proto;
 pub(crate) const SUBJECT: &str = "morrow.workbench.query.v2";
 const CONTEXT: &str = "morrow.query.context.v2";
@@ -82,12 +84,15 @@ impl Capture<'_> {
         if self.sources.is_empty() {
             return Ok(());
         }
-        let mut parts = Vec::with_capacity(self.sources.len() * 2);
-        for (fact, entry) in &self.sources {
-            // Keep original V2 part boundaries and the fact immediately before its card.
-            parts.push(("morrow.query.source-fact.v2", fact.as_slice()));
-            parts.push(("morrow.query.card.v2", entry.original_bytes()));
-        }
+        let encoded = source_batch::encode(
+            self.sources
+                .iter()
+                .map(|(fact, card)| (fact.as_slice(), card.original_bytes())),
+        )?;
+        let parts: Vec<_> = encoded
+            .iter()
+            .map(|(kind, bytes)| (*kind, bytes.as_ref()))
+            .collect();
         let next = self
             .ordinal
             .checked_add(u32::try_from(parts.len())?)

@@ -1,5 +1,5 @@
 #![cfg(target_os = "windows")]
-use super::{CONTEXT, QueryFailure, RESULT, SUBJECT, TOTAL_FUEL, proto};
+use super::{CONTEXT, QueryFailure, RESULT, SUBJECT, TOTAL_FUEL, proto, source_batch};
 use crate::test_common as common;
 use crate::{Result, Workbench, query_plan_v2 as query_plan};
 use morrow_core::{
@@ -168,6 +168,151 @@ fn feed_text(hash: &mut Sha256, text: &str) {
     hash.update((text.len() as u32).to_le_bytes());
     hash.update(text.as_bytes());
 }
+
+// Grouping changes physical ordinals only. Reconstruct the logical snapshot
+// independently, including records never sent to the query guest.
+struct ReplaySources<'a> {
+    originals: &'a BTreeMap<String, Vec<u8>>,
+    max_sequence: u64,
+    pending: Option<proto::SourceFact>,
+    last_id: String,
+    hash: Sha256,
+    count: u64,
+    candidates: Vec<Candidate>,
+    candidate_positions: Vec<u64>,
+    observation_positions: Vec<u64>,
+}
+impl<'a> ReplaySources<'a> {
+    fn new(originals: &'a BTreeMap<String, Vec<u8>>, max_sequence: u64) -> Self {
+        let mut hash = Sha256::new();
+        hash.update(b"Morrow/card-census/v1\0");
+        Self {
+            originals,
+            max_sequence,
+            pending: None,
+            last_id: String::new(),
+            hash,
+            count: 0,
+            candidates: Vec::new(),
+            candidate_positions: Vec::new(),
+            observation_positions: Vec::new(),
+        }
+    }
+
+    fn card(&mut self, fact: proto::SourceFact, raw: &[u8]) -> Result<()> {
+        let card = CardRecord::decode(raw)?;
+        let summary = card.summary();
+        if self.originals.get(&summary.id).map(Vec::as_slice) != Some(raw)
+            || summary.id <= self.last_id
+            || fact.sequence > self.max_sequence
+        {
+            return Err("invalid query source identity or order".into());
+        }
+        self.hash.update(self.count.to_le_bytes());
+        feed_text(&mut self.hash, &summary.id);
+        feed_text(&mut self.hash, &summary.type_id);
+        self.hash.update(summary.format_version.to_le_bytes());
+        self.hash.update(summary.revision.to_le_bytes());
+        self.hash.update((raw.len() as u64).to_le_bytes());
+        self.hash.update(Sha256::digest(raw));
+        feed_text(&mut self.hash, &fact.operation_id);
+        self.hash.update(fact.sequence.to_le_bytes());
+        self.hash.update(fact.commit_sha256);
+        self.count += 1;
+        self.last_id = summary.id.clone();
+        if summary.type_id == "org.morrow.idea" {
+            crate::versioned_record::decode(&card)?;
+            self.candidate_positions.push(self.count);
+            self.candidates.push(Candidate {
+                id: summary.id,
+                title: summary.title,
+                format_version: summary.format_version,
+                properties: card.body(),
+            });
+        }
+        Ok(())
+    }
+
+    fn part(&mut self, kind: &str, data: &[u8]) -> Result<Option<query_plan::Phase>> {
+        if self.pending.is_some() && kind != "morrow.query.card.v2" {
+            return Err("interrupted query source pair".into());
+        }
+        match kind {
+            "morrow.query.source-fact.v2" => self.pending = Some(source_batch::decode_fact(data)?),
+            "morrow.query.card.v2" => {
+                let fact = self.pending.take().ok_or("missing source fact")?;
+                self.card(fact, data)?;
+            }
+            source_batch::TYPE => {
+                for (fact, card) in source_batch::decode(data)? {
+                    self.card(source_batch::decode_fact(fact)?, card)?;
+                }
+            }
+            _ => {
+                let phase = match kind {
+                    "morrow.query.filter.v2" => query_plan::Phase::Filter,
+                    "morrow.query.sort.v2" => query_plan::Phase::SortRun,
+                    "morrow.query.merge.v2" => query_plan::Phase::Merge,
+                    _ => return Err("unknown query part".into()),
+                };
+                self.observation_positions.push(self.count);
+                return Ok(Some(phase));
+            }
+        }
+        Ok(None)
+    }
+
+    fn finish(
+        mut self,
+        census: &Census,
+        observations: &[query_plan::Observation],
+    ) -> Result<Vec<Candidate>> {
+        self.hash.update(b"\0end");
+        self.hash.update(self.count.to_le_bytes());
+        if self.pending.is_some()
+            || self.count != census.count
+            || self.count as usize != self.originals.len()
+            || self.hash.finalize().as_slice() != census.sha256.as_slice()
+            || self.observation_positions.len() != observations.len()
+        {
+            return Err("query source census or observation count mismatch".into());
+        }
+
+        // Filter dispatch follows the first candidate that did not fit. The
+        // final Filter and all sort/merge calls follow EOF, including non-Ideas.
+        // Separate replay of the two streams alone cannot verify this ordering.
+        let mut filtered = 0;
+        for (at, observation) in self.observation_positions.into_iter().zip(observations) {
+            if observation.phase == query_plan::Phase::Filter {
+                let Request::Filter { candidates, .. } =
+                    codec::decode_request(&observation.request)?
+                else {
+                    return Err("expected query filter request".into());
+                };
+                filtered += candidates.len();
+                if filtered > self.candidates.len() {
+                    return Err("filter exceeds source count".into());
+                }
+            }
+            let expected = if observation.phase == query_plan::Phase::Filter {
+                self.candidate_positions
+                    .get(filtered)
+                    .copied()
+                    .unwrap_or(self.count)
+            } else {
+                self.count
+            };
+            if at != expected {
+                return Err("query source and observation order mismatch".into());
+            }
+        }
+        if filtered != self.candidates.len() {
+            return Err("missing query filter inputs".into());
+        }
+        Ok(self.candidates)
+    }
+}
+
 fn replay_production(
     store: &Store,
     operation: &str,
@@ -221,12 +366,7 @@ fn replay_production(
     assert_eq!(first.type_id(), "morrow.query.package.v2");
     let package = Package::decode(first.data())?;
     assert_eq!(end.package_sha256, package.digest());
-    let mut source = Sha256::new();
-    source.update(b"Morrow/card-census/v1\0");
-    let mut source_count = 0u64;
-    let mut last_id = String::new();
-    let mut fact = None;
-    let mut candidates = Vec::new();
+    let mut sources = ReplaySources::new(originals, end.operation_sequence);
     let mut observations = Vec::new();
     let mut remaining = end.fuel_budget;
     let mut ordinal = 1;
@@ -238,78 +378,35 @@ fn replay_production(
         for part in page.parts {
             assert_eq!(part.ordinal(), ordinal);
             ordinal += 1;
-            match part.type_id() {
-                "morrow.query.source-fact.v2" => {
-                    assert!(fact.is_none());
-                    fact = Some(proto::SourceFact::decode(part.data())?);
+            if let Some(phase) = sources.part(part.type_id(), part.data())? {
+                let record = task_evidence::decode_observation(&package, part.data())?;
+                let budget = record.data().budget.as_ref().unwrap();
+                if budget.fuel > remaining {
+                    return Err("replay total fuel exhausted".into());
                 }
-                "morrow.query.card.v2" => {
-                    let fact = fact.take().ok_or("missing source fact")?;
-                    let card = CardRecord::decode(part.data())?;
-                    let s = card.summary();
-                    assert_eq!(originals.get(&s.id).unwrap().as_slice(), part.data());
-                    assert!(s.id > last_id);
-                    last_id = s.id.clone();
-                    assert!(fact.sequence > 0 && fact.sequence <= end.operation_sequence);
-                    assert_eq!(fact.commit_sha256.len(), 32);
-                    source.update(source_count.to_le_bytes());
-                    feed_text(&mut source, &s.id);
-                    feed_text(&mut source, &s.type_id);
-                    source.update(s.format_version.to_le_bytes());
-                    source.update(s.revision.to_le_bytes());
-                    source.update((part.data().len() as u64).to_le_bytes());
-                    source.update(Sha256::digest(part.data()));
-                    feed_text(&mut source, &fact.operation_id);
-                    source.update(fact.sequence.to_le_bytes());
-                    source.update(fact.commit_sha256);
-                    source_count += 1;
-                    if s.type_id == "org.morrow.idea" {
-                        crate::versioned_record::decode(&card)?;
-                        candidates.push(Candidate {
-                            id: s.id.clone(),
-                            title: s.title.clone(),
-                            format_version: s.format_version,
-                            properties: card.body(),
-                        });
-                    }
-                }
-                kind => {
-                    assert!(fact.is_none());
-                    let phase = match kind {
-                        "morrow.query.filter.v2" => query_plan::Phase::Filter,
-                        "morrow.query.sort.v2" => query_plan::Phase::SortRun,
-                        "morrow.query.merge.v2" => query_plan::Phase::Merge,
-                        _ => return Err("unknown query part".into()),
-                    };
-                    let record = task_evidence::decode_observation(&package, part.data())?;
-                    let budget = record.data().budget.as_ref().unwrap();
-                    if budget.fuel > remaining {
-                        return Err("replay total fuel exhausted".into());
-                    }
-                    let replayed = replay::replay_observation(
-                        &package,
-                        &record,
-                        Limits {
-                            fuel: 100_000_000,
-                            memory_bytes: 64 * 1024 * 1024,
-                            host_calls: 1024,
-                        },
-                    )?;
-                    assert!(replayed.matches);
-                    remaining = remaining
-                        .checked_sub(budget.fuel - replayed.report.execution.fuel_remaining)
-                        .ok_or("replay total fuel exhausted")?;
-                    let invocation = Invocation::decode(&record.data().invocation)?;
-                    let transform = invocation.transform().ok_or("not transform")?;
-                    assert_eq!(transform.handler, "workbench.query.v2");
-                    assert_eq!(transform.input_type, "morrow.workbench.query.request.v2");
-                    assert_eq!(transform.output_type, "morrow.workbench.query.response.v2");
-                    observations.push(query_plan::Observation {
-                        phase,
-                        request: invocation.transform().unwrap().input.clone(),
-                        response: replayed.report.output.unwrap().bytes,
-                    });
-                }
+                let replayed = replay::replay_observation(
+                    &package,
+                    &record,
+                    Limits {
+                        fuel: 100_000_000,
+                        memory_bytes: 64 * 1024 * 1024,
+                        host_calls: 1024,
+                    },
+                )?;
+                assert!(replayed.matches);
+                remaining = remaining
+                    .checked_sub(budget.fuel - replayed.report.execution.fuel_remaining)
+                    .ok_or("replay total fuel exhausted")?;
+                let invocation = Invocation::decode(&record.data().invocation)?;
+                let transform = invocation.transform().ok_or("not transform")?;
+                assert_eq!(transform.handler, "workbench.query.v2");
+                assert_eq!(transform.input_type, "morrow.workbench.query.request.v2");
+                assert_eq!(transform.output_type, "morrow.workbench.query.response.v2");
+                observations.push(query_plan::Observation {
+                    phase,
+                    request: invocation.transform().unwrap().input.clone(),
+                    response: replayed.report.output.unwrap().bytes,
+                });
             }
         }
     }
@@ -318,15 +415,10 @@ fn replay_production(
     let exhausted = cursor.next_page(7, 32 * 1024 * 1024)?;
     assert!(exhausted.done && exhausted.parts.is_empty());
     cursor.close()?;
-    assert!(fact.is_none());
-    source.update(b"\0end");
-    source.update(source_count.to_le_bytes());
-    assert_eq!(source_count, end.source_count);
-    assert_eq!(source_count, census.count);
-    assert_eq!(source_count as usize, originals.len());
+    assert_eq!(end.source_count, census.count);
     assert_eq!(end.source_sha256.as_slice(), census.sha256.as_slice());
-    assert_eq!(source.finalize().as_slice(), end.source_sha256);
     assert_eq!(observations.len() as u64, end.observation_count);
+    let candidates = sources.finish(census, &observations)?;
     let ids = query_plan::replay(
         end.plan_version,
         &conditions,
@@ -349,6 +441,168 @@ fn replay_production(
         );
     }
     Ok((ids, end.observation_count))
+}
+
+#[test]
+fn replay_mixed_source_parts_requires_originals_and_exact_filter_lookahead() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(&dir.path().join("cards.db"), Default::default())?;
+    // Two individually valid Ideas that cannot share a 64 KiB Filter. The
+    // intervening and trailing opaque records count towards the same census.
+    for id in ["a", "b", "c", "z"] {
+        let card = if matches!(id, "a" | "c") {
+            let mut idea = common::idea(id);
+            idea.description = "x".repeat(33_000);
+            CardRecord::new(
+                id,
+                "org.morrow.idea",
+                1,
+                &idea.title,
+                persistence::encode(&idea, None)?,
+            )?
+        } else {
+            CardRecord::new(
+                id,
+                "test.other",
+                1,
+                "Other",
+                vec![0xff, 0, id.as_bytes()[0]],
+            )?
+        };
+        store.create_local(&format!("create-{id}"), &card)?;
+    }
+    let mut snapshot = store.open_card_snapshot()?;
+    let max_sequence = snapshot.readpoint().operation_sequence;
+    let page = snapshot.next_page(8, 1024 * 1024)?;
+    let census = snapshot.finish()?;
+    snapshot.close()?;
+    assert_eq!(census.count, 4);
+    let mut originals = BTreeMap::new();
+    let mut facts = Vec::new();
+    for entry in &page.entries {
+        originals.insert(entry.id().to_owned(), entry.original_bytes().to_vec());
+        facts.push(
+            proto::SourceFact {
+                operation_id: entry.latest_operation_id().into(),
+                sequence: entry.latest_sequence(),
+                commit_sha256: entry.latest_commit_sha256().to_vec(),
+            }
+            .encode_to_vec(),
+        );
+    }
+    let conditions = Conditions {
+        section: "概览".into(),
+        filter: "全部".into(),
+        text: String::new(),
+        sort: "最近添加".into(),
+    };
+    let request = |index: usize| {
+        let card = page.entries[index].card();
+        let summary = card.summary();
+        codec::encode_request(&Request::Filter {
+            conditions: conditions.clone(),
+            candidates: vec![Candidate {
+                id: summary.id,
+                title: summary.title,
+                format_version: summary.format_version,
+                properties: card.body(),
+            }],
+        })
+    };
+    let first = request(0)?;
+    let second = request(2)?;
+    let first_filter = ("morrow.query.filter.v2", first.as_slice());
+    let last_filter = ("morrow.query.filter.v2", second.as_slice());
+    let legacy = |index: usize| {
+        [
+            ("morrow.query.source-fact.v2", facts[index].as_slice()),
+            ("morrow.query.card.v2", page.entries[index].original_bytes()),
+        ]
+    };
+    let [fa, ca] = legacy(0);
+    let [fb, cb] = legacy(1);
+    let [fc, cc] = legacy(2);
+    let [fz, cz] = legacy(3);
+    let batch = source_batch::encode([(fb.1, cb.1), (fc.1, cc.1)])?;
+    assert_eq!(batch.len(), 1);
+    assert_eq!(batch[0].0, source_batch::TYPE);
+    let bc = (batch[0].0, batch[0].1.as_ref());
+    // Use the real filter codec and query plan here to isolate the source
+    // adapter. The production archive test also authenticates real guest calls.
+    let replay = |parts: &[(&str, &[u8])]| -> Result<Vec<String>> {
+        let mut sources = ReplaySources::new(&originals, max_sequence);
+        let mut observations = Vec::new();
+        for &(kind, raw) in parts {
+            if let Some(phase) = sources.part(kind, raw)? {
+                observations.push(query_plan::Observation {
+                    phase,
+                    request: raw.to_vec(),
+                    response: codec::process(raw)?,
+                });
+            }
+        }
+        let candidates = sources.finish(&census, &observations)?;
+        query_plan::replay(query_plan::VERSION, &conditions, candidates, &observations)
+    };
+    let old = [fa, ca, fb, cb, fc, cc, first_filter, fz, cz, last_filter];
+    let mixed = [fa, ca, bc, first_filter, fz, cz, last_filter];
+    assert_eq!(replay(&old)?, ["c", "a"]);
+    assert_eq!(replay(&mixed)?, ["c", "a"]);
+    // Neither stream changes relative order, only the barrier between them.
+    assert!(replay(&[fa, ca, first_filter, bc, fz, cz, last_filter]).is_err());
+    assert!(replay(&[fa, ca, bc, fz, cz, first_filter, last_filter]).is_err());
+    assert!(replay(&[fa, ca, bc, first_filter, last_filter, fz, cz]).is_err());
+    assert!(replay(&[fa, ca, bc, last_filter, fz, cz, first_filter]).is_err());
+    assert!(replay(&[fa, ca, bc, first_filter, last_filter]).is_err());
+    assert!(replay(&mixed[..6]).is_err());
+    assert!(replay(&[bc, fa, ca, first_filter, fz, cz, last_filter]).is_err());
+    assert!(replay(&[fa, ca, bc, first_filter, fb, cz, last_filter]).is_err());
+    assert!(replay(&[fa, ca, bc, first_filter, fz, cb, last_filter]).is_err());
+    assert!(replay(&[fa, ca, bc, first_filter, fz, cz, last_filter, fa]).is_err());
+    Ok(())
+}
+
+#[test]
+fn replay_rejects_split_legacy_pair_or_fact_beyond_snapshot() -> Result<()> {
+    let fact = proto::SourceFact {
+        operation_id: "op".into(),
+        sequence: 5,
+        commit_sha256: vec![5; 32],
+    }
+    .encode_to_vec();
+    let card = CardRecord::new("opaque", "test.other", 1, "Other", vec![0xff])?;
+    let raw = card.original_bytes();
+    let originals = BTreeMap::from([("opaque".to_string(), raw.to_vec())]);
+    let batch = source_batch::encode([(fact.as_slice(), raw)])?;
+    let mut valid = ReplaySources::new(&originals, 5);
+    valid.part(source_batch::TYPE, batch[0].1.as_ref())?;
+    assert_eq!(valid.count, 1);
+    assert!(valid.candidates.is_empty());
+    for (kind, data) in [
+        ("morrow.query.source-fact.v2", fact.as_slice()),
+        ("morrow.query.filter.v2", &[][..]),
+        (source_batch::TYPE, batch[0].1.as_ref()),
+    ] {
+        let mut sources = ReplaySources::new(&originals, 5);
+        sources.part("morrow.query.source-fact.v2", &fact)?;
+        assert!(sources.part(kind, data).is_err());
+    }
+    let mut sources = ReplaySources::new(&originals, 4);
+    assert!(sources.part("morrow.query.card.v2", raw).is_err());
+    assert!(
+        sources
+            .part(source_batch::TYPE, batch[0].1.as_ref())
+            .is_err()
+    );
+    let other = CardRecord::new("opaque", "test.other", 1, "Other", vec![0xfe])?;
+    let mut sources = ReplaySources::new(&originals, 5);
+    sources.part("morrow.query.source-fact.v2", &fact)?;
+    assert!(
+        sources
+            .part("morrow.query.card.v2", other.original_bytes())
+            .is_err()
+    );
+    Ok(())
 }
 
 #[test]
@@ -647,6 +901,18 @@ fn production_multiphase_archive_replays_all_originals_after_backup_and_source_r
     .unwrap();
     assert_eq!(replayed.0, ids);
     assert!(replayed.1 >= 5);
+    let status = host
+        .local_state()
+        .unwrap()
+        .host
+        .store_local()
+        .lookup_read_archive(SUBJECT, "production-archive")
+        .unwrap()
+        .unwrap();
+    assert!(
+        u64::from(status.count) < 1 + 2 * census.count + replayed.1,
+        "production must actually combine small source pairs"
+    );
     let original = host
         .local_state()
         .unwrap()

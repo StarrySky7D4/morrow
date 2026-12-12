@@ -1,4 +1,5 @@
 //! Qualification adapter only. The normal query transport does not persist these archives.
+use crate::query_capture::proto;
 use crate::test_common as common;
 use crate::{Result, Workbench, WorkbenchState, command, now, query_plan};
 use morrow_core::{
@@ -14,12 +15,6 @@ use morrow_plugin_runtime::{Limits, replay};
 use morrow_workbench_plugin::{Action, Idea, Request, Response, codec, persistence};
 use prost::Message;
 use sha2::{Digest, Sha256};
-mod proto {
-    include!(concat!(
-        env!("OUT_DIR"),
-        "/morrow.workbench.query_capture.v1.rs"
-    ));
-}
 const SUBJECT: &str = "test.query-capture";
 const OPERATION: &str = "query-archive";
 const TOTAL_FUEL: u64 = 1_000_000_000;

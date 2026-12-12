@@ -7,6 +7,16 @@ message SourceFact {
   uint64 sequence = 2;
   bytes commit_sha256 = 3;
 }
+// Only morrow.query.source-batch.v2 uses this envelope. Each entry preserves
+// the original SourceFact and Card protobufs, in snapshot order, for the census.
+message SourceEntry {
+  bytes fact_pb = 1;
+  bytes card_pb = 2;
+}
+message SourceBatch {
+  uint32 schema_version = 1; // 1
+  repeated SourceEntry entries = 2; // 1..32, entire message <= 8 MiB
+}
 message CaptureEnd {
   uint32 schema_version = 1;
   uint32 plan_version = 2;
