@@ -52,14 +52,25 @@ fn invalid_legacy_idea_fails_preflight_and_apply_before_creating_output() {
     }))
     .unwrap();
     fs::write(&source, &raw).unwrap();
+    // Supply the required apply argument even without an adjacent bundled plugin.
+    // The invalid source must be rejected before the missing package is opened.
+    let missing = dir.path().join("missing.morrowplugin");
     for args in [
         vec![],
-        vec!["--apply", "--output", target.to_str().unwrap()],
+        vec![
+            "--apply",
+            "--output",
+            target.to_str().unwrap(),
+            "--package",
+            missing.to_str().unwrap(),
+        ],
     ] {
         let result = cli(&source, &args);
         assert!(!result.status.success());
+        let error = String::from_utf8_lossy(&result.stderr);
         assert!(
-            String::from_utf8_lossy(&result.stderr).contains("invalid idea identity or category")
+            error.contains("invalid idea identity or category"),
+            "{error}"
         );
         assert!(!target.exists());
         assert_eq!(fs::read(&source).unwrap(), raw);
@@ -100,13 +111,23 @@ fn attachment_only_card_preflight_checks_duplicate_content_across_paths() {
     fs::write(&source, snapshot.to_string()).unwrap();
     let before = files(dir.path());
     let target = dir.path().join("destination");
+    // Supply the required apply argument even without an adjacent bundled plugin.
+    // The invalid source must be rejected before the missing package is opened.
+    let missing = dir.path().join("missing.morrowplugin");
     for args in [
         vec![],
-        vec!["--apply", "--output", target.to_str().unwrap()],
+        vec![
+            "--apply",
+            "--output",
+            target.to_str().unwrap(),
+            "--package",
+            missing.to_str().unwrap(),
+        ],
     ] {
         let result = cli(&source, &args);
         assert!(!result.status.success());
-        assert!(String::from_utf8_lossy(&result.stderr).contains("duplicate attachment content"));
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(error.contains("duplicate attachment content"), "{error}");
         assert!(!target.exists());
         assert_eq!(files(dir.path()), before);
     }
