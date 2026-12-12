@@ -41,8 +41,22 @@ fn transaction(connection: &Connection) -> Result<()> {
 fn digest(bytes: &[u8]) -> Result<[u8; 32]> {
     bytes.try_into().map_err(|_| Error::Integrity)
 }
+// A Chunk has at most one opaque payload. The other fields may precede
+// or follow it. With no payload, prost still sees the entire message.
+struct ChunkParts<'a> {
+    before: &'a [u8],
+    payload: &'a [u8],
+    after: &'a [u8],
+}
+
 // No nested messages. Check spans/counts/wire types and duplicate known fields before prost allocates.
-fn preflight(mut raw: &[u8], recipe: bool) -> Result<()> {
+fn preflight(input: &[u8], recipe: bool) -> Result<ChunkParts<'_>> {
+    let mut raw = input;
+    let mut parts = ChunkParts {
+        before: input,
+        payload: &[],
+        after: &[],
+    };
     let mut count = 0usize;
     let mut chunks = 0usize;
     let mut seen = 0u8;
@@ -51,6 +65,7 @@ fn preflight(mut raw: &[u8], recipe: bool) -> Result<()> {
         if count > MAX_CHUNKS + 32 {
             return Err(Error::Limit);
         }
+        let start = input.len() - raw.len();
         let (field, wire) = decode_key(&mut raw).map_err(invalid)?;
         let known = field <= if recipe { 5 } else { 3 };
         if known {
@@ -103,6 +118,13 @@ fn preflight(mut raw: &[u8], recipe: bool) -> Result<()> {
                 if length > raw.len() {
                     return Err(Error::Invalid("physical field length"));
                 }
+                if !recipe && field == 3 {
+                    parts = ChunkParts {
+                        before: &input[..start],
+                        payload: &raw[..length],
+                        after: &raw[length..],
+                    };
+                }
                 raw = &raw[length..];
             }
             WireType::StartGroup | WireType::EndGroup => {
@@ -111,60 +133,72 @@ fn preflight(mut raw: &[u8], recipe: bool) -> Result<()> {
             _ => skip_field(wire, field, &mut raw, DecodeContext::default()).map_err(invalid)?,
         }
     }
-    Ok(())
+    Ok(parts)
 }
-fn bounded_payload(
+fn bounded_payload<T>(
     connection: &Connection,
     query: &str,
     id: [u8; 32],
     limit: usize,
-) -> Result<Option<Vec<u8>>> {
-    let value = sql(connection
+    decode: impl FnOnce(&[u8]) -> Result<T>,
+) -> Result<Option<T>> {
+    // Borrow the SQLite blob only for this row. Keep decode failures out
+    // of the SQLite error mapping.
+    sql(connection
         .prepare_cached(query)
         .and_then(|mut statement| {
             statement.query_row(params![id.as_slice(), limit as i64], |r| {
                 let value = r.get_ref(0)?;
                 if matches!(value, rusqlite::types::ValueRef::Null) {
-                    return Ok(None);
+                    return Ok(Err(Error::Limit));
                 }
                 let raw = value.as_blob()?;
-                Ok(if raw.len() > limit {
-                    None
-                } else {
-                    Some(raw.to_vec())
-                })
+                if raw.len() > limit {
+                    return Ok(Err(Error::Limit));
+                }
+                Ok(decode(raw))
             })
         })
-        .optional())?;
-    match value {
-        None => Ok(None),
-        Some(None) => Err(Error::Limit),
-        Some(Some(raw)) => Ok(Some(raw)),
-    }
+        .optional())?
+    .transpose()
 }
-fn chunk(connection: &Connection, id: [u8; 32]) -> Result<Option<Vec<u8>>> {
-    let Some(bytes) = bounded_payload(
+fn chunk<'a>(
+    connection: &Connection,
+    id: [u8; 32],
+    buffer: &'a mut Vec<u8>,
+) -> Result<Option<&'a [u8]>> {
+    let Some((raw, _)) = bounded_payload(
         connection,
         "SELECT CASE WHEN length(payload)<=?2 THEN payload ELSE NULL END FROM evidence_chunks WHERE digest=?1",
         id,
         MAX_CHUNK_CONTAINER,
+        |bytes| {
+            envelope::unpack_reusing(
+                CHUNK_MAGIC,
+                bytes,
+                MAX_CHUNK_RAW,
+                None,
+                std::mem::take(buffer),
+            )
+        },
     )?
     else {
         return Ok(None);
     };
-    let raw = envelope::unpack(CHUNK_MAGIC, &bytes, MAX_CHUNK_RAW)?;
-    preflight(&raw, false)?;
-    let value = proto::Chunk::decode(raw.as_slice()).map_err(invalid)?;
+    *buffer = raw;
+    let parts = preflight(buffer, false)?;
+    let mut value = proto::Chunk::decode(parts.before).map_err(invalid)?;
+    value.merge(parts.after).map_err(invalid)?;
     if value.schema_version != 1 {
         return Err(Error::UnsupportedVersion);
     }
-    if value.payload.is_empty() || value.payload.len() > CHUNK_BYTES {
+    if parts.payload.is_empty() || parts.payload.len() > CHUNK_BYTES {
         return Err(Error::Limit);
     }
-    if digest(&value.sha256)? != id || Sha256::digest(&value.payload).as_slice() != id {
+    if digest(&value.sha256)? != id || Sha256::digest(parts.payload).as_slice() != id {
         return Err(Error::Integrity);
     }
-    Ok(Some(value.payload))
+    Ok(Some(parts.payload))
 }
 fn recipe(bytes: &[u8], id: [u8; 32]) -> Result<proto::Recipe> {
     let raw = envelope::unpack(RECIPE_MAGIC, bytes, MAX_RECIPE_RAW)?;
@@ -224,9 +258,15 @@ fn read_container(
     id: [u8; 32],
     verified: Option<&mut VerifiedChunks>,
 ) -> Result<Option<Vec<u8>>> {
-    assemble(connection, id, verified, &mut reuse::Scratch::default())?
-        .map(Assembled::check)
-        .transpose()
+    assemble(
+        connection,
+        id,
+        verified,
+        &mut reuse::Scratch::default(),
+        &mut Vec::new(),
+    )?
+    .map(Assembled::check)
+    .transpose()
 }
 
 // Only assembly runs on the database thread. No decode can start until
@@ -265,17 +305,18 @@ fn assemble(
     id: [u8; 32],
     mut verified: Option<&mut VerifiedChunks>,
     scratch: &mut reuse::Scratch,
+    chunk_raw: &mut Vec<u8>,
 ) -> Result<Option<Assembled>> {
-    let Some(raw) = bounded_payload(
+    let Some(recipe) = bounded_payload(
         connection,
         "SELECT CASE WHEN length(payload)<=?2 THEN payload ELSE NULL END FROM task_evidence WHERE digest=?1",
         id,
         MAX_RECIPE_CONTAINER,
+        |bytes| recipe(bytes, id),
     )?
     else {
         return Ok(None);
     };
-    let recipe = recipe(&raw, id)?;
     let mut statement = sql(connection.prepare_cached(
         "SELECT ordinal,digest FROM task_evidence_chunks WHERE evidence_digest=?1 ORDER BY ordinal",
     ))?;
@@ -299,14 +340,14 @@ fn assemble(
             count += 1;
             continue;
         }
-        let bytes = chunk(connection, key)?.ok_or(Error::Integrity)?;
+        let bytes = chunk(connection, key, chunk_raw)?.ok_or(Error::Integrity)?;
         if let Some(cache) = verified.as_deref_mut()
             && cache.len() < MAX_VERIFIED_CHUNKS
         {
-            scratch.put(count, Some(key), &bytes)?;
-            cache.insert(key, bytes.into_boxed_slice());
+            scratch.put(count, Some(key), bytes)?;
+            cache.insert(key, Box::from(bytes));
         } else {
-            scratch.put(count, None, &bytes)?;
+            scratch.put(count, None, bytes)?;
         }
         count += 1;
     }
@@ -379,9 +420,10 @@ fn write(connection: &Connection, evidence: &Evidence, replace: bool) -> Result<
             params![id.as_slice(), raw],
         ))?;
     }
+    let mut chunk_raw = Vec::new();
     for (ordinal, piece) in pieces.enumerate() {
         let chunk_id: [u8; 32] = Sha256::digest(piece).into();
-        if let Some(previous) = chunk(connection, chunk_id)? {
+        if let Some(previous) = chunk(connection, chunk_id, &mut chunk_raw)? {
             let referenced: bool = sql(connection.query_row(
                 "SELECT EXISTS(SELECT 1 FROM task_evidence_chunks WHERE digest=?1)",
                 [chunk_id.as_slice()],
@@ -432,7 +474,7 @@ pub(super) fn verify(connection: &Connection, visit: impl FnMut([u8; 32], usize)
     }
     let version: i64 = sql(connection.query_row("PRAGMA user_version", [], |r| r.get(0)))?;
     // Small libraries and Web retain the sequential path. On larger systems
-    // the SQL owner can read ahead one pair during this immutable scan.
+    // the SQL owner can read ahead up to two more pairs during this immutable scan.
     #[cfg(not(target_arch = "wasm32"))]
     let batch_size = {
         let count: i64 =
@@ -445,7 +487,9 @@ pub(super) fn verify(connection: &Connection, visit: impl FnMut([u8; 32], usize)
         {
             let mut visit = visit;
             return scan_rows(connection, |next, unchanged| {
-                if let Some(outcome) = pipeline::run(version, &mut *next, unchanged, &mut visit) {
+                if let Some(outcome) =
+                    pipeline::run(cpus, version, &mut *next, unchanged, &mut visit)
+                {
                     return outcome;
                 }
                 // Thread startup failed before the first row was requested.
@@ -476,6 +520,9 @@ fn scan_rows(
     scan: impl FnOnce(&mut NextRow<'_>, &dyn Fn() -> Result<()>) -> Result<()>,
 ) -> Result<()> {
     let mut verified = VerifiedChunks::new();
+    // The SQL owner consumes each verified payload before reading another.
+    // Retain just one MAX_CHUNK_RAW buffer across all lanes in this scan.
+    let mut chunk_raw = Vec::new();
     let changes = connection.total_changes();
     let memoize = stable_chunks(connection);
     let mut statement = sql(connection.prepare("SELECT digest FROM task_evidence"))?;
@@ -497,7 +544,8 @@ fn scan_rows(
         )?;
         unchanged()?;
         let cache = memoize.then_some(&mut verified);
-        let assembled = assemble(connection, id, cache, scratch)?.ok_or(Error::Integrity)?;
+        let assembled =
+            assemble(connection, id, cache, scratch, &mut chunk_raw)?.ok_or(Error::Integrity)?;
         Ok(Some(assembled))
     };
     scan(&mut next, &unchanged)?;
@@ -1098,6 +1146,111 @@ pub(super) mod parallel_tests {
             );
         }
         assert!(decoder.decode(&container, id).is_ok());
+    }
+
+    #[test]
+    fn borrowed_chunk_matches_owned_for_reordered_fields_and_damage() {
+        fn owned(bytes: &[u8], id: [u8; 32]) -> Result<Vec<u8>> {
+            let raw = envelope::unpack(CHUNK_MAGIC, bytes, MAX_CHUNK_RAW)?;
+            preflight(&raw, false)?;
+            let value = proto::Chunk::decode(raw.as_slice()).map_err(invalid)?;
+            if value.schema_version != 1 {
+                return Err(Error::UnsupportedVersion);
+            }
+            if value.payload.is_empty() || value.payload.len() > CHUNK_BYTES {
+                return Err(Error::Limit);
+            }
+            if digest(&value.sha256)? != id || Sha256::digest(&value.payload).as_slice() != id {
+                return Err(Error::Integrity);
+            }
+            Ok(value.payload)
+        }
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(super::super::evidence::SCHEMA).unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        let mut buffer = Vec::new();
+        let mut compare = |id: [u8; 32], raw: &[u8], expected: Result<&[u8]>| {
+            let bytes = envelope::pack(CHUNK_MAGIC, raw, MAX_CHUNK_RAW).unwrap();
+            db.execute(
+                "INSERT OR REPLACE INTO evidence_chunks VALUES(?1,?2)",
+                params![id.as_slice(), &bytes],
+            )
+            .unwrap();
+            let actual = chunk(&db, id, &mut buffer).map(Option::unwrap);
+            assert_eq!(actual, expected);
+            assert_eq!(actual.map(<[u8]>::to_vec), owned(&bytes, id));
+            assert!(buffer.capacity() <= MAX_CHUNK_RAW);
+            buffer.as_ptr()
+        };
+        let full = vec![0x5a; CHUNK_BYTES];
+        let key = Sha256::digest(&full);
+        let raw = proto::Chunk {
+            schema_version: 1,
+            sha256: key.to_vec(),
+            payload: full.clone(),
+        }
+        .encode_to_vec();
+        let allocation = compare(key.into(), &raw, Ok(&full));
+        let id: [u8; 32] = Sha256::digest(b"abc").into();
+        let header = [&[8, 1, 18, 32][..], &id].concat();
+        let field = &b"\x1a\x03abc"[..];
+        let unknown = &[0x22, 1, 5][..];
+        for raw in [
+            [field, unknown, &header].concat(),
+            [&header[..2], field, &header[2..], unknown].concat(),
+            [unknown, &header, field].concat(),
+        ] {
+            assert_eq!(compare(id, &raw, Ok(b"abc")), allocation);
+        }
+        compare(id, &[], Err(Error::UnsupportedVersion));
+        compare(id, &header, Err(Error::Limit));
+        compare(id, &[8, 1, 26, 0], Err(Error::Limit));
+        compare(
+            id,
+            &[&header[..], b"\x1a\x03abd"].concat(),
+            Err(Error::Integrity),
+        );
+        compare(
+            id,
+            &[field, field].concat(),
+            Err(Error::Invalid("duplicate physical field")),
+        );
+        compare(
+            id,
+            &[field, &[0x22, 2, 1]].concat(),
+            Err(Error::Invalid("physical field length")),
+        );
+    }
+
+    #[test]
+    fn borrowed_chunk_distinguishes_missing_limit_storage_and_envelope_errors() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE evidence_chunks(digest BLOB PRIMARY KEY, payload)")
+            .unwrap();
+        let id = [1_u8; 32];
+        let mut buffer = Vec::new();
+        assert_eq!(chunk(&db, id, &mut buffer), Ok(None));
+        db.execute(
+            "INSERT INTO evidence_chunks VALUES(?1,NULL)",
+            [id.as_slice()],
+        )
+        .unwrap();
+        assert_eq!(chunk(&db, id, &mut buffer), Err(Error::Limit));
+        db.execute(
+            "UPDATE evidence_chunks SET payload=zeroblob(?1)",
+            [(MAX_CHUNK_CONTAINER + 1) as i64],
+        )
+        .unwrap();
+        assert_eq!(chunk(&db, id, &mut buffer), Err(Error::Limit));
+        db.execute("UPDATE evidence_chunks SET payload='text'", [])
+            .unwrap();
+        assert_eq!(chunk(&db, id, &mut buffer), Err(Error::Storage));
+        db.execute("UPDATE evidence_chunks SET payload=x'00'", [])
+            .unwrap();
+        assert_eq!(
+            chunk(&db, id, &mut buffer),
+            Err(Error::Invalid("container header"))
+        );
     }
 
     #[test]

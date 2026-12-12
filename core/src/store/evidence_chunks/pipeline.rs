@@ -1,4 +1,4 @@
-//! Four native workers, one outstanding small container per worker.
+//! Four or six native workers, one outstanding small container per worker.
 //! Only the database owner can read rows, mutate the cache or publish a pair.
 //! The read-only visitor in OpenVerification never writes to the snapshot.
 use super::reuse::{REUSE_LIMIT, Scratch};
@@ -7,7 +7,12 @@ use rusqlite::Connection;
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, SyncSender};
 
-const LANES: usize = 4;
+// The caller already requires at least five logical CPUs and 128 rows.
+// Reserve one CPU for the SQLite owner. Keep the number of pairs bounded
+// even on much larger machines, as each lane retains decoder state.
+fn lane_count(cpus: usize) -> usize {
+    if cpus >= 7 { 6 } else { 4 }
+}
 
 pub(super) fn stable_tables(connection: &Connection) -> bool {
     !connection.is_autocommit() && connection.query_row(
@@ -96,10 +101,11 @@ fn process(
     unchanged: &dyn Fn() -> Result<()>,
     visit: &mut impl FnMut([u8; 32], usize),
 ) -> Result<()> {
-    let mut pending = VecDeque::<Pair>::with_capacity(LANES / 2);
+    let width = lanes.len();
+    let mut pending = VecDeque::<Pair>::with_capacity(width / 2);
     let mut index = 0;
     loop {
-        if pending.len() == LANES / 2 {
+        if pending.len() == width / 2 {
             pending.pop_front().unwrap().retire(lanes, visit)?;
             unchanged()?;
         }
@@ -136,7 +142,7 @@ fn process(
         if done {
             break;
         }
-        index = (index + 2) % LANES;
+        index = (index + 2) % width;
     }
     for pair in pending {
         pair.retire(lanes, visit)?;
@@ -148,30 +154,36 @@ fn process(
 // None means startup failed *before* any physical read or visit. An error
 // once scanning has begun must never cause fallback or an implicit retry.
 pub(super) fn run(
+    cpus: usize,
     version: i64,
     next: &mut NextRow<'_>,
     unchanged: &dyn Fn() -> Result<()>,
     visit: &mut impl FnMut([u8; 32], usize),
 ) -> Option<Result<()>> {
-    with_workers(version, LANES, |lanes| {
+    let width = lane_count(cpus);
+    with_workers(version, width, width, |lanes| {
         process(lanes, version, next, unchanged, visit)
     })
 }
 
 fn with_workers<T>(
     version: i64,
+    width: usize,
     available: usize,
     scan: impl FnOnce(&mut [Lane]) -> Result<T>,
 ) -> Option<Result<T>> {
     std::thread::scope(|scope| {
-        let mut workers = Vec::with_capacity(LANES);
-        let mut lanes = Vec::with_capacity(LANES);
-        for index in 0..LANES {
+        let mut workers = Vec::with_capacity(width);
+        let mut lanes = Vec::with_capacity(width);
+        for index in 0..width {
             if index >= available {
                 break;
             }
-            let (input, jobs) = mpsc::sync_channel::<Assembled>(0);
-            let (results, output) = mpsc::sync_channel(0);
+            // A lane cannot be started again before its pair retires. One
+            // slot avoids waiting for a rendezvous without a second job,
+            // raw buffer, or outstanding result for that worker.
+            let (input, jobs) = mpsc::sync_channel::<Assembled>(1);
+            let (results, output) = mpsc::sync_channel(1);
             let worker = std::thread::Builder::new()
                 .name(format!("evidence-check-{index}"))
                 .spawn_scoped(scope, move || {
@@ -191,7 +203,7 @@ fn with_workers<T>(
                 scratch: Scratch::default(),
             });
         }
-        let outcome = (lanes.len() == LANES).then(|| scan(&mut lanes));
+        let outcome = (lanes.len() == width).then(|| scan(&mut lanes));
         // Release every blocked sender and receiver before joining, even
         // with unconsumed results, partially started workers or an unwind.
         drop(lanes);
@@ -248,43 +260,53 @@ mod tests {
     #[test]
     fn prefetch_rollback_preserves_the_read_error_and_older_pair_priority() {
         use std::cell::Cell;
-        for row in [1, 2, 3, 4, 5, 6] {
-            for damage in [false, true] {
-                let rolled_back = Cell::new(false);
-                let mut reads = 0;
-                let mut visits = 0;
-                let result = run(
-                    SCHEMA_VERSION,
-                    &mut |_| {
-                        assert!(!rolled_back.get());
-                        reads += 1;
-                        if reads == row {
-                            rolled_back.set(true);
-                            Err(Error::Storage)
-                        } else if damage && reads == 1 {
-                            Ok(Some(bad_envelope()))
+        for cpus in [5, 7] {
+            for row in 1..=lane_count(cpus) + 2 {
+                for damage in [false, true] {
+                    let rolled_back = Cell::new(false);
+                    let mut reads = 0;
+                    let mut visits = 0;
+                    let result = run(
+                        cpus,
+                        SCHEMA_VERSION,
+                        &mut |_| {
+                            assert!(!rolled_back.get());
+                            reads += 1;
+                            if reads == row {
+                                rolled_back.set(true);
+                                Err(Error::Storage)
+                            } else if damage && reads == 1 {
+                                Ok(Some(bad_envelope()))
+                            } else {
+                                Ok(Some(item()))
+                            }
+                        },
+                        &|| {
+                            if rolled_back.get() {
+                                Err(Error::Integrity)
+                            } else {
+                                Ok(())
+                            }
+                        },
+                        &mut |_, _| visits += 1,
+                    );
+                    let earlier_error = damage && row > 2;
+                    let expected = if earlier_error {
+                        Error::Invalid("container header")
+                    } else {
+                        Error::Storage
+                    };
+                    assert_eq!(result, Some(Err(expected)));
+                    assert_eq!(visits, if earlier_error { 0 } else { (row - 1) / 2 * 2 });
+                    assert_eq!(
+                        reads,
+                        if earlier_error {
+                            row.min(lane_count(cpus))
                         } else {
-                            Ok(Some(item()))
+                            row
                         }
-                    },
-                    &|| {
-                        if rolled_back.get() {
-                            Err(Error::Integrity)
-                        } else {
-                            Ok(())
-                        }
-                    },
-                    &mut |_, _| visits += 1,
-                );
-                let earlier_error = damage && row > 2;
-                let expected = if earlier_error {
-                    Error::Invalid("container header")
-                } else {
-                    Error::Storage
-                };
-                assert_eq!(result, Some(Err(expected)));
-                assert_eq!(visits, if earlier_error { 0 } else { (row - 1) / 2 * 2 });
-                assert_eq!(reads, if earlier_error { row.min(4) } else { row });
+                    );
+                }
             }
         }
     }
@@ -306,6 +328,7 @@ mod tests {
         let mut iter = seq.into_iter();
         let mut seen = 0;
         let result = run(
+            7,
             SCHEMA_VERSION,
             &mut |_| iter.next().transpose(),
             &|| Ok(()),
@@ -369,12 +392,17 @@ mod tests {
 
     #[test]
     fn partial_startup_and_unwind_do_not_leave_senders_waiting() {
-        for n in 0..LANES {
-            let result = with_workers::<()>(SCHEMA_VERSION, n, |_| panic!("must not read"));
-            assert_eq!(result, None);
+        assert_eq!([5, 6, 7, 8, usize::MAX].map(lane_count), [4, 4, 6, 6, 6]);
+        for width in [4, 6] {
+            for n in 0..width {
+                let result =
+                    with_workers::<()>(SCHEMA_VERSION, width, n, |_| panic!("must not read"));
+                assert_eq!(result, None);
+            }
         }
         let failure = std::panic::catch_unwind(|| {
             run(
+                7,
                 SCHEMA_VERSION,
                 &mut |_| Ok(Some(item())),
                 &|| Ok(()),
@@ -385,6 +413,7 @@ mod tests {
         let mut count = 0;
         assert_eq!(
             run(
+                7,
                 SCHEMA_VERSION,
                 &mut |_| Ok(Some(item())),
                 &|| Err(Error::Integrity),
@@ -420,22 +449,24 @@ mod tests {
             })
             .unwrap();
             assert_eq!(serial.len(), n);
-            let mut actual = Vec::new();
-            scan_rows(&tx, |next, unchanged| {
-                run(SCHEMA_VERSION, next, unchanged, &mut |id, cost| {
-                    actual.push((id, cost))
+            for cpus in [5, 7] {
+                let mut actual = Vec::new();
+                scan_rows(&tx, |next, unchanged| {
+                    run(cpus, SCHEMA_VERSION, next, unchanged, &mut |id, cost| {
+                        actual.push((id, cost))
+                    })
+                    .unwrap()
                 })
-                .unwrap()
-            })
-            .unwrap();
-            assert_eq!(actual, serial);
+                .unwrap();
+                assert_eq!(actual, serial);
+            }
             let mut selected = Vec::new();
             verify(&tx, |id, cost| selected.push((id, cost))).unwrap();
             assert_eq!(selected, serial);
         }
         let mut visits = 0;
         let result = scan_rows(&tx, |next, unchanged| {
-            run(SCHEMA_VERSION, next, unchanged, &mut |_, _| {
+            run(7, SCHEMA_VERSION, next, unchanged, &mut |_, _| {
                 visits += 1;
                 if visits == 1 {
                     tx.execute("UPDATE evidence_chunks SET payload=x'00'", [])
