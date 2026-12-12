@@ -14,6 +14,7 @@ import 'package:morrow_studio/main.dart' show MorrowApp, NewIdeaDialog;
 import 'package:morrow_studio/main_rust.dart' as desktop;
 import 'package:morrow_studio/plugins/editor_draft.dart';
 import 'package:morrow_studio/plugins/editor_draft_codec.dart';
+import 'package:morrow_studio/plugins/session_coordinator.dart';
 import 'package:morrow_studio/plugins/workbench_channel_supervised.dart';
 import 'package:morrow_studio/plugins/workbench_native.dart';
 import 'package:morrow_studio/plugins/workbench_owner_management.dart';
@@ -78,6 +79,23 @@ Future<WorkbenchOwnerPreview> _recoverOwner(
       .widget<WorkbenchRecovery>(find.byType(WorkbenchRecovery))
       .session!;
   expect(session.owner, isNotNull);
+  // The startup failure view can be replaced by the coordinator's
+  // unconfirmed-close view after the transport has already exited. Use
+  // the final recovery surface, not controls belonging to its predecessor.
+  await waitForUi(
+    tester,
+    () =>
+        session.phase == SessionPhase.closingUnconfirmed &&
+        session.closeError != null &&
+        find.byType(WorkbenchRecovery).evaluate().length == 1 &&
+        identical(
+          tester
+              .widget<WorkbenchRecovery>(find.byType(WorkbenchRecovery))
+              .failure,
+          session.closeError,
+        ),
+    reason: 'retained owner reported by the close coordinator',
+  );
   await tapVisible(tester, _key('preview-owner-recovery'));
   final recover = _key('recover-owner');
   await waitForUi(
