@@ -11,6 +11,18 @@ final class EditorDraftViewLease {
   bool _released = false;
   bool get released => _released;
 
+  void _captureComplete() {
+    if (_released || _capture == null) return;
+    try {
+      if (!_capture()) {
+        throw StateError('Draft view could not capture its complete state');
+      }
+    } catch (error) {
+      if (!session.captureBlocked) session.markCaptureIncomplete(error);
+      rethrow;
+    }
+  }
+
   /// This exact attached view may detach without another observation only
   /// after a completed close preparation and while its full state still agrees.
   bool acceptsPreparedSnapshot(EditorDraftSnapshot snapshot) =>
@@ -213,19 +225,42 @@ final class EditorDraftWorkspace {
   void captureViews() {
     _check();
     for (final lease in List<EditorDraftViewLease>.of(_leases)) {
-      if (lease.released || lease._capture == null) continue;
-      try {
-        if (!lease._capture()) {
-          throw StateError('Draft view could not capture its complete state');
-        }
-      } catch (error) {
-        if (!lease.session.captureBlocked) {
-          lease.session.markCaptureIncomplete(error);
-        }
-        rethrow;
-      }
+      lease._captureComplete();
       _check();
     }
+  }
+
+  /// Checkpoint each retained draft independently while the app is hidden.
+  /// A failed capture must neither save that view's stale snapshot nor keep
+  /// other views from capturing their own pending input before suspension.
+  Future<void> checkpointBeforeSuspend({
+    Duration timeout = const Duration(seconds: 2),
+  }) async {
+    if (_closing || _attaching || !_stillCurrent) return;
+    final epoch = _epoch;
+    final clock = Stopwatch()..start();
+    Future<void> checkpoint(EditorDraftSession session) async {
+      try {
+        await session.checkpointBeforeSuspend(
+          timeout: timeout - clock.elapsed,
+          stillOwned: () =>
+              !_closing &&
+              !_attaching &&
+              epoch == _epoch &&
+              _stillCurrent &&
+              identical(_sessions[(session.cardId, session.draftId)], session),
+          capture: () => _leases
+              .where((lease) => identical(lease.session, session))
+              .firstOrNull
+              ?._captureComplete(),
+        );
+      } catch (_) {
+        // The session retains capture/save failures and any timed-out write.
+        // This notification grants no authority to retry or cancel them.
+      }
+    }
+
+    await Future.wait(sessions.map(checkpoint));
   }
 
   /// Eviction is explicit and only releases a reconstructible view/session

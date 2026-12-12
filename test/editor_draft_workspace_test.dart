@@ -34,6 +34,7 @@ EditorDraftRecord _receipt(EditorDraftWriteRequest request) {
   final generation = request.expectedGeneration + BigInt.one;
   return EditorDraftRecord(
     request: request,
+    requestSha256: List<int>.filled(32, 8),
     generation: generation,
     active: true,
     currentGeneration: generation,
@@ -128,6 +129,222 @@ Future<EditorDraftRecord> _confirmInitial(
 }
 
 void main() {
+  for (final latest in ['S2', 'baseline-a']) {
+    test('suspend waits for S1 and checkpoints $latest exactly once', () async {
+      final control = _Control();
+      final workspace = EditorDraftWorkspace(isCurrent: () => true);
+      final session = _session(control, 'a', isCurrent: () => true);
+      addTearDown(session.dispose);
+      workspace.attach(
+        session,
+        capture: () {
+          session.observe(_snapshot(latest));
+          return true;
+        },
+      );
+      session.observe(_snapshot('S1'));
+      final first = session.flush();
+      final s1 = control.saves.single;
+      final checkpoint = workspace.checkpointBeforeSuspend();
+      final duplicate = workspace.checkpointBeforeSuspend();
+      expect(session.autoSavePaused, isFalse);
+      expect(session.dirty, latest != 'baseline-a');
+      expect(control.saves, hasLength(1));
+      s1.completion.complete(_receipt(s1.request));
+      await first;
+      await _tick();
+      expect(control.saves, hasLength(2));
+      final s2 = control.saves.last;
+      expect(s2.request.values.title.text, latest);
+      expect(s2.request.expectedGeneration, BigInt.one);
+      expect(s2.request.operation, isNot(s1.request.operation));
+      s2.completion.complete(_receipt(s2.request));
+      await Future.wait([checkpoint, duplicate]);
+      expect(session.journalGeneration, BigInt.two);
+      expect(session.dirty, isFalse);
+      expect(session.autoSavePaused, isFalse);
+      expect(control.saves, hasLength(2));
+    });
+  }
+
+  test(
+    'suspend isolates failed captures and writes only complete views',
+    () async {
+      final control = _Control();
+      final workspace = EditorDraftWorkspace(isCurrent: () => true);
+      for (final id in ['throws', 'incomplete', 'healthy']) {
+        final session = _session(control, id, isCurrent: () => true);
+        addTearDown(session.dispose);
+        session.observe(_snapshot('stale'));
+        workspace.attach(
+          session,
+          capture: () {
+            if (id == 'throws') throw StateError('capture failed');
+            if (id == 'incomplete') return false;
+            session.observe(_snapshot('captured'));
+            return true;
+          },
+        );
+      }
+      final checkpoint = workspace.checkpointBeforeSuspend();
+      final save = control.saves.single;
+      expect(save.request.cardId, 'healthy');
+      expect(save.request.values.title.text, 'captured');
+      save.completion.complete(_receipt(save.request));
+      await checkpoint;
+      for (final session in workspace.sessions.take(2)) {
+        expect(session.captureBlocked, isTrue);
+        expect(session.dirty, isTrue);
+      }
+      expect(workspace.sessions.last.dirty, isFalse);
+    },
+  );
+
+  test(
+    'suspend never replays unknown S1 or follows its manual retry',
+    () async {
+      final control = _Control();
+      final workspace = EditorDraftWorkspace(isCurrent: () => true);
+      final session = _session(control, 'a', isCurrent: () => true);
+      addTearDown(session.dispose);
+      workspace.retain(session);
+      session.observe(_snapshot('S1'));
+      final first = session.flush();
+      final s1 = control.saves.single;
+      session.observe(_snapshot('S2'));
+      final checkpoint = workspace.checkpointBeforeSuspend();
+      final failure = EditorDraftSaveFailure(
+        request: s1.request,
+        outcomeUnknown: true,
+        cause: StateError('lost reply'),
+      );
+      s1.completion.completeError(failure);
+      await expectLater(first, throwsA(same(failure)));
+      await checkpoint;
+      await workspace.checkpointBeforeSuspend();
+      expect(session.pendingRequest, same(s1.request));
+      expect(session.unknown, isTrue);
+      expect(control.saves, hasLength(1));
+      final retry = session.retryPending();
+      final duringRetry = workspace.checkpointBeforeSuspend();
+      expect(control.saves.last.request, same(s1.request));
+      control.saves.last.completion.complete(_receipt(s1.request));
+      await retry;
+      await duringRetry;
+      expect(control.saves, hasLength(2));
+      expect(session.current.values.title.text, 'S2');
+      expect(session.dirty, isTrue);
+    },
+  );
+
+  for (final event in ['pause', 'pause and resume', 'switch', 'incomplete']) {
+    test('suspend yields to $event while waiting for S1', () async {
+      var current = true;
+      final control = _Control();
+      final workspace = EditorDraftWorkspace(isCurrent: () => current);
+      final session = _session(control, 'a', isCurrent: () => true);
+      addTearDown(session.dispose);
+      workspace.retain(session);
+      session.observe(_snapshot('S1'));
+      final first = session.flush();
+      final s1 = control.saves.single;
+      session.observe(_snapshot('S2'));
+      final checkpoint = workspace.checkpointBeforeSuspend();
+      switch (event) {
+        case 'pause':
+          session.pauseAutoSave();
+        case 'pause and resume':
+          session.pauseAutoSave();
+          session.resumeAutoSave();
+        case 'switch':
+          current = false;
+        case 'incomplete':
+          session.markCaptureIncomplete(StateError('metadata lost'));
+      }
+      s1.completion.complete(_receipt(s1.request));
+      await first;
+      await checkpoint;
+      expect(control.saves, hasLength(1));
+      expect(session.current.values.title.text, 'S2');
+      expect(session.dirty, isTrue);
+      expect(session.autoSavePaused, event == 'pause');
+    });
+  }
+
+  test('suspend leaves paused and retiring sessions alone', () async {
+    final control = _Control();
+    final workspace = EditorDraftWorkspace(isCurrent: () => true);
+    final paused = _session(control, 'a', isCurrent: () => true);
+    final retiring = _session(control, 'b', isCurrent: () => true);
+    addTearDown(paused.dispose);
+    addTearDown(retiring.dispose);
+    workspace.retain(paused);
+    workspace.retain(retiring);
+    paused.pauseAutoSave();
+    paused.observe(_snapshot('paused'));
+    final record = await _confirmInitial(retiring, control);
+    final reservation = retiring.reserveRetirement(record, 'retire-b');
+    await workspace.checkpointBeforeSuspend();
+    expect(control.saves, hasLength(1));
+    expect(paused.autoSavePaused, isTrue);
+    expect(paused.dirty, isTrue);
+    expect(retiring.ownsRetirement(reservation), isTrue);
+    expect(retiring.autoSavePaused, isTrue);
+  });
+
+  test('close takes over a waiting checkpoint and owns the pause', () async {
+    final control = _Control();
+    final workspace = EditorDraftWorkspace(isCurrent: () => true);
+    final session = _session(control, 'a', isCurrent: () => true);
+    addTearDown(session.dispose);
+    workspace.retain(session);
+    session.observe(_snapshot('S1'));
+    final first = session.flush();
+    final s1 = control.saves.single;
+    session.observe(_snapshot('S2'));
+    final checkpoint = workspace.checkpointBeforeSuspend();
+    final close = workspace.prepareClose(timeout: const Duration(seconds: 2));
+    s1.completion.complete(_receipt(s1.request));
+    await first;
+    await checkpoint;
+    await workspace.checkpointBeforeSuspend();
+    expect(session.autoSavePaused, isTrue);
+    expect(control.saves, hasLength(2));
+    final s2 = control.saves.last;
+    s2.completion.complete(_receipt(s2.request));
+    final prepared = await close;
+    expect(prepared.records.single.request, same(s2.request));
+    workspace.cancelClose(prepared);
+    expect(session.autoSavePaused, isFalse);
+  });
+
+  testWidgets('suspend timeout leaves S1 live without a late follow-up', (
+    tester,
+  ) async {
+    final control = _Control();
+    final workspace = EditorDraftWorkspace(isCurrent: () => true);
+    final session = _session(control, 'a', isCurrent: () => true);
+    workspace.retain(session);
+    session.observe(_snapshot('S1'));
+    final first = session.flush();
+    final s1 = control.saves.single;
+    session.observe(_snapshot('S2'));
+    final checkpoint = workspace.checkpointBeforeSuspend(
+      timeout: const Duration(seconds: 1),
+    );
+    await tester.pump(const Duration(seconds: 1));
+    await checkpoint;
+    expect(session.pendingRequest, same(s1.request));
+    expect(session.saving, isTrue);
+    s1.completion.complete(_receipt(s1.request));
+    await first;
+    await tester.pump();
+    expect(control.saves, hasLength(1));
+    expect(session.dirty, isTrue);
+    expect(session.autoSavePaused, isFalse);
+    session.dispose();
+  });
+
   for (final scenario in [
     'unchanged',
     'late text',

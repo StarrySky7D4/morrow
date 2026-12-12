@@ -190,6 +190,7 @@ final class EditorDraftSession extends ChangeNotifier {
   bool _conflicted = false;
   bool _disposed = false;
   bool _autoSavePaused = false;
+  int _pauseEpoch = 0;
   EditorDraftRetirementReservation? _retirement;
   bool get retirementFrozen => _retirement != null;
 
@@ -345,6 +346,7 @@ final class EditorDraftSession extends ChangeNotifier {
     if (!_fresh) throw StateError('Editor draft workspace changed');
     if (_autoSavePaused) return;
     _autoSavePaused = true;
+    ++_pauseEpoch;
     _cancelTimer();
     _notify();
   }
@@ -618,6 +620,42 @@ final class EditorDraftSession extends ChangeNotifier {
     if (_confirmed case final record?) return record;
     _cancelTimer();
     return _startSave();
+  }
+
+  /// Best-effort lifecycle save. Unlike close or handoff, this never takes
+  /// ownership of debounce. Even a pause that ended while waiting supersedes
+  /// this attempt. A late receipt still belongs to the original operation.
+  Future<void> checkpointBeforeSuspend({
+    required Duration timeout,
+    required bool Function() stillOwned,
+    required void Function() capture,
+  }) async {
+    final pauseEpoch = _pauseEpoch;
+    bool eligible() =>
+        !_disposed &&
+        !_autoSavePaused &&
+        pauseEpoch == _pauseEpoch &&
+        !retirementFrozen &&
+        !_unknown &&
+        !_conflicted &&
+        _inspection == null &&
+        _fresh &&
+        stillOwned();
+
+    if (timeout <= Duration.zero || !eligible()) return;
+    final clock = Stopwatch()..start();
+    capture();
+    if (!eligible() || captureBlocked) return;
+    // An edit reverting to the old baseline looks clean until S1 lands.
+    // Wait for S1 before comparing the latest capture to what is durable.
+    if (_inFlight case final flight?) {
+      final remaining = timeout - clock.elapsed;
+      if (remaining <= Duration.zero) return;
+      await flight.timeout(remaining);
+    }
+    if (!eligible() || captureBlocked || !dirty) return;
+    final remaining = timeout - clock.elapsed;
+    if (remaining > Duration.zero) await flush().timeout(remaining);
   }
 
   /// Quiesces debounce and attempts to make the latest visible snapshot

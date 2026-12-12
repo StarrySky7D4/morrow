@@ -1362,30 +1362,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (widget.androidWorkbenchPreview && state == AppLifecycleState.hidden) {
       final runtime = _draftRuntimeFor(widget.workbench);
-      if (runtime != null) unawaited(_checkpointAndroidDrafts(runtime));
+      if (runtime != null) {
+        unawaited(runtime.editorDraftWorkspace.checkpointBeforeSuspend());
+      }
     }
-  }
-
-  Future<void> _checkpointAndroidDrafts(
-    WorkbenchEditorDraftRuntime runtime,
-  ) async {
-    final workspace = runtime.editorDraftWorkspace;
-    if (workspace.disposed || workspace.preparingClose) return;
-    try {
-      workspace.captureViews();
-    } catch (_) {
-      // Capture records incomplete input on the original session for review.
-    }
-    await Future.wait([
-      for (final session in workspace.sessions)
-        if (session.dirty &&
-            !session.disposed &&
-            !session.autoSavePaused &&
-            !session.unknown &&
-            !session.conflicted &&
-            !session.captureBlocked)
-          session.flush().then<void>((_) {}, onError: (Object _) {}),
-    ]);
   }
 
   @override
