@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'workbench_channel.dart';
+import 'workbench_frame_buffer.dart';
 import 'workbench_supervision.dart';
 
 /// Windows production transport. GracefulClose keeps the lease alive until
@@ -65,7 +66,7 @@ final class SupervisedWorkbenchChannel implements WorkbenchChannel {
   final _output = StreamController<List<int>>();
   final _diagnostics = StreamController<List<int>>();
   final _exit = Completer<int>();
-  final _buffer = <int>[];
+  final _buffer = WorkbenchFrameBuffer(tagged: true);
   final _diagnosticBytes = <int>[];
   int _diagnosticBytesObserved = 0;
   void _recordDiagnostic(List<int> bytes) {
@@ -242,20 +243,19 @@ final class SupervisedWorkbenchChannel implements WorkbenchChannel {
 
   void _receive(List<int> bytes) {
     if (_failed) return;
-    _buffer.addAll(bytes);
     try {
-      while (_buffer.length >= 4) {
-        final length = ByteData.sublistView(
-          Uint8List.fromList(_buffer.take(4).toList()),
-        ).getUint32(0, Endian.little);
-        if (length < 1 || length > 128 * 1024 + 1) {
-          throw const FormatException('Supervisor frame budget');
-        }
-        if (_buffer.length < length + 4) return;
-        final kind = _buffer[4];
-        final payload = Uint8List.fromList(_buffer.sublist(5, 4 + length));
-        _buffer.fillRange(0, 4 + length, 0);
-        _buffer.removeRange(0, 4 + length);
+      var offset = 0;
+      while (offset < bytes.length) {
+        offset = _buffer.append(
+          bytes,
+          offset,
+          128 * 1024 + 1,
+          'Supervisor frame budget',
+        );
+        final frame = _buffer.take();
+        if (frame == null) return;
+        final kind = frame.kind;
+        final payload = frame.bytes;
         if (kind == 1) {
           if (_identity == null) {
             throw const FormatException('Host data before supervisor identity');
@@ -375,7 +375,6 @@ final class SupervisedWorkbenchChannel implements WorkbenchChannel {
     _failed = true;
     _heartbeat?.cancel();
     _output.addError(_transportFailure(error), stack);
-    _buffer.fillRange(0, _buffer.length, 0);
     _buffer.clear();
     // Connection loss requests fail-closed cleanup; never kill or replay here.
     unawaited(_closeTransport());

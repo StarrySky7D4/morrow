@@ -37,6 +37,24 @@ class QueryBackend extends WorkbenchBackend {
   }) async => idea;
 }
 
+class _ObservedIdea extends Idea {
+  _ObservedIdea()
+    : super(
+        'Observed',
+        '',
+        '灵感',
+        Idea.icons.first,
+        Colors.blue,
+        id: 'observed',
+      );
+  int reads = 0;
+  @override
+  String get id {
+    reads++;
+    return super.id;
+  }
+}
+
 QueryConditions conditions(String text, {int generation = 0}) => (
   contentGeneration: generation,
   section: WorkbenchPage.overview,
@@ -59,6 +77,83 @@ Future<void> waitForLocalizedWorkbench(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('empty host results neither index nor expose local ideas', (
+    t,
+  ) async {
+    final backend = QueryBackend();
+    await t.pumpWidget(MorrowApp(storage: MemoryStorage(), workbench: backend));
+    await waitForLocalizedWorkbench(t);
+    await t.pump(const Duration(milliseconds: 250));
+    final dynamic studio = t.state(find.byType(Studio));
+    final card = _ObservedIdea();
+    studio.refreshPage(() {
+      (studio.ideas as List<Idea>)
+        ..clear()
+        ..add(card);
+    });
+    await t.pump();
+    expect(studio.visibleIdeas, isEmpty);
+    expect(backend.requests, hasLength(1));
+    backend.requests.single.complete([]);
+    await t.pumpAndSettle();
+    expect(card.reads, 0);
+    final result = studio.visibleIdeas as List<Idea>;
+    expect(result, isEmpty);
+    result.add(card);
+    expect(result.removeLast(), same(card));
+    expect(backend.requests, hasLength(1));
+  });
+
+  testWidgets(
+    'oversized read-only views retain sorting and evict older snapshots',
+    (t) async {
+      final backend = QueryBackend()..writable = false;
+      await t.pumpWidget(
+        MorrowApp(storage: MemoryStorage(), workbench: backend),
+      );
+      await waitForLocalizedWorkbench(t);
+      await t.pumpAndSettle();
+      final dynamic studio = t.state(find.byType(Studio));
+      final cards = List.generate(
+        20001,
+        (i) => Idea(
+          (20000 - i).toString().padLeft(5, '0'),
+          i == 0 ? 'single-match' : '',
+          '灵感',
+          Idea.icons.first,
+          Colors.blue,
+          id: 'row-$i',
+        ),
+      );
+      studio.refreshPage(() {
+        (studio.ideas as List<Idea>)
+          ..clear()
+          ..addAll(cards);
+        studio.query = 'single-match';
+        studio.sort = WorkbenchSort.title;
+      });
+      await t.pumpAndSettle();
+      expect((studio.visibleIdeas as List<Idea>).single, same(cards.first));
+      studio.refreshPage(() {
+        studio.query = '';
+      });
+      await t.pumpAndSettle();
+      final items = studio.visibleIdeas as List<Idea>;
+      expect(items, hasLength(20001));
+      expect(items.first, same(cards.last));
+      expect(items.last, same(cards.first));
+      items.add(items.removeLast());
+      // The large view evicts itself and the earlier one-card cache entry.
+      studio.refreshPage(() {
+        cards.first.description = '';
+        studio.query = 'single-match';
+      });
+      await t.pumpAndSettle();
+      expect(studio.visibleIdeas, isEmpty);
+      expect(backend.requests, isEmpty);
+    },
+  );
+
   testWidgets(
     'completed view references re-deliver through the host and invalidate',
     (t) async {
