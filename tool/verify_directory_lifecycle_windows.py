@@ -58,6 +58,31 @@ METHODS = [
 ]
 
 
+# These tests are compiled into the same executable by include! and an
+# explicitly named Rust submodule. Preserve their distinct receipt formats.
+METHODS += [
+    Method(f'private_directory_{language.lower()}_guest_roundtrip',
+           language, 'private-protocol', language)
+    for language in ('RUST', 'C', 'CPP')
+] + [
+    Method('private_directory_lost_start_is_observed_and_consumed_capture_is_not_replayed',
+           'RUST', 'private-protocol', 'lost-start-consumed-capture'),
+    Method('private_directory_preserves_unpaired_utf16_selection_and_explicit_finish',
+           'RUST', 'private-protocol', 'raw-utf16-explicit-finish'),
+] + [
+    Method('retained_owner::' + name, 'RUST',
+           'retained-lifecycle' if label else 'retained-refusal', label)
+    for name, label in [
+        ('invalid_metadata_and_preparation_keep_original_native_selection', None),
+        ('stale_revision_burns_submission_without_taking_original_selection', None),
+        ('revoked_file_list_approval_keeps_original_selection', None),
+        ('existing_task_cannot_take_another_original_selection', 'other-task-retained-original'),
+        ('product_gate_refusal_after_worker_creation_keeps_original_selection', None),
+        ('accepted_original_selection_transfers_once_and_runs_real_guest', 'original-file-transferred-once'),
+    ]
+]
+
+
 def require(condition, message):
     # Qualification must fail closed even when Python is invoked with -O.
     if not condition:
@@ -67,22 +92,21 @@ def require(condition, message):
 def check_listing(text: str) -> None:
     expected = {method.name + ': test' for method in METHODS}
     lines = [line for line in text.splitlines() if line]
-    require(len(METHODS) == len(expected) == 15 and len(lines) == len(expected) + 1
+    require(len(METHODS) == len(expected) == 26 and len(lines) == len(expected) + 1
             and set(lines[:-1]) == expected and lines[-1] == f'{len(expected)} tests, 0 benchmarks',
             'Expected the complete directory_protected_sdk method list exactly once')
 
 
 def check_method(method: Method, stdout: str, stderr: str, guest: dict, temporary: Path) -> Path:
-    # libtest writes its result on stdout. The original native cases write
-    # their guest, synthetic store and final ownership proofs on stderr.
+    # libtest writes its result on stdout. Verify each native case's own
+    # stderr contract; rejection before dispatch has no reopen marker.
     lines = [line for line in stdout.splitlines() if line]
     summary = (r'test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; '
                rf'{len(METHODS) - 1} filtered out;(?: finished in \d+(?:\.\d+)?s)?')
     require(len(lines) == 3 and lines[:2] == ['running 1 test', f'test {method.name} ... ok']
             and re.fullmatch(summary, lines[-1]) and not re.search(r'^(test |running \d+ test)', stderr, re.M),
             'Unexpected libtest execution for ' + method.name)
-    markers = [line for line in stderr.splitlines()
-               if 'PROTECTED_DIRECTORY_' in line or 'SELECTED_DIRECTORY_' in line]
+    markers = [line for line in stderr.splitlines() if '_DIRECTORY_' in line]
     prefix = 'PROTECTED_DIRECTORY_STORE path='
     stores = [line.removeprefix(prefix) for line in markers if line.startswith(prefix)]
     require(len(stores) == 1, 'Expected one original store for ' + method.name)
@@ -94,7 +118,15 @@ def check_method(method: Method, stdout: str, stderr: str, guest: dict, temporar
     language = method.language
     identity = (f'PROTECTED_DIRECTORY_GUEST language={language} bytes={guest["bytes"]} '
                 f'sha256={guest["sha256"]}')
-    if method.case:
+    if method.scope == 'private-protocol':
+        expected = [prefix + stores[0], identity,
+                    f'PRIVATE_DIRECTORY_PASS case={method.case} capnp=true '
+                    'original_owner_reclaimed=true independent_reopen=true']
+    elif method.scope == 'retained-refusal':
+        # The refusal tests assert retention and explicit close in-process.
+        # They have no lifecycle/reopen marker. Never infer a guest invocation.
+        expected = [prefix + stores[0], identity]
+    elif method.case:
         expected = [prefix + stores[0], identity,
                     f'PROTECTED_DIRECTORY_LIFECYCLE_PASS case={method.case} protected_session=true '
                     'original_owner_reclaimed=true original_handles_closed=true old_task_not_revived=true '
@@ -235,6 +267,9 @@ def main() -> int:
             stores.add(store.resolve())
             check_artifacts(original, guests)
             accepted = dict(method=method.name, scope=method.scope, language=method.language,
+                            evidence=('retention-and-close-assertions' if method.scope == 'retained-refusal'
+                                      else 'private-protocol-reopen' if method.scope == 'private-protocol'
+                                      else 'protected-lifecycle' if method.case else 'guest-and-reopen'),
                             original_store=str(store), process=record)
             methods.append(accepted)
             save(label+'-accepted.json', accepted)
