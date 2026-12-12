@@ -43,6 +43,29 @@ final class VersionedIdeaView {
   VersionedIdeaView._(this.source, this.tasks);
 
   factory VersionedIdeaView.fromRecord(VersionedContentRecord source) {
+    final identified = forWorkspace(source);
+    if (identified != null) return identified;
+    final duplicates = <String, int>{};
+    for (final text in source.todos) {
+      duplicates[text] = (duplicates[text] ?? 0) + 1;
+    }
+    return VersionedIdeaView._(
+      source,
+      List.unmodifiable([
+        for (final text in source.todos)
+          LegacyIdeaTaskView(
+            text: text,
+            completedByName: source.completed.contains(text),
+            duplicateCount: duplicates[text]!,
+          ),
+      ]),
+    );
+  }
+
+  /// Validate both formats before exporting assets. The workspace displays
+  /// format 1 directly from its original todos and completion membership.
+  /// Only format 2 needs a separate TaskId projection.
+  static VersionedIdeaView? forWorkspace(VersionedContentRecord source) {
     if (source.id.isEmpty ||
         source.revision <= BigInt.zero ||
         source.revision > _maxU64 ||
@@ -58,15 +81,17 @@ final class VersionedIdeaView {
         source.color > 0xffffffff) {
       throw const FormatException('Invalid versioned card display metadata');
     }
-    final assetIds = <String>{};
-    for (final asset in source.assets) {
-      if (asset.id.isEmpty ||
-          asset.name.isEmpty ||
-          asset.kind.isEmpty ||
-          !assetIds.add(asset.id) ||
-          asset.bytes < BigInt.zero ||
-          asset.bytes > _maxU64) {
-        throw const FormatException('Invalid versioned card asset');
+    if (source.assets.isNotEmpty) {
+      final assetIds = <String>{};
+      for (final asset in source.assets) {
+        if (asset.id.isEmpty ||
+            asset.name.isEmpty ||
+            asset.kind.isEmpty ||
+            !assetIds.add(asset.id) ||
+            asset.bytes < BigInt.zero ||
+            asset.bytes > _maxU64) {
+          throw const FormatException('Invalid versioned card asset');
+        }
       }
     }
     if (source.formatVersion == 1) {
@@ -78,21 +103,7 @@ final class VersionedIdeaView {
               source.todos.length) {
         throw const FormatException('Invalid legacy card display shape');
       }
-      final duplicates = <String, int>{};
-      for (final text in source.todos) {
-        duplicates[text] = (duplicates[text] ?? 0) + 1;
-      }
-      return VersionedIdeaView._(
-        source,
-        List.unmodifiable([
-          for (final text in source.todos)
-            LegacyIdeaTaskView(
-              text: text,
-              completedByName: source.completed.contains(text),
-              duplicateCount: duplicates[text]!,
-            ),
-        ]),
-      );
+      return null;
     }
     if (source.formatVersion == 2) {
       if (source.todos.isNotEmpty ||

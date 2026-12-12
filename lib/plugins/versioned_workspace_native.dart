@@ -163,7 +163,7 @@ Future<Idea> _workspaceRecord(
     if (knownBefore != null && record.revision < knownBefore) {
       record = await owner.versionedContent.read(record.id);
     }
-    final view = VersionedIdeaView.fromRecord(record);
+    final view = VersionedIdeaView.forWorkspace(record);
     final attachments = await _workspaceAssets(owner, record);
     final knownAfter = owner.knownContentRevision(record.id);
     if (knownAfter != null && record.revision < knownAfter) {
@@ -191,7 +191,7 @@ Future<Idea> _workspaceRecord(
       contentRevision: record.revision,
       contentOwner: owner,
       contentDeleted: record.deleted,
-      versioned: record.formatVersion == 2 ? view : null,
+      versioned: view,
     );
     owner._rememberRevision(record.id, record.revision);
     owner._knownDeleted[record.id] = record.deleted;
