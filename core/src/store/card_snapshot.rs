@@ -413,7 +413,7 @@ impl CardReadSnapshot {
         } else {
             "SELECT CASE WHEN length(CAST(id AS BLOB))<=256 THEN id ELSE NULL END,CASE WHEN length(payload)<=?1 THEN payload ELSE NULL END FROM cards WHERE id>?3 ORDER BY id LIMIT ?2"
         };
-        let mut statement = sql(self.connection.prepare(query))?;
+        let mut statement = sql(self.connection.prepare_cached(query))?;
         let mut rows = if first_page {
             sql(statement.query(params![envelope::MAX_CONTAINER_BYTES as i64, max_cards]))?
         } else {
@@ -425,6 +425,7 @@ impl CardReadSnapshot {
         };
         let mut entries = Vec::new();
         let mut used = 0usize;
+        let mut latest_statement = None;
         while let Some(row) = sql(rows.next())? {
             let id: Option<String> = sql(row.get(0))?;
             let id = id.ok_or(Error::Limit)?;
@@ -434,7 +435,8 @@ impl CardReadSnapshot {
                 return Err(Error::Limit);
             }
             let bytes = raw.as_blob().map_err(|_| Error::Integrity)?;
-            let card = envelope::decode(bytes)?;
+            let stored = transaction::StoredCard::decode(bytes)?;
+            let card = stored.record();
             let summary = card.summary();
             if summary.id != id || id <= self.cursor {
                 return Err(Error::Integrity);
@@ -448,7 +450,14 @@ impl CardReadSnapshot {
                 }
                 break;
             }
-            let mut latest = sql(self.connection.prepare("SELECT o.id,e.sequence,CASE WHEN length(o.payload)<=?2 THEN o.payload ELSE NULL END FROM operations o JOIN operation_events e ON e.id=o.id WHERE o.object_kind=0 AND o.card_id=?1 ORDER BY e.sequence DESC LIMIT 1"))?;
+            // Prepare only after a card fits. Rebind both parameters for every
+            // card and return the statement to the snapshot's cache per page.
+            let latest = match &mut latest_statement {
+                Some(statement) => statement,
+                None => latest_statement.insert(sql(self.connection.prepare_cached(
+                    "SELECT o.id,e.sequence,CASE WHEN length(o.payload)<=?2 THEN o.payload ELSE NULL END FROM operations o JOIN operation_events e ON e.id=o.id WHERE o.object_kind=0 AND o.card_id=?1 ORDER BY e.sequence DESC LIMIT 1",
+                ))?),
+            };
             let mut latest_rows =
                 sql(latest.query(params![id, crate::read_journal::MAX_CONTAINER_BYTES as i64]))?;
             let event = sql(latest_rows.next())?.ok_or(Error::Integrity)?;
@@ -465,7 +474,7 @@ impl CardReadSnapshot {
                 return Err(Error::Limit);
             }
             let raw = raw.as_blob().map_err(|_| Error::Integrity)?;
-            let (_, receipt) = transaction::decode_commit(raw)?;
+            let receipt = stored.latest_receipt(raw)?;
             let original_sha: [u8; 32] = Sha256::digest(card.original_bytes()).into();
             if receipt.operation_id != operation
                 || receipt.card_id != id
@@ -492,18 +501,17 @@ impl CardReadSnapshot {
             entries.push(FrozenCard {
                 store: self.store.clone(),
                 snapshot: self.snapshot.clone(),
-                card,
+                card: stored.into_record(),
                 id,
                 operation: operation.into(),
                 sequence,
                 commit_sha256,
             });
         }
-        let remaining: bool = sql(self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM cards WHERE id>?1)",
-            [&self.cursor],
-            |r| r.get(0),
-        ))?;
+        let mut probe = sql(self
+            .connection
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM cards WHERE id>?1)"))?;
+        let remaining: bool = sql(probe.query_row([&self.cursor], |r| r.get(0)))?;
         self.done = !remaining;
         Ok(Some(CardPage {
             entries,

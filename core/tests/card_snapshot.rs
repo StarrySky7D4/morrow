@@ -1,5 +1,6 @@
 #![cfg(not(target_arch = "wasm32"))]
 use morrow_core::{
+    Error,
     content::{self, CardRecord},
     content_change::ContentChange,
     dispatch::HostRuntime,
@@ -190,6 +191,50 @@ fn legal_eight_mib_unknown_fields_survive_and_small_budget_does_not_advance_curs
     assert_eq!(entries[0].original_bytes(), maximum.original_bytes());
     assert_eq!(entries[0].card().encode(), maximum.original_bytes());
     assert_eq!(snapshot.finish().unwrap().count, 1);
+}
+#[test]
+fn cached_latest_commit_checks_exact_create_bytes_after_page_and_budget_boundaries() {
+    let (_dir, path, mut store) = setup(2);
+    let mut wire = card("c0002").encode();
+    wire.extend([0x08, 1, 0xa2, 0x06, 1, 0xff]); // repeated version, opaque field
+    let original = CardRecord::decode(&wire).unwrap();
+    store.create_local("create-c0002", &original).unwrap();
+    // Keep the head valid so opening the snapshot cannot detect the mismatch.
+    store.create_local("create-c0003", &card("c0003")).unwrap();
+    let mut before = store.open_card_snapshot().unwrap();
+    let entries = scan(&mut before, 2);
+    assert_eq!(entries[2].original_bytes(), wire.as_slice());
+    assert_eq!(entries[2].latest_operation_id(), "create-c0002");
+    assert_eq!(before.finish().unwrap().sha256, expected_census(&entries));
+    before.close().unwrap();
+
+    *wire.last_mut().unwrap() = 0xfe;
+    let changed = CardRecord::decode(&wire).unwrap();
+    assert_eq!(changed.summary(), original.summary());
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE cards SET payload=?1 WHERE id='c0002'",
+            [morrow_core::envelope::encode(&changed).unwrap()],
+        )
+        .unwrap();
+    let mut snapshot = store.open_card_snapshot().unwrap();
+    let budget = entries[0].original_bytes().len() + entries[1].original_bytes().len();
+    let page = snapshot.next_page(4, budget).unwrap();
+    assert_eq!(page.entries.len(), 2);
+    assert!(!page.done);
+    // The commit is checked only once the card fits. A budget miss is retryable,
+    // while a valid container with a changed unknown field poisons the snapshot.
+    assert_eq!(
+        snapshot.next_page(1, wire.len() - 1).unwrap_err(),
+        Error::Limit
+    );
+    assert_eq!(
+        snapshot.next_page(1, wire.len()).unwrap_err(),
+        Error::Integrity
+    );
+    assert!(snapshot.next_page(1, content::MAX_RECORD_BYTES).is_err());
+    assert!(snapshot.finish().is_err());
 }
 #[test]
 fn frozen_latest_content_commit_is_distinct_from_global_record_and_read_event_head() {

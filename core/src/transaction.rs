@@ -296,6 +296,10 @@ impl StoredCard {
         &self.0
     }
 
+    pub(crate) fn into_record(self) -> CardRecord {
+        self.0
+    }
+
     pub(crate) fn latest_receipt(&self, bytes: &[u8]) -> Result<Receipt> {
         decode_commit_inner(bytes, Some(self)).map(|(_, receipt)| receipt)
     }
