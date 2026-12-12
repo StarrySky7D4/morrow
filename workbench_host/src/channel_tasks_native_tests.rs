@@ -91,7 +91,7 @@ impl Fixture {
         )
         .unwrap();
         let storage = crate::storage::Storage::test_from_runtime(runtime);
-        let owner = WorkbenchState::with_manager(storage, Ok(manager), None).unwrap();
+        let owner = WorkbenchState::with_manager(storage, Ok(Some(manager)), None).unwrap();
         Self {
             app: Workbench {
             upload_plans: Default::default(),

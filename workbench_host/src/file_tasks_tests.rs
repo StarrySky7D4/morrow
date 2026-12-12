@@ -63,7 +63,7 @@ impl Setup {
         );
         #[cfg(target_os = "windows")]
         let storage = crate::storage::Storage::open(&dir.path().join("db")).unwrap();
-        let owner = WorkbenchState::with_manager(storage, Ok(manager), None).unwrap();
+        let owner = WorkbenchState::with_manager(storage, Ok(Some(manager)), None).unwrap();
         let app = Workbench {
             #[cfg(windows)]
             oauth_accounts: Default::default(),
