@@ -10,6 +10,8 @@ Morrow（明隙）是本地优先、卡片化的灵感工作台，正在向全�
 
 ## 下载与兼容性
 
+升级前请查看 [0.1.x 已知问题与使用限制](docs/KNOWN_ISSUES_0.1.x.md) 和 [Windows 内容库迁移说明](docs/MIGRATE_LIBRARY.md)。
+
 最新公开下载版：**0.1.9-test.58+62**，桌面安装包提供 **Windows x64 测试预览版**，不是稳定版。下载 Windows ZIP、对应源码 ZIP 和 SHA-256 清单；完整解压后运行 `morrow_studio.exe`，保留所有 DLL、宿主、`data`、`plugins` 与许可文件。
 
 [下载 test.58](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.58-windows-prebuild.1) · [test.1 兼容测试版](https://github.com/StarrySky7D4/morrow/releases/tag/v0.1.9-test.1)
