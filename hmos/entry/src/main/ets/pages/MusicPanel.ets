@@ -41,6 +41,7 @@ export struct MusicPanelContent {
   @Prop relief: ReliefFrame | undefined = undefined;
   @Prop motion: boolean = true;
   @Prop @Watch('surfaceActivityChanged') surfaceActive: boolean = true;
+  onDragging: (dragging: boolean) => void = (): void => {};
   extraMenu: () => MenuElement[] = (): MenuElement[] => [];
   @State private expanded: boolean = false;
   @State private failedCover: string = '';
@@ -239,6 +240,7 @@ export struct MusicPanelContent {
   private beginDrag(ticket: MusicDragTicket): void {
     this.finishDrag(false); if (!this.owns(ticket)) { return; }
     this.drag = ticket; this.dragTimer = setInterval((): void => this.scrollDrag(), 16);
+    this.onDragging(true);
   }
   private eventY(event: GestureEvent): number {
     if (event.fingerList.length !== 1) { return -1; }
@@ -270,6 +272,7 @@ export struct MusicPanelContent {
     const accepted: boolean = commit && !!ticket && this.owns(ticket) && !!target && this.view.library.order.includes(target);
     this.drag = undefined; this.dragTarget = ''; this.dragAfter = false; this.dragY = -1;
     if (this.dragTimer !== -1) { clearInterval(this.dragTimer); this.dragTimer = -1; }
+    if (ticket) { this.onDragging(false); }
     if (!accepted || !ticket) { return; }
     const order: string[] = this.view.library.order.filter((id: string): boolean => id !== ticket.trackId);
     order.splice(order.indexOf(target) + (after ? 1 : 0), 0, ticket.trackId);

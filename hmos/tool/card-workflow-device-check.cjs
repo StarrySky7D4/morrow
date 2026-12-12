@@ -34,7 +34,7 @@ function order(){const seen=[];for(let i=0;i<10;i++){for(const c of cards()){con
 function restart(){cp.execFileSync(hdc,['-t',device,'shell','aa','force-stop','dev.morrow.hmos']);cp.execFileSync(hdc,['-t',device,'shell','aa','start','-a','EntryAbility','-b','dev.morrow.hmos']);assert.ok(text('新建灵感'));}
 function assertNoDraft(target){click(nodes().find(n=>n.type==='Button'&&/^草稿(?: [0-9]+)?$/.test(n.text||'')));assert.ok(text('保留的草稿'));assert.ok(!view().some(x=>x.n.text===target&&x.parents.some(p=>p.id?.startsWith('draft-row:'))));click(text('关闭'));}
 function readOnly(){dismissNotice();search('HMOS-markdown-20261005-A');click(seek(n=>n.type==='Text'&&n.text==='HMOS-markdown-20261005-A','existing business'));
- assert.ok(id('detail-title'));assert.ok(!id('draft-title'));assert.ok(id('markdown-table'));capture('reading-markdown');click(id('detail-copy'));assert.ok(text('已复制卡片文字'));
+ assert.ok(id('detail-title'));assert.ok(!id('draft-title'));assert.ok(id('markdown-table'));capture('reading-markdown');click(seek(n=>n.id==='detail-copy','detail copy',false,'detail'));assert.ok(text('已复制卡片文字'));
  click(id('detail-close'));assertNoDraft('HMOS-markdown-20261005-A');restart();assertNoDraft('HMOS-markdown-20261005-A');pass('Markdown reading and native copy create no journal, including restart');}
 function seed(){search(prefix);assert.equal(cards().length,0,'no replay of named fixtures');assertNoDraft(names[0]);
  for(const name of names){click(text('新建灵感'));input('draft-title',name);input('draft-description','# '+name+'\n\nNative **reading** body.');click(text('保存灵感'));assert.ok(!id('draft-title'));}

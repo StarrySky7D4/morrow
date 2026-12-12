@@ -105,6 +105,23 @@ function dragHarness() {
   const h = harness(); h.page.togglePlaylist(); h.page.listArea(h.area(100, 120));
   h.view.library.order.forEach((id, n) => h.page.rowArea(id, h.area(100 + n * 40))); return h;
 }
+test('only an owned playlist drag suspends surface motion and always releases it once', () => {
+  const h = dragHarness(), changes = [], track = h.view.library.tracks[0];
+  h.page.onDragging = dragging => changes.push(dragging);
+  const stale = h.page.ticket(track);
+  h.view.library.library_revision = 'next';
+  h.page.beginDrag(stale);
+  assert.deepEqual(changes, []);
+  h.page.beginDrag(h.page.ticket(track));
+  assert.deepEqual(changes, [true]);
+  h.page.surfaceActive = false;
+  h.page.surfaceActivityChanged();
+  h.page.aboutToDisappear();
+  assert.deepEqual(changes, [true, false]);
+  assert.equal(h.timers.size, 0);
+  assert.deepEqual(h.reorders, []);
+});
+
 test('actual held reorder moves by stable identities and measured target half', () => {
   const h = dragHarness(), track = h.view.library.tracks[0]; h.page.beginDrag(h.page.ticket(track)); h.page.dragMoved(h.event(190)); h.page.finishDrag(true);
   assert.deepEqual(h.reorders, [['track-b', 'track-a', 'track-c']]); assert.equal(h.timers.size, 0);

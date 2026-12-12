@@ -30,12 +30,21 @@ test('visible footer reserves its own height inside the quick capture tail, keyb
   for (const height of [56, 58.5, 94, 102]) {
     view.workspaceFooterHeight = height;
     view.workspaceKeyboardVisible = false;
-    assert.equal(view.workspaceFooterInset(), height);
-    assert.equal(view.quickCaptureBottom() + view.workspaceFooterInset(), Math.max(94, height));
+    assert.equal(view.workspaceFooterInset(), height + 8);
+    assert.equal(view.quickCaptureBottom() + view.workspaceFooterInset(), Math.max(94, height + 8));
     view.workspaceKeyboardVisible = true;
     assert.equal(view.workspaceFooterInset(), 0);
     assert.equal(view.quickCaptureBottom(), 94);
   }
+});
+
+test('results and pending views share one viewport above the dock, including the drag target', () => {
+  const body = source.slice(source.indexOf('  private WorkspaceViewport()'), source.indexOf('  WorkspaceFooterOverlay()'));
+  assert.equal(body.match(/\.id\([^\n]*'workspace-scroll'/g)?.length, 2);
+  assert.doesNotMatch(body, /bottom: this\.workspaceFooterInset/);
+  assert.match(body, /Stack\([\s\S]*?Scroll\(this\.workspaceScroller\)[\s\S]*?\.onDrop\([\s\S]*?if \(this\.workspaceQueryPending\(\)\)[\s\S]*?Scroll\(\)[\s\S]*?\.layoutWeight\(1\)\.width\('100%'\)/);
+  assert.match(body, /Column\(\) \{\s*this\.WorkspaceViewport\(\)\s*this\.WorkspaceFooterOverlay\(\)/);
+  assert.match(source, /\.visibility\(this\.workspaceKeyboardVisible \? Visibility\.None : Visibility\.Visible\)/);
 });
 
 function viewport() {

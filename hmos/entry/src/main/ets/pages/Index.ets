@@ -14,6 +14,7 @@ import { AttachmentPlayback, PlaybackSource, PlaybackView } from '../model/Attac
 import { MusicWorkbench } from '../model/MusicWorkbench';
 import { MusicLyricsSearchView, MusicUiCallbacks, MusicUiView } from '../model/MusicUi';
 import { MusicPanelContent } from './MusicPanel';
+import { SurfaceInteraction } from './SurfaceInteraction';
 import { MusicFooterContent, LyricsDialogContent } from './MusicFooter';
 import { MusicLyricsSearchDialog } from './MusicLyricsSearchDialog';
 import { AttachmentOpen, AttachmentOpenState, AttachmentOpenView, attachmentOpenBlocked } from '../model/AttachmentOpen';
@@ -501,6 +502,7 @@ struct Index {
   @StorageLink('hmos-foreground') @Watch('foregroundChanged') foreground: boolean = true;
   @StorageProp('hmos-system-language') @Watch('systemLanguageChanged') systemLanguage: string = 'en';
   @State musicView: MusicUiView = new MusicUiView();
+  @State private musicDraggingFrom: string = '';
   @State lyricsSearchExitView: MusicLyricsSearchView | undefined = undefined;
   private readonly inactiveLyricsSearch = new MusicLyricsSearchView();
   private music: MusicWorkbench | undefined = undefined;
@@ -7614,9 +7616,9 @@ struct Index {
           { onDisappear: () => this.keyboardMenuDismissed('empty') })
     }
   }
-  // Keep the transparent dock clear without adding a second gap after Quick Capture.
+  // The dock and its top gap share Flutter's 94 vp tail with Quick Capture.
   private workspaceFooterInset(): number {
-    return this.workspaceKeyboardVisible ? 0 : this.workspaceFooterHeight;
+    return this.workspaceKeyboardVisible ? 0 : 8 + this.workspaceFooterHeight;
   }
   private quickCaptureBottom(): number {
     return Math.max(0, 94 - this.workspaceFooterInset());
@@ -7657,6 +7659,14 @@ struct Index {
   }
   @Builder
   WorkspaceCardContent(card: CardView, placement: WorkspaceCard) {
+    SurfaceInteraction({ identity: placement.key, surfaceId: 'card-motion:' + card.id,
+      radius: this.glassCorner(this.section === '概览' ? 19 : 20, 'panel:card:' + card.id),
+      active: this.liquidMotionEnabled() && this.workbenchShortcutAvailable() && !this.workspaceQueryPending() &&
+        !this.dragSource && !this.workbenchMenuOpen(),
+      content: (): void => { this.WorkspaceCardBody(card, placement) } })
+  }
+  @Builder
+  private WorkspaceCardBody(card: CardView, placement: WorkspaceCard) {
     if (this.section === '概览') { this.IdeaCard(card) }
     else { this.SpecializedCard(card, placement) }
   }
@@ -7668,8 +7678,10 @@ struct Index {
     }.width('100%')
   }
   @Builder
-  Workspace() {
-    Stack({ alignContent: Alignment.Bottom }) {
+  private WorkspaceViewport() {
+    // Both scroll areas end above the dock. Focus, drag and visible-area tests
+    // must see the same viewport as the user, even when the dock is transparent.
+    Stack({ alignContent: Alignment.TopStart }) {
       Scroll(this.workspaceScroller) {
         // Keep the waterfall directly under Scroll so it measures the end of both columns.
         LazyVWaterFlowLayout() {
@@ -7690,7 +7702,6 @@ struct Index {
           .columnsGap(LengthMetrics.vp(14)).rowsGap(LengthMetrics.vp(14)).width('100%')
           .header(this.WorkspaceLeading()).footer(this.WorkspaceFooter())
       }.scrollBar(BarState.Off).width('100%').height('100%').clip(true).align(Alignment.TopStart)
-        .padding({ bottom: this.workspaceFooterInset() }).clipContent(ContentClipMode.CONTENT_ONLY)
         .id(this.workspaceQueryPending() ? 'workspace-results' : 'workspace-scroll')
         .opacity(this.workspaceQueryPending() ? 0 : this.workspaceRevealOpacity).enabled(!this.workspaceQueryPending())
         .accessibilityLevel(this.workspaceQueryPending() ? 'no-hide-descendants' : 'auto')
@@ -7711,10 +7722,15 @@ struct Index {
             this.WorkspaceFooter()
           }.width('100%')
         }.initialOffset({ xOffset: 0, yOffset: this.workspaceOffsets.get(this.section) ?? 0 })
-          .padding({ bottom: this.workspaceFooterInset() }).clipContent(ContentClipMode.CONTENT_ONLY)
           .scrollBar(BarState.Off).width('100%').height('100%').clip(true).align(Alignment.TopStart).id('workspace-scroll')
           .opacity(this.workspaceRevealOpacity)
       }
+    }.layoutWeight(1).width('100%')
+  }
+  @Builder
+  Workspace() {
+    Column() {
+      this.WorkspaceViewport()
       this.WorkspaceFooterOverlay()
     }.layoutWeight(1).height('100%').onAreaChange((_, area: Area) => { this.contentWidth = Number(area.width); })
       .onAppear((): void => { this.watchWorkspaceKeyboard(); })
@@ -7726,7 +7742,7 @@ struct Index {
       locale: this.locale, accent: this.accent(), muted: this.muted(), tipLines: this.tipLines('footer'),
       rotateTips: this.workbenchShortcutAvailable() && !this.textureMotionReduced && !this.workspaceKeyboardVisible })
       .width('100%').margin({ top: 8 }).borderRadius(this.glassCorner(14, 'panel:footer'))
-      .visibility(this.workspaceKeyboardVisible ? Visibility.Hidden : Visibility.Visible)
+      .visibility(this.workspaceKeyboardVisible ? Visibility.None : Visibility.Visible)
       .enabled(!this.workspaceKeyboardVisible)
       .accessibilityLevel(this.workspaceKeyboardVisible ? 'no-hide-descendants' : 'auto')
       .linearGradient(this.glassPaint('panel:footer').gradient)
@@ -8534,12 +8550,24 @@ struct Index {
         { onDisappear: () => this.keyboardMenuDismissed('daily') })
   }
   @Builder
+  private MusicPanelSurface(settingsHome: boolean = false) {
+    SurfaceInteraction({ identity: this.appearanceSurfaceId('music', settingsHome),
+      surfaceId: this.appearanceControlId('music-motion', settingsHome), radius: this.glassCorner(22, 'panel:music'),
+      active: this.appearancePaneActive(settingsHome) && this.liquidMotionEnabled() && this.contextMenuAvailable(settingsHome) &&
+        !this.dragSource && !this.musicDraggingFrom && (settingsHome || (this.showAppearance && !this.codexFace)),
+      content: (): void => { this.MusicPanel(settingsHome) } })
+  }
+  @Builder
   MusicPanel(settingsHome: boolean = false) {
     MusicPanelContent({ view: this.musicView, callbacks: this.musicCallbacks, fontFamily: this.fontFamily,
       locale: this.locale, ink: this.ink(), muted: this.muted(), accent: this.accent(), line: this.line(), dark: this.dark, surface: this.surface(),
       style: this.visualStyle, depth: this.styleDepth, radiusScale: this.glassCorner(20) / 20, relief: this.glassPaint().relief,
       paletteBackground: this.baseColor(), surfaceActive: this.appearancePaneActive(settingsHome),
       motion: this.appearancePaneActive(settingsHome) && this.liquidMotionEnabled(),
+      onDragging: (dragging: boolean): void => {
+        const owner = this.appearanceSurfaceId('music', settingsHome);
+        if (dragging || this.musicDraggingFrom === owner) { this.musicDraggingFrom = dragging ? owner : ''; }
+      },
       extraMenu: (): MenuElement[] => this.surfaceMenu('music', settingsHome) })
       .padding(16).width('100%').borderRadius(this.glassCorner(22, 'panel:music'))
       .backdropBlur(this.backdropRadius(this.glassPaint('panel:music').blur))
@@ -9348,7 +9376,7 @@ struct Index {
                 this.Appearance(true)
                 this.PluginSettingsLink(true)
                 this.DailyPanel(true)
-                if (!this.textureVideoView.audible) { this.MusicPanel(true) }
+                if (!this.textureVideoView.audible) { this.MusicPanelSurface(true) }
               } else if (page === '插件管理') {
                 this.PluginSettings(page)
               } else if (page === '网络与文件访问') {
@@ -9557,8 +9585,23 @@ struct Index {
       Column({ space: 5 }) {
         Text(this.t('MORROW / A LITTLE POSSIBILITY')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(8)
           .letterSpacing(this.compactStudioDialog() ? 0.5 : 1).fontColor(this.muted())
-        Text(title).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(20).fontWeight(600).fontColor(this.ink())
-          .lineBreakStrategy(LineBreakStrategy.BALANCED).maxLines(3).width('100%').textOverflow({ overflow: TextOverflow.Ellipsis }).id(titleId)
+        if (titleId === 'detail-title') {
+          // Keep the complete title reachable even in a narrow read-only dialog.
+          Scroll() {
+            Text(title).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(20).fontWeight(600).fontColor(this.ink())
+              .lineBreakStrategy(LineBreakStrategy.BALANCED).width('100%').id(titleId)
+              .copyOption(this.canSelectDetailText() ? CopyOptions.LocalDevice : CopyOptions.None)
+              .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE).focusOnTouch(true)
+              .focusBox({ strokeWidth: LengthMetrics.vp(0) })
+              .caretColor(this.accent()).selectedBackgroundColor(alpha(this.accent(), .22))
+              .onWillCopy((selected: string): boolean =>
+                this.canSelectDetailText() && selected.length > 0 && !writeLocalPlainText(selected))
+          }.width('100%').height(LayoutPolicy.wrapContent).constraintSize({ maxHeight: Math.max(48, this.studioDialogHeight() * .24) })
+            .scrollBar(BarState.Auto).align(Alignment.TopStart).id('detail-title-scroll')
+        } else {
+          Text(title).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(20).fontWeight(600).fontColor(this.ink())
+            .lineBreakStrategy(LineBreakStrategy.BALANCED).maxLines(3).width('100%').textOverflow({ overflow: TextOverflow.Ellipsis }).id(titleId)
+        }
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       this.WorkspaceKeyboardToggle(keyboardId, () => this.foreground && !this.studioClosing && canClose())
       Button({ type: ButtonType.Normal }) { this.Glyph(() => 0xf647, 18, () => this.muted()) }
@@ -9835,6 +9878,7 @@ struct Index {
             if (this.pending && !this.busy) {
               Button(this.t('核对')).id('detail-task-retry').fontSize(12).backgroundColor(this.accent()).onClick(() => this.retry())
             }
+            if (!c.deleted) { this.DetailUtilityActions(c) }
           }
         }.alignItems(HorizontalAlign.Start).width('100%')
       }.height(LayoutPolicy.wrapContent).flexShrink(1).width('100%').scrollBar(BarState.Off)
@@ -9857,22 +9901,24 @@ struct Index {
   }
 
   @Builder
+  private DetailUtilityActions(c: CardView) {
+    Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End,
+      space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
+      this.DetailCopy(c)
+      Button(this.t('插件任务'), { type: ButtonType.Normal })
+        .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).studioAction().borderRadius(this.round(10))
+        .id('detail-plugin-tasks').enabled(this.canChangeCard(c)).onClick(() => this.toggleDetailPlugin(c))
+      Button(this.t(c.favorite ? '取消收藏' : '收藏'), { type: ButtonType.Normal })
+        .id('detail-favorite').accessibilityText(this.cardFavoriteLabel(c)).accessibilitySelected(c.favorite)
+        .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).studioAction().borderRadius(this.round(10))
+        .enabled(this.canChangeCard(c)).onClick(() => this.favoriteCard(c))
+    }.width('100%').id('detail-utility-actions')
+  }
+
+  @Builder
   private DetailFooter(c: CardView) {
     Column() {
       Divider().color(this.line()).margin({ top: 20, bottom: 16 })
-      if (!c.deleted && this.detailPluginCard !== c.id) {
-        Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End,
-          space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
-          this.DetailCopy(c)
-          Button(this.t('插件任务'), { type: ButtonType.Normal })
-            .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).studioAction().borderRadius(this.round(10))
-            .id('detail-plugin-tasks').enabled(this.canChangeCard(c)).onClick(() => this.toggleDetailPlugin(c))
-          Button(this.t(c.favorite ? '取消收藏' : '收藏'), { type: ButtonType.Normal })
-            .id('detail-favorite').accessibilityText(this.cardFavoriteLabel(c)).accessibilitySelected(c.favorite)
-            .fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent).studioAction().borderRadius(this.round(10))
-            .enabled(this.canChangeCard(c)).onClick(() => this.favoriteCard(c))
-        }.width('100%').margin({ bottom: 8 }).id('detail-utility-actions')
-      }
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End,
         space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
         if (this.detailPluginCard === c.id) {
@@ -10988,8 +11034,10 @@ struct Index {
           extent: this.viewportWidth >= 1050 ? 234 : 192, content: (): void => { this.Navigation(); } })
       }
       Column({ space: 22 }) {
-        this.Header()
-        if (!this.builtinWritable && this.ready && !this.builtinConfiguring) { this.ReadOnlyNotice() }
+        Column({ space: 12 }) {
+          this.Header()
+          if (!this.builtinWritable && this.ready && !this.builtinConfiguring) { this.ReadOnlyNotice() }
+        }.width('100%')
         if (!this.editorOpen && !this.detailId) { this.FileOpenNotice() }
         Row() {
           this.Workspace()
@@ -11036,7 +11084,7 @@ struct Index {
         this.Appearance()
         this.PluginSettingsLink(false)
         this.DailyPanel()
-        if (!this.textureVideoView.audible) { this.MusicPanel() }
+        if (!this.textureVideoView.audible) { this.MusicPanelSurface() }
         this.Quote()
       }
     }.width('100%').height('100%').scrollBar(BarState.Off).align(Alignment.TopStart).id('workspace-appearance-scroll')
