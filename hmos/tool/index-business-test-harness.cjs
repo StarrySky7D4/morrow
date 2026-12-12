@@ -68,7 +68,7 @@ for (const name of ['editorInputChanged', 'draftTextChanged', 'restoreSelection'
   'leaseUncaptured', 'revokeEditorView', 'remountEditorView', 'studioDialogsAnimate', 'releaseStudioInput', 'bindInputRules', 'retryInputRules', 'captureTodoRows',
   'closeSavedEditor', 'retireDraft', 'focusDraftField', 'blurDraftField', 'directInputChanged', 'editorTextEnabled',
   'showRequiredEditorTitle', 'clearCorrectedTitleError', 'editorTitleErrorColor']) if (!names.includes(name)) names.push(name);
-names.push('captureChanged', 'canCaptureIdea', 'captureInputMatches', 'captureIdea', 'completeQuickCapture',
+names.push('captureChanged', 'canCaptureIdea', 'captureInputMatches', 'captureIdea', 'completeCardCreation', 'workspaceSelectionChanged',
   'workspaceSearchChanged', 'clearWorkspaceSearch', 'newCard', 'attachDraft', 'restoreDraft', 'openDraftRecord', 'topStudioDialog', 'foregroundSurfaceAvailable',
   'rememberWorkbenchFocus', 'rememberPaneFocus', 'paneRoute', 'settingsSurfaceVisible', 'workbenchShortcutAvailable',
   'contextMenuAvailable', 'canUseSurfaceAction', 'cardCategories', 'categoryOptionLabel', 'categoryOptions',
@@ -289,7 +289,7 @@ function harness(options = {}) {
     // Deliberate boundary: these tests observe business completion admission,
     // not Root's separate native handoff/close/view lifecycle implementation.
     finishBusinessInput: async (session, binding) => { finishes.push({ session, binding, receipt: plain(session.confirmed) }); },
-    workspaceConditionsChanged: () => {}, bindInputRules: () => {}, refreshFieldCounts: () => {}, updateMarkdown: () => {},
+    workspaceSelectionEpoch: 0, workspaceConditionsChanged: () => {}, bindInputRules: () => {}, refreshFieldCounts: () => {}, updateMarkdown: () => {},
     mediaPlayback: { pauseForBackground: () => events.push({ kind: 'media-pause' }) }, exitMediaFullscreen: () => {}, fileOpen: undefined,
     revokeEditorView: async parent => { events.push({ kind: 'controlled-view-detach' });
       page.editorBoundaryDraft = parent; page.editorViewRevoked = true; page.editorViewVisible = false; return true; },

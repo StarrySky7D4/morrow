@@ -31,7 +31,7 @@ function builder(name) {
 const fieldNames=['appearanceStatus','appearanceView','appearanceNamespace','appearanceSeed','appearanceSeedFailed','appearancePreferences','appearancePage','appearanceEpoch',
   'busy','ready','libraryScope','message',
   'appearanceInputRevision','appearanceInputError','appearanceOperation','pageAlive','dark','theme','mode','glassOpacity','radius','themeColor','toneGray','lightness',
-  'canvasBackground','solid','canvasLiquid','canvasBlur','canvasOpacity','canvasColor','fontFamily','legacyFontFamily','fontRouteEpoch','fontPickerReturn',
+  'canvasBackground','solid','solidTint','canvasLiquid','canvasBlur','canvasOpacity','canvasColor','fontFamily','legacyFontFamily','fontRouteEpoch','fontPickerReturn',
   'texture','mediaPlaying','textureCanvas','textureImporting','textureImportFailed','textureUnavailable','textureFiles','textureKey','textureLoad','textureVideo','textureVideoView',
   'textureMotionReduced','textureMotionListening','textureMotionChanged','workspaceRevealOpacity','workspaceRevealAnimator',
   'textureRouteEpoch','texturePickerReturn','textureLinkOpen','studioClosing','studioExitFinish','settingsOpen','settingsPage','viewportWidth','showAppearance','sidebarExpanded',

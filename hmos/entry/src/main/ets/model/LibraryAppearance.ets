@@ -12,6 +12,7 @@ interface WindowsAppearance {
   lightness: number;
   background: string;
   solid: string;
+  solidTint?: number;
   canvasLiquid: boolean;
   canvasBlur: number;
   canvasOpacity: number;
@@ -63,6 +64,7 @@ export function windowsAppearanceSeed(profile: WindowsAppearanceProfile): string
     next.lightness = appearance.lightness;
     next.background = appearance.background;
     next.solid = appearance.solid;
+    if (appearance.solidTint !== undefined) { next.solidTint = appearance.solidTint; }
     next.canvasLiquid = appearance.canvasLiquid;
     next.canvasBlur = appearance.canvasBlur;
     next.canvasOpacity = appearance.canvasOpacity;

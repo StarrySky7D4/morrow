@@ -41,6 +41,10 @@ struct Appearance {
     lightness: f64,
     background: String,
     solid: String,
+    // Earlier v1 profiles have only a resolved RGB value. Keep that value
+    // as a custom color rather than guessing a preset from its hue.
+    #[serde(default)]
+    solid_tint: u32,
     canvas_liquid: bool,
     canvas_blur: f64,
     canvas_opacity: f64,
@@ -198,17 +202,6 @@ fn decode_appearance(body: &[u8]) -> Result<(Appearance, bool)> {
     } else {
         88.5
     };
-    let dark = a.theme == "dark" || (a.theme == "custom" && lightness < 46.0);
-    let solid = match (a.has_custom_color, dark, a.solid_tint) {
-        (true, _, _) => rgb(true, a.custom_color),
-        (_, false, 1) => "#E5DEF0".into(),
-        (_, false, 2) => "#DDE9E2".into(),
-        (_, false, 3) => "#F0E3D8".into(),
-        (_, true, 1) => "#282437".into(),
-        (_, true, 2) => "#20322D".into(),
-        (_, true, 3) => "#342923".into(),
-        _ => String::new(),
-    };
     let texture_needs_selection = a.background == "texture";
     let daily = ["给自己倒一杯水", "把一个想法写下来", "留十分钟，随便探索"]
         .into_iter()
@@ -235,7 +228,8 @@ fn decode_appearance(body: &[u8]) -> Result<(Appearance, bool)> {
                 _ => "默认",
             }
             .into(),
-            solid,
+            solid: rgb(a.has_custom_color, a.custom_color),
+            solid_tint: a.solid_tint,
             canvas_liquid: a.liquid_canvas,
             canvas_blur: a.canvas_blur,
             canvas_opacity: a.canvas_opacity * 100.0,
@@ -271,7 +265,11 @@ fn decode_locale(body: &[u8]) -> Result<String> {
 }
 
 #[cfg(unix)]
-pub(super) fn source_body(source: &DesktopSnapshotCards, id: &str, kind: &str) -> Result<Option<Vec<u8>>> {
+pub(super) fn source_body(
+    source: &DesktopSnapshotCards,
+    id: &str,
+    kind: &str,
+) -> Result<Option<Vec<u8>>> {
     let Some(card) = source.verified_card(id).map_err(|_| INVALID)? else {
         return Ok(None);
     };
@@ -357,7 +355,12 @@ pub(super) fn decode(card: &CardRecord) -> Result<Profile> {
         return Err(INVALID.into());
     }
     let profile: Profile = serde_json::from_slice(&body).map_err(|_| INVALID)?;
-    if profile.version != VERSION {
+    if profile.version != VERSION
+        || profile
+            .appearance
+            .as_ref()
+            .is_some_and(|a| a.solid_tint > 3)
+    {
         return Err(INVALID.into());
     }
     Ok(profile)
@@ -453,6 +456,61 @@ mod tests {
                 .unwrap()
                 .contains("test.png")
         );
+    }
+
+    #[test]
+    fn solid_tints_survive_theme_changes_and_legacy_profiles_keep_their_rgb() {
+        let from_windows = |solid_tint, has_custom_color| {
+            let body = preferences::Preferences {
+                version: 1,
+                appearance: Some(preferences::proto::Appearance {
+                    theme: "dark".into(),
+                    glass: "frosted".into(),
+                    background: "solid".into(),
+                    opacity: 0.76,
+                    solid_tint,
+                    has_custom_color,
+                    custom_color: 0xffdde9e2,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }
+            .encode_to_vec();
+            decode_appearance(&body).map(|(a, _)| a)
+        };
+        for tint in 0..=3 {
+            let json = serde_json::to_value(from_windows(tint, false).unwrap()).unwrap();
+            assert_eq!(json["solidTint"], tint);
+            assert_eq!(json["solid"], "");
+        }
+        assert!(from_windows(4, false).is_err());
+
+        let profile = Profile {
+            version: VERSION,
+            appearance: Some(from_windows(2, true).unwrap()),
+            locale: None,
+            font: None,
+            texture_needs_selection: false,
+            font_needs_selection: false,
+        };
+        let read_profile = |value: &serde_json::Value| {
+            let body = serde_json::to_vec(value).unwrap();
+            decode(&CardRecord::new(ID, TYPE, VERSION, TITLE, body).unwrap())
+                .map(|profile| profile.appearance.unwrap())
+        };
+        let mut saved = serde_json::to_value(profile).unwrap();
+        let custom = read_profile(&saved).unwrap();
+        assert_eq!(custom.solid, "#DDE9E2");
+        assert_eq!(custom.solid_tint, 2);
+        saved["appearance"]["solidTint"] = 4.into();
+        assert!(read_profile(&saved).is_err());
+        saved["appearance"]
+            .as_object_mut()
+            .unwrap()
+            .remove("solidTint");
+        let legacy = read_profile(&saved).unwrap();
+        assert_eq!(legacy.solid, custom.solid);
+        assert_eq!(legacy.solid_tint, 0);
     }
 
     #[test]

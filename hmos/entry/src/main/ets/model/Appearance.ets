@@ -85,7 +85,9 @@ export class AppearanceSnapshot {
   grayscale: number = 0;
   lightness: number = 88.5;
   background: string = '默认';
+  // An explicit solid color takes precedence. Tint 0 follows the theme.
   solid: string = '';
+  solidTint: number = 0;
   canvasLiquid: boolean = false;
   canvasBlur: number = 0;
   canvasOpacity: number = 0;

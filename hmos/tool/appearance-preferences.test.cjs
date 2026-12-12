@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict'), { test } = require('node:test');
 const { snapshot, material, plain, deferred, tick, fixture, decodeAppearancePreferences: decode,
   encodeAppearancePreferences: encode, validateAppearanceCandidate: validate, appearancePreferenceStatus: status,
-  AppearancePreferences, appearancePreferenceName, appearancePreferenceKey } = require('./appearance-preferences-test-harness.cjs');
+  windowsAppearanceSeed, AppearancePreferences, appearancePreferenceName, appearancePreferenceKey } = require('./appearance-preferences-test-harness.cjs');
 
 test('isolated UI namespace and existing key are explicit', () => {
   assert.equal(appearancePreferenceName, 'studio-appearance'); assert.equal(appearancePreferenceKey, 'appearance-v1');
@@ -69,6 +69,66 @@ test('legacy canvas colors and component radii upgrade independently and preserv
   invalid.materials[0].inheritRadius = null;
   assert.throws(() => decode(JSON.stringify(invalid)), /Invalid material/);
 });
+test('older solid colors remain explicit through unrelated edits, even when equal to a preset', async () => {
+  for (const solid of ['', '#F9F8FC', '#E5DEF0', '#20322D', '#b4C123']) {
+    const old = plain(snapshot({ background: '纯色', solid }));
+    delete old.solidTint;
+    const raw = JSON.stringify(old);
+    const f = fixture({ raw });
+    assert.equal(await f.model.restore(), true);
+    const candidate = f.model.view().current;
+    assert.equal(candidate.solidTint, 0);
+    assert.equal(candidate.solid, solid);
+    assert.equal(await f.model.save(candidate), true);
+    assert.equal(f.counts().puts, 0);
+    assert.equal(f.backend.disk, raw);
+    candidate.theme = '深色';
+    assert.equal(await f.model.save(candidate), true);
+    assert.equal(JSON.parse(f.backend.disk).solidTint, 0);
+    assert.deepEqual(plain(decode(f.backend.disk)), plain(candidate));
+  }
+});
+test('all four solid tints survive a save, a custom override and a return to the preset', async () => {
+  const f = fixture();
+  assert.equal(await f.model.restore(), true);
+  for (const solidTint of [1, 2, 3, 0]) {
+    for (const solid of ['', '#E5DEF0', '']) {
+      const value = snapshot({ background: '纯色', solid, solidTint });
+      assert.equal(await f.model.save(value), true);
+      assert.deepEqual(plain(f.model.view().current), plain(value));
+      assert.deepEqual(plain(f.model.view().candidate), plain(value));
+      assert.deepEqual(plain(decode(f.backend.disk)), plain(value));
+    }
+  }
+  assert.equal(f.counts().puts, 12);
+});
+test('Windows seeds preserve the tint separately from custom color and accept older profiles', () => {
+  const profile = { version: 1, locale: 'ja', font: null };
+  for (const solidTint of [0, 1, 2, 3]) {
+    for (const solid of ['', '#282437']) {
+      const appearance = snapshot({ theme: '深色', background: '纯色', solidTint, solid });
+      const raw = windowsAppearanceSeed({ ...profile, appearance });
+      assert.deepEqual(plain(decode(raw)), plain(snapshot({ ...appearance, locale: 'ja' })));
+    }
+  }
+  const legacy = plain(snapshot({ background: '纯色', solid: '#DDE9E2' }));
+  delete legacy.solidTint;
+  const restored = decode(windowsAppearanceSeed({ ...profile, appearance: legacy }));
+  assert.equal(restored.solidTint, 0);
+  assert.equal(restored.solid, '#DDE9E2');
+  assert.equal(decode(windowsAppearanceSeed({ ...profile, appearance: null })).solidTint, 0);
+});
+test('invalid solid tints cannot be hidden by a custom color or silently replaced on import', () => {
+  for (const solidTint of [-1, 4, 1.5, null, false, '2', [], {}, NaN, Infinity]) {
+    const appearance = snapshot({ background: '纯色', solid: '#ABCDEF', solidTint });
+    assert.throws(() => validate(appearance), /Invalid appearance preferences/);
+    assert.throws(() => decode(JSON.stringify(appearance)), /Invalid appearance preferences/);
+    assert.throws(() => windowsAppearanceSeed({ version: 1, locale: null, font: null, appearance }),
+      /Invalid appearance preferences/);
+  }
+  const duplicate = JSON.stringify(snapshot()).replace('{', '{"solidTint":1,');
+  assert.throws(() => decode(duplicate), /Duplicate/);
+});
 test('texture preferences bind exact private identity and media limits without provider paths', () => {
   const texture = { name: '旧照片.PNG', kind: 'image', asset: 'a'.repeat(64), byteLength: 25 * 1024 * 1024 };
   const value = snapshot({ background: '纹理', texture, mediaPlaying: false });
@@ -81,7 +141,7 @@ test('texture preferences bind exact private identity and media limits without p
 });
 test('missing core fields and missing candidate fields cannot become defaults', () => {
   for (const key of Object.keys(snapshot()).filter(key => !['materials', 'visualStyle', 'styleDepth', 'texture', 'mediaPlaying', 'tipTexts',
-    'sidebarExpanded', 'appearanceExpanded', 'followSystemLanguage', 'codexFace', 'canvasColor'].includes(key))) {
+    'sidebarExpanded', 'appearanceExpanded', 'followSystemLanguage', 'codexFace', 'canvasColor', 'solidTint'].includes(key))) {
     const missing = plain(snapshot()); delete missing[key]; assert.throws(() => decode(JSON.stringify(missing)), /Incomplete/);
   }
   for (const key of Object.keys(snapshot())) {
@@ -90,7 +150,7 @@ test('missing core fields and missing candidate fields cannot become defaults', 
 });
 test('all root known wrong types reject instead of coercion or clamping', () => {
   const invalid = { theme: true, mode: 0, opacity: '76', radius: null, accent: 3, grayscale: '1', lightness: false,
-    background: [], solid: {}, canvasLiquid: 'false', canvasBlur: '0', canvasOpacity: null, canvasColor: '#12345678', font: 7, locale: true,
+    background: [], solid: {}, solidTint: '1', canvasLiquid: 'false', canvasBlur: '0', canvasOpacity: null, canvasColor: '#12345678', font: 7, locale: true,
     daily: {}, materials: {}, visualStyle: null, styleDepth: '1', texture: {}, mediaPlaying: 'true',
     sidebarExpanded: 'false', appearanceExpanded: 1, followSystemLanguage: 'true', codexFace: 'false' };
   for (const [key, value] of Object.entries(invalid)) assert.throws(() => decode(JSON.stringify(snapshot({ [key]: value }))), key);

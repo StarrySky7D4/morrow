@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 const { member, source, deferred, settle } = require('./index-appearance-test-harness.cjs');
+const { uiText } = require('./task-decision-i18n.cjs').actualStrings();
 const ts = require(process.env.HMOS_TYPESCRIPT || 'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
 
 function load(code, context = {}) {
@@ -22,6 +23,7 @@ const order = load(model('CardOrder'), { require(name) { assert.equal(name, './W
 const drag = source.match(/^class CardDrag \{[\s\S]*?^\}/m)?.[0];
 assert.ok(drag);
 const methods = ['canChangeCard', 'canSelectSort', 'canOrderCards', 'localizedSort', 'sortLabel', 'menuItem',
+  'cardSortTip', 'cardStageLabel', 'animateWorkspacePanels',
   'cardSortItems', 'selectCardSort', 'pageCards', 'visibleCards', 'cardViewToken', 'updateWorkspaceCards',
   'workspaceQueryPending', 'workspaceConditionsChanged', 'acceptWorkspaceQuery',
   'moveCard', 'canNudge', 'nudgeCard', 'beginCardDrag', 'ownsCardDrag',
@@ -148,6 +150,78 @@ test('an obsolete drag cannot commit after query, content or edit state changes'
     await settle();
     assert.equal(view.orderStore.writes, 0);
     assert.equal(view.sortLabel(), '标题');
+  }
+});
+
+test('sort explains reordering before manual mode and falls back to the current sort when drag is unavailable', async () => {
+  const view = page({ t: label => uiText(label, 'en') });
+  assert.equal(view.cardSortTip(), 'Sort · Hold a card to reorder');
+  await view.selectCardSort('自定义顺序');
+  assert.equal(view.cardSortTip(), 'Sort · Hold a card to reorder');
+  view.builtinWritable = false;
+  assert.equal(view.cardSortTip(), 'Sort · Custom order');
+  for (const patch of [{ section: '回收站' }, { queryRefreshing: true }, { queryPhase: 'failed' },
+    { searchComposing: true }, { builtinWritable: false }]) {
+    const other = page({ ...patch, t: view.t });
+    assert.equal(other.cardSortTip(), 'Sort · By title');
+    assert.equal(other.canSelectSort(), true);
+  }
+  const header = source.slice(source.indexOf('  CollectionHeader() {'), source.indexOf('  DragPreview('));
+  assert.match(header, /\.id\('card-sort'\)[^{}]*\.accessibilityText\([^\n]+\)\s*\.bindTips\(this\.cardSortTip\(\)\)/);
+  assert.match(header, /this\.sortLabel\(\) === '自定义顺序' && this\.canOrderCards\(\)/);
+});
+
+test('project and experiment stage tips use Flutter titles literally in all nine locales', () => {
+  // Flutter test.58 l10n/parts/main.*.arb mainStageTooltip.
+  const templates = {
+    zh: '修改状态 {title}', en: 'Change stage for {title}', ja: '「{title}」の段階を変更',
+    ko: '{title} 단계 변경', de: 'Phase für {title} ändern', fr: 'Changer l’étape de {title}',
+    es: 'Cambiar etapa de {title}', pt: 'Alterar etapa de {title}', ru: 'Изменить этап: {title}'
+  };
+  const title = '🔬 $& $$ {title}';
+  const view = page();
+  for (const [locale, template] of Object.entries(templates)) {
+    view.t = label => uiText(label, locale);
+    for (const category of ['进行中', '实验']) {
+      assert.equal(view.cardStageLabel({ title: ' ' + title + ' ', category }), template.replace('{title}', () => title));
+    }
+    const tip = view.cardSortTip();
+    assert.equal(tip, view.t('排序') + ' · ' + view.t('长按卡片可拖拽排序'));
+    if (locale !== 'zh') assert.doesNotMatch(tip, /排序|长按卡片/);
+  }
+  view.t = key => ({ '修改状态 {title}': 'Change stage for {title}', '还没起名字的想法': 'Untitled' })[key];
+  assert.equal(view.cardStageLabel({ title: '  ' }), 'Change stage for Untitled');
+  const stage = source.slice(source.indexOf('  StageMenu(c:'), source.indexOf('  CardMore(c:'));
+  assert.match(stage, /\.accessibilityText\(this\.cardStageLabel\(c\)\)\.bindTips\(this\.cardStageLabel\(c\)\)/);
+  assert.match(stage, /\.enabled\(this\.canChangeCard\(c\)\)\.focusOnTouch\(true\)/);
+});
+
+test('the actual filter button updates selection immediately and limits its 200 ms fade to an active workbench', () => {
+  const header = source.slice(source.indexOf('  CollectionHeader() {'), source.indexOf('  DragPreview('));
+  const chain = header.match(/Button\(this\.t\(f\),[\s\S]+?\.onClick\(\(\) => \{ this\.filter = f; \}\)/)?.[0];
+  assert.ok(chain);
+  const { render } = load('export function render(f: string, Button: Function) { return ' + chain + '; }', {
+    ButtonType: { Normal: 0 }, FontWeight: { Normal: 400 }, Color: { Transparent: 'clear' }, Curve: { Linear: 'linear' },
+    alpha: (color, opacity) => [color, opacity]
+  });
+  for (const patch of [{}, { textureMotionReduced: true }, { settingsOpen: true },
+    { settingsTransitionBusy: true }, { foreground: false }]) {
+    const view = page({ accent: () => 'accent', muted: () => 'muted', glassCorner: n => n,
+      CollectionFilterRelief() {}, appearanceFocusBox() {}, ...patch });
+    const attrs = {};
+    const button = new Proxy({}, { get: (_, name) => value => { attrs[name] = value; return button; } });
+    const draw = () => render.call(view, '有待办', () => button);
+    draw();
+    assert.equal(attrs.id, 'workspace-filter:有待办');
+    assert.equal(attrs.accessibilitySelected, false);
+    assert.equal(attrs.backgroundColor, 'clear');
+    assert.equal(attrs.animation.duration, Object.keys(patch).length ? 0 : 200);
+    assert.equal(attrs.animation.curve, 'linear');
+    attrs.onClick();
+    assert.equal(view.filter, '有待办');
+    draw();
+    assert.equal(attrs.accessibilitySelected, true);
+    assert.deepEqual(attrs.backgroundColor, ['accent', .13]);
   }
 });
 

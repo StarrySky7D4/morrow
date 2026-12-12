@@ -221,14 +221,19 @@ interface SavedTaskDrag {
   point?: CardDragPoint;
 }
 
-interface QuickCaptureRequest {
-  input: string;
-  title: string;
-  epoch: number;
+interface CardCreationQuery {
+  library: string;
+  queryEpoch: number;
   section: string;
   filter: string;
   search: string;
   draftId: string;
+}
+
+interface QuickCaptureRequest extends CardCreationQuery {
+  input: string;
+  title: string;
+  epoch: number;
 }
 
 
@@ -304,7 +309,7 @@ struct ExperimentNumber {
 @Component
 struct Index {
   @State @Watch('workspaceContentChanged') cards: CardView[] = [];
-  @State @Watch('workspaceConditionsChanged') section: string = '概览';
+  @State @Watch('workspaceSelectionChanged') section: string = '概览';
   @State @Watch('workspaceConditionsChanged') search: string = '';
   @State searchComposing: boolean = false;
   @State queryIds: string[] = [];
@@ -404,13 +409,15 @@ struct Index {
   @State viewportHeight: number = 676;
   @State contentWidth: number = 416;
   @State private heroContentHeight: number = 0;
-  @State @Watch('workspaceConditionsChanged') filter: string = '全部';
+  @State @Watch('workspaceSelectionChanged') filter: string = '全部';
   @State @Watch('workspaceConditionsChanged') sort: string = '默认顺序';
   @State capture: string = '';
   @State captureComposing: boolean = false;
   @State quickCapturePhase: string = '';
   private captureEpoch: number = 0;
   private captureRequest: QuickCaptureRequest | undefined = undefined;
+  private workspaceSelectionEpoch: number = 0;
+  private creationQuery: CardCreationQuery | undefined = undefined;
   @State @Watch('revokeTextureRoute') showAppearance: boolean = true;
   @State sidebarExpanded: boolean = true;
   @State sidebarHeight: number = 0;
@@ -604,6 +611,7 @@ struct Index {
   @State lightness: number = 88.5;
   @State @Watch('backgroundModeChanged') canvasBackground: string = '默认';
   @State solid: string = '';
+  @State solidTint: number = 0;
   @State canvasLiquid: boolean = false;
   @State canvasBlur: number = 0;
   @State canvasOpacity: number = 0;
@@ -824,6 +832,10 @@ struct Index {
     this.refreshUndoWindows(this.cards.filter((c: CardView) => c.deleted).map((c: CardView) => c.deleted_at));
     this.contentGeneration++; this.updateWorkspaceCards(); this.workspaceConditionsChanged(); this.updateMarkdown();
   }
+  private workspaceSelectionChanged(): void {
+    this.workspaceSelectionEpoch++;
+    this.workspaceConditionsChanged();
+  }
   private workspaceConditionsChanged(): void {
     if (!this.ready) { return; }
     if (this.workspaceCovers || this.section === '收藏') { this.refreshWorkspaceCovers(); }
@@ -842,6 +854,7 @@ struct Index {
   private workspaceSearchChanged(value: string, preview?: PreviewText): void {
     const composing = !!preview?.value.length;
     const changed = composing !== this.searchComposing;
+    if (changed || (!composing && value !== this.search)) { this.workspaceSelectionEpoch++; }
     this.searchComposing = composing;
     if (!composing && value !== this.search) {
       // The search watcher reads the committed text and the new composition state together.
@@ -3022,6 +3035,8 @@ struct Index {
       preparedWriter.scope.source !== restored.scope.source || !sameValues(preparedWriter.current, restored.values))) {
       throw new Error('Prepared recovery writer differs from the complete current native record');
     }
+    // A reopened journal draft is a different visit, even if the draft ID matches.
+    this.creationQuery = undefined;
     this.ownedTodosBaseline = undefined;
     if (!this.businessPending()) {
       this.businessSession = undefined; this.businessBinding = undefined;
@@ -4081,7 +4096,15 @@ struct Index {
     this.hypothesis = ''; this.conclusion = '';
     this.category = this.cardCategories().includes(this.section) ? this.section : '灵感'; this.previewBody = false; this.editorOpen = true; this.message = '';
     this.attachDraft();
-    if (!quick) { this.editorTitleFocusOwner = this.editorViewOwner; }
+    const draftId = this.editorDraft!.scope.draft_id;
+    if (quick) {
+      quick.draftId = draftId;
+      this.creationQuery = quick;
+    } else {
+      this.creationQuery = { library: this.libraryScope, queryEpoch: this.workspaceSelectionEpoch,
+        section: this.section, filter: this.filter, search: this.search, draftId };
+      this.editorTitleFocusOwner = this.editorViewOwner;
+    }
     return true;
   }
   private codexLink(c: CardView): CodexLink {
@@ -4849,7 +4872,7 @@ struct Index {
     if (!this.businessHandoffCloseOperation) { this.businessHandoffCloseOperation = util.generateRandomUUID(true); }
     if (!handoff.closed) { await handoff.closeRetired(this.businessHandoffCloseOperation); }
     parent?.dispose(); this.businessHandoff = undefined; this.businessHandoffCloseOperation = '';
-    this.completeQuickCapture(binding.publication.scope.draft_id);
+    this.completeCardCreation(binding.publication.scope.draft_id);
     this.message = '卡片已保存，较新的完整输入已接续为草稿，可继续编辑和保存。';
     await this.refreshAfterBusiness(binding.publication.scope.card_id);
   }
@@ -4860,10 +4883,10 @@ struct Index {
       binding.parent.dispose(); this.editorDraft = undefined; this.editorOpen = false; this.editorBoundary = '';
       this.dirty = false; this.taskText = ''; this.taskEditId = ''; this.taskRenameText = '';
       this.businessHandoff = undefined; this.businessCloseExact = false;
-      this.completeQuickCapture(binding.parent.scope.draft_id);
+      this.completeCardCreation(binding.parent.scope.draft_id);
       this.message = '';
     } else {
-      if (this.businessCurrent(binding)) { this.completeQuickCapture(binding.parent.scope.draft_id); }
+      if (this.businessCurrent(binding)) { this.completeCardCreation(binding.parent.scope.draft_id); }
       this.draftRetiredIdentity = binding.parent.scope.draft_id; this.draftConflict = true;
       this.message = '原草稿关闭已确认，但界面出现了较新的输入，完整输入保留，尚未确认接续。';
     }
@@ -5058,7 +5081,9 @@ struct Index {
     this.finishGlassPaint();
     const compass = this.colorCompass;
     if ((compass?.target === 'theme' && v.accent !== this.themeColor) ||
-      (compass?.target === 'solid' && (v.solid !== this.solid || v.background !== this.canvasBackground)) ||
+      (compass?.target === 'solid' && (v.solid !== this.solid || v.solidTint !== this.solidTint ||
+        v.background !== this.canvasBackground || v.theme !== this.theme || v.lightness !== this.lightness ||
+        v.accent !== this.themeColor || v.grayscale !== this.toneGray)) ||
       (compass?.target === 'canvas' && (v.canvasColor !== this.canvasColor || v.background !== this.canvasBackground)) ||
       (compass?.target === 'material' &&
         v.materials.find((material: MaterialChoice) => material.id === compass.material)?.color !==
@@ -5067,7 +5092,8 @@ struct Index {
     }
     this.theme = v.theme; this.mode = v.mode; this.glassOpacity = v.opacity; this.radius = v.radius;
     this.themeColor = v.accent; this.toneGray = v.grayscale; this.lightness = v.lightness;
-    this.canvasBackground = v.background; this.solid = v.solid; this.canvasLiquid = v.canvasLiquid;
+    this.canvasBackground = v.background; this.solid = v.solid; this.solidTint = v.solidTint;
+    this.canvasLiquid = v.canvasLiquid;
     this.canvasBlur = v.canvasBlur; this.canvasOpacity = v.canvasOpacity; this.canvasColor = v.canvasColor;
     this.texture = v.texture; this.mediaPlaying = v.mediaPlaying;
     this.legacyFontFamily = v.font;
@@ -5096,7 +5122,8 @@ struct Index {
     const v = new AppearanceSnapshot();
     v.theme = this.theme; v.mode = this.mode; v.opacity = this.glassOpacity; v.radius = this.radius;
     v.accent = this.themeColor; v.grayscale = this.toneGray; v.lightness = this.lightness;
-    v.background = this.canvasBackground; v.solid = this.solid; v.canvasLiquid = this.canvasLiquid;
+    v.background = this.canvasBackground; v.solid = this.solid; v.solidTint = this.solidTint;
+    v.canvasLiquid = this.canvasLiquid;
     v.canvasBlur = this.canvasBlur; v.canvasOpacity = this.canvasOpacity; v.canvasColor = this.canvasColor;
     v.texture = this.texture; v.mediaPlaying = this.mediaPlaying;
     v.font = this.legacyFontFamily; v.locale = this.locale; v.followSystemLanguage = this.followSystemLanguage;
@@ -5511,8 +5538,23 @@ struct Index {
     if (this.theme === '自定义') { const c = Math.round(this.lightness * 2.55).toString(16).padStart(2, '0'); return this.tone('#' + c + c + c, .04); }
     return this.tone(this.dark ? '#181720' : '#F9F8FC');
   }
+  private solidTintColor(index: number): string {
+    switch (index) {
+      case 1: return this.dark ? '#282437' : '#E5DEF0';
+      case 2: return this.dark ? '#20322D' : '#DDE9E2';
+      case 3: return this.dark ? '#342923' : '#F0E3D8';
+      default: return this.baseColor();
+    }
+  }
   private canvasBackgroundColorValue(): string {
-    return !this.themeOverridesMaterials() && this.canvasBackground === '纯色' && this.solid.length > 0 ? this.solid : this.baseColor();
+    if (this.themeOverridesMaterials() || this.canvasBackground !== '纯色') { return this.baseColor(); }
+    return this.solid || this.solidTintColor(this.solidTint);
+  }
+  private selectedSolidTint(index: number): boolean { return !this.solid && this.solidTint === index; }
+  private chooseSolidTint(index: number, full: boolean): void {
+    if (!this.appearancePaneActive(full) || !this.colorTargetAvailable('solid') ||
+      this.colorCompass || this.selectedSolidTint(index)) { return; }
+    this.animateGlass((): void => { this.solidTint = index; this.solid = ''; this.persistAppearance(); });
   }
   private canvasTint(): string {
     return this.compassPreviewFor('canvas') || this.canvasColor || this.surface();
@@ -7317,8 +7359,10 @@ struct Index {
       this.message = '这条快捷记录已保留在草稿中，请从草稿继续。'; return;
     }
     const quick: QuickCaptureRequest = { input: this.capture, title: this.capture.trim(), epoch: this.captureEpoch,
+      library: this.libraryScope, queryEpoch: this.workspaceSelectionEpoch,
       section: this.section, filter: this.filter, search: this.search, draftId: '' };
-    const current = (): boolean => this.canUseSurfaceAction(false) && this.section === quick.section && this.captureInputMatches(quick);
+    const current = (): boolean => this.canUseSurfaceAction(false) && this.libraryScope === quick.library &&
+      this.section === quick.section && this.captureInputMatches(quick);
     this.quickCapturePhase = 'checking'; this.message = '';
     try {
       // Check before allocating a new draft. The normal save path still
@@ -7328,7 +7372,7 @@ struct Index {
       this.quickCapturePhase = 'saving';
       if (!this.newCard(quick)) { return; }
       const draft = this.editorDraft!;
-      quick.draftId = draft.scope.draft_id; this.captureRequest = quick;
+      this.captureRequest = quick;
       const owner = this.editorViewOwner;
       const mounted = this.ownsEditorView(owner) || await new Promise<boolean>((resolve: (ready: boolean) => void): void => {
         this.editorMountResolve = resolve;
@@ -7344,15 +7388,22 @@ struct Index {
       }
     }
   }
-  private completeQuickCapture(draftId: string): boolean {
+  private completeCardCreation(draftId: string): void {
     const quick = this.captureRequest;
-    if (!quick || quick.draftId !== draftId) { return false; }
-    this.captureRequest = undefined;
-    if (this.captureInputMatches(quick)) { this.captureChanged(''); }
-    if (this.section === quick.section && !this.searchComposing && this.search === quick.search && this.filter === quick.filter) {
+    if (quick && quick.draftId === draftId && quick.library === this.libraryScope) {
+      this.captureRequest = undefined;
+      if (this.captureInputMatches(quick)) { this.captureChanged(''); }
+    }
+    const query = this.creationQuery;
+    if (!query || query.draftId !== draftId) { return; }
+    this.creationQuery = undefined;
+    // Clear only the query that opened this creation. Edits, restored drafts and
+    // searches entered again while the original save was in flight keep their view.
+    if (this.pageAlive && this.foreground && this.libraryScope === query.library &&
+      this.workspaceSelectionEpoch === query.queryEpoch && this.section === query.section &&
+      !this.searchComposing && this.search === query.search && this.filter === query.filter) {
       this.filter = '全部'; this.clearWorkspaceSearch();
     }
-    return true;
   }
   private menuItem(label: string, allowed: () => boolean, action: () => void): MenuElement {
     const enabled = allowed();
@@ -7820,6 +7871,10 @@ struct Index {
         this.canSelectSort() && (value !== '自定义顺序' || !!cardOrderPage(section)),
         () => { this.selectCardSort(value); }));
   }
+  private cardSortTip(): string {
+    const hint = this.canOrderCards() ? this.t('长按卡片可拖拽排序') : this.localizedSort(this.sortLabel());
+    return this.t('排序') + ' · ' + hint;
+  }
   @Builder
   private CollectionFilterRelief(filter: string) {
     if (this.filter === filter) {
@@ -7844,6 +7899,7 @@ struct Index {
             .fontSize(10).fontWeight(FontWeight.Normal).fontColor(this.filter === f ? this.accent() : this.muted())
             .height(28).padding({ left: 11, right: 11 }).margin({ left: 4 }).borderRadius(this.glassCorner(8))
             .backgroundColor(this.filter === f ? alpha(this.accent(), .13) : Color.Transparent)
+            .animation({ duration: this.animateWorkspacePanels() ? 200 : 0, curve: Curve.Linear })
             .overlay(this.CollectionFilterRelief(f)).focusBox(this.appearanceFocusBox())
             .id('workspace-filter:' + f).accessibilitySelected(this.filter === f)
             .onClick(() => { this.filter = f; })
@@ -7860,13 +7916,16 @@ struct Index {
         }
       }.padding(6).height(28).backgroundColor(Color.Transparent).id('card-sort').enabled(this.canSelectSort()).focusOnTouch(true)
         .accessibilityText(this.t('排序') + ' · ' + this.localizedSort(this.sortLabel()))
+        .bindTips(this.cardSortTip())
         .onClick((): void => { if (this.canSelectSort()) { this.openWorkbenchMenu('workbench-menu:sort'); } })
         .bindMenu(this.keyboardMenuAnchor === 'workbench-menu:sort',
           this.WorkbenchMenu('workbench-menu:sort', this.cardSortItems(), this.localizedSort(this.sortLabel())),
           this.workbenchMenuOptions('workbench-menu:sort', Placement.BottomRight))
     }.width('100%').justifyContent(FlexAlign.End)
     if (this.orderError) { Text(this.t('卡片顺序未能保存') + ' · ' + this.t(this.orderError)).fontSize(11).fontColor(this.muted()).width('100%') }
-    if (this.sortLabel() === '自定义顺序') { Text(this.t('长按卡片可拖拽排序')).fontSize(10).fontColor(this.muted()).width('100%') }
+    if (this.sortLabel() === '自定义顺序' && this.canOrderCards()) {
+      Text(this.t('长按卡片可拖拽排序')).fontSize(10).fontColor(this.muted()).width('100%')
+    }
   }
   @Builder
   DragPreview(label: string) {
@@ -8168,6 +8227,10 @@ struct Index {
       .bindMenu(this.keyboardMenuAnchor === 'footer',
         this.ActionMenu('footer', this.surfaceMenu('footer')), this.workbenchMenuOptions('footer', Placement.BottomLeft))
   }
+  private cardStageLabel(c: CardView): string {
+    const title = c.title?.trim() || this.t('还没起名字的想法');
+    return this.t('修改状态 {title}').split('{title}').join(title);
+  }
   @Builder
   StageMenu(c: CardView) {
     Button({ type: ButtonType.Normal }) {
@@ -8177,7 +8240,7 @@ struct Index {
         this.Glyph(() => 0xe246, 16, () => this.accent())
       }
     }.height(34).padding(0).backgroundColor(Color.Transparent).id('card-stage:' + c.id)
-      .accessibilityText(this.t('修改状态 {title}').replace('{title}', (): string => c.title))
+      .accessibilityText(this.cardStageLabel(c)).bindTips(this.cardStageLabel(c))
       .enabled(this.canChangeCard(c)).focusOnTouch(true)
       .onClick((): void => { if (this.canChangeCard(c)) { this.openWorkbenchMenu('workbench-menu:stage:' + c.id); } })
       .bindMenu(this.keyboardMenuAnchor === 'workbench-menu:stage:' + c.id,
@@ -8702,18 +8765,22 @@ struct Index {
       }
       this.ComponentSettingsLink(full)
       Stack() {
-        Circle().width(58).height(58).fill('#C9B4E0').position({ x: 20, y: 13 })
-        Circle().width(76).height(76).fill('#D7E5D9').position({ right: 12, bottom: -10 })
-        Column() {
-          this.Glyph(() => this.mode === '磨砂' ? 0xf5c9 : this.mode === '超透' ? 0xf0695 : 0xe374, 19, () => this.ink())
+        Circle().width(58).height(58).fill(this.tone('#A18AC7', .6)).position({ x: 20, y: 13 })
+        Circle().width(70).height(70).fill(this.tone('#DBC1A6', .6)).position({ right: 24, bottom: -10 })
+        Column({ space: 5 }) {
+          this.Glyph(() => this.mode === '超透' ? 0xf0695 : 0xf5c9, 19, () => this.ink())
           AppearancePreview({ title: this.t(this.mode), dark: this.dark, active: this.appearancePaneActive(full) })
         }
-          .justifyContent(FlexAlign.Center).width('38%').height(75).borderRadius(this.glassCorner(13))
+          .id(this.appearanceControlId('glass-sample', full))
+          .justifyContent(FlexAlign.Center).width(140).constraintSize({ maxWidth: '100%' }).height(68).borderRadius(this.glassCorner(13))
           .backdropBlur(this.backdropRadius(this.glassPaint().blur)).linearGradient(this.glassPaint().gradient)
           .overlay(this.Rim('', 13, this.appearanceSurfaceId('preview', full), true, this.appearancePaneActive(full)))
           .onAreaChange((_, area: Area) => this.rememberSurface(this.appearanceSurfaceId('preview', full), 13, area))
       }.height(108).width('100%').borderRadius(this.round(14)).clip(true)
-        .linearGradient({ direction: GradientDirection.RightBottom, colors: [[this.dark ? '#424260' : '#D9E5DB', 0], [this.dark ? '#736381' : '#D6C3E5', .5], [this.dark ? '#343E45' : '#EDDED6', 1]] })
+        .linearGradient({ direction: GradientDirection.RightBottom, colors: [
+          [this.tone(this.dark ? '#424260' : '#D9E5DB', .6), 0],
+          [this.tone(this.dark ? '#736381' : '#D6C3E5', .6), .5],
+          [this.tone(this.dark ? '#343E45' : '#EDDED6', .6), 1]] })
       Text(this.t(this.mode === '磨砂' ? '柔化背景，让思绪安静地浮现。' : this.mode === '超透' ? '通透轻盈，让光与色彩穿过界面。' : '光沿着边缘流动，折射出轻盈层次。')).fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(9).fontColor(this.muted()).margin({ top: 10 }).width('100%')
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
@@ -8819,17 +8886,35 @@ struct Index {
         .margin({ top: 16, bottom: 12 })
       if (this.canvasBackground === '纯色') {
         Row() {
-          ForEach(['#F9F8FC', '#E5DEF0', '#DDE9E2', '#F0E3D8'], (color: string) => {
+          ForEach(['跟随主题', '淡紫', '鼠尾草', '暖沙'], (name: string, index: number) => {
             Button({ type: ButtonType.Circle }) {
-              Circle().width(28).height(28).fill(color).stroke(this.solid === color ? this.accent() : this.line()).strokeWidth(1.5)
-            }.width(38).height(38).padding(0).backgroundColor(Color.Transparent)
-              .accessibilityText(color).accessibilitySelected(this.solid === color).focusBox(this.appearanceFocusBox())
-              .onClick(() => this.animateGlass((): void => { this.solid = color; this.persistAppearance(); }))
+              Stack() {
+                Circle().width(28).height(28).fill(this.solidTintColor(index))
+                  .stroke(this.selectedSolidTint(index) ? this.accent() : this.line()).strokeWidth(1.5)
+                if (this.selectedSolidTint(index)) {
+                  this.Glyph(() => 0xe156, 13, () => this.ink())
+                }
+              }.hitTestBehavior(HitTestMode.None)
+            }.id(this.appearanceControlId('tint-' + index.toString(), full))
+              .width(38).height(38).padding(0).backgroundColor(Color.Transparent)
+              .accessibilityText(this.t(name)).accessibilitySelected(this.selectedSolidTint(index))
+              .bindTips(this.t(name)).focusBox(this.appearanceFocusBox())
+              .onClick(() => this.chooseSolidTint(index, full))
           })
-        }.justifyContent(FlexAlign.SpaceAround).width('100%')
-        Button(this.t('自定义颜色'), { type: ButtonType.Normal }).id(this.appearanceControlId('solid-color-compass', full))
-          .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(12).fontColor(this.accent()).backgroundColor(Color.Transparent)
-          .height(38).padding({ left: 12, right: 12 }).enabled(this.colorTargetAvailable('solid'))
+        }.justifyContent(FlexAlign.SpaceAround).width('100%').margin({ top: 12, bottom: 12 })
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 8 }) {
+            this.Glyph(() => 0xf24f, 16, () => this.accent())
+            Text(this.solid ? this.solid.toUpperCase() : this.t('调色罗盘 · 自定义'))
+              .fontFamily(this.fontFamily || 'HarmonyOS Sans').fontSize(11).fontColor(this.accent())
+              .textAlign(TextAlign.Center).flexShrink(1)
+          }.justifyContent(FlexAlign.Center).hitTestBehavior(HitTestMode.None)
+        }.id(this.appearanceControlId('solid-color-compass', full))
+          .accessibilityText(this.t('调色罗盘 · 自定义') + (this.solid ? ' ' + this.solid.toUpperCase() : ''))
+          .bindTips(this.t('调色罗盘 · 自定义')).focusBox(this.appearanceFocusBox())
+          .width('100%').height(LayoutPolicy.wrapContent).constraintSize({ minHeight: 38 }).padding(8)
+          .backgroundColor(Color.Transparent).border({ color: this.line(), width: this.styleEdgeWidth(), radius: this.round(11) })
+          .enabled(this.colorTargetAvailable('solid'))
           .onClick(() => this.openColorCompass('solid', 'solid-color-compass'))
       }
       if (this.canvasBackground === '透明') {
@@ -9122,7 +9207,7 @@ struct Index {
   private openColorCompass(target: ColorCompassTarget, opener: string): void {
     if (!this.foregroundSurfaceAvailable() || !this.colorTargetAvailable(target)) { return; }
     const color = target === 'theme' ? this.themeColor || this.accent() :
-      target === 'solid' ? this.solid || '#E5DEF0' : target === 'canvas' ? this.canvasTint() :
+      target === 'solid' ? this.canvasBackgroundColorValue() : target === 'canvas' ? this.canvasTint() :
         this.materialDraft.color || this.surface();
     this.compassColor = hsvFromHex(color);
     this.compassHex = hexFromHsv(this.compassColor);

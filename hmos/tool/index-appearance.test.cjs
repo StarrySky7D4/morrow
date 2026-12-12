@@ -217,14 +217,30 @@ test('malformed and incomplete originals remain unchanged after UI controls chan
 test('actual full UI snapshot captures every preference field without shared arrays',async()=>{
   const h=harness();await h.boot();const m=Object.assign(new h.actual.MaterialChoice(),{id:'music',enabled:true,depth:1.5});
   preview(h,{theme:'自定义',mode:'超透',glassOpacity:27,radius:9,themeColor:'#234567',toneGray:37,lightness:35,
-    canvasBackground:'透明',solid:'#456789',canvasLiquid:true,canvasBlur:11,canvasOpacity:53,canvasColor:'#345678',
+    canvasBackground:'透明',solid:'#456789',solidTint:3,canvasLiquid:true,canvasBlur:11,canvasOpacity:53,canvasColor:'#345678',
     legacyFontFamily:'Local family',fontFamily:'MorrowFont_'+'a'.repeat(64),locale:'ru',followSystemLanguage:false,
     daily:['one'],materials:[m],visualStyle:'clay',styleDepth:1.6,codexFace:true});
   h.page.daily.push('not captured');h.page.materials[0].opacity=12;await settle();const saved=JSON.parse(h.backend.disk);
-  assert.deepEqual(saved,{theme:'自定义',mode:'超透',opacity:27,radius:9,accent:'#234567',grayscale:37,lightness:35,background:'透明',solid:'#456789',
+  assert.deepEqual(saved,{theme:'自定义',mode:'超透',opacity:27,radius:9,accent:'#234567',grayscale:37,lightness:35,background:'透明',solid:'#456789',solidTint:3,
     canvasLiquid:true,canvasBlur:11,canvasOpacity:53,canvasColor:'#345678',texture:null,mediaPlaying:true,font:'Local family',locale:'ru',daily:['one'],materials:[{id:'music',enabled:true,mode:'跟随主题',blur:22,
       opacity:76,radius:20,inheritRadius:true,color:'',follow:'',depth:1.5}],tipTexts:{corner:[],footer:[],daily:[],caption:''},visualStyle:'clay',styleDepth:1.6,
       sidebarExpanded:true,appearanceExpanded:true,followSystemLanguage:false,codexFace:true});assert.equal(h.page.dark,true);
+});
+test('solid preset survives reopening and a newer preset invalidates the color picker', async () => {
+  const h = harness();
+  await h.boot();
+  preview(h, { canvasBackground: '纯色', solid: '', solidTint: 2 });
+  await h.page.appearanceOperation;
+  const reopened = harness({ raw: h.backend.disk });
+  await reopened.boot();
+  assert.equal(reopened.page.solidTint, 2);
+  assert.equal(reopened.page.solid, '');
+  reopened.page.colorCompass = { target: 'solid' };
+  let revoked = 0;
+  reopened.page.revokeColorCompass = () => { revoked++; };
+  reopened.page.applyAppearance(Object.assign(reopened.page.appearanceUiValue(), { solidTint: 3 }));
+  assert.equal(revoked, 1);
+  assert.equal(reopened.page.solidTint, 3);
 });
 test('workbench panel controls save both viable states and compact settings uses the existing route', async () => {
   const h = harness();

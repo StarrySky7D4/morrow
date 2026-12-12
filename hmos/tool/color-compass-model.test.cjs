@@ -24,7 +24,7 @@ const { parseCompassHex, hsvFromHex, hexFromHsv, hsvFromWheel } = model;
 const methods = ['paneRoute', 'settingsSurfaceVisible', 'rememberPaneFocus', 'foregroundSurfaceAvailable', 'topStudioDialog', 'studioDialogsAnimate',
   'beginStudioExit', 'finishStudioExit', 'themePalette', 'themeOverridesMaterials', 'applyThemeView', 'editingOwnMaterial',
   'colorTargetAvailable', 'openColorCompass', 'colorCompassEditable', 'revokeColorCompass', 'compassPreviewFor', 'canvasTint', 'selectCompassColor',
-  'editCompassHex', 'submitCompassHex', 'closeColorCompass'];
+  'solidTintColor', 'canvasBackgroundColorValue', 'editCompassHex', 'submitCompassHex', 'closeColorCompass'];
 const { ActualCompass } = compile('export class ActualCompass {\n' + methods.map(name => member(name)).join('\n') + '\n}', model);
 
 function fixture(overrides = {}) {
@@ -113,6 +113,17 @@ test('cancellation and an intervening theme change discard the preview and the p
     assert.equal(view.themeColor, '#7662BA');
     assert.deepEqual(changes, []);
   }
+});
+
+test('solid compass starts with the resolved preset and cancel never converts it to a custom color', () => {
+  const { view, changes } = fixture({ dark: true, solid: '', solidTint: 2 });
+  view.openColorCompass('solid', 'solid-color-compass');
+  assert.equal(view.compassHex, '#20322D');
+  view.selectCompassColor(hsvFromHex('#938A23'));
+  view.closeColorCompass(false);
+  assert.equal(view.solid, '');
+  assert.equal(view.solidTint, 2);
+  assert.deepEqual(changes, []);
 });
 
 test('solid and material apply affect their own targets, with material still a draft', () => {

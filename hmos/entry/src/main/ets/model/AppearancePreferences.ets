@@ -50,11 +50,11 @@ const namespaces: Map<string, AppearanceNamespace> = new Map<string, AppearanceN
 
 const MAX_BYTES: number = 4 * 1024 * 1024;
 const knownKeys: string[] = ['theme', 'mode', 'opacity', 'radius', 'accent', 'grayscale', 'lightness',
-  'background', 'solid', 'canvasLiquid', 'canvasBlur', 'canvasOpacity', 'canvasColor', 'font', 'locale', 'daily',
+  'background', 'solid', 'solidTint', 'canvasLiquid', 'canvasBlur', 'canvasOpacity', 'canvasColor', 'font', 'locale', 'daily',
   'materials', 'visualStyle', 'styleDepth', 'texture', 'mediaPlaying', 'tipTexts', 'sidebarExpanded', 'appearanceExpanded',
   'followSystemLanguage', 'codexFace'];
 const legacyOptional: string[] = ['materials', 'visualStyle', 'styleDepth', 'texture', 'mediaPlaying', 'tipTexts',
-  'sidebarExpanded', 'appearanceExpanded', 'followSystemLanguage', 'codexFace', 'canvasColor'];
+  'sidebarExpanded', 'appearanceExpanded', 'followSystemLanguage', 'codexFace', 'canvasColor', 'solidTint'];
 const materialKeys: string[] = ['id', 'enabled', 'mode', 'blur', 'opacity', 'radius', 'inheritRadius', 'color', 'follow', 'depth'];
 const tipKeys: string[] = ['corner', 'footer', 'daily', 'caption'];
 const tipItemKeys: string[] = ['id', 'text'];
@@ -142,7 +142,8 @@ function copy(value: AppearanceSnapshot): AppearanceSnapshot {
   const next = new AppearanceSnapshot();
   next.theme = value.theme; next.mode = value.mode; next.opacity = value.opacity; next.radius = value.radius;
   next.accent = value.accent; next.grayscale = value.grayscale; next.lightness = value.lightness;
-  next.background = value.background; next.solid = value.solid; next.canvasLiquid = value.canvasLiquid;
+  next.background = value.background; next.solid = value.solid; next.solidTint = value.solidTint;
+  next.canvasLiquid = value.canvasLiquid;
   next.canvasBlur = value.canvasBlur; next.canvasOpacity = value.canvasOpacity; next.canvasColor = value.canvasColor; next.font = value.font;
   next.texture = value.texture === null ? null : checkedTextureSelection(value.texture);
   next.mediaPlaying = value.mediaPlaying;
@@ -159,6 +160,7 @@ function checked(value: AppearanceSnapshot): AppearanceSnapshot {
     !finite(value.opacity, 20, 100) || !finite(value.radius, 0, 32) || !color(value.accent) ||
     !finite(value.grayscale, 0, 100) || !finite(value.lightness, 0, 100) ||
     !['默认', '纯色', '纹理', '透明'].includes(value.background) || !color(value.solid) ||
+    !Number.isInteger(value.solidTint) || value.solidTint < 0 || value.solidTint > 3 ||
     typeof value.canvasLiquid !== 'boolean' || !finite(value.canvasBlur, 0, 40) || !finite(value.canvasOpacity, 0, 100) || !color(value.canvasColor) ||
     typeof value.mediaPlaying !== 'boolean' || typeof value.sidebarExpanded !== 'boolean' || typeof value.appearanceExpanded !== 'boolean' ||
     typeof value.codexFace !== 'boolean' ||
@@ -187,6 +189,8 @@ export function decodeAppearancePreferences(raw: string | undefined): Appearance
   if (fieldValue(input, 'materials') === undefined) { value.materials = []; }
   if (fieldValue(input, 'visualStyle') === undefined) { value.visualStyle = 'flat'; }
   if (fieldValue(input, 'styleDepth') === undefined) { value.styleDepth = 1; }
+  // Historic presets and custom colors shared the same hex field.
+  if (fieldValue(input, 'solidTint') === undefined) { value.solidTint = 0; }
   if (fieldValue(input, 'canvasColor') === undefined) { value.canvasColor = ''; }
   const textureRaw = fieldValue(input, 'texture');
   if (textureRaw === undefined) { value.texture = null; }

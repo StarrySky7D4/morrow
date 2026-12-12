@@ -47,6 +47,7 @@ vm.runInNewContext(compile(motionMethods, motionFile), { exports: motion, ...app
   curves: { cubicBezierCurve(...controls) { assert.deepEqual(controls, [.645, .045, .355, 1]); return { interpolate: t => t }; } } });
 const methods = ['themePalette', 'themeOverridesMaterials', 'surfaceShadow', 'surfaceHighlight', 'depthFor', 'material', 'modeFor', 'round', 'surface',
   'surfaceRadius', 'previewRadius', 'compassPreviewFor', 'tone', 'baseColor', 'ink',
+  'solidTintColor', 'selectedSolidTint', 'chooseSolidTint', 'colorTargetAvailable',
   'muted', 'accent', 'line', 'glassEdge', 'glassBorder', 'targetGlassBorder', 'materialBlur', 'backdropRadius', 'gradient',
   'materialGradient', 'hasLiquidRim', 'rimHitTest',
   'liquidMotionEnabled', 'appearancePaneActive', 'appearanceSurfaceId', 'dialogGradient', 'canvasBackgroundColorValue',
@@ -121,6 +122,48 @@ test('the floating footer is clear until its own material is enabled', () => {
 
   custom.enabled = false;
   assert.deepEqual(plain(p.glassPaintTarget('panel:footer')), bare);
+});
+
+test('solid presets track light and dark, with follow theme using the active background', () => {
+  const { p } = page();
+  p.canvasBackground = '纯色';
+  p.themeColor = '#4F3BA8';
+  const presets = [['#E5DEF0', '#DDE9E2', '#F0E3D8'], ['#282437', '#20322D', '#342923']];
+  for (const dark of [false, true]) {
+    p.dark = dark;
+    p.theme = dark ? '深色' : '白色';
+    const colors = [p.baseColor(), ...presets[Number(dark)]];
+    colors.forEach((color, index) => {
+      p.solidTint = index;
+      assert.equal(p.canvasBackgroundColorValue(), color);
+      assert.equal(p.selectedSolidTint(index), true);
+      assert.equal(p.selectedSolidTint((index + 1) % 4), false);
+    });
+  }
+  p.canvasBackground = '默认';
+  assert.equal(p.canvasBackgroundColorValue(), p.baseColor());
+});
+
+test('a custom swatch keeps its exact RGB until an active solid preset is chosen', () => {
+  const { p } = page();
+  const writes = [];
+  Object.assign(p, { dark: true, canvasBackground: '纯色', solid: '#DDE9E2', solidTint: 2,
+    settingsPaneVisible: false, textureMotionReduced: true, persistAppearance() { writes.push([this.solid, this.solidTint]); } });
+  assert.equal(p.selectedSolidTint(2), false);
+  assert.equal(p.canvasBackgroundColorValue(), '#DDE9E2');
+  p.chooseSolidTint(2, true);
+  p.colorCompass = { target: 'solid' };
+  p.chooseSolidTint(2, false);
+  assert.deepEqual(writes, []);
+  p.colorCompass = undefined;
+  p.chooseSolidTint(2, false);
+  p.chooseSolidTint(2, false);
+  assert.equal(p.canvasBackgroundColorValue(), '#20322D');
+  p.chooseSolidTint(0, false);
+  assert.equal(p.canvasBackgroundColorValue(), p.baseColor());
+  p.canvasBackground = '纹理';
+  p.chooseSolidTint(1, false);
+  assert.deepEqual(writes, [['', 2], ['', 0]]);
 });
 
 test('theme plugin tokens follow light and dark while material override is independently reversible', () => {

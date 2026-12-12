@@ -6,7 +6,7 @@ const cache = new Map();
 function load(name) {
   if (name === '@kit.ArkTS') return { url: { URL: { parseURL: address => new URL(address) } } };
   if (cache.has(name)) return cache.get(name);
-  assert.ok(['Appearance', 'AppearancePreferences', 'TextureSource', 'WorkspaceTips', 'UiStrings', 'UiLocale'].includes(name));
+  assert.ok(['Appearance', 'AppearancePreferences', 'LibraryAppearance', 'TextureSource', 'WorkspaceTips', 'UiStrings', 'UiLocale'].includes(name));
   const file = path.resolve(__dirname, '../entry/src/main/ets/model/' + name + '.ets'), exports = {};
   const compiled = ts.transpileModule(fs.readFileSync(file, 'utf8'), { fileName: file, reportDiagnostics: true,
     compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS } });
@@ -36,4 +36,5 @@ function fixture(options = {}) {
     changed() { notices.push({ owner: owner.epoch, view: plain(model.view()) }); if (options.changed) options.changed(model); } });
   return { model, port, backend, calls, notices, owner, counts: () => ({ reads, puts, flushes }) };
 }
-module.exports = { ...appearance, ...preferences, ...load('TextureSource'), ...load('WorkspaceTips'), snapshot, material, plain, deferred, tick, fixture };
+module.exports = { ...appearance, ...preferences, ...load('LibraryAppearance'), ...load('TextureSource'), ...load('WorkspaceTips'),
+  snapshot, material, plain, deferred, tick, fixture };

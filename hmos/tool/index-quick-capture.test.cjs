@@ -10,7 +10,7 @@ function workbench(t, section, options = {}) {
   h.enableActualLifecycle();
   Object.assign(h.page, {
     editorOpen: false, editorDraft: undefined, editorViewVisible: false, editorViewRevoked: true,
-    section, filter: '有待办', search: 'old query', capture: '', captureComposing: false,
+    section, filter: '有待办', search: 'old query', sort: '标题', libraryScope: 'library-a', capture: '', captureComposing: false,
     captureEpoch: 0, quickCapturePhase: '', settingsOpen: false, musicView: { lyricsOpen: false },
     loadImports: async () => true
   });
@@ -21,6 +21,116 @@ function workbench(t, section, options = {}) {
 function requests(h, action) {
   return h.nativeCalls.map(wire => JSON.parse(wire)).filter(request => request.action === action);
 }
+
+function mountedCreation(h, proposal) {
+  const page = h.page;
+  assert.equal(page.newCard(undefined, proposal, proposal ? 'Reviewed proposal' : ''), true);
+  page.editorLeaseMounted(page.editorViewOwner);
+  if (!proposal) h.adopt('title', 'A brand new card');
+}
+
+test('confirmed creation from the editor or a reviewed Codex proposal clears only the opening search and filter', async t => {
+  for (const proposal of [undefined, { body: 'A proposed note', todos: [] }]) {
+    const h = workbench(t, '进行中'), page = h.page;
+    page.filter = '已完成';
+    page.captureChanged('Separate quick note');
+    mountedCreation(h, proposal);
+    const issued = deferred(), receipt = deferred();
+    h.setIntercept(async (wire, request, route) => {
+      if (request.action === 'editor_intent_close') { issued.resolve(); await receipt.promise; }
+      return route();
+    });
+    const saving = page.save();
+    await issued.promise;
+    assert.equal(page.search, 'old query');
+    assert.equal(page.filter, '已完成');
+    receipt.resolve();
+    await saving;
+    assert.equal(requests(h, 'editor_save').length, 1);
+    assert.equal(page.businessSession.phase, 'closed', page.message);
+    assert.equal(page.editorOpen, false);
+    assert.equal(page.search, '');
+    assert.equal(page.filter, '全部');
+    assert.equal(page.section, '进行中');
+    assert.equal(page.sort, '标题');
+    assert.equal(page.capture, 'Separate quick note');
+    assert.equal(page.creationQuery, undefined);
+  }
+});
+
+test('a failed title check and an uncertain new-card save keep the opening search and filter intact', async t => {
+  const h = workbench(t, '概览'), page = h.page;
+  assert.equal(page.newCard(), true);
+  page.editorLeaseMounted(page.editorViewOwner);
+  await page.save();
+  assert.equal(requests(h, 'editor_save').length, 0);
+  assert.equal(page.filter, '有待办');
+  assert.equal(page.search, 'old query');
+  h.adopt('title', 'Pending save');
+  h.setIntercept((wire, request, route) => request.action === 'editor_save'
+    ? { ok: false, error: 'missing reply', effect: 'unknown', receipt_revision: '' } : route());
+  await page.save();
+  assert.equal(page.businessSession.businessUnknown, true);
+  assert.equal(page.editorOpen, true);
+  assert.equal(page.search, 'old query');
+  assert.equal(page.filter, '有待办');
+});
+
+test('new-card completion preserves a newer search, composition, changed filter, navigation or library', async t => {
+  for (const change of ['search', 'compose', 'filter', 'section', 'library']) {
+    const h = workbench(t, '概览'), page = h.page;
+    mountedCreation(h);
+    h.setIntercept((wire, request, route) => {
+      if (request.action === 'editor_save') {
+        if (change === 'search') {
+          page.workspaceSearchChanged('another query');
+          page.workspaceSearchChanged('old query');
+        } else if (change === 'compose') {
+          page.workspaceSearchChanged('old query', { value: 'xiang', offset: 0 });
+        } else if (change === 'library') {
+          page.libraryScope = 'library-b';
+        } else {
+          const original = page[change];
+          page[change] = change === 'filter' ? '含附件' : '灵感';
+          page.workspaceSelectionChanged();
+          page[change] = original;
+          page.workspaceSelectionChanged();
+        }
+      }
+      return route();
+    });
+    await page.save();
+    assert.equal(page.businessSession.phase, 'closed', page.message);
+    assert.equal(page.filter, '有待办', change);
+    assert.equal(page.search, 'old query', change);
+    if (change === 'compose') assert.equal(page.searchComposing, true);
+  }
+});
+
+test('returning through the draft journal and editing existing cards do not reset a workspace query', async t => {
+  const h = workbench(t, '概览'), page = h.page;
+  mountedCreation(h);
+  const draft = page.editorDraft;
+  await page.keepDraftAndClose();
+  assert.equal(page.editorOpen, false);
+  assert.equal(page.filter, '有待办');
+  assert.equal(page.search, 'old query');
+  page.restoreDraft(JSON.parse(JSON.stringify(draft.confirmed)));
+  page.editorLeaseMounted(page.editorViewOwner);
+  await page.save();
+  assert.equal(page.businessSession.phase, 'closed', page.message);
+  assert.equal(page.filter, '有待办');
+  assert.equal(page.search, 'old query');
+
+  const edit = harness({ mode: 'edit' });
+  t.after(() => edit.dispose());
+  edit.enableActualLifecycle();
+  Object.assign(edit.page, { section: '概览', filter: '含附件', search: 'same card' });
+  await edit.page.save();
+  assert.equal(edit.page.businessSession.phase, 'closed', edit.page.message);
+  assert.equal(edit.page.search, 'same card');
+  assert.equal(edit.page.filter, '含附件');
+});
 
 async function mountedCapture(h, input) {
   h.page.captureChanged(input);
