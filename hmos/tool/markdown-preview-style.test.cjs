@@ -40,6 +40,42 @@ test('quotes and table bodies use bodyMedium, and only unaligned headers default
   }
 });
 
+test('short tables share the actual reader width, including after resizing a second table', () => {
+  const start = preview.indexOf('  private measureTable(');
+  const end = preview.indexOf('  @Builder', start);
+  assert.ok(start > 0 && end > start);
+  const { Reader } = compile('export class Reader { tableWidths = [];\n' + preview.slice(start, end) + '}', styles);
+  const reader = new Reader();
+  let scale = 1;
+  reader.getUIContext = () => ({ fp2px: size => size * scale * 3, px2vp: px => px / 3 });
+  const table = { rows: [{ cells: Array.from('ABCD', text => ({ runs: [{ text }] })) }] };
+  const width = index => reader.tableWidth(table, 4, reader.tableWidths[index] ?? 0);
+  reader.measureTable(1, { width: 356.9 });
+  reader.measureTable(3, { width: 258 });
+  assert.equal(width(1), 356);
+  assert.equal(width(3), 258);
+  for (const value of [0, -1, NaN, Infinity]) reader.measureTable(3, { width: value });
+  assert.equal(width(3), 258);
+  reader.measureTable(1, { width: 225 });
+  assert.equal(width(1), 237); // 4 × (18 padding + 1 border + 40 text) + 1
+  scale = 1.5;
+  assert.equal(width(3), 317);
+  reader.measureTable(1, { width: 670 });
+  assert.equal(width(1), 670);
+  assert.equal(width(3), 317);
+});
+
+test('an image offer reserves icon and caption room, with merged cells sharing that space', () => {
+  const cell = { runs: [{ text: 'before' }, { image: true }, { text: 'after' }] };
+  const block = { rows: [{ cells: [] }, { cells: [{ runs: [] }, cell] }] };
+  assert.equal(styles.markdownTableWidth(block, 4, 280, 13), 385);
+  assert.equal(styles.markdownTableWidth(block, 4, 468, 13), 468);
+  assert.equal(styles.markdownTableWidth(block, 4, 280, 26), 489);
+  cell.span = 2;
+  assert.equal(styles.markdownTableWidth(block, 4, 280, 13), 280);
+  assert.equal(styles.markdownTableWidth(block, 8, 320, 13), 473);
+});
+
 test('code uses a monospace strut and drops only the fence newline without mutating runs', () => {
   assert.deepEqual(metrics(style('code', 0, 1)), [12, 400, 17.16, .25]);
   const runs = [{ text: '  a\n\n' }, { text: 'b  \n\n' }];
@@ -47,6 +83,34 @@ test('code uses a monospace strut and drops only the fence newline without mutat
   assert.equal(runs[1].text, 'b  \n\n');
   assert.equal(styles.markdownCodeText([{ text: '  x  ' }]), '  x  ');
   assert.equal(styles.markdownCodeText([]), '');
+});
+
+test('fenced language is semantic only, and thematic rules add no extra margins', () => {
+  const start = preview.indexOf('  private Block(');
+  const block = preview.slice(start, preview.indexOf('  @Builder', start))
+    .replace('Row() {', 'Row(() => {')
+    .replace('Column({ space: blockSpacing }) {', 'Column({ space: blockSpacing }, () => {')
+    .replace('Scroll() {', 'Scroll(() => {')
+    .replaceAll('}.', '}).');
+  const texts = [], divider = {}, scroll = {};
+  const record = target => new Proxy(target, {
+    get: (obj, name, self) => value => { obj[name] = value; return self; },
+  });
+  const { Reader } = compile('export class Reader {' + block + '}', {
+    ...styles, blockSpacing: 8, LayoutPolicy: {}, ScrollDirection: { Horizontal: 1 }, BarState: {}, Alignment: {},
+    HorizontalAlign: {}, VerticalAlign: {}, Color: {}, alpha() {}, Divider: () => record(divider),
+    Text: value => { const text = { value }; texts.push(text); return record(text); },
+    Row: children => { children(); return record({}); }, Column: (_, children) => { children(); return record({}); },
+    Scroll: children => { children(); return record(scroll); },
+  });
+  const reader = Object.assign(new Reader(), { ListMarker() {}, listInset: () => 0 });
+  reader.Block({ kind: 'code', language: 'rust', runs: [{ text: '  let a = 1;\n' }] }, 1, 0, 0);
+  assert.deepEqual(texts.map(t => t.value), ['  let a = 1;']);
+  assert.equal(texts[0].accessibilityDescription, 'rust');
+  assert.equal(scroll.scrollable, 1);
+  reader.Block({ kind: 'rule' }, 2, 0, 0);
+  assert.equal(divider.strokeWidth, 5);
+  assert.equal(divider.margin, undefined);
 });
 
 test('code blocks follow live corner changes, including square themes, without rounding quote borders', () => {
@@ -112,6 +176,7 @@ test('Runs keeps one line height across emphasis, inline code, and guarded links
   });
   const { Preview } = compile('export class Preview {' + runs + '}', {
     ...styles, FontStyle: { Normal: 0, Italic: 1 }, TextDecorationType: { Underline: 1, None: 0 },
+    WordBreak: { BREAK_WORD: 'word' },
     Text: children => { children(); return record(text); },
     Span: value => { const span = { value }; spans.push(span); return record(span); },
     ForEach: (items, build) => items.forEach(build),
@@ -123,6 +188,7 @@ test('Runs keeps one line height across emphasis, inline code, and guarded links
   ], style('heading', 2), 'center');
   assert.equal(text.lineHeight, 21 * 1.27);
   assert.equal(text.textAlign, 'center');
+  assert.equal(text.wordBreak, 'word');
   assert.deepEqual(spans.map(span => span.fontWeight), [600, 700, 400, 600, 600]);
   assert.deepEqual([spans[2].fontSize, spans[2].fontFamily, spans[2].fontColor], [12, 'monospace', 'accent']);
   for (const span of spans) span.onClick();

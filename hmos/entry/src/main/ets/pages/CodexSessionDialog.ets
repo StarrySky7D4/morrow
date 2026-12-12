@@ -1,4 +1,5 @@
 import { CodexChat } from '../model/CodexHistory';
+import { uiText } from '../model/UiStrings';
 import { HardwareKeyboard } from './HardwareKeyboard';
 
 export type CodexSessionDialogKind = 'rename' | 'archive' | 'delete';
@@ -30,8 +31,7 @@ export struct CodexSessionDialog {
     if (this.kind === 'delete') { this.deleteTarget = this.selected; }
   }
 
-  private t(zh: string, en: string): string { return this.locale.startsWith('zh') ? zh : en; }
-  private title(chat: CodexChat): string { return chat.title || this.t('新会话', 'New conversation'); }
+  private title(chat: CodexChat): string { return chat.title || uiText('新会话', this.locale); }
 
   private complete(saved: boolean): void {
     if (saved) { this.onClose(); }
@@ -45,17 +45,16 @@ export struct CodexSessionDialog {
 
   @Builder
   Rename() {
-    TextInput({ text: this.name, placeholder: this.t('会话名称', 'Conversation name') })
+    TextInput({ text: this.name, placeholder: uiText('会话名称', this.locale) })
       .id('codex-name-field').fontFamily(this.family).fontSize(14).fontColor(this.ink).width('100%').height(46)
       .enterKeyType(EnterKeyType.Done).defaultFocus(true).enableKeyboardOnFocus(this.openKeyboardOnFocus)
       .customKeyboard(this.openKeyboardOnFocus ? undefined : HardwareKeyboard)
       .onChange((value: string): void => { this.name = value; this.failed = false; })
       .onSubmit((): void => this.submitName())
-    Row({ space: 8 }) {
-      Blank()
-      Button(this.t('取消', 'Cancel'), { type: ButtonType.Normal }).id('codex-session-cancel')
-        .backgroundColor(Color.Transparent).fontColor(this.muted).onClick(() => this.onClose())
-      Button(this.t('保存', 'Save')).id('codex-name-save').backgroundColor(this.accent)
+    Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End }) {
+      Button(uiText('取消', this.locale), { type: ButtonType.Normal }).id('codex-session-cancel')
+        .backgroundColor(Color.Transparent).fontColor(this.muted).margin({ right: 8 }).onClick(() => this.onClose())
+      Button(uiText('保存', this.locale)).id('codex-name-save').backgroundColor(this.accent)
         .enabled(!!this.name.trim()).onClick(() => this.submitName())
     }.width('100%')
   }
@@ -63,17 +62,16 @@ export struct CodexSessionDialog {
   @Builder
   Delete(chat: CodexChat) {
     Scroll() {
-      Text(this.t('将永久删除「{name}」的问答、草稿和引用记录。',
-        'Permanently delete the messages, draft and references for “{name}”.').replace('{name}', (): string => this.title(chat)))
+      Text(uiText('将永久删除「{name}」的问答、草稿和引用记录。', this.locale).replace('{name}', (): string => this.title(chat)))
         .fontFamily(this.family).fontSize(14).fontColor(this.muted).width('100%').wordBreak(WordBreak.BREAK_WORD)
     }.id('codex-delete-scroll').width('100%').constraintSize({ maxHeight: '52%' }).align(Alignment.TopStart).scrollBar(BarState.Auto)
     Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.End }) {
-      Button(this.t('取消', 'Cancel'), { type: ButtonType.Normal }).id('codex-session-cancel')
+      Button(uiText('取消', this.locale), { type: ButtonType.Normal }).id('codex-session-cancel')
         .backgroundColor(Color.Transparent).fontColor(this.muted).margin({ right: 8 }).onClick(() => {
           if (this.kind === 'archive') { this.deleteTarget = undefined; this.failed = false; }
           else { this.onClose(); }
         })
-      Button(this.t('删除会话', 'Delete conversation')).id('codex-confirm-delete').backgroundColor(this.accent)
+      Button(uiText('删除会话', this.locale)).id('codex-confirm-delete').backgroundColor(this.accent)
         .onClick(() => this.complete(this.onDelete(chat.id)))
     }.width('100%')
   }
@@ -87,7 +85,7 @@ export struct CodexSessionDialog {
   @Builder
   Archive() {
     if (this.archived.length === 0) {
-      Text(this.t('暂时没有已归档的会话。', 'No archived conversations.'))
+      Text(uiText('暂时没有已归档的会话。', this.locale))
         .fontFamily(this.family).fontSize(14).fontColor(this.muted)
     } else {
       List({ space: 4 }) {
@@ -98,10 +96,11 @@ export struct CodexSessionDialog {
                 .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
               Button({ type: ButtonType.Normal }) { this.ArchiveIcon(0xf46e, this.accent) }
                 .id('codex-restore:' + chat.id).width(48).height(48).padding(0).borderRadius(24).backgroundColor(Color.Transparent)
-                .accessibilityText(this.t('恢复并打开', 'Restore and open')).onClick(() => this.complete(this.onRestore(chat.id)))
+                .accessibilityText(uiText('恢复并打开', this.locale)).bindTips(uiText('恢复并打开', this.locale))
+                .onClick(() => this.complete(this.onRestore(chat.id)))
               Button({ type: ButtonType.Normal }) { this.ArchiveIcon(0xe1bb, this.muted) }
                 .id('codex-archive-delete:' + chat.id).width(48).height(48).padding(0).borderRadius(24).backgroundColor(Color.Transparent)
-                .accessibilityText(this.t('删除会话', 'Delete conversation'))
+                .accessibilityText(uiText('删除会话', this.locale)).bindTips(uiText('删除会话', this.locale))
                 .onClick(() => { this.deleteTarget = chat; this.failed = false; })
             }.width('100%').constraintSize({ minHeight: 48 })
           }
@@ -110,18 +109,17 @@ export struct CodexSessionDialog {
     }
     Row() {
       Blank()
-      Button(this.t('关闭', 'Close'), { type: ButtonType.Normal }).id('codex-archive-close')
+      Button(uiText('关闭', this.locale), { type: ButtonType.Normal }).id('codex-archive-close')
         .backgroundColor(Color.Transparent).fontColor(this.muted).onClick(() => this.onClose())
     }.width('100%')
   }
 
   build() {
     Column({ space: 14 }) {
-      Text(this.deleteTarget ? this.t('删除此会话？', 'Delete this conversation?') :
-        this.kind === 'rename' ? this.t('重命名会话', 'Rename conversation') : this.t('已归档会话', 'Archived conversations'))
-        .fontFamily(this.family).fontSize(20).fontColor(this.ink).fontWeight(FontWeight.Medium)
+      Text(uiText(this.deleteTarget ? '删除此会话？' : this.kind === 'rename' ? '重命名会话' : '已归档会话', this.locale))
+        .fontFamily(this.family).fontSize(20).fontColor(this.ink).fontWeight(FontWeight.Medium).wordBreak(WordBreak.BREAK_WORD)
       if (this.failed) {
-        Text(this.t('未能保存会话改动，请核对后重试。', 'Could not save the conversation changes.'))
+        Text(uiText('未能保存会话改动，请核对后重试。', this.locale))
           .fontFamily(this.family).fontSize(13).fontColor(this.muted)
       }
       if (this.deleteTarget) { this.Delete(this.deleteTarget); }

@@ -32,7 +32,7 @@ function chromeSource() {
     'promptChanged', 'editPrompt', 'flushDraft', 'initialChanged',
     't', 'message', 'save', 'useCurrentChat', 'createChat', 'selectChat', 'focusNewSessionPrompt', 'releaseNewSessionFocus', 'activityChanged',
     'ConversationHeader', 'referenceChips', 'removeLink', 'References', 'ComposerField', 'modelPickerLabel', 'Compose',
-    'sessionLabel', 'SessionBar', 'build'];
+    'sessionMenu', 'sessionLabel', 'SessionBar', 'build'];
   const bodies = methods.map(name => {
     const member = component.members.find(m => m.name?.text === name);
     const start = member.name.getStart(file);
@@ -92,10 +92,10 @@ function mount(props = {}) {
     globals[name] = arg => record(name, arg);
   }
   for (const name of ['FontWeight', 'Color', 'ButtonType', 'TextOverflow', 'TextAlign', 'HorizontalAlign', 'VerticalAlign',
-    'FlexWrap', 'ItemAlign', 'Alignment', 'BarState', 'MaxLinesMode']) globals[name] = {};
+    'FlexWrap', 'ItemAlign', 'Alignment', 'BarState', 'MaxLinesMode', 'WordBreak']) globals[name] = {};
   vm.runInNewContext(chrome, globals);
   const view = Object.assign(new globals.exports.Chrome(), {
-    locale: 'zh', active: true, alive: true, digest: 'fixture', action: 'ask', cardListRevision: 0,
+    locale: 'zh', active: true, alive: true, digest: 'fixture', action: 'ask', cardListRevision: 0, hasReferenceCards: true,
     catalog: { ready: true, revision: '1', entries: [
       { id: 'codex-assist', version: '1', digest: 'fixture', enabled: true, runnable: true }
     ] },
@@ -146,7 +146,10 @@ test('offline conversations keep their transcript, local drafts and links withou
   for (const id of ['sessions', 'new-session', 'session-menu', 'add-card', 'long-edit', 'prompt']) {
     assert.equal(byId(id).enabled, true);
   }
-  for (const id of ['model-picker', 'actions', 'send']) assert.equal(byId(id).enabled, false);
+  for (const id of ['model-picker', 'send']) assert.equal(byId(id).enabled, false);
+  assert.equal(byId('actions'), undefined);
+  assert.ok(nodes.indexOf(byId('sessions')) < nodes.indexOf(byId('enable')));
+  assert.ok(nodes.indexOf(byId('enable')) < nodes.findIndex(node => node.type === 'CodexTranscript'));
   assert.equal(byId('model-picker').accessibilityText, '选择模型');
   staleAction.action();
   assert.equal(view.action, 'ask');
@@ -167,6 +170,46 @@ test('offline conversations keep their transcript, local drafts and links withou
   assert.equal(view.question, 'only on this device');
   assert.equal(byId('open-reference:one').enabled, true);
   assert.ok(actions.every(action => action[0] === 'save'));
+});
+
+test('the add button follows live card availability and keeps any unavailable linked card removable', () => {
+  const { view, render, byId } = mount({ hasReferenceCards: false, currentCardTitle: () => undefined });
+  assert.equal(byId('add-card'), undefined);
+  view.chat().links = [{ id: 'lost', title: 'Removed' }];
+  render();
+  assert.equal(byId('open-reference:lost').enabled, false);
+  assert.equal(byId('unlink:lost').enabled, true);
+  view.hasReferenceCards = true;
+  render();
+  assert.equal(byId('add-card').enabled, true);
+});
+
+test('a local-only retry is offered for an unsaved result, even when the assistant becomes unavailable', async () => {
+  const { view, byId, render, actions } = mount({ unsavedAnswerChat: 'active',
+    selectedConnection: () => ({ model: 'fixture' }), status: 'CodexHistoryUnavailable' });
+  delete view.sessionMenu;
+  view.workspace.retryAnswer = () => { actions.push('save locally'); return true; };
+  assert.equal(byId('send').enabled, false);
+  await view.confirmSend();
+  assert.equal(view.sessionMenu()[1].enabled, false);
+  assert.equal(view.sessionMenu()[3].enabled, false);
+  const retry = byId('retry-answer');
+  assert.ok(byId('answer-unsaved'));
+  view.active = false;
+  retry.onClick();
+  assert.deepEqual(actions, []);
+  view.active = true;
+  view.catalog.entries = [];
+  render();
+  assert.equal(byId('retry-answer').enabled, true);
+  byId('retry-answer').onClick();
+  assert.deepEqual(actions, ['save locally']);
+  assert.equal(view.status, '');
+  view.unsavedAnswerChat = '';
+  render();
+  assert.equal(byId('retry-answer'), undefined);
+  retry.onClick();
+  assert.deepEqual(actions, ['save locally']);
 });
 
 test('a failed book read retries once without consuming the initial card or subscribing twice', () => {
@@ -284,6 +327,19 @@ test('the compact header uses the Flutter conversation title and a guarded flip 
   view.flushDraft = () => true;
   back.onClick();
   assert.deepEqual(actions, ['connect', 'back']);
+});
+
+test('long conversation titles can wrap inside the rail without shrinking its three controls', () => {
+  for (const locale of ['de', 'fr', 'es', 'pt', 'ru', 'en']) {
+    const { byId } = mount({ locale, openKeyboardOnFocus: false });
+    const title = byId('title');
+    assert.ok(title.value.includes('Codex'));
+    assert.equal(title.bindTips, title.value);
+    assert.deepEqual([title.layoutWeight, title.minFontSize, title.maxFontSize, title.maxLines], [1, 13, 16, 2]);
+    for (const id of ['soft-keyboard', 'connection', 'close']) {
+      assert.deepEqual([byId(id).width, byId(id).height], [48, 48]);
+    }
+  }
 });
 
 test('wide keyboard control clears focus and updates the icon and label together', () => {

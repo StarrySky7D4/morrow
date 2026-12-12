@@ -1,4 +1,5 @@
 import { InputAppearance, defaultInputAppearance } from '../model/Appearance';
+import { uiText } from '../model/UiStrings';
 import { StyledInputFrame } from './StyledInputFrame';
 import { HardwareKeyboard } from './HardwareKeyboard';
 
@@ -24,8 +25,6 @@ export struct CodexMessageDialog {
 
   aboutToAppear(): void { this.draft = this.text; }
 
-  private t(zh: string, en: string): string { return this.locale.startsWith('zh') ? zh : en; }
-
   private editDraft(text: string, preview?: PreviewText): void {
     this.composing = !!preview?.value.length;
     if (!this.composing && this.draft !== text) {
@@ -37,7 +36,7 @@ export struct CodexMessageDialog {
 
   @Builder
   private messageInput() {
-    TextArea({ text: this.draft, placeholder: this.t('输入问题…', 'Ask a question…') })
+    TextArea({ text: this.draft, placeholder: uiText('输入问题…', this.locale) })
       .id('codex-long-field').defaultFocus(true).enableKeyboardOnFocus(this.openKeyboardOnFocus).width('100%').height('100%')
       .customKeyboard(this.openKeyboardOnFocus ? undefined : HardwareKeyboard)
       .fontFamily(this.family).fontSize(15).fontColor(this.ink).placeholderColor(this.muted).textAlign(TextAlign.Start)
@@ -47,17 +46,21 @@ export struct CodexMessageDialog {
   }
 
   build() {
-    Column({ space: 12 }) {
-      Row({ space: 12 }) {
-        Text(this.edit ? this.t('编辑长文', 'Edit long message') : this.t('完整问题', 'Full question'))
-          .fontFamily(this.family).fontSize(17).fontWeight(FontWeight.Medium).fontColor(this.ink).layoutWeight(1)
-        Button(this.t('完成', 'Done'), { type: ButtonType.Normal }).id('codex-long-close').fontSize(13).height(38)
-          .fontColor(this.accent).backgroundColor(Color.Transparent).enabled(!this.composing)
-          .onClick(() => { this.saveFailed = !this.onDone(); })
+    Column() {
+      Row() {
+        Text(uiText(this.edit ? '编辑长文' : '完整问题', this.locale)).id('codex-long-title')
+          .fontFamily(this.family).fontSize(16).lineHeight(24).fontWeight(FontWeight.Medium).fontColor(this.ink).layoutWeight(1)
+        Button({ type: ButtonType.Normal }) {
+          Text(String.fromCodePoint(0xe156)).fontFamily('MorrowIcons').fontSize(24).fontColor(this.ink)
+            .width(24).height(24).textAlign(TextAlign.Center).accessibilityLevel('no')
+        }.id('codex-long-close').width(48).height(48).padding(0).borderRadius(24)
+          .accessibilityText(uiText('完成', this.locale)).bindTips(uiText('完成', this.locale))
+          .backgroundColor(Color.Transparent).enabled(!this.composing)
+          .onClick(() => { if (!this.composing) { this.saveFailed = !this.onDone(); } })
       }.width('100%')
       if (this.saveFailed) {
-        Text(this.t('草稿未能保存，请重试。', 'Could not save the draft. Try again.'))
-          .fontFamily(this.family).fontSize(13).fontColor(this.muted).width('100%')
+        Text(uiText('草稿未能保存，请重试。', this.locale)).id('codex-long-save-failed')
+          .fontFamily(this.family).fontSize(13).fontColor(this.muted).width('100%').margin({ bottom: 8 })
       }
       if (this.edit) {
         StyledInputFrame({ theme: this.inputTheme, focused: this.focused,
@@ -68,7 +71,7 @@ export struct CodexMessageDialog {
             .fontColor(this.ink).width('100%').wordBreak(WordBreak.BREAK_WORD).copyOption(CopyOptions.LocalDevice)
         }.id('codex-long-scroll').width('100%').layoutWeight(1).align(Alignment.TopStart).scrollBar(BarState.Auto)
       }
-    }.width('92%').height('76%').constraintSize({ maxWidth: 860, maxHeight: 650 }).padding(18)
+    }.width('calc(100% - 80vp)').height('calc(100% - 48vp)').constraintSize({ maxWidth: 860, maxHeight: 650 }).padding(18)
       .alignItems(HorizontalAlign.Start).backgroundColor(this.surface).borderRadius(24).id('codex-long-dialog')
   }
 }

@@ -5,6 +5,8 @@ const { readFileSync } = require('node:fs');
 const { resolve } = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+const { actualStrings, locales, uiPath } = require('./task-decision-i18n.cjs');
+const { uiText, messages } = actualStrings();
 const ts = require(process.env.HMOS_TYPESCRIPT ||
   'C:/Program Files/Huawei/DevEco Studio/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript');
 
@@ -40,11 +42,11 @@ const code = ts.transpileModule('export class Dialog {\n' + methods('CodexSessio
 assert.deepEqual(code.diagnostics, []);
 
 const long = '🎧 $& $1 {name} ' + 'x'.repeat(4096);
-function mount(locale = 'zh', kind = 'archive') {
+function mount(locale = 'zh', kind = 'archive', empty = false) {
   const nodes = [], changes = [];
   let parent, view;
   const env = {
-    exports: {}, ForEach: (items, draw) => items.forEach(draw),
+    exports: {}, uiText, ForEach: (items, draw) => items.forEach(draw),
     CodexSessionDialog: props => Object.assign(new env.exports.Dialog(), props),
     CustomDialogController: class {
       constructor(options) { view = options.builder; }
@@ -54,10 +56,10 @@ function mount(locale = 'zh', kind = 'archive') {
     changeCodexSession: (journal, id, action) => { changes.push([id, action]); return journal; }
   };
   for (const name of ['Color', 'ButtonType', 'TextAlign', 'TextOverflow', 'HorizontalAlign',
-    'FontWeight', 'BarState', 'DialogAlignment', 'Alignment', 'WordBreak', 'FlexWrap', 'FlexAlign']) {
+    'FontWeight', 'BarState', 'DialogAlignment', 'Alignment', 'WordBreak', 'FlexWrap', 'FlexAlign', 'EnterKeyType']) {
     env[name] = new Proxy({}, { get: (_, key) => key });
   }
-  for (const type of [...containers, 'Text', 'Blank']) env[type] = value => {
+  for (const type of [...containers, 'Text', 'TextInput', 'Blank']) env[type] = value => {
     const node = { type, value, parent };
     nodes.push(node);
     const chain = new Proxy({}, { get: (_, key) => arg => {
@@ -72,13 +74,82 @@ function mount(locale = 'zh', kind = 'archive') {
     active: true, locale, family: 'custom', ink: '#111111', accent: '#227755', muted: '#444444',
     journal: { current: 'current', chats: [{ id: 'current', title: long }, { id: 'a', title: '', archived: true },
       { id: 'b', title: long, archived: true }] },
-    useSystemKeyboard: () => true, flushDraft: () => true, save: () => true
+    useSystemKeyboard: () => true, flushDraft: () => true, save: () => true,
+    renameSession: (id, name) => { changes.push([id, name]); return true; }
   });
+  if (empty) host.journal.chats.splice(1);
   host.openSessionDialog(kind, 'current');
   const render = () => { nodes.length = 0; view.build(); };
   render();
   return { nodes, changes, host, render, byId: id => nodes.find(n => n.id === 'codex-' + id) };
 }
+
+test('conversation translations regenerate without an external ARB checkout and preserve placeholders', () => {
+  const file = resolve(__dirname, 'generate-ui-strings.cjs');
+  let result;
+  const fs = {
+    readFileSync: () => '{}',
+    writeFileSync(target, value) { assert.equal(target, uiPath); result = value; },
+  };
+  const context = {
+    __dirname, process: { argv: [], env: {} },
+    require: id => id === 'node:fs' ? fs : require(id),
+  };
+  vm.runInNewContext(readFileSync(file, 'utf8') + '\nthis.keys = Object.keys(codexConversations);', context);
+  const generated = JSON.parse(result.slice(result.indexOf('= {') + 2, result.lastIndexOf('};') + 1));
+  for (const key of ['编辑长文', '存为新卡', '搜索要引用的卡片', '已归档会话', '重试加载问答',
+    '草稿未能保存，请重试。', '回答尚未保存，关闭资料库前请重试。']) assert.ok(context.keys.includes(key));
+  for (const key of context.keys) {
+    assert.equal(uiText(key, 'zh'), key);
+    for (const locale of locales.filter(id => id !== 'zh')) {
+      const label = messages[locale][key];
+      assert.ok(label?.trim(), locale + '/' + key);
+      assert.equal(label, generated[locale][key]);
+      assert.deepEqual(label.match(/\{\w+\}/g), key.match(/\{\w+\}/g));
+      if (locale !== 'ja') assert.doesNotMatch(label, /[\u4e00-\u9fff]/);
+    }
+  }
+});
+
+for (const locale of locales) test(locale + ' sessions localize rename, archive and deletion without translating user input', () => {
+  const t = key => uiText(key, locale);
+  const rename = mount(locale, 'rename');
+  assert.equal(rename.nodes.find(n => n.type === 'Text').value, t('重命名会话'));
+  const input = rename.byId('name-field');
+  assert.equal(input.value.placeholder, t('会话名称'));
+  assert.equal(input.value.text, long);
+  assert.equal(rename.byId('session-cancel').value, t('取消'));
+  assert.equal(rename.byId('name-save').value, t('保存'));
+  assert.equal(rename.byId('name-save').parent.value.wrap, 'Wrap');
+  input.onChange('  ');
+  rename.render();
+  assert.equal(rename.byId('name-save').enabled, false);
+  rename.byId('name-field').onChange('  新会话  ');
+  rename.byId('name-field').onSubmit();
+  assert.deepEqual(rename.changes, [['current', '新会话']]);
+
+  const archive = mount(locale);
+  assert.ok(archive.nodes.some(n => n.value === t('已归档会话')));
+  assert.ok(archive.nodes.some(n => n.value === t('新会话')));
+  assert.equal(archive.byId('archive-close').value, t('关闭'));
+  for (const [id, key] of [['restore:b', '恢复并打开'], ['archive-delete:b', '删除会话']]) {
+    const button = archive.byId(id);
+    assert.equal(button.accessibilityText, t(key));
+    assert.equal(button.bindTips, t(key));
+  }
+  archive.byId('archive-delete:b').onClick();
+  archive.render();
+  assert.ok(archive.nodes.some(n => n.value === t('删除此会话？')));
+  const confirmation = archive.nodes.find(n => n.parent === archive.byId('delete-scroll'));
+  assert.equal(confirmation.value, t('将永久删除「{name}」的问答、草稿和引用记录。').replace('{name}', () => long));
+  assert.equal(archive.byId('confirm-delete').value, t('删除会话'));
+  archive.host.unsavedAnswerChat = 'b';
+  archive.byId('confirm-delete').onClick();
+  archive.render();
+  assert.ok(archive.nodes.some(n => n.value === t('未能保存会话改动，请核对后重试。')));
+  assert.deepEqual(archive.changes, []);
+  assert.ok(mount(locale, 'archive', true).nodes.some(n => n.value === t('暂时没有已归档的会话。')));
+});
 
 for (const locale of ['zh-CN', 'en']) test(locale + ' archive has two fixed icon targets beside a flexible title', () => {
   const { byId, nodes, changes, host } = mount(locale);

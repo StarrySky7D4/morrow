@@ -8,6 +8,7 @@ export interface CodexWorkspaceView {
   runningChat: string;
   preview: string;
   saveFailed: boolean;
+  unsavedAnswerChat: string;
 }
 
 export interface CodexWorkspaceRequest {
@@ -34,6 +35,7 @@ export class CodexWorkspace {
   private runningChat: string = '';
   private preview: string = '';
   private saveFailed: boolean = false;
+  private unsavedAnswerChat: string = '';
   private disposed: boolean = false;
 
   constructor(history: CodexHistory, makeTransport: () => PluginWorkbench, available: () => boolean) {
@@ -51,7 +53,8 @@ export class CodexWorkspace {
   }
 
   private view(journal: CodexJournal): CodexWorkspaceView {
-    return { journal, runningChat: this.runningChat, preview: this.preview, saveFailed: this.saveFailed };
+    return { journal, runningChat: this.runningChat, preview: this.preview, saveFailed: this.saveFailed,
+      unsavedAnswerChat: this.unsavedAnswerChat };
   }
 
   private publish(): void {
@@ -60,17 +63,38 @@ export class CodexWorkspace {
     this.listeners.forEach((listener: WorkspaceListener): void => { listener(view); });
   }
 
-  private persist(value: CodexJournal): void {
+  private persist(value: CodexJournal, finalChat: string = ''): void {
     if (this.disposed || !this.journal) { throw new Error('CodexHistoryUnavailable'); }
+    if (this.unsavedAnswerChat) {
+      // Metadata edits retain the transcript array. A stale panel or deletion
+      // must not replace an answer that has never reached the history index.
+      const id = this.unsavedAnswerChat;
+      const turns = this.journal.chats.find((chat: CodexChat): boolean => chat.id === id)?.turns;
+      if (!turns || value.chats.find((chat: CodexChat): boolean => chat.id === id)?.turns !== turns) {
+        throw new Error('CodexHistoryUnavailable');
+      }
+    }
     try {
       this.history.save(value);
       this.journal = value;
       this.saveFailed = false;
+      this.unsavedAnswerChat = '';
     } catch (_) {
       this.saveFailed = true;
-      this.publish();
+      if (finalChat) {
+        // The run has already ended. Keep its exact result for this library,
+        // then publish once execute() has also cleared the running indicator.
+        this.journal = value;
+        this.unsavedAnswerChat = finalChat;
+      } else { this.publish(); }
       throw new Error('CodexHistoryUnavailable');
     }
+  }
+
+  retryAnswer(): boolean {
+    if (this.disposed || this.runner || !this.unsavedAnswerChat || !this.journal) { return false; }
+    try { this.save(this.journal); return true; }
+    catch (_) { return false; }
   }
 
   save(value: CodexJournal): void {
@@ -92,7 +116,8 @@ export class CodexWorkspace {
 
   start(request: CodexWorkspaceRequest): boolean {
     const journal = this.journal;
-    if (!journal || this.disposed || this.runner || !this.available() || journal.current !== request.chatId) { return false; }
+    if (!journal || this.disposed || this.runner || this.unsavedAnswerChat || !this.available() ||
+      journal.current !== request.chatId) { return false; }
     const chat = journal.chats.find((entry: CodexChat): boolean => entry.id === request.chatId);
     const history = chat?.turns;
     if (!chat || chat.archived || !history || request.turn.number !== history.length + 1 ||
@@ -157,8 +182,9 @@ export class CodexWorkspace {
     try {
       this.persist({ version: journal.version, current: journal.current, connection: journal.connection,
         chats: journal.chats.map((entry: CodexChat): CodexChat =>
-          entry === chat ? updateCodexChat(entry, { turns: turns.slice(0, -1).concat(turn) }) : entry) });
-    } catch (_) { /* Keep the last confirmed journal and its write error. */ }
+          entry === chat ? updateCodexChat(entry, { turns: turns.slice(0, -1).concat(turn) }) : entry) },
+        state === 'sending' ? '' : chat.id);
+    } catch (_) { /* persist keeps the write error and any final result. */ }
   }
 
   stop(): void { this.runner?.stop(); }

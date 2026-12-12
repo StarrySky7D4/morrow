@@ -61,6 +61,7 @@ export struct CodexAssistant {
   @Prop @Watch('activityChanged') active: boolean = false;
   @Prop @Watch('initialChanged') initial: CodexLinkRequest | null = null;
   @Prop cardListRevision: number = 0;
+  @Prop hasReferenceCards: boolean = false;
   @Prop ink: string = '#302D43';
   @Prop muted: string = '#6C667A';
   @Prop accent: string = '#7662BA';
@@ -104,6 +105,7 @@ export struct CodexAssistant {
   @State private focusedInput: string = '';
   @State private preview: string = '';
   @State private workspaceSaveFailed: boolean = false;
+  @State private unsavedAnswerChat: string = '';
   private library?: PluginWorkbench;
   private unsubscribeWorkspace?: () => void;
   private historyRead: number = 0;
@@ -168,6 +170,7 @@ export struct CodexAssistant {
         this.runningChat = view.runningChat;
         this.preview = view.preview;
         this.workspaceSaveFailed = view.saveFailed;
+        this.unsavedAnswerChat = view.unsavedAnswerChat;
       });
       this.useCurrentChat();
       this.initialChanged();
@@ -490,7 +493,8 @@ export struct CodexAssistant {
   }
 
   private changeSession(id: string, change: CodexSessionChange): boolean {
-    if (!this.canEditSessions() || !this.journal || id === this.runningChat || !this.flushDraft()) { return false; }
+    if (!this.canEditSessions() || !this.journal || id === this.runningChat ||
+      (id === this.unsavedAnswerChat && change !== 'restore') || !this.flushDraft()) { return false; }
     const current = this.journal.current;
     const next = changeCodexSession(this.journal, id, change);
     if (!next || !this.save(next)) { return false; }
@@ -501,18 +505,19 @@ export struct CodexAssistant {
   private sessionMenu(): MenuElement[] {
     const id = this.chat()?.id ?? '';
     return [
-      { value: this.t('重命名', 'Rename'), action: () => this.openSessionDialog('rename', id) },
-      { value: this.t('归档', 'Archive'), enabled: id !== this.runningChat,
+      { value: uiText('重命名', this.locale), action: () => this.openSessionDialog('rename', id) },
+      { value: uiText('归档', this.locale), enabled: id !== this.runningChat && id !== this.unsavedAnswerChat,
         action: () => { if (this.journal?.current === id) { this.changeSession(id, 'archive'); } } },
-      { value: this.t('已归档会话', 'Archived conversations'), action: () => this.openSessionDialog('archive', id) },
-      { value: this.t('删除会话', 'Delete conversation'), enabled: id !== this.runningChat,
+      { value: uiText('已归档会话', this.locale), action: () => this.openSessionDialog('archive', id) },
+      { value: uiText('删除会话', this.locale), enabled: id !== this.runningChat && id !== this.unsavedAnswerChat,
         action: () => this.openSessionDialog('delete', id) }
     ];
   }
 
   private openSessionDialog(kind: CodexSessionDialogKind, id: string): void {
     const chat = this.chat();
-    if (!this.canEditSessions() || !chat || chat.id !== id || (kind === 'delete' && id === this.runningChat) ||
+    if (!this.canEditSessions() || !chat || chat.id !== id ||
+      (kind === 'delete' && (id === this.runningChat || id === this.unsavedAnswerChat)) ||
       this.sessionDialog || this.messageDialog) { return; }
     const dialog = new CustomDialogController({
       builder: CodexSessionDialog({ kind, selected: chat, openKeyboardOnFocus: this.useSystemKeyboard(),
@@ -663,7 +668,7 @@ export struct CodexAssistant {
       return;
     }
     if (this.alive && this.active) {
-      this.getUIContext().getPromptAction().showToast({ message: this.t('回答已复制', 'Answer copied') });
+      this.getUIContext().getPromptAction().showToast({ message: uiText('回答已复制', this.locale) });
     }
   }
 
@@ -768,7 +773,7 @@ export struct CodexAssistant {
     const chat = this.chat();
     const connection = this.selectedConnection();
     return this.active && this.alive && !this.requestBusy() && !this.pendingReview && !this.promptComposing && !this.messageOpen &&
-      !this.readingReference && !this.reviewingReferences &&
+      !this.readingReference && !this.reviewingReferences && !this.unsavedAnswerChat &&
       !!chat?.turns && !!this.assistant() && !!connection && !!this.connectionEndpoint(connection) &&
       canAskCodex(this.action, chat.links.length, this.prompt());
   }
@@ -829,7 +834,7 @@ export struct CodexAssistant {
     const current = (): boolean => this.active && this.alive && this.chat() === review.chat &&
       !this.promptComposing && this.prompt() === review.turn.question && this.action === review.turn.action &&
       sameConnection(this.selectedConnection(), review.connection);
-    if (!current() || this.requestBusy() || !this.assistant() || !workspace || !this.library) { return; }
+    if (!current() || this.requestBusy() || this.unsavedAnswerChat || !this.assistant() || !workspace || !this.library) { return; }
     this.busy = true;
     this.status = '';
     const turn = review.turn;
@@ -875,16 +880,16 @@ export struct CodexAssistant {
 
   private message(error: string): string {
     switch (error) {
-      case 'CodexHistoryUnavailable': return this.t('会话记录未能读取或保存。', 'The conversation could not be read or saved.');
-      case 'CodexTurnsUnavailable': return this.t('此会话的问答加载失败。', 'The messages for this conversation could not be loaded.');
-      case 'CodexCopyFailed': return this.t('未能复制回答。', 'Could not copy the answer.');
+      case 'CodexHistoryUnavailable': return uiText('会话记录未能读取或保存。', this.locale);
+      case 'CodexTurnsUnavailable': return uiText('此会话的问答加载失败。', this.locale);
+      case 'CodexCopyFailed': return uiText('未能复制回答。', this.locale);
       case 'CodexInvalidConnection': return this.t('请检查模型名称和请求路径。', 'Check the model name and request path.');
       case 'CodexReferenceChanged': return this.t('卡片在确认后更新，请再次发送以核对当前版本。', 'A card changed after confirmation. Review its current version by sending again.');
-      case 'CodexReferenceUnavailable': return this.t('无法读取所选卡片，请重新选择。', 'Could not read the selected card. Choose a card again.');
+      case 'CodexReferenceUnavailable': return uiText('无法读取所选卡片，请重新选择。', this.locale);
       case 'CodexOriginalChanged': return this.t('原卡片已更新。请用当前版本重新生成建议，或存为新卡。', 'The original card changed. Generate a suggestion from its current version or save this as a new card.');
       case 'CodexOriginalHasDraft': return this.t('原卡片已有编辑草稿。请从草稿列表继续编辑，或将建议存为新卡。', 'The original card already has a draft. Resume it from Drafts or save this suggestion as a new card.');
       case 'CodexDraftUnavailable': return this.t('当前无法打开编辑草稿。请完成正在进行的编辑后重试。', 'Could not open the draft. Finish the current edit and try again.');
-      case 'CodexReferenceLimit': return this.t('一次会话最多引用 16 张卡片。', 'A conversation can link up to 16 cards.');
+      case 'CodexReferenceLimit': return uiText('一次会话最多引用 16 张卡片。', this.locale);
       case 'CodexConnectionChanged': return this.t('模型端点已变更，请重新选择。', 'The model endpoint changed. Select it again.');
       case 'CodexIncompleteResponse': return this.t('未收到完整回答。', 'The answer was incomplete.');
       case 'CodexStopped': return this.t('已停止本次请求。', 'This request was stopped.');
@@ -898,7 +903,7 @@ export struct CodexAssistant {
 
   @Builder
   private ReferenceSearchInput() {
-    TextInput({ text: this.search, placeholder: this.t('搜索要引用的卡片', 'Find a card to link') }).id('codex-find-card')
+    TextInput({ text: this.search, placeholder: uiText('搜索要引用的卡片', this.locale) }).id('codex-find-card')
       .fontFamily(this.family).fontSize(12).fontColor(this.ink).placeholderColor(this.muted).backgroundColor(Color.Transparent)
       .enableKeyboardOnFocus(this.useSystemKeyboard())
       .customKeyboard(this.useSystemKeyboard() ? undefined : HardwareKeyboard)
@@ -918,7 +923,7 @@ export struct CodexAssistant {
         }
       }.width('100%')
       if (this.referenceCount === 0) {
-        Text(this.t('没有可添加的卡片。', 'No matching cards to add.')).fontSize(12).fontColor(this.muted)
+        Text(uiText('没有可添加的卡片。', this.locale)).fontSize(12).fontColor(this.muted)
       } else {
         List({ scroller: this.referenceScroller }) {
           LazyForEach(this.references, (choice: CodexReferenceChoice) => {
@@ -946,7 +951,8 @@ export struct CodexAssistant {
     Row() {
       this.ComposerIcon(0xf0b0, 19, this.ink)
       Text(uiText('Codex 对话', this.locale)).fontFamily(this.family).fontSize(16).fontWeight(FontWeight.Medium)
-        .fontColor(this.ink).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+        .fontColor(this.ink).minFontSize(13).maxFontSize(16).maxLines(2).wordBreak(WordBreak.BREAK_WORD)
+        .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1).bindTips(uiText('Codex 对话', this.locale))
         .margin({ left: 6 }).id('codex-title')
       if (!this.openKeyboardOnFocus) {
         Button({ type: ButtonType.Normal }) {
@@ -988,7 +994,7 @@ export struct CodexAssistant {
   private References() {
     Scroll() {
       Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-        if ((this.chat()?.links.length ?? 0) < 16) {
+        if (this.hasReferenceCards && (this.chat()?.links.length ?? 0) < 16) {
           Button({ type: ButtonType.Normal }) { this.ComposerIcon(0xe0b1, 18, this.accent) }
             .id('codex-add-card').width(48).height(48).padding(0).borderRadius(24).backgroundColor(Color.Transparent)
             .accessibilityText(uiText('添加卡片引用', this.locale)).bindTips(uiText('添加卡片引用', this.locale))
@@ -1067,19 +1073,21 @@ export struct CodexAssistant {
             .onClick(() => this.editPrompt(id, this.question, codexActions[0]))
         }.id('codex-selected-action').alignSelf(ItemAlign.Start).borderRadius(17).backgroundColor(alpha(this.accent, 0.1))
         if (!canAskCodex(this.action, this.chat()?.links.length ?? 0, this.prompt())) {
-          Text(this.action === codexActions[3] ? this.t('至少引用一张卡片。', 'Link at least one card.') :
-            this.t('此操作需要引用一张卡片。', 'Link one card for this action.'))
+          Text(this.action === codexActions[3] ? uiText('至少引用一张卡片。', this.locale) :
+            uiText('此操作需要引用一张卡片。', this.locale))
             .id('codex-action-requirement').fontFamily(this.family).fontSize(11).fontColor(this.muted).width('100%')
         }
       }
       StyledInputFrame({ theme: this.inputTheme, focused: this.focusedInput === id, controlEnabled: this.canEditSessions(),
         content: (): void => { this.ComposerField(id); } }).width('100%')
       Row() {
-        Button({ type: ButtonType.Normal }) { this.ComposerIcon(0xeeab, 17, this.muted) }
-          .id('codex-actions').accessibilityText(uiText('卡片操作', this.locale)).width(48).height(48).padding(0).borderRadius(24)
-          .bindTips(uiText('卡片操作', this.locale))
-          .backgroundColor(Color.Transparent).enabled(!!this.assistant() && this.canEditSessions() && !this.promptComposing)
-          .bindMenu(this.actionMenu(id))
+        if (this.assistant()) {
+          Button({ type: ButtonType.Normal }) { this.ComposerIcon(0xeeab, 17, this.muted) }
+            .id('codex-actions').accessibilityText(uiText('卡片操作', this.locale)).width(48).height(48).padding(0).borderRadius(24)
+            .bindTips(uiText('卡片操作', this.locale))
+            .backgroundColor(Color.Transparent).enabled(this.canEditSessions() && !this.promptComposing)
+            .bindMenu(this.actionMenu(id))
+        }
         Button({ type: ButtonType.Normal }) {
           Row() {
             Text((this.assistant() ? this.selectedConnection()?.model : '') || uiText('选择模型', this.locale))
@@ -1139,31 +1147,43 @@ export struct CodexAssistant {
   build() {
     Column() {
       this.ConversationHeader()
-      if (this.status) { Text(this.message(this.status)).fontSize(12).fontColor(this.muted).width('100%') }
-      else if (this.workspaceSaveFailed) {
-        Text(this.message('CodexHistoryUnavailable')).fontSize(12).fontColor(this.muted).width('100%')
-      }
-      if (!this.journal && this.status === 'CodexHistoryUnavailable') {
-        Button(uiText('重试', this.locale), { type: ButtonType.Normal }).id('codex-book-retry')
-          .fontColor(this.accent).backgroundColor(Color.Transparent).enabled(this.active && !!this.workspace)
-          .onClick(() => { if (this.active) { this.loadLocalHistory(); } })
-      }
+      if (this.chat()) { this.SessionBar() }
       if (this.checkingService) {
         LoadingProgress().width(22).height(22).color(this.accent).id('codex-service-loading')
       } else if (this.serviceFailed || this.catalog.error) {
         Row({ space: 8 }) {
-          Text(this.t('未能读取会话助手设置。', 'Could not load assistant settings.'))
+          Text(uiText('未能读取会话助手设置。', this.locale))
             .fontFamily(this.family).fontSize(12).fontColor(this.muted).layoutWeight(1)
           Button(uiText('重试', this.locale), { type: ButtonType.Normal }).id('codex-service-retry')
             .fontColor(this.accent).backgroundColor(Color.Transparent).enabled(this.active && !this.requestBusy())
             .onClick(() => { if (this.active && !this.requestBusy()) { this.checkService(); } })
         }.width('100%')
       } else if (this.serviceReady() && !this.assistant()) {
-        Button(uiText('启用会话助手', this.locale)).id('codex-enable').fontSize(13).backgroundColor(this.accent)
+        Button(uiText('启用会话助手', this.locale)).id('codex-enable').fontSize(14).fontFamily(this.family)
+          .fontColor(this.accent).backgroundColor(alpha(this.accent, .13)).height(40).borderRadius(20)
           .enabled(this.active && !this.requestBusy() && !!this.journal).onClick(() => this.enable())
       }
+      if (this.unsavedAnswerChat) {
+        Row({ space: 8 }) {
+          Text(uiText('回答尚未保存，关闭资料库前请重试。', this.locale)).id('codex-answer-unsaved')
+            .fontFamily(this.family).fontSize(12).fontColor(this.ink).layoutWeight(1)
+          Button(uiText('重试保存', this.locale), { type: ButtonType.Normal }).id('codex-retry-answer')
+            .fontColor(this.accent).backgroundColor(Color.Transparent).enabled(this.active && !!this.workspace)
+            .onClick((): void => {
+              if (this.alive && this.active && this.unsavedAnswerChat && this.workspace?.retryAnswer() &&
+                this.status === 'CodexHistoryUnavailable') { this.status = ''; }
+            })
+        }.width('100%')
+      } else if (this.status || this.workspaceSaveFailed) {
+        Text(this.message(this.status || 'CodexHistoryUnavailable')).fontFamily(this.family).fontSize(12)
+          .fontColor(this.muted).width('100%')
+      }
+      if (!this.journal && this.status === 'CodexHistoryUnavailable') {
+        Button(uiText('重试', this.locale), { type: ButtonType.Normal }).id('codex-book-retry')
+          .fontColor(this.accent).backgroundColor(Color.Transparent).enabled(this.active && !!this.workspace)
+          .onClick(() => { if (this.active) { this.loadLocalHistory(); } })
+      }
       if (this.chat()) {
-        this.SessionBar()
         Divider().color(this.line).strokeWidth(1).margin({ top: 5.5, bottom: 5.5 })
         ForEach([this.chat()!], (chat: CodexChat) => {
           if (this.chat()?.turns) {
@@ -1179,7 +1199,7 @@ export struct CodexAssistant {
               if (this.loadingTurns) {
                 LoadingProgress().width(24).height(24).color(this.accent).id('codex-history-loading')
               } else {
-                Button(this.t('重试加载问答', 'Retry loading messages'), { type: ButtonType.Normal }).id('codex-history-retry')
+                Button(uiText('重试加载问答', this.locale), { type: ButtonType.Normal }).id('codex-history-retry')
                   .fontColor(this.accent).backgroundColor(Color.Transparent).enabled(this.active).onClick(() => this.readCurrentTurns())
               }
             }.width('100%').layoutWeight(1).justifyContent(FlexAlign.Center)

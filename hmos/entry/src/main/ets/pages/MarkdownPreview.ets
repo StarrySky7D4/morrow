@@ -2,8 +2,8 @@ import { SelectionContainer, SelectionContainerAttribute, SelectionContainerCont
   SelectionContainerTextJoinStyle } from '@kit.ArkUI';
 import { MarkdownDoc, MarkdownBlock, MarkdownQuote, MarkdownSection, MarkdownRun, MarkdownRow, MarkdownAttachment,
   MarkdownCellLayout, markdownRunGroups, markdownSections, markdownTableCells, markdownTableColumns, resolveMarkdownImage } from '../model/Markdown';
-import { MarkdownTextStyle, markdownBlockStyle, markdownBody, markdownCellAlignment, markdownCode,
-  markdownCodeText, markdownTableHead } from '../model/MarkdownPreviewStyle';
+import { MarkdownTextStyle, markdownBlockStyle, markdownBody, markdownCellAlignment, markdownCellPadding, markdownCode,
+  markdownCodeText, markdownImageOfferInsets, markdownTableHead, markdownTableWidth } from '../model/MarkdownPreviewStyle';
 import { VerifiedImageView } from '../model/VerifiedImages';
 import { alpha } from '../model/Appearance';
 import { uiText } from '../model/UiStrings';
@@ -17,6 +17,7 @@ const blockSpacing: number = 8;
 struct MarkdownLinkedImage {
   @Prop @Watch('resetSource') href: string = '';
   @Prop alt: string = '';
+  @Prop alignment: TextAlign = TextAlign.Start;
   @Prop locale: string = 'zh';
   @Prop family: string = 'HarmonyOS Sans';
   @Prop ink: string = '#302D43';
@@ -56,15 +57,14 @@ struct MarkdownLinkedImage {
     const textWidth = context.getMeasureUtils().measureText({
       textContent: this.offerCaption(), fontSize: 13, fontFamily: this.family
     });
-    // The icon, gap, border, and both sides of the horizontal padding.
-    const naturalWidth = Math.ceil(context.px2vp(textWidth)) + 50;
+    const naturalWidth = Math.ceil(context.px2vp(textWidth)) + markdownImageOfferInsets;
     return this.availableWidth > 0 ? Math.min(this.availableWidth, naturalWidth) : naturalWidth;
   }
 
   build() {
     if (this.phase === 'failed') {
       Text(this.caption('图片无法加载：{name}')).id('markdown-linked-image-error')
-        .fontFamily(this.family).fontColor(this.ink).fontSize(13).width('100%')
+        .fontFamily(this.family).fontColor(this.ink).fontSize(13).width('100%').textAlign(this.alignment)
     } else if (this.phase === 'requested') {
       Image(this.href).width('100%').height(220).objectFit(ImageFit.Contain).id('markdown-linked-image')
         .accessibilityText(this.imageName()).onError(this.fail(this.sourceGeneration))
@@ -84,7 +84,8 @@ struct MarkdownLinkedImage {
           .padding({ left: 12, right: 12, top: 8, bottom: 8 }).borderRadius(20)
           .border({ width: 1, color: this.line }).enabled(!!this.href)
           .accessibilityText(this.offerCaption()).onClick(() => this.load())
-      }.width('100%').alignItems(HorizontalAlign.Start)
+      }.width('100%').alignItems(this.alignment === TextAlign.End ? HorizontalAlign.End :
+        this.alignment === TextAlign.Center ? HorizontalAlign.Center : HorizontalAlign.Start)
         .onAreaChange((_, area: Area) => {
           const width = Math.floor(Number(area.width));
           if (width > 0 && this.availableWidth !== width) { this.availableWidth = width; }
@@ -202,6 +203,10 @@ export struct MarkdownPreview {
     const widths = this.tableWidths.slice();
     widths[index] = width; this.tableWidths = widths;
   }
+  private tableWidth(block: MarkdownBlock, columns: number, width: number): number {
+    const context = this.getUIContext();
+    return markdownTableWidth(block, columns, width, context.px2vp(context.fp2px(markdownBody.size)));
+  }
 
   @Builder
   Runs(runs: MarkdownRun[], style: MarkdownTextStyle, alignment: TextAlign) {
@@ -217,23 +222,23 @@ export struct MarkdownPreview {
             TextDecorationType.Underline : TextDecorationType.None })
           .onClick(() => { if (run.href && !run.href.startsWith('attachment:')) { this.openLink(run.href); } })
       })
-    }.fontSize(style.size).lineHeight(style.lineHeight).width('100%').textAlign(alignment)
+    }.fontSize(style.size).lineHeight(style.lineHeight).width('100%').textAlign(alignment).wordBreak(WordBreak.BREAK_WORD)
   }
   @Builder
-  ImageRun(run: MarkdownRun) {
+  ImageRun(run: MarkdownRun, alignment: TextAlign) {
     if (this.attachmentId(run)) {
       MarkdownPinnedImage({ view: this.imageView(run), assetId: this.attachmentId(run),
         label: run.text || this.t('图片'), locale: this.locale, muted: this.muted,
         openImage: this.openImage, retryImage: this.retryImage, imageError: this.imageError })
     } else {
-      MarkdownLinkedImage({ href: this.remoteImageHref(run), alt: run.text, locale: this.locale, family: this.family,
+      MarkdownLinkedImage({ href: this.remoteImageHref(run), alt: run.text, alignment: alignment, locale: this.locale, family: this.family,
         ink: this.ink, muted: this.muted, accent: this.accent, line: this.line })
     }
   }
   @Builder
   Content(runs: MarkdownRun[], style: MarkdownTextStyle, alignment: TextAlign) {
     ForEach(markdownRunGroups(runs), (group: MarkdownRun[]) => {
-      if (group[0].image) { this.ImageRun(group[0]) }
+      if (group[0].image) { this.ImageRun(group[0], alignment) }
       else { this.Runs(group, style, alignment) }
     }, (_group: MarkdownRun[], index: number): string => index.toString())
   }
@@ -248,14 +253,15 @@ export struct MarkdownPreview {
                 Column({ space: blockSpacing }) {
                   this.Content(cell.runs, row.header ? markdownTableHead : markdownBody,
                     this.cellAlign(markdownCellAlignment(block.alignments[cell.column], row.header)))
-                }.layoutWeight(cell.span).padding(9).alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.Center)
+                }.layoutWeight(cell.span).padding(markdownCellPadding).alignItems(HorizontalAlign.Start).justifyContent(FlexAlign.Center)
+                  .constraintSize({ minHeight: markdownBody.lineHeight + 2 * markdownCellPadding + 1 })
                   .border({ width: { right: 1, bottom: 1 }, color: this.line })
                   .id('markdown-table-cell:' + rowIndex.toString() + ':' + cell.column.toString())
               }, (cell: MarkdownCellLayout): string => cell.column.toString())
             }.width('100%').id('markdown-table-row:' + rowIndex.toString())
           })
         }.alignItems(HorizontalAlign.Start)
-          .width(Math.max(this.tableWidths[index] ?? 0, columns.length * 96 + 1))
+          .width(this.tableWidth(block, columns.length, this.tableWidths[index] ?? 0))
           .border({ width: { top: 1, left: 1 }, color: this.line })
       }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').id('markdown-table')
         .onAreaChange((_, area: Area) => this.measureTable(index, area))
@@ -295,14 +301,13 @@ export struct MarkdownPreview {
     Row() {
       this.ListMarker(block.marker, indent, markdownBlockStyle(block).lineHeight)
       Column({ space: blockSpacing }) {
-        if (block.kind === 'rule') { Divider().color(this.line).margin({ top: 6, bottom: 6 }) }
+        if (block.kind === 'rule') { Divider().color(this.line).strokeWidth(5).id('markdown-rule:' + index.toString()) }
         else if (block.kind === 'table') { this.Table(block, index, markdownTableColumns(block)) }
         else if (block.kind === 'code') {
-          if (block.language) { Text(block.language).fontSize(10).fontColor(this.muted).copyOption(CopyOptions.None) }
           Scroll() {
             Text(markdownCodeText(block.runs)).fontFamily('monospace').fontSize(markdownCode.size)
               .fontColor(this.accent).lineHeight(markdownCode.lineHeight).letterSpacing(markdownCode.letterSpacing)
-              .width(LayoutPolicy.wrapContent)
+              .width(LayoutPolicy.wrapContent).accessibilityDescription(block.language)
               .id('markdown-code-text:' + index.toString())
           }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).scrollBarColor(this.line)
             .width('100%').height(LayoutPolicy.wrapContent).align(Alignment.TopStart).id('markdown-code-scroll:' + index.toString())

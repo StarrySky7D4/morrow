@@ -12214,6 +12214,7 @@ struct Index {
       active: this.pageAlive && this.foreground && this.ready && this.codexVisible() && !this.detailId &&
         !this.draftsOpen && !this.editorOpen && !this.attachmentPreviewOpen,
       cardListRevision: this.contentGeneration, currentCardTitle: (id: string): string | undefined => this.codexCardTitle(id),
+      hasReferenceCards: this.cards.some((card: CardView): boolean => !card.deleted && !!card.source),
       findCards: (query: string): CodexReferenceChoice[] => this.codexCards(query),
       readCard: (id: string): Promise<CardView | undefined> => this.readCodexCard(id, owner),
       readAttachment: (card: CardView, asset: AssetView, offset: number, imageBudget: number): Promise<CodexAttachmentPage> =>

@@ -457,6 +457,95 @@ test('the confirmed workspace turn survives a panel remount and saves to its ori
   assert.deepEqual(activity, ['transport-open', 'started-2', 'read-card', 'transport-disposed']);
 });
 
+test('a failed final history write preserves the exact local answer across remounts and retries without replay', async () => {
+  const { fixture, workspace, request, release, activity } = controlledWorkspace();
+  let view;
+  const detach = workspace.subscribe(value => { view = value; });
+  assert.equal(workspace.start(request), true);
+  await new Promise(setImmediate);
+  const partial = view.journal;
+  workspace.save({ ...partial, current: 'b', chats: [partial.chats[0], { ...partial.chats[1], draft: 'next question' }] });
+  fixture.rejectRename(true);
+  release();
+  await new Promise(setImmediate);
+  assert.equal(view.runningChat, '');
+  assert.equal(view.unsavedAnswerChat, 'a');
+  assert.equal(view.saveFailed, true);
+  assert.equal(view.journal.current, 'b');
+  const answer = view.journal.chats[0].turns[1];
+  assert.equal(answer.state, 'complete');
+  assert.equal(answer.answer, 'Answer from the original turn');
+  detach();
+  let remounted;
+  workspace.subscribe(value => { remounted = value; });
+  assert.equal(remounted.journal.chats[0].turns[1], answer);
+  assert.equal(workspace.retryAnswer(), false);
+  assert.equal(remounted.unsavedAnswerChat, 'a');
+  const durable = await readConversationBook(fixture.open());
+  assert.equal(durable.chats[0].turns[1].answer, 'Partial answer');
+  assert.equal(durable.chats[0].turns[1].state, 'interrupted');
+  fixture.rejectRename(false);
+  assert.throws(() => workspace.save(partial), /CodexHistoryUnavailable/);
+  assert.throws(() => workspace.save(fixture.changeCodexSession(remounted.journal, 'a', 'delete')), /CodexHistoryUnavailable/);
+  assert.equal(workspace.start({ ...request, chatId: 'b', turn: { ...request.turn, number: 1 } }), false);
+  assert.equal(workspace.retryAnswer(), true);
+  assert.equal(remounted.unsavedAnswerChat, '');
+  assert.equal(remounted.saveFailed, false);
+  const writes = fixture.writes.length;
+  assert.equal(workspace.retryAnswer(), false);
+  assert.equal(fixture.writes.length, writes);
+  const cold = await readConversationBook(fixture.open());
+  assert.deepEqual(plain(cold.chats[0].turns[1]), plain(answer));
+  assert.equal(cold.current, 'b');
+  assert.equal(cold.chats[1].draft, 'next question');
+  assert.deepEqual(activity, ['transport-open', 'started-2', 'read-card', 'transport-disposed']);
+});
+
+test('an unsaved stop is retained on the next local draft save, with no new run or request', async () => {
+  const { fixture, workspace, request, release, activity } = controlledWorkspace();
+  let view;
+  workspace.subscribe(value => { view = value; });
+  workspace.start(request);
+  await new Promise(setImmediate);
+  workspace.stop();
+  fixture.rejectRename(true);
+  release();
+  await new Promise(setImmediate);
+  assert.equal(view.unsavedAnswerChat, 'a');
+  assert.equal(view.journal.chats[0].turns[1].state, 'stopped');
+  fixture.rejectRename(false);
+  const { journal } = view;
+  workspace.save({ ...journal, chats: [fixture.updateCodexChat(journal.chats[0], { draft: 'keep me' }), journal.chats[1]] });
+  assert.equal(view.unsavedAnswerChat, '');
+  const saved = (await readConversationBook(fixture.open())).chats[0];
+  assert.equal(saved.draft, 'keep me');
+  assert.equal(saved.turns[1].state, 'stopped');
+  assert.equal(saved.turns[1].answer, 'Partial answer');
+  assert.deepEqual(activity, ['transport-open', 'started-2', 'transport-disposed']);
+});
+
+test('retry cannot replace another writer’s history or publish from a closed workspace', async () => {
+  const { fixture, workspace, request, release, activity } = controlledWorkspace();
+  let view;
+  workspace.subscribe(value => { view = value; });
+  workspace.start(request);
+  await new Promise(setImmediate);
+  const other = fixture.open();
+  const replacement = await readConversationBook(other);
+  replacement.chats[1].draft = 'another writer';
+  other.save(replacement);
+  const index = fixture.files.get(fixture.indexPath);
+  release();
+  await new Promise(setImmediate);
+  assert.equal(view.unsavedAnswerChat, 'a');
+  assert.equal(workspace.retryAnswer(), false);
+  workspace.dispose();
+  assert.equal(workspace.retryAnswer(), false);
+  assert.equal(fixture.files.get(fixture.indexPath), index);
+  assert.equal((await readConversationBook(fixture.open())).chats[1].draft, 'another writer');
+  assert.deepEqual(activity, ['transport-open', 'started-2', 'read-card', 'transport-disposed']);
+});
+
 test('a reopened panel can stop the original workspace request without read or replay', async () => {
   const { fixture, workspace, request, release, activity } = controlledWorkspace();
   const detach = workspace.subscribe(() => {});

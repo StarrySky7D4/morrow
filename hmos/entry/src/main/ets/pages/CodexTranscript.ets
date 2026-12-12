@@ -2,6 +2,7 @@ import { alpha } from '../model/Appearance';
 import { CodexTurn, canReviewCodexOriginal } from '../model/CodexAssist';
 import { codexInlineQuestionLimit, codexQuestionPreview } from '../model/CodexText';
 import { MarkdownDoc, validMarkdownDoc } from '../model/Markdown';
+import { uiText } from '../model/UiStrings';
 import { Command, workbench } from '../model/Workbench';
 import { MarkdownPreview } from './MarkdownPreview';
 
@@ -73,7 +74,7 @@ struct CodexCompletedReply {
       }.id('codex-answer:' + this.turn).width('100%')
     } else {
       Text(this.text).id('codex-answer:' + this.turn).copyOption(CopyOptions.LocalDevice).wordBreak(WordBreak.BREAK_WORD)
-        .fontFamily(this.family).fontSize(14).fontColor(this.ink).width('100%')
+        .fontFamily(this.family).fontSize(14).lineHeight(20).fontColor(this.ink).width('100%')
     }
   }
 }
@@ -110,8 +111,19 @@ export struct CodexTranscript {
     if (this.followTimer >= 0) { clearTimeout(this.followTimer); this.followTimer = -1; }
   }
 
-  private t(zh: string, en: string): string { return this.locale.startsWith('zh') ? zh : en; }
   private answer(turn: CodexTurn): string { return turn.state === 'sending' ? this.preview : turn.answer; }
+
+  private status(turn: CodexTurn): string {
+    if (turn.state === 'sending') {
+      return uiText(this.preview ? '正在回答' : '等待回答…', this.locale);
+    }
+    if (turn.state === 'stopped') { return uiText('已停止', this.locale); }
+    if (turn.state === 'interrupted') {
+      const label = uiText('上次生成已中断', this.locale);
+      return turn.error ? label + ' · ' + this.errorMessage(turn.error) : label;
+    }
+    return turn.error ? this.errorMessage(turn.error) : uiText('请求失败', this.locale);
+  }
 
   private turnsChanged(): void {
     const count = this.turns.length;
@@ -125,7 +137,7 @@ export struct CodexTranscript {
     this.followTimer = setTimeout((): void => {
       this.followTimer = -1;
       const last = this.data.totalCount() - 1;
-      if (this.live && this.following && !this.userScrollPending && last >= 0) {
+      if (this.live && this.following && !this.userScrollPending && this.viewportHeight > 0 && last >= 0) {
         this.scroller.scrollToIndex(last, false, ScrollAlign.END);
       }
     }, 16);
@@ -134,6 +146,14 @@ export struct CodexTranscript {
   private willScroll(offset: number, source: ScrollSource): void {
     this.userScrollPending = offset !== 0 && (source === ScrollSource.DRAG || source === ScrollSource.FLING ||
       source === ScrollSource.OTHER_USER_INPUT || source === ScrollSource.SCROLL_BAR || source === ScrollSource.SCROLL_BAR_FLING);
+  }
+
+  private resizeViewport(height: number): void {
+    if (height === this.viewportHeight) { return; }
+    this.viewportHeight = height;
+    // The prompt or reference picker can shrink the viewport without resizing
+    // any message. Match the bottom anchor of Flutter's reversed ListView.
+    if (height > 0) { this.keepLatestInView(); }
   }
 
   private didScroll(): void {
@@ -158,20 +178,23 @@ export struct CodexTranscript {
 
   @Builder
   Turn(turn: CodexTurn) {
-    Column({ space: 7 }) {
-      Column({ space: 3 }) {
+    Column() {
+      Column() {
         Text(codexQuestionPreview(turn.question)).id('codex-question:' + turn.number).fontFamily(this.family)
-          .fontSize(14).fontColor(this.ink).copyOption(CopyOptions.LocalDevice).wordBreak(WordBreak.BREAK_WORD)
+          .fontSize(14).lineHeight(20).fontColor(this.ink).copyOption(CopyOptions.LocalDevice).wordBreak(WordBreak.BREAK_WORD)
         if (turn.question.length > codexInlineQuestionLimit) {
-          Button(this.t('查看完整问题', 'Read full question'), { type: ButtonType.Normal }).id('codex-full-question:' + turn.number)
-            .fontSize(11).fontColor(this.accent).backgroundColor(Color.Transparent).padding({ left: 0, right: 5 })
+          Button(uiText('查看完整问题', this.locale), { type: ButtonType.Normal }).id('codex-full-question:' + turn.number)
+            .fontFamily(this.family).fontSize(14).fontColor(this.accent).backgroundColor(Color.Transparent)
+            .padding({ left: 12, right: 12 }).height(48).borderRadius(24)
             .onClick(() => this.onReadQuestion(turn))
         }
-      }.alignSelf(ItemAlign.End).alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: '96%' })
+      }.alignSelf(ItemAlign.End).alignItems(HorizontalAlign.Start).constraintSize({ maxWidth: '100%' })
         .padding({ left: 12, right: 12, top: 9, bottom: 9 }).borderRadius(14).backgroundColor(alpha(this.accent, .12))
+        .margin({ bottom: turn.references.length > 0 ? 0 : 9 })
       if (turn.references.length > 0) {
-        Text(turn.references.map(link => link.title).join(' · ')).alignSelf(ItemAlign.End).fontSize(11).fontColor(this.muted)
-          .fontFamily(this.family).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text(turn.references.map(link => link.title).join(' · ')).id('codex-turn-references:' + turn.number)
+          .alignSelf(ItemAlign.End).fontSize(11).lineHeight(16).fontColor(this.muted).fontFamily(this.family)
+          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).margin({ bottom: 9 })
       }
       if (turn.state === 'complete' && turn.answer) {
         CodexCompletedReply({ text: turn.answer, turn: turn.number, locale: this.locale, family: this.family,
@@ -179,23 +202,29 @@ export struct CodexTranscript {
           onOpenLink: this.onOpenLink })
       } else if (this.answer(turn)) {
         Text(this.answer(turn)).id('codex-answer:' + turn.number).copyOption(CopyOptions.LocalDevice)
-          .wordBreak(WordBreak.BREAK_WORD).fontFamily(this.family).fontSize(14).fontColor(this.ink).width('100%')
+          .wordBreak(WordBreak.BREAK_WORD).fontFamily(this.family).fontSize(14).lineHeight(20).fontColor(this.ink).width('100%')
       }
       if (turn.state !== 'complete') {
-        Text(turn.state === 'sending' ? (this.preview ? this.t('正在回答', 'Writing') : this.t('等待回答…', 'Waiting for reply…')) :
-          this.errorMessage(turn.error)).fontFamily(this.family).fontSize(12).fontColor(this.muted).width('100%')
+        Text(this.status(turn)).id('codex-turn-status:' + turn.number).margin({ top: 4 })
+          .fontFamily(this.family).fontSize(11).lineHeight(16).fontColor(this.muted).width('100%')
       }
       if (this.answer(turn)) {
-        Flex({ wrap: FlexWrap.Wrap }) {
-          Button(this.t('复制回答', 'Copy answer'), { type: ButtonType.Normal }).id('codex-copy-answer:' + turn.number)
-            .fontSize(11).fontColor(this.accent).backgroundColor(Color.Transparent).onClick(() => this.onCopyAnswer(this.answer(turn)))
+        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+          Button({ type: ButtonType.Normal }) {
+            Text(String.fromCodePoint(0xef7f)).fontFamily('MorrowIcons').fontSize(15).fontColor(this.muted)
+              .width(15).height(15).textAlign(TextAlign.Center).accessibilityLevel('no')
+          }.id('codex-copy-answer:' + turn.number).width(40).height(40).padding(0).borderRadius(20)
+            .accessibilityText(uiText('复制回答', this.locale)).bindTips(uiText('复制回答', this.locale))
+            .backgroundColor(Color.Transparent).onClick(() => this.onCopyAnswer(this.answer(turn)))
           if (turn.state === 'complete') {
-            Button(this.t('作为新草稿', 'New draft'), { type: ButtonType.Normal }).id('codex-draft:' + turn.number)
-              .fontSize(11).fontColor(this.accent).backgroundColor(Color.Transparent).enabled(!this.busy)
+            Button(uiText('存为新卡', this.locale), { type: ButtonType.Normal }).id('codex-draft:' + turn.number)
+              .fontFamily(this.family).fontSize(14).fontColor(this.accent).backgroundColor(Color.Transparent)
+              .padding({ left: 12, right: 12 }).height(48).borderRadius(24).enabled(!this.busy)
               .onClick(() => this.onReview(turn, true))
             if (canReviewCodexOriginal(turn)) {
-              Button(this.t('审阅原卡修改', 'Review in original draft'), { type: ButtonType.Normal }).id('codex-review-original:' + turn.number)
-                .fontSize(11).fontColor(this.accent).backgroundColor(Color.Transparent).enabled(!this.busy)
+              Button(uiText('审阅原卡修改', this.locale), { type: ButtonType.Normal }).id('codex-review-original:' + turn.number)
+                .fontFamily(this.family).fontSize(14).fontColor(this.accent).backgroundColor(Color.Transparent)
+                .padding({ left: 12, right: 12 }).height(48).borderRadius(24).enabled(!this.busy)
                 .onClick(() => this.onReview(turn, false))
             }
           }
@@ -205,7 +234,7 @@ export struct CodexTranscript {
   }
 
   build() {
-    List({ scroller: this.scroller, space: 12 }) {
+    List({ scroller: this.scroller }) {
       LazyForEach(this.data, (turn: CodexTurn) => {
         ListItem() { this.Turn(turn); }.width('100%').id('codex-turn:' + turn.number)
           .onAreaChange((previous: Area, current: Area): void => {
@@ -215,7 +244,7 @@ export struct CodexTranscript {
     }.width('100%').layoutWeight(1).cachedCount(1).scrollBar(BarState.Auto).edgeEffect(EdgeEffect.None)
       .stackFromEnd(true).maintainVisibleContentPosition(true).id('codex-transcript')
       .onAppear(() => this.keepLatestInView())
-      .onAreaChange((_previous: Area, current: Area): void => { this.viewportHeight = Number(current.height); })
+      .onAreaChange((_previous: Area, current: Area): void => this.resizeViewport(Number(current.height)))
       .onWillScroll((offset: number, _state: ScrollState, source: ScrollSource): void => this.willScroll(offset, source))
       .onDidScroll((): void => this.didScroll())
   }

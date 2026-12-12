@@ -47,7 +47,7 @@ test('linked image instances independently authorize loads and ignore errors fro
     ? 'Image could not be loaded: {name}' : value;
   vm.runInNewContext(ts.transpileModule(classBody + '}', {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
-  }).outputText, { exports, uiText });
+  }).outputText, { exports, uiText, TextAlign: { Start: 0 } });
   const left = new exports.MarkdownLinkedImage();
   const right = new exports.MarkdownLinkedImage();
   left.href = right.href = 'https://example.com/inline.png';
