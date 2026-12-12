@@ -666,12 +666,9 @@ pub(super) fn bind(connection: &Connection, card: &CardRecord, operation: &str) 
     Ok(())
 }
 pub(super) fn verify(connection: &Connection) -> Result<()> {
-    let foreign: bool = sql(connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
-        [],
-        |r| r.get(0),
-    ))?;
-    if foreign {
+    // Ask SQLite directly. An ordinary table or a temp object can shadow
+    // the table-valued pragma. Only the first violation is needed.
+    if sql(sql(connection.prepare("PRAGMA foreign_key_check"))?.exists([]))? {
         return Err(Error::Integrity);
     }
     let mut statement = sql(connection.prepare("SELECT id FROM blobs"))?;
@@ -713,20 +710,16 @@ pub(super) fn verify(connection: &Connection) -> Result<()> {
 pub(super) fn verify_card(connection: &Connection, card: &CardRecord) -> Result<()> {
     let id = card.summary().id;
     let attachments = card.attachments();
-    let count: i64 = sql(connection.query_row(
-        "SELECT count(*) FROM card_blobs WHERE card_id=?1",
-        [&id],
-        |r| r.get(0),
-    ))?;
+    let count: i64 = sql(connection
+        .prepare_cached("SELECT count(*) FROM card_blobs WHERE card_id=?1")
+        .and_then(|mut stmt| stmt.query_row([&id], |r| r.get(0))))?;
     if count as usize != attachments.len() {
         return Err(Error::Integrity);
     }
     for item in attachments {
-        let blob_id: String = sql(connection.query_row(
-            "SELECT blob_id FROM card_blobs WHERE card_id=?1 AND attachment_id=?2",
-            params![id, item.id],
-            |r| r.get(0),
-        ))?;
+        let blob_id: String = sql(connection
+            .prepare_cached("SELECT blob_id FROM card_blobs WHERE card_id=?1 AND attachment_id=?2")
+            .and_then(|mut stmt| stmt.query_row(params![id, item.id], |r| r.get(0))))?;
         let (_, value) = info(connection, &blob_id)?;
         if item.sha256 != value.sha256 || item.byte_length != value.byte_length {
             return Err(Error::Integrity);
@@ -736,7 +729,7 @@ pub(super) fn verify_card(connection: &Connection, card: &CardRecord) -> Result<
 }
 pub(super) fn verify_event(connection: &Connection, id: &str, digests: &[Vec<u8>]) -> Result<()> {
     let expected: std::collections::BTreeSet<_> = digests.iter().cloned().collect();
-    let mut statement = sql(connection.prepare(
+    let mut statement = sql(connection.prepare_cached(
         "SELECT b.digest FROM event_blobs e JOIN blobs b ON e.blob_id=b.id WHERE e.event_id=?1",
     ))?;
     let rows = sql(statement.query_map([id], |r| {
@@ -753,4 +746,75 @@ pub(super) fn verify_event(connection: &Connection, id: &str, digests: &[Vec<u8>
         return Err(Error::Integrity);
     }
     Ok(())
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn foreign_key_check_does_not_depend_on_table_name_resolution() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("integrity.db");
+    let store = Store::open(&path, Default::default()).unwrap();
+    let db = &store.connection;
+    db.pragma_update(None, "foreign_keys", false).unwrap();
+    db.execute_batch(
+        "CREATE TABLE check_parent(id INTEGER PRIMARY KEY);
+         CREATE TABLE check_child(id INTEGER REFERENCES check_parent);
+         CREATE TABLE pragma_foreign_key_check(dummy INTEGER);
+         CREATE TEMP TABLE pragma_foreign_key_check(dummy INTEGER);",
+    )
+    .unwrap();
+    verify(db).unwrap();
+    db.execute("INSERT INTO check_child VALUES(1)", []).unwrap();
+    assert_eq!(verify(db), Err(Error::Integrity));
+    db.execute("INSERT INTO check_parent VALUES(1)", [])
+        .unwrap();
+    verify(db).unwrap();
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn cached_reference_checks_rebind_and_follow_the_current_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("references.db");
+    let mut store = Store::open(&path, Default::default()).unwrap();
+    let blob = store.stage_blob(&mut &b"raw"[..], 3, None, 1).unwrap();
+    let attachment = crate::content::Attachment {
+        id: "file".into(),
+        display_name: "file.bin".into(),
+        media_type: "application/octet-stream".into(),
+        byte_length: blob.byte_length,
+        sha256: blob.sha256,
+    };
+    let card =
+        CardRecord::new_with_attachments("a", "text", 1, "A", vec![], &[attachment]).unwrap();
+    let empty = CardRecord::new("b", "text", 1, "B", vec![]).unwrap();
+    store.create_local("one", &card).unwrap();
+    store.create_local("two", &empty).unwrap();
+    let digests = [blob.sha256.to_vec()];
+    let snapshot = store.connection.unchecked_transaction().unwrap();
+    verify_card(&snapshot, &card).unwrap();
+    verify_event(&snapshot, "one", &digests).unwrap();
+    verify_card(&snapshot, &empty).unwrap();
+    verify_event(&snapshot, "two", &[]).unwrap();
+
+    let writer = Connection::open(&path).unwrap();
+    writer
+        .execute_batch(
+            "UPDATE card_blobs SET attachment_id='other'; UPDATE blobs SET digest=x'00';",
+        )
+        .unwrap();
+    verify_card(&snapshot, &card).unwrap();
+    verify_event(&snapshot, "one", &digests).unwrap();
+    snapshot.rollback().unwrap();
+
+    // The same count now hides a missing attachment ID. Both the missing
+    // SQL row and malformed digest keep their original storage error.
+    let db = &store.connection;
+    assert_eq!(verify_card(db, &card), Err(Error::Storage));
+    assert_eq!(verify_event(db, "one", &digests), Err(Error::Storage));
+    writer
+        .execute_batch("DELETE FROM card_blobs; DELETE FROM event_blobs;")
+        .unwrap();
+    assert_eq!(verify_card(db, &card), Err(Error::Integrity));
+    assert_eq!(verify_event(db, "one", &digests), Err(Error::Integrity));
 }

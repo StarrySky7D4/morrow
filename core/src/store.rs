@@ -211,12 +211,8 @@ fn capacity_room(
     Ok(())
 }
 fn read_card(connection: &Connection, id: &str) -> Result<Option<CardRecord>> {
-    let bytes = blob(
-        connection,
-        "SELECT payload FROM cards WHERE id=?1",
-        id,
-        envelope::MAX_CONTAINER_BYTES,
-    )?;
+    let mut statement = sql(connection.prepare_cached("SELECT payload FROM cards WHERE id=?1"))?;
+    let bytes = prepared_blob(&mut statement, id, envelope::MAX_CONTAINER_BYTES)?;
     bytes
         .map(|v| {
             let card = envelope::decode(&v)?;
@@ -1468,10 +1464,13 @@ impl Store {
             )?
             .ok_or(Error::Integrity)?;
             let (_, receipt) = transaction::decode_commit(&event)?;
-            if card.summary().id != id
+            let summary = card.summary();
+            if summary.id != id
                 || receipt.card_id != id
-                || receipt.revision != card.summary().revision
-                || receipt.content_sha256 != <[u8; 32]>::from(Sha256::digest(card.encode()))
+                || receipt.revision != summary.revision
+                // Freshly decoded, never edited. Hash the exact stored wire
+                // bytes, including unknown fields, without cloning them.
+                || receipt.content_sha256 != <[u8; 32]>::from(Sha256::digest(card.original_bytes()))
             {
                 return Err(Error::Integrity);
             }
