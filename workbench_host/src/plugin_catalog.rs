@@ -158,7 +158,7 @@ pub(crate) fn validate_browser_theme(p: &Package) -> Result<()> {
             .iter()
             .any(|f| f == morrow_core::plugin_package::DEPENDENCY_CALLS_FEATURE)
     {
-        return Err("当前 Web 入口仅支持无业务权限、IO 或依赖的界面插件（主题/布局/效果） / This Web entry supports pure UI presentation plugins (theme/layout/effect) only".into());
+        return Err("[WEB_UI_PLUGIN_REQUIRED] 当前 Web 入口仅支持无业务权限、IO 或依赖的界面插件（主题/布局/效果） / This Web entry supports pure UI presentation plugins (theme/layout/effect) only".into());
     }
     Ok(())
 }

@@ -146,16 +146,28 @@ fn invalid_selections_never_install_or_poison_later_requests() {
                     0,
                     ""
                 )
-                .contains("pure UI presentation plugins (theme/layout/effect) only")
+                .contains("[WEB_UI_PLUGIN_REQUIRED]")
             );
         }
     }
+    let ordinary = include_bytes!("../../sdk/compat/guest-v1-rc1/rust-transform.mplugin");
+    assert!(
+        execute(
+            &mut w,
+            wire::Action::PluginInspect,
+            ordinary.to_vec(),
+            &[],
+            0,
+            ""
+        )
+        .contains("[WEB_UI_PLUGIN_REQUIRED]")
+    );
+    assert!(w.catalog_page("", None).unwrap().entries.is_empty());
     for bytes in [
         vec![],
         vec![1, 2, 3],
         vec![0; MAX_PACKAGE_BYTES + 1],
         privileged.archive().to_vec(),
-        include_bytes!("../../sdk/compat/guest-v1-rc1/rust-transform.mplugin").to_vec(),
         include_bytes!("../../sdk/compat/guest-v1-rc1/rust-dependency.mplugin").to_vec(),
     ] {
         assert!(!execute(&mut w, wire::Action::PluginInspect, bytes, &[], 0, "").is_empty());
