@@ -152,6 +152,8 @@ class LiquidGlassSurface extends StatefulWidget {
     this.material,
     this.useBackdropGroup = true,
     this.backdropEnabled = true,
+    this.blurScale = 1.0,
+    this.maxBlurSigma = 10.0,
   });
   final GlassMaterial? material;
   final Widget child;
@@ -163,6 +165,9 @@ class LiquidGlassSurface extends StatefulWidget {
   final BorderRadius borderRadius;
   final bool useBackdropGroup;
   final bool backdropEnabled;
+  final double blurScale;
+  final double maxBlurSigma;
+  static void clearCaches() => _LiquidGlassSurfaceState._blurCache.clear();
   @override
   State<LiquidGlassSurface> createState() => _LiquidGlassSurfaceState();
 }
@@ -172,13 +177,19 @@ class _LiquidGlassSurfaceState extends State<LiquidGlassSurface>
   static Future<ui.FragmentProgram>? _program;
   static final Map<double, ui.ImageFilter> _blurCache = <double, ui.ImageFilter>{};
 
-  static ui.ImageFilter _cachedBlurFilter(double rawBlur) {
-    final mapped = rawBlur <= 6.0
-        ? rawBlur.clamp(0.0, 6.0)
-        : (6.0 + (rawBlur - 6.0) * 0.25).clamp(0.0, 10.0);
+  static ui.ImageFilter _cachedBlurFilter(
+    double rawBlur, {
+    double blurScale = 1.0,
+    double maxBlurSigma = 10.0,
+  }) {
+    final cap = maxBlurSigma.clamp(0.0, 24.0);
+    final scaled = (rawBlur * blurScale).clamp(0.0, 40.0);
+    final mapped = scaled <= 6.0
+        ? scaled.clamp(0.0, cap)
+        : (6.0 + (scaled - 6.0) * 0.25).clamp(0.0, cap);
     final quantized = (mapped * 2.0).round() / 2.0;
     return _blurCache.putIfAbsent(quantized, () {
-      if (_blurCache.length >= 48) {
+      if (_blurCache.length >= 24) {
         _blurCache.remove(_blurCache.keys.first);
       }
       return ui.ImageFilter.blur(sigmaX: quantized, sigmaY: quantized);
@@ -294,8 +305,13 @@ class _LiquidGlassSurfaceState extends State<LiquidGlassSurface>
   }
 
   ui.ImageFilter _filter(Size size, GlassMaterial material) {
+    final blurFilter = _cachedBlurFilter(
+      material.blur,
+      blurScale: widget.blurScale,
+      maxBlurSigma: widget.maxBlurSigma,
+    );
     if (material.liquid <= .001) {
-      return _cachedBlurFilter(material.blur);
+      return blurFilter;
     }
     final light = _light?.value ?? const Offset(-.65, -.8);
     final pressValue = _press?.value ?? 0.0;
@@ -320,10 +336,7 @@ class _LiquidGlassSurfaceState extends State<LiquidGlassSurface>
         ..setEntry(1, 3, size.height * (1 - zoom) / 2);
       refraction = ui.ImageFilter.matrix(transform.storage);
     }
-    return ui.ImageFilter.compose(
-      outer: _cachedBlurFilter(material.blur),
-      inner: refraction,
-    );
+    return ui.ImageFilter.compose(outer: blurFilter, inner: refraction);
   }
 
   void _updateLight(PointerEvent event) {
@@ -371,6 +384,8 @@ class _LiquidGlassSurfaceState extends State<LiquidGlassSurface>
         BackdropGroup.of(context) != null;
     final suspendBackdrop =
         !widget.backdropEnabled ||
+        widget.blurScale <= 0.001 ||
+        widget.maxBlurSigma <= 0.001 ||
         BackdropFilterSuspension.isSuspended(context);
 
     Widget buildBackdrop() {
@@ -378,7 +393,11 @@ class _LiquidGlassSurfaceState extends State<LiquidGlassSurface>
       if (suspendBackdrop) return box;
       if (!needsRefraction) {
         if (material.blur <= .001) return box;
-        final blur = _cachedBlurFilter(material.blur);
+        final blur = _cachedBlurFilter(
+          material.blur,
+          blurScale: widget.blurScale,
+          maxBlurSigma: widget.maxBlurSigma,
+        );
         return canGroup
             ? BackdropFilter.grouped(filter: blur, child: box)
             : BackdropFilter(filter: blur, child: box);
@@ -399,7 +418,11 @@ class _LiquidGlassSurfaceState extends State<LiquidGlassSurface>
         builder: (_, backdropChild) {
           if (canGroup && _press!.value <= 0.001) {
             return BackdropFilter.grouped(
-              filter: _cachedBlurFilter(material.blur),
+              filter: _cachedBlurFilter(
+                material.blur,
+                blurScale: widget.blurScale,
+                maxBlurSigma: widget.maxBlurSigma,
+              ),
               child: backdropChild,
             );
           }
@@ -413,10 +436,62 @@ class _LiquidGlassSurfaceState extends State<LiquidGlassSurface>
       );
     }
 
+    final clipped = ClipRRect(
+      borderRadius: widget.borderRadius,
+      child: Stack(
+        children: [
+          // The transparent canvas cannot sample the OS desktop through a
+          // Flutter backdrop. Leave its interior unpainted; retain the rim.
+          if (_filterEnabled) Positioned.fill(child: buildBackdrop()),
+          widget.child,
+          if (needsRefraction || widget.backdropEnabled)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: optics != null
+                    ? AnimatedBuilder(
+                        animation: optics,
+                        builder: (_, _) => CustomPaint(
+                          painter: LiquidRimPainter(
+                            radius: widget.borderRadius.topLeft.x,
+                            light: _light?.value ?? const Offset(-.65, -.8),
+                            dark: widget.dark,
+                            canvas: widget.canvas,
+                            intensity: material.liquid,
+                            press: _press?.value ?? 0.0,
+                          ),
+                        ),
+                      )
+                    : CustomPaint(
+                        painter: LiquidRimPainter(
+                          radius: widget.borderRadius.topLeft.x,
+                          light: const Offset(-.65, -.8),
+                          dark: widget.dark,
+                          canvas: widget.canvas,
+                          intensity: material.liquid,
+                          press: 0,
+                        ),
+                      ),
+              ),
+            ),
+        ],
+      ),
+    );
+    final shadows = material.decoration.boxShadow;
+    final shadowed = CustomPaint(
+      painter: (widget.canvas || shadows == null || shadows.isEmpty)
+          ? null
+          : OuterShadowPainter(
+              borderRadius: widget.borderRadius,
+              shadows: shadows,
+              opaqueInterior: _isOpaqueSurface(material),
+            ),
+      child: clipped,
+    );
+    if (!needsRefraction && !widget.backdropEnabled) return shadowed;
     return Listener(
       behavior: HitTestBehavior.translucent,
-      onPointerDown: _pressAt,
-      onPointerCancel: (_) => _resetInteraction(),
+      onPointerDown: !needsRefraction ? null : _pressAt,
+      onPointerCancel: !needsRefraction ? null : (_) => _resetInteraction(),
       child: MouseRegion(
         onHover: !motionEnabled || !needsRefraction ? null : _updateLight,
         onExit: !motionEnabled || !needsRefraction
@@ -425,55 +500,7 @@ class _LiquidGlassSurfaceState extends State<LiquidGlassSurface>
                 final light = _light;
                 if (light != null) light.value = const Offset(-.65, -.8);
               },
-        child: CustomPaint(
-          painter: widget.canvas
-              ? null
-              : OuterShadowPainter(
-                  borderRadius: widget.borderRadius,
-                  shadows: material.decoration.boxShadow ?? const [],
-                  opaqueInterior: _isOpaqueSurface(material),
-                ),
-          child: ClipRRect(
-            borderRadius: widget.borderRadius,
-            child: Stack(
-              children: [
-                // The transparent canvas cannot sample the OS desktop through a
-                // Flutter backdrop. Leave its interior unpainted; retain the rim.
-                if (_filterEnabled) Positioned.fill(child: buildBackdrop()),
-                widget.child,
-                Positioned.fill(
-                  child: IgnorePointer(
-                    child: optics != null
-                        ? AnimatedBuilder(
-                            animation: optics,
-                            builder: (_, _) => CustomPaint(
-                              painter: LiquidRimPainter(
-                                radius: widget.borderRadius.topLeft.x,
-                                light:
-                                    _light?.value ?? const Offset(-.65, -.8),
-                                dark: widget.dark,
-                                canvas: widget.canvas,
-                                intensity: material.liquid,
-                                press: _press?.value ?? 0.0,
-                              ),
-                            ),
-                          )
-                        : CustomPaint(
-                            painter: LiquidRimPainter(
-                              radius: widget.borderRadius.topLeft.x,
-                              light: const Offset(-.65, -.8),
-                              dark: widget.dark,
-                              canvas: widget.canvas,
-                              intensity: 0,
-                              press: 0,
-                            ),
-                          ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
+        child: shadowed,
       ),
     );
   }
@@ -507,6 +534,18 @@ class OuterShadowPainter extends CustomPainter {
     }
     for (final shadow in shadows) {
       final sigma = shadow.blurSigma;
+      final expand =
+          shadow.spreadRadius.abs() +
+          shadow.offset.dx.abs() +
+          shadow.offset.dy.abs() +
+          sigma * 3 +
+          2;
+      canvas.save();
+      final outside = Path()
+        ..fillType = ui.PathFillType.evenOdd
+        ..addRect((Offset.zero & size).inflate(expand))
+        ..addRRect(outline);
+      canvas.clipPath(outside);
       if (sigma > 0.01) {
         final dx = shadow.offset.dx;
         final dy = shadow.offset.dy;
@@ -521,30 +560,23 @@ class OuterShadowPainter extends CustomPainter {
           bottomRight: outline.brRadius,
           bottomLeft: outline.blRadius,
         );
-        canvas.drawRRect(
-          envelope,
-          Paint()
-            ..color = shadow.color
-            ..maskFilter = MaskFilter.blur(ui.BlurStyle.outer, sigma),
-        );
+        final paint = Paint()
+          ..color = shadow.color
+          ..maskFilter = MaskFilter.blur(ui.BlurStyle.outer, sigma);
+        assert(() {
+          if (debugDisableShadows) {
+            paint.maskFilter = null;
+          }
+          return true;
+        }());
+        canvas.drawRRect(envelope, paint);
       } else if (shadow.offset != Offset.zero || shadow.spreadRadius > 0) {
-        final expand =
-            shadow.spreadRadius.abs() +
-            shadow.offset.dx.abs() +
-            shadow.offset.dy.abs() +
-            2;
-        canvas.save();
-        final outside = Path()
-          ..fillType = ui.PathFillType.evenOdd
-          ..addRect((Offset.zero & size).inflate(expand))
-          ..addRRect(outline);
-        canvas.clipPath(outside);
         canvas.drawRRect(
           outline.shift(shadow.offset).inflate(shadow.spreadRadius),
           shadow.toPaint(),
         );
-        canvas.restore();
       }
+      canvas.restore();
     }
   }
 

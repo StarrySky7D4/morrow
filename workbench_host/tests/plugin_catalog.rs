@@ -327,7 +327,7 @@ fn test49_generated_package_is_loaded_as_published_without_repacking() {
     let files: Vec<_> = std::fs::read_dir(path)
         .unwrap()
         .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|e| e == "mplugin"))
+        .filter(|p| p.extension().is_some_and(|e| e == "morrowplugin"))
         .collect();
     assert_eq!(files.len(), 1);
     let dir = tempfile::tempdir().unwrap();
@@ -410,7 +410,7 @@ fn corrupt_selected_file_can_be_disabled_and_removed_without_rewriting_approvals
         .collect::<String>();
     let path = dir
         .path()
-        .join(format!("plugin-manager/packages/{name}.mplugin"));
+        .join(format!("plugin-manager/packages/{name}.morrowplugin"));
     std::fs::write(&path, b"broken").unwrap();
     assert!(!entry(&w, &e.id).available);
     assert!(

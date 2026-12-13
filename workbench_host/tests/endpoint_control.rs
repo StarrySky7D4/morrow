@@ -444,7 +444,7 @@ fn missing_package_does_not_block_explicit_disable() {
     let digest: String = p.digest().iter().map(|b| format!("{b:02x}")).collect();
     std::fs::remove_file(
         dir.path()
-            .join(format!("plugin-manager/packages/{digest}.mplugin")),
+            .join(format!("plugin-manager/packages/{digest}.morrowplugin")),
     )
     .unwrap();
     assert!(

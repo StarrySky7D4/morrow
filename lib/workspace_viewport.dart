@@ -19,6 +19,10 @@ class WorkspaceViewport extends StatefulWidget {
     required this.twoColumnWidth,
     this.threeColumnWidth = 1080,
     this.compactList = false,
+    this.maxColumns = 3,
+    this.cardGap = 14,
+    this.contentMaxWidth = 0,
+    this.ecoMode = false,
     this.status,
     this.cardRegionKey,
     this.queryPending = false,
@@ -36,6 +40,10 @@ class WorkspaceViewport extends StatefulWidget {
   final double twoColumnWidth;
   final double threeColumnWidth;
   final bool compactList;
+  final int maxColumns;
+  final double cardGap;
+  final double contentMaxWidth;
+  final bool ecoMode;
 
   @override
   State<WorkspaceViewport> createState() => _WorkspaceViewportState();
@@ -44,6 +52,7 @@ class WorkspaceViewport extends StatefulWidget {
 class _WorkspaceViewportState extends State<WorkspaceViewport>
     with SingleTickerProviderStateMixin {
   final _scroll = ScrollController(keepScrollOffset: false);
+  final _bodyKey = GlobalKey();
   final _offsets = <String, double>{};
   double? _restoreOffset;
   List<String>? _indexedIds;
@@ -140,9 +149,7 @@ class _WorkspaceViewportState extends State<WorkspaceViewport>
         for (var i = 0; i < ids.length; i++) ValueKey((widget.page, ids[i])): i,
       };
     }
-    final headerMorphDuration = MediaQuery.disableAnimationsOf(context)
-        ? Duration.zero
-        : const Duration(milliseconds: 260);
+    final headerMorphDuration = motionDuration(context, 260);
     final transparentBackdrop =
         AppearanceScope.maybeOf(context)?.backdrop ==
         BackgroundMode.transparent;
@@ -152,15 +159,17 @@ class _WorkspaceViewportState extends State<WorkspaceViewport>
       child: CustomScrollView(
         controller: _scroll,
         key: PageStorageKey('workspace-scroll-${widget.page}'),
-        scrollCacheExtent: const ScrollCacheExtent.pixels(300),
+        scrollCacheExtent: ScrollCacheExtent.pixels(widget.ecoMode ? 180 : 300),
         slivers: [
           SliverToBoxAdapter(
-            child: AnimatedSize(
-              duration: headerMorphDuration,
-              curve: WorkbenchCurves.springOut,
-              alignment: Alignment.topCenter,
-              child: widget.header,
-            ),
+            child: headerMorphDuration == Duration.zero
+                ? widget.header
+                : AnimatedSize(
+                    duration: headerMorphDuration,
+                    curve: WorkbenchCurves.springOut,
+                    alignment: Alignment.topCenter,
+                    child: widget.header,
+                  ),
           ),
           SliverToBoxAdapter(
             child: widget.status ?? const SizedBox.shrink(),
@@ -175,12 +184,18 @@ class _WorkspaceViewportState extends State<WorkspaceViewport>
                 key: widget.cardRegionKey,
                 builder: (context, constraints) {
                   final extent = constraints.crossAxisExtent;
-                  final crossAxisCount = widget.compactList
+                  final maxCols = widget.maxColumns.clamp(1, 4);
+                  final crossAxisCount = widget.compactList || maxCols <= 1
                       ? 1
                       : (widget.twoColumnWidth.isFinite &&
+                                maxCols >= 4 &&
+                                extent >= widget.threeColumnWidth + 320)
+                      ? 4
+                      : (widget.twoColumnWidth.isFinite &&
+                                maxCols >= 3 &&
                                 extent >= widget.threeColumnWidth)
                       ? 3
-                      : extent >= widget.twoColumnWidth
+                      : (maxCols >= 2 && extent >= widget.twoColumnWidth)
                       ? 2
                       : 1;
                   return StableMasonryGrid(
@@ -189,8 +204,8 @@ class _WorkspaceViewportState extends State<WorkspaceViewport>
                         SliverSimpleGridDelegateWithFixedCrossAxisCount(
                           crossAxisCount: crossAxisCount,
                         ),
-                    mainAxisSpacing: widget.compactList ? 8 : 14,
-                    crossAxisSpacing: 14,
+                    mainAxisSpacing: widget.compactList ? 8 : widget.cardGap,
+                    crossAxisSpacing: widget.cardGap,
                     delegate: SliverChildBuilderDelegate(
                       (context, index) => KeyedSubtree(
                         key: ValueKey((widget.page, ids[index])),
@@ -210,6 +225,21 @@ class _WorkspaceViewportState extends State<WorkspaceViewport>
         ],
       ),
     );
+    final body = KeyedSubtree(
+      key: _bodyKey,
+      child: widget.contentMaxWidth > 0
+          ? Align(
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: widget.contentMaxWidth),
+                child: scrollView,
+              ),
+            )
+          : scrollView,
+    );
+    if (!_reveal.isAnimating && _reveal.value >= 1.0) {
+      return body;
+    }
     return SlideTransition(
       position: Tween<Offset>(
         begin: Offset(0, _direction * 0.024),
@@ -219,7 +249,7 @@ class _WorkspaceViewportState extends State<WorkspaceViewport>
         scale: Tween<double>(begin: 0.988, end: 1.0).animate(_curvedReveal),
         child: AnimatedBuilder(
           animation: _reveal,
-          child: scrollView,
+          child: body,
           builder: (context, child) {
             final animating = _reveal.isAnimating;
             final fade = animating

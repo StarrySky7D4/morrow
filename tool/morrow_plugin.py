@@ -879,7 +879,7 @@ def pack_project(args):
         frozen_module = Path(temporary) / "module.wasm"
         with frozen_module.open("xb") as stream:
             stream.write(module_bytes)
-        candidate = Path(temporary) / "candidate.mplugin"
+        candidate = Path(temporary) / "candidate.morrowplugin"
         plugin = config["plugin"]
         print(host_tool("plugin_package", ["pack-v2", frozen_module, candidate, plugin["id"], plugin["version"], *package_arguments(config)], args), end="")
         print(host_tool("plugin_check", ["check", candidate], args), end="")
@@ -895,9 +895,18 @@ def pack_project(args):
         data = candidate.read_bytes(); digest = hashlib.sha256(data).hexdigest()
         destination = child(root, "dist", output=True)
         print(host_tool("plugin_package", ["install", candidate, destination], args), end="")
-        published = child(root, "dist/" + digest + ".mplugin", output=True)
-        if published.read_bytes() != data:
-            raise ToolError("published package differs from the prepared candidate")
+        # Catalog.install may reuse a verified legacy artifact without renaming
+        # it. Check both exact names so a damaged sibling cannot be hidden.
+        published = None
+        for suffix in (".morrowplugin", ".mplugin"):
+            path = child(root, "dist/" + digest + suffix, output=True)
+            if path.exists():
+                if not path.is_file() or path.stat().st_size != len(data) or path.read_bytes() != data:
+                    raise ToolError("published package differs from the prepared candidate")
+                if published is None:
+                    published = path
+        if published is None:
+            raise ToolError("prepared candidate missing after installation")
     print("PACKAGE", published)
     print("SHA256", digest)
     return published

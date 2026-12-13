@@ -84,7 +84,7 @@ try:
         print('FRESH_WINDOWS_WASM_BUILD_AND_TOOL_PACK '+mode,flush=True)
         result=run('pack-'+str(i),[sys.executable,'-B',str(C/'tool/morrow_plugin.py'),'pack',str(project),'--sdk-root',str(W/'sdk'),'--require-sdk-lock'],env)
         phases.append(result);assert result['exit_code']==0,'ORIGINAL_PACKAGER_FAILURE'
-        packages=list((project/'dist').glob('*.mplugin'));assert len(packages)==1
+        packages=list((project/'dist').glob('*.morrowplugin'));assert len(packages)==1
         wasm=project/'build/plugin.wasm';assert wasm.read_bytes()[:8]==b'\0asm\x01\0\0\0'
         key=mode.removesuffix('-001').removesuffix('-002')
         prefix='MORROW_WORD_'+key.removeprefix('bounded-').replace('-','_').upper()

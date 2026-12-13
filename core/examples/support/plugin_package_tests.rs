@@ -502,7 +502,7 @@ fn catalog_retries_are_idempotent_and_corrupt_existing_archive_is_not_overwritte
     let p = catalog::read_file(&path).unwrap();
     assert_eq!(
         path.file_name().unwrap(),
-        format!("{}.mplugin", hex(&p.digest())).as_str()
+        format!("{}.morrowplugin", hex(&p.digest())).as_str()
     );
     assert_eq!(std::fs::read_dir(&args[2]).unwrap().count(), 1);
     std::fs::write(&path, b"corrupt existing package").unwrap();

@@ -298,16 +298,43 @@ class SdkLockTests(unittest.TestCase):
             elif arguments[0] == "install":
                 destination = Path(arguments[2])
                 destination.mkdir()
-                (destination / (digest + ".mplugin")).write_bytes(candidate_bytes)
+                (destination / (digest + ".morrowplugin")).write_bytes(candidate_bytes)
             return ""
 
         with mock.patch.object(tool, "compile_project", return_value=module), \
              mock.patch.object(tool, "host_tool", side_effect=package_tool) as host, \
              contextlib.redirect_stdout(io.StringIO()):
             published = tool.pack_project(self.args)
-        self.assertEqual(published, self.project / "dist" / (digest + ".mplugin"))
+        self.assertEqual(published, self.project / "dist" / (digest + ".morrowplugin"))
         self.assertEqual(published.read_bytes(), candidate_bytes)
         self.assertEqual([call.args[1][0] for call in host.call_args_list], ["pack-v2", "check", "install"])
+
+    def test_pack_verifies_reused_legacy_output_and_both_siblings(self):
+        module = self.project / "build/plugin.wasm"
+        module.parent.mkdir()
+        module.write_bytes(b"\0asm\1\0\0\0")
+        data = b"existing package"
+        digest = hashlib.sha256(data).hexdigest()
+        legacy = self.project / "dist" / (digest + ".mplugin")
+        current = legacy.with_suffix(".morrowplugin")
+        legacy.parent.mkdir()
+        legacy.write_bytes(data)
+
+        def reuse(_example, arguments, _args):
+            if arguments[0] == "pack-v2":
+                Path(arguments[2]).write_bytes(data)
+            return ""
+
+        with mock.patch.object(tool, "compile_project", return_value=module), \
+             mock.patch.object(tool, "host_tool", side_effect=reuse), \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(tool.pack_project(self.args), legacy)
+            self.assertFalse(current.exists())
+            current.write_bytes(data)
+            self.assertEqual(tool.pack_project(self.args), current)
+            legacy.write_bytes(b"tampered package")
+            with self.assertRaisesRegex(tool.ToolError, "differs"):
+                tool.pack_project(self.args)
 
     def test_pack_uses_frozen_module_and_rejects_live_module_change_during_packager(self):
         module = self.project / "build/plugin.wasm"

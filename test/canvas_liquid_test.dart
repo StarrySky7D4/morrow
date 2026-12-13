@@ -4,6 +4,8 @@ import 'package:morrow_studio/main.dart';
 import 'package:morrow_studio/liquid_glass.dart';
 import 'package:morrow_studio/storage.dart';
 
+import 'workbench_test_helpers.dart';
+
 void main() {
   testWidgets(
     'Canvas liquid switch works independently for all four backgrounds on desktop and mobile',
@@ -20,6 +22,7 @@ void main() {
           await tester.tap(find.byKey(const ValueKey('appearance-toggle')));
           await tester.pumpAndSettle();
         }
+        await openAppearanceTab(tester);
         final toggle = find.byKey(const ValueKey('canvas-liquid-toggle'));
         final layer = find.byKey(const ValueKey('liquid-canvas'));
         Palette palette() => tester.widget<Studio>(find.byType(Studio)).palette;
@@ -67,6 +70,7 @@ void main() {
           await tester.tap(find.byKey(const ValueKey('appearance-toggle')));
           await tester.pumpAndSettle();
         }
+        await openAppearanceTab(tester);
         expect(palette().backdrop, BackgroundMode.texture);
         expect(palette().mode, GlassMode.clear);
         expect(palette().liquidCanvas, isTrue);

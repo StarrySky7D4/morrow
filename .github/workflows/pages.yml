@@ -58,9 +58,12 @@ jobs:
         run: |
           $bundleHash = (Get-FileHash build/web/workbench/workbench.morrowplugin -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($bundleHash -ne 'b28aea5f6989967d33b6c2797624a64068da0b4d1aadc57b8db1c74cc4a79985') { throw 'Bundled workbench bytes changed; existing approvals require review' }
+          # The coexistence test inspects the real layout and effect bundles.
+          ./tool/build_ui_plugins.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'UI plugin fixture build failed' }
           cargo test --locked --manifest-path workbench_host/Cargo.toml --target-dir build/workbench-host --test theme_import
           if ($LASTEXITCODE -ne 0) { throw 'Theme host admission failed' }
-          flutter test --no-pub test/theme_package_selection_test.dart test/theme_plugin_test.dart test/theme_plugin_business_compatibility_test.dart test/mid_autumn_workflow_test.dart test/plugin_library_test.dart
+          flutter test --no-pub test/theme_package_selection_test.dart test/theme_plugin_test.dart test/theme_plugin_business_compatibility_test.dart test/mid_autumn_workflow_test.dart test/plugin_library_test.dart test/ui_plugins_test.dart test/ui_plugin_selection_test.dart
           if ($LASTEXITCODE -ne 0) { throw 'Theme presentation regression failed' }
       - name: Browser fresh workspace and offline editing
         timeout-minutes: 8

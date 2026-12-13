@@ -158,15 +158,19 @@ class FooterOverlay extends StatelessWidget {
     final footerRadius = p.componentBorderRadius(22, componentId: 'footer');
     final content = Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
-      child: MusicFooter(
-        music: music,
-        timer: timer,
-        schedule: schedule,
-        countdown: countdown,
-        reminders: reminders,
-        onTapTimer: onTapTimer,
-        onTapSchedule: onTapSchedule,
-        onTapCard: onTapCard,
+      child: LayoutBuilder(
+        builder: (context, constraints) => constraints.maxWidth < 96
+            ? const SizedBox.shrink()
+            : MusicFooter(
+                music: music,
+                timer: timer,
+                schedule: schedule,
+                countdown: countdown,
+                reminders: reminders,
+                onTapTimer: onTapTimer,
+                onTapSchedule: onTapSchedule,
+                onTapCard: onTapCard,
+              ),
       ),
     );
     return Center(

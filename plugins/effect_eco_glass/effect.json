@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "id": "org.morrow.effect.eco-glass",
+  "version": "0.1.0",
+  "name": {
+    "zh": "轻雾省电 · 极简质感",
+    "en": "Eco Frosted · Low Overhead"
+  },
+  "description": {
+    "zh": "保留轻量轮廓与柔和阴影，关闭耗能的实时背景模糊、液态折射与粒子纹理。",
+    "en": "Keeps crisp borders and subtle shadows while disabling costly blur, refraction and grain."
+  },
+  "performanceTier": "eco",
+  "visualStyle": "fluent",
+  "styleDepth": 0.9,
+  "blurScale": 0.0,
+  "maxBlurSigma": 0.0,
+  "shadowIntensity": 0.55,
+  "enableBackdropBlur": false,
+  "enableLiquidRefraction": false,
+  "enableAmbientGrain": false,
+  "enableAmbientGlow": true,
+  "enableHeroOrb": false,
+  "enableHoverLift": false,
+  "motionScale": 0.65,
+  "componentOverrides": {
+    "navigation": {
+      "enabled": true,
+      "blur": 0,
+      "opacity": 0.92
+    },
+    "hero": {
+      "enabled": true,
+      "blur": 0,
+      "opacity": 0.94
+    }
+  }
+}

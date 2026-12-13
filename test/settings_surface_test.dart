@@ -7,6 +7,8 @@ import 'package:morrow_studio/little_tips.dart';
 import 'package:morrow_studio/settings_surface.dart';
 import 'package:morrow_studio/storage.dart';
 
+import 'workbench_test_helpers.dart';
+
 Future<void> tapKey(WidgetTester t, String key) async {
   final f = find.byKey(ValueKey(key));
   await t.ensureVisible(f);
@@ -40,6 +42,7 @@ void main() {
       };
     await t.pumpWidget(MorrowApp(storage: storage));
     await t.pumpAndSettle();
+    await openAppearanceTab(t);
     await tapKey(t, 'component-settings');
     final page = t.widget<ComponentMaterialListPage>(
       find.byType(ComponentMaterialListPage),
@@ -127,6 +130,7 @@ void main() {
       );
       await t.pumpAndSettle();
       await tapKey(t, 'appearance-toggle');
+      await openAppearanceTab(t);
       await tapKey(t, 'component-settings');
       expect(find.byType(ComponentMaterialListPage), findsOneWidget);
       expect(find.byKey(const ValueKey('compact-settings-page')), findsNothing);

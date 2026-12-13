@@ -1,4 +1,5 @@
 import 'theme_plugins/ui_theme_tokens.dart';
+import 'ui_plugins/ui_effect_spec.dart';
 import 'surface_paint_boundary.dart';
 import 'package:morrow_i18n/morrow_i18n.dart';
 import 'package:material_ui/material_ui.dart';
@@ -281,11 +282,26 @@ class Palette {
     this.surfaces = const SurfaceSettings(),
     this.uiTheme,
     this.themeFullOverride = false,
+    this.uiEffect,
   ]);
   final UiThemeTokens? uiTheme;
   final bool themeFullOverride;
+  final UiEffectSpec? uiEffect;
   bool get overridesMaterials => uiTheme != null && themeFullOverride;
-  VisualStyle get visualStyle => surfaces.visualStyle;
+  bool get ecoMode => uiEffect?.performanceTier == UiPerformanceTier.eco;
+  bool get backdropBlurEnabled => uiEffect?.enableBackdropBlur ?? true;
+  bool get liquidRefractionEnabled => uiEffect?.enableLiquidRefraction ?? true;
+  bool get hoverLiftEnabled => uiEffect?.enableHoverLift ?? true;
+  double get motionScale => uiEffect?.motionScale ?? 1.0;
+  double get blurScale => uiEffect?.blurScale ?? 1.0;
+  double get maxBlurSigma => uiEffect?.maxBlurSigma ?? 10.0;
+  double get shadowIntensity => uiEffect?.shadowIntensity ?? 1.0;
+  VisualStyle get visualStyle =>
+      (!overridesMaterials &&
+          surfaces.visualStyle == VisualStyle.flat &&
+          uiEffect?.visualStyle != null)
+      ? uiEffect!.visualStyle!
+      : surfaces.visualStyle;
   final SurfaceSettings surfaces;
   Palette withSurfaces(SurfaceSettings value) => Palette(
     theme,
@@ -305,6 +321,7 @@ class Palette {
     value,
     uiTheme,
     themeFullOverride,
+    uiEffect,
   );
 
   final StudioTheme theme;
@@ -330,7 +347,7 @@ class Palette {
       final local = surfaces.resolveComponent(componentId);
       if (local?.enabled == true && local!.cornerRadius != null) {
         return BorderRadius.circular(
-          base * local.cornerRadius!.clamp(0, 32) / 20 * visualStyle.radiusScale,
+          base * local.cornerRadius!.clamp(0, 32) / 20,
         );
       }
     }
@@ -593,7 +610,10 @@ class Glass extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final local = !p.overridesMaterials
-        ? p.surfaces.resolveComponent(componentId)
+        ? (p.surfaces.resolveComponent(componentId) ??
+              (componentId != null
+                  ? p.uiEffect?.componentOverrides[componentId]
+                  : null))
         : null;
     final custom = local?.enabled ?? false;
     final inheritedTint = p.overridesMaterials
@@ -604,13 +624,14 @@ class Glass extends StatelessWidget {
     final tint = custom && p.uiTheme == null
         ? local!.color ?? inheritedTint
         : inheritedTint;
-    final mode = p.overridesMaterials
-        ? GlassMode.frosted
-        : custom
+    final baseMode = custom
         ? local!.mode ?? p.mode
-        : p.mode;
+        : (!p.overridesMaterials && p.uiEffect?.glassMode != null
+              ? p.uiEffect!.glassMode!
+              : p.mode);
+    final mode = p.overridesMaterials ? GlassMode.frosted : baseMode;
     final clear = mode == GlassMode.clear;
-    final liquid = mode == GlassMode.liquid;
+    final liquid = mode == GlassMode.liquid && p.liquidRefractionEnabled;
     final borderRadius = p.componentBorderRadius(
       radius,
       componentId: componentId,
@@ -618,45 +639,68 @@ class Glass extends StatelessWidget {
     // Editors need a reading surface even when surrounding cards are clear.
     final highContrast = MediaQuery.highContrastOf(context);
     final readable = dialog || highContrast;
+    final baseFrosted = !p.overridesMaterials && p.uiEffect?.surfaceOpacity != null
+        ? p.uiEffect!.surfaceOpacity!.clamp(.2, 1.0).toDouble()
+        : p.frostedOpacity.clamp(.2, 1.0).toDouble();
     final top = clear
         ? (readable ? .86 : (p.dark ? .12 : .10))
         : p.overridesMaterials
         ? .95
-        : p.frostedOpacity.clamp(.2, 1).toDouble();
+        : baseFrosted;
     final bottom = clear
         ? (readable ? .80 : .025)
         : p.overridesMaterials
         ? .95
-        : p.frostedOpacity.clamp(.2, 1).toDouble();
+        : baseFrosted;
+    final shadowScale = p.shadowIntensity.clamp(0.0, 1.5);
+    List<BoxShadow> scaleShadows(List<BoxShadow> items) {
+      if (shadowScale <= 0.01 || items.isEmpty) return const <BoxShadow>[];
+      if ((shadowScale - 1.0).abs() <= 0.001) return items;
+      return [
+        for (final s in items)
+          BoxShadow(
+            color: s.color.withValues(
+              alpha: (s.color.a * shadowScale).clamp(0.0, 1.0),
+            ),
+            offset: s.offset,
+            blurRadius: s.blurRadius,
+            spreadRadius: s.spreadRadius,
+            blurStyle: s.blurStyle,
+          ),
+      ];
+    }
+
     final flatShadows = recessed
         ? const <BoxShadow>[]
-        : dialog
-        ? [
-            BoxShadow(
-              color: (p.dark ? Colors.black : const Color(0xFF322848))
-                  .withValues(alpha: p.dark ? .46 : .16),
-              blurRadius: 28,
-              offset: const Offset(0, 12),
-            ),
-            BoxShadow(
-              color: (p.dark ? Colors.black : const Color(0xFF322848))
-                  .withValues(alpha: p.dark ? .24 : .06),
-              blurRadius: 8,
-              offset: const Offset(0, 3),
-            ),
-          ]
-        : [
-            BoxShadow(
-              color: (p.dark ? Colors.black : const Color(0xFF4A3F63))
-                  .withValues(
-                    alpha: p.dark
-                        ? (clear ? .24 : .32)
-                        : (clear ? .075 : .105),
-                  ),
-              blurRadius: clear ? 14 : 18,
-              offset: Offset(0, clear ? 5 : 7),
-            ),
-          ];
+        : scaleShadows(
+            dialog
+                ? [
+                    BoxShadow(
+                      color: (p.dark ? Colors.black : const Color(0xFF322848))
+                          .withValues(alpha: p.dark ? .46 : .16),
+                      blurRadius: 28,
+                      offset: const Offset(0, 12),
+                    ),
+                    BoxShadow(
+                      color: (p.dark ? Colors.black : const Color(0xFF322848))
+                          .withValues(alpha: p.dark ? .24 : .06),
+                      blurRadius: 8,
+                      offset: const Offset(0, 3),
+                    ),
+                  ]
+                : [
+                    BoxShadow(
+                      color: (p.dark ? Colors.black : const Color(0xFF4A3F63))
+                          .withValues(
+                            alpha: p.dark
+                                ? (clear ? .24 : .32)
+                                : (clear ? .075 : .105),
+                          ),
+                      blurRadius: clear ? 14 : 18,
+                      offset: Offset(0, clear ? 5 : 7),
+                    ),
+                  ],
+          );
     final inherited = liquid
         ? GlassMaterial.liquid(
             tint: tint,
@@ -683,51 +727,78 @@ class Glass extends StatelessWidget {
               border: Border.all(color: p.glassEdge, width: 1),
             ),
           );
+    final effectDepth = !p.overridesMaterials && p.uiEffect?.styleDepth != null
+        ? p.uiEffect!.styleDepth!
+        : p.surfaces.styleDepth;
     final styledPalette = p.withSurfaces(
       p.surfaces.copyWith(
+        visualStyle: p.visualStyle,
         styleDepth: p.overridesMaterials
             ? p.surfaces.styleDepth
-            : p.surfaces.depthFor(componentId),
+            : (local?.enabled == true
+                  ? (local!.styleDepth ?? effectDepth)
+                  : effectDepth),
       ),
     );
-    final styled = _styleGlass(inherited, styledPalette, recessed: recessed);
+    final styledRaw = _styleGlass(inherited, styledPalette, recessed: recessed);
+    final styled = (shadowScale - 1.0).abs() <= 0.001
+        ? styledRaw
+        : GlassMaterial(
+            blur: styledRaw.blur,
+            liquid: styledRaw.liquid,
+            decoration: styledRaw.decoration.copyWith(
+              boxShadow: scaleShadows(
+                styledRaw.decoration.boxShadow ?? const <BoxShadow>[],
+              ),
+            ),
+          );
+    final rawBlur = custom ? local!.blur : styled.blur;
+    final effectiveBlur = !p.backdropBlurEnabled
+        ? 0.0
+        : (p.uiEffect == null
+              ? rawBlur
+              : (rawBlur * p.blurScale).clamp(0.0, p.maxBlurSigma).toDouble());
+    final effectiveOpacity = custom
+        ? (readable ? local!.opacity.clamp(.8, 1.0) : local!.opacity)
+        : top;
     final target = custom
         ? GlassMaterial(
-            blur: local!.blur,
+            blur: effectiveBlur,
             liquid: styled.liquid,
             decoration: styled.decoration.copyWith(
               gradient: LinearGradient(
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
                 colors: [
-                  tint.withValues(
-                    alpha: readable
-                        ? local.opacity.clamp(.8, 1)
-                        : local.opacity,
-                  ),
-                  tint.withValues(
-                    alpha: readable
-                        ? local.opacity.clamp(.8, 1)
-                        : local.opacity,
-                  ),
+                  tint.withValues(alpha: effectiveOpacity),
+                  tint.withValues(alpha: effectiveOpacity),
                 ],
               ),
             ),
           )
-        : styled;
+        : GlassMaterial(
+            blur: effectiveBlur,
+            liquid: styled.liquid,
+            decoration: styled.decoration,
+          );
+    final opaqueSkip =
+        p.ecoMode && !liquid && !clear && effectiveOpacity >= 0.94;
+    final backdropEnabled =
+        p.backdropBlurEnabled &&
+        !opaqueSkip &&
+        (dialog ||
+            !useBackdropGroup ||
+            p.backdrop != BackgroundMode.transparent);
+    final useGroup = useBackdropGroup && !dialog;
+
     return TweenAnimationBuilder<GlassMaterial>(
       tween: GlassMaterialTween(end: target),
       duration: motionDuration(context, 280),
       curve: Curves.easeOutCubic,
       child: child,
-      builder: (context, material, child) {
+      builder: (context, material, surfaceBody) {
         final effectiveRadius =
             material.decoration.borderRadius! as BorderRadius;
-        final useGroup = useBackdropGroup && !dialog;
-        final backdropEnabled =
-            dialog ||
-            !useBackdropGroup ||
-            p.backdrop != BackgroundMode.transparent;
         final glassSurface = LiquidGlassSurface(
           material: material,
           tint: tint,
@@ -736,7 +807,9 @@ class Glass extends StatelessWidget {
           borderRadius: effectiveRadius,
           useBackdropGroup: useGroup,
           backdropEnabled: backdropEnabled,
-          child: child!,
+          blurScale: p.blurScale,
+          maxBlurSigma: p.maxBlurSigma,
+          child: surfaceBody!,
         );
         final surfaceChild = (recessed || highContrast)
             ? NeumorphicSurface(
@@ -754,10 +827,13 @@ class Glass extends StatelessWidget {
   }
 }
 
-Duration motionDuration(BuildContext context, int milliseconds) =>
-    MediaQuery.disableAnimationsOf(context)
-    ? Duration.zero
-    : Duration(milliseconds: milliseconds);
+Duration motionDuration(BuildContext context, int milliseconds) {
+  if (MediaQuery.disableAnimationsOf(context)) return Duration.zero;
+  final scale = AppearanceScope.maybeOf(context)?.motionScale ?? 1.0;
+  if (scale <= 0.01) return Duration.zero;
+  if ((scale - 1.0).abs() <= 0.001) return Duration(milliseconds: milliseconds);
+  return Duration(milliseconds: (milliseconds * scale).round().clamp(1, 2000));
+}
 
 class AppearanceScope extends InheritedWidget {
   const AppearanceScope({

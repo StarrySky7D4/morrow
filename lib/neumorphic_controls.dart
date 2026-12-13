@@ -40,33 +40,38 @@ class NeumorphicSurface extends StatefulWidget {
 
 class _NeumorphicSurfaceState extends State<NeumorphicSurface>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 260),
-    value: 1,
-  );
+  AnimationController? _controller;
   late _SurfaceFrame _from = _SurfaceFrame.target(widget);
   late _SurfaceFrame _to = _from;
   bool _reduceMotion = false;
   bool _tickerEnabled = true;
 
-  _SurfaceFrame get _displayed => _controller.value >= 1
-      ? _to
-      : _SurfaceFrame.lerp(
-          _from,
-          _to,
-          Curves.easeOutCubic.transform(_controller.value),
-        );
+  AnimationController _ensureController() => _controller ??= AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 260),
+    value: 1,
+  );
+
+  _SurfaceFrame get _displayed {
+    final c = _controller;
+    if (c == null || c.value >= 1) return _to;
+    return _SurfaceFrame.lerp(
+      _from,
+      _to,
+      Curves.easeOutCubic.transform(c.value),
+    );
+  }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     _reduceMotion = MediaQuery.disableAnimationsOf(context);
     _tickerEnabled = TickerMode.valuesOf(context).enabled;
-    if ((_reduceMotion || !_tickerEnabled) && _controller.isAnimating) {
-      _controller.stop();
+    final c = _controller;
+    if (c != null && (_reduceMotion || !_tickerEnabled) && c.isAnimating) {
+      c.stop();
       _from = _to;
-      _controller.value = 1;
+      c.value = 1;
     }
   }
 
@@ -78,32 +83,43 @@ class _NeumorphicSurfaceState extends State<NeumorphicSurface>
     final current = _displayed;
     _from = current;
     _to = next;
+    final c = _controller;
     if (_reduceMotion ||
         !_tickerEnabled ||
         (current.depth == 0 && next.depth == 0)) {
-      _controller.stop();
+      if (c != null) {
+        c.stop();
+        c.value = 1;
+      }
       _from = _to;
-      _controller.value = 1;
     } else {
-      _controller.forward(from: 0);
+      _ensureController().forward(from: 0);
     }
   }
 
   @override
   void dispose() {
-    _controller.dispose();
+    _controller?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final highContrast = MediaQuery.highContrastOf(context);
+    final c = _controller;
     return AnimatedBuilder(
-      animation: _controller,
+      animation: c ?? kAlwaysCompleteAnimation,
       child: widget.child,
       builder: (context, child) {
+        if ((c == null || c.value >= 1) &&
+            widget.palette.visualStyle == VisualStyle.flat &&
+            !widget.fill &&
+            !widget.focused &&
+            !highContrast) {
+          return SurfacePaintBoundary(child: CustomPaint(child: child));
+        }
         final frame = _displayed;
-        final settled = _controller.value >= 1;
+        final settled = c == null || c.value >= 1;
         final active =
             frame.activeWeight > 0 &&
             (frame.depth != 0 || widget.fill || widget.focused || highContrast);

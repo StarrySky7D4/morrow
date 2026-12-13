@@ -26,16 +26,14 @@ void main() {
       ),
     );
 
-    double scale() => tester
-        .widget<AnimatedContainer>(find.byType(AnimatedContainer).first)
-        .transform!
-        .storage[0];
+    double scale() =>
+        tester.widget<AnimatedScale>(find.byType(AnimatedScale).first).scale;
 
     final gesture = await tester.startGesture(
       tester.getCenter(find.byType(SurfaceInteraction)),
     );
     await tester.pump();
-    expect(scale(), closeTo(0.988, 0.0001));
+    expect(scale(), closeTo(0.984, 0.0001));
     await gesture.moveBy(const Offset(0, 30));
     await tester.pump();
     expect(scale(), closeTo(1, 0.0001));
@@ -88,14 +86,12 @@ void main() {
       ),
     );
 
-    double scale() => tester
-        .widget<AnimatedContainer>(find.byType(AnimatedContainer).first)
-        .transform!
-        .storage[0];
+    double scale() =>
+        tester.widget<AnimatedScale>(find.byType(AnimatedScale).first).scale;
     final target = find.byType(SurfaceInteraction);
     final first = await tester.startGesture(tester.getCenter(target));
     await tester.pump();
-    expect(scale(), closeTo(0.988, 0.0001));
+    expect(scale(), closeTo(0.984, 0.0001));
     update(() => reduced = true);
     await tester.pump();
     update(() => reduced = false);
@@ -105,7 +101,7 @@ void main() {
 
     final second = await tester.startGesture(tester.getCenter(target));
     await tester.pump();
-    expect(scale(), closeTo(0.988, 0.0001));
+    expect(scale(), closeTo(0.984, 0.0001));
     update(() => ticking = false);
     await tester.pump();
     update(() => ticking = true);

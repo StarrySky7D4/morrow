@@ -244,7 +244,7 @@ def validate_payload_names(names, starters=STARTERS):
                 fixed.update((prefix + 'Cargo.toml', prefix + 'Cargo.lock'))
     if not fixed <= set(names):
         raise DistributionError('missing required distribution input: ' + ', '.join(sorted(fixed - set(names))))
-    forbidden = {'.dll', '.exe', '.lib', '.pdb', '.obj', '.o', '.a', '.so', '.dylib', '.wasm', '.mplugin', '.zip'}
+    forbidden = {'.dll', '.exe', '.lib', '.pdb', '.obj', '.o', '.a', '.so', '.dylib', '.wasm', '.mplugin', '.morrowplugin', '.zip'}
     for name in names:
         safe_name(name)
         if (name not in fixed and not any(name.startswith('sdk/' + tree + '/') for tree in sdk_lock.TREES)) or Path(name).suffix.lower() in forbidden:

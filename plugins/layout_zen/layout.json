@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "id": "org.morrow.layout.zen",
+  "version": "0.2.0",
+  "name": {
+    "zh": "禅意阅读 · 疏朗双栏",
+    "en": "Zen Reader · Editorial Calm"
+  },
+  "description": {
+    "zh": "保留自然左导轨与极简排版页眉，880px 居中疏朗阅读视口，隐藏干扰提示条与底部浮层。",
+    "en": "Calm slim left rail, quiet minimal editorial header, and a centered 880px spacious reading canvas without peripheral clutter."
+  },
+  "railPosition": "left",
+  "railExpandedWidth": 208,
+  "railCompactWidth": 62,
+  "inspectorSide": "right",
+  "inspectorWidth": 292,
+  "headerStyle": "minimal",
+  "showHero": true,
+  "showCornerTips": false,
+  "showFooterOverlay": false,
+  "showWorkspacePulse": false,
+  "cardDensity": "comfortable",
+  "maxGridColumns": 2,
+  "contentMaxWidth": 880,
+  "cardGap": 20,
+  "pagePadding": 26,
+  "inspectorModules": [
+    "quick-capture",
+    "timer",
+    "scratchpad"
+  ]
+}

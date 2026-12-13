@@ -89,7 +89,7 @@ void main() {
       expect(find.byType(TextField).hitTestable(), findsNothing);
       await tester.pumpWidget(scene(false));
       await tester.pumpWidget(scene(true));
-      await tester.pump(const Duration(milliseconds: 80));
+      await tester.pump(const Duration(milliseconds: 40));
       final legacy = tester.widget<Opacity>(
         find
             .descendant(

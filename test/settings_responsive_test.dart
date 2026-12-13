@@ -7,6 +7,7 @@ import 'package:morrow_studio/settings_surface.dart';
 import 'package:morrow_studio/storage.dart';
 
 import 'settings_surface_test.dart' show tapKey;
+import 'workbench_test_helpers.dart';
 
 void main() {
   testWidgets(
@@ -19,6 +20,7 @@ void main() {
       await t.pumpWidget(MorrowApp(storage: storage));
       await t.pumpAndSettle();
       expect(find.byType(Scrollbar), findsNothing);
+      await openAppearanceTab(t);
       await tapKey(t, 'component-settings');
       expect(t.getSize(find.byType(SettingsSurface)).width, 1200);
       await tapKey(t, 'component-entry:hero');
@@ -76,6 +78,7 @@ void main() {
       expect(p.surfaces.components['hero']!.cornerRadius, 12);
       expect(p.surfaces.components['music'], isNull);
       await tapKey(t, 'appearance-toggle');
+      await openAppearanceTab(t);
       await tapKey(t, 'component-settings');
       await tapKey(t, 'component-entry:hero');
       await tapKey(t, 'component-reset');
@@ -103,6 +106,7 @@ void main() {
       addTearDown(t.view.reset);
       await t.pumpWidget(MorrowApp(storage: MemoryStorage()));
       await t.pumpAndSettle();
+      await openAppearanceTab(t);
       final expand = find.byKey(const ValueKey('settings-expand'));
       final heading = find.byKey(const ValueKey('appearance-heading'));
       final title = find.byKey(const ValueKey('appearance-heading-title'));
@@ -163,14 +167,17 @@ void main() {
           find.descendant(of: header, matching: find.byType(Glass)),
           findsNothing,
         );
-        final sections = t.widget<SettingsSections>(
-          find.byType(SettingsSections).first,
+        final card = t.getRect(
+          find
+              .descendant(
+                of: find.byKey(const ValueKey('inspector-body-appearance')),
+                matching: find.byType(Glass),
+              )
+              .first,
         );
-        final first = t.getRect(find.byWidget(sections.children.first));
-        final second = t.getRect(find.byWidget(sections.children[1]));
-        expect(second.left, first.left);
-        expect(second.width, first.width);
-        expect(second.top, greaterThanOrEqualTo(first.bottom + 19));
+        expect(card.left, closeTo(column.left, .1));
+        expect(card.width, closeTo(column.width, .1));
+        expect(card.top, greaterThanOrEqualTo(column.top + 40));
         expect(
           find.byKey(const ValueKey('theme-color-compass')),
           findsOneWidget,

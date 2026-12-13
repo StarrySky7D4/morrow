@@ -5,6 +5,7 @@ import 'package:morrow_studio/main.dart';
 import 'package:morrow_studio/storage.dart';
 import 'package:morrow_studio/theme_plugins/theme_plugin_controller.dart';
 import 'theme_plugin_fixture.dart';
+import 'workbench_test_helpers.dart';
 
 Future<void> click(WidgetTester t, String key) async {
   final f = find.byKey(ValueKey(key));
@@ -25,6 +26,7 @@ void main() {
       MorrowApp(storage: storage, initialLocale: const Locale('zh')),
     );
     await t.pumpAndSettle();
+    await openAppearanceTab(t);
     await click(t, 'component-settings');
     await click(t, 'component-entry:hero');
     await click(t, 'component-custom-toggle');
@@ -75,6 +77,7 @@ void main() {
         ),
       );
       await t.pumpAndSettle();
+      await openAppearanceTab(t);
       await click(t, 'component-settings');
       await click(t, 'component-entry:hero');
       await click(t, 'component-custom-toggle');

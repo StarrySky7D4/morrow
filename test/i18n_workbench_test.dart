@@ -6,6 +6,8 @@ import 'package:morrow_studio/plugins/workbench_backend.dart';
 import 'package:morrow_studio/plugins/workbench_ids.dart';
 import 'package:morrow_studio/storage.dart';
 
+import 'workbench_test_helpers.dart';
+
 class _Backend extends WorkbenchBackend {
   @override
   bool get writable => true;
@@ -78,6 +80,7 @@ void main() {
     final prior = List.of(backend.calls);
     expect(prior.last.$1, '小项目');
     expect(prior.last.$2, '计划中');
+    await openAppearanceTab(t);
     await language(t, 'English');
     expect(storage.data!['uiLocale'], 'en');
     expect(
@@ -224,6 +227,7 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(find.byKey(const ValueKey('appearance-toggle')));
       await t.pumpAndSettle();
+      await openAppearanceTab(t);
       storage.fail = true;
       await language(t, 'English');
       // The failed write is surfaced; the visible language remains usable.
@@ -269,6 +273,7 @@ void main() {
           await t.tap(find.byKey(const ValueKey('appearance-toggle')));
           await t.pumpAndSettle();
         }
+        await openAppearanceTab(t);
         final picker = find.byKey(const ValueKey('language-picker'));
         await t.ensureVisible(picker);
         await t.pumpAndSettle();

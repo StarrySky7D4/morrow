@@ -34,6 +34,8 @@ class WorkbenchInspector extends StatefulWidget {
     required this.onSelectPage,
     this.currentPage,
     this.compact = false,
+    this.moduleOrder,
+    this.showWorkspacePulse = true,
   });
 
   final Palette palette;
@@ -57,6 +59,8 @@ class WorkbenchInspector extends StatefulWidget {
   final ValueChanged<WorkbenchPage> onSelectPage;
   final WorkbenchPage? currentPage;
   final bool compact;
+  final List<String>? moduleOrder;
+  final bool showWorkspacePulse;
 
   @override
   State<WorkbenchInspector> createState() => _WorkbenchInspectorState();
@@ -206,7 +210,7 @@ class _WorkbenchInspectorState extends State<WorkbenchInspector> {
     Palette p,
     WorkbenchStrings s,
   ) {
-    final modules = [
+    final allModules = [
       (
         'quick-capture',
         s.moduleQuickCapture,
@@ -239,6 +243,14 @@ class _WorkbenchInspectorState extends State<WorkbenchInspector> {
         widget.scratchpadBuilder,
       ),
     ];
+    final byId = {for (final mod in allModules) mod.$1: mod};
+    final order = widget.moduleOrder;
+    final modules = order == null || order.isEmpty
+        ? allModules
+        : [
+            for (final id in order)
+              if (byId.containsKey(id)) byId[id]!,
+          ];
     final duration = workbenchDuration(context, WorkbenchDurations.short);
 
     return Column(
@@ -316,7 +328,8 @@ class _WorkbenchInspectorState extends State<WorkbenchInspector> {
               padding: const EdgeInsets.only(top: 12),
               child: mod.$4(context),
             ),
-        if (widget.currentPage != WorkbenchPage.overview) ...[
+        if (widget.showWorkspacePulse &&
+            widget.currentPage != WorkbenchPage.overview) ...[
           const SizedBox(height: 14),
           _WorkspacePulseCard(
             palette: p,

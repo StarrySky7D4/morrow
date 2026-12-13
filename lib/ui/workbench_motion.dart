@@ -19,11 +19,16 @@ abstract final class WorkbenchDurations {
   static const int page = 360;
 }
 
-Duration workbenchDuration(BuildContext context, int milliseconds) =>
-    MediaQuery.disableAnimationsOf(context) ||
-        !TickerMode.valuesOf(context).enabled
-    ? Duration.zero
-    : Duration(milliseconds: milliseconds);
+Duration workbenchDuration(BuildContext context, int milliseconds) {
+  if (MediaQuery.disableAnimationsOf(context) ||
+      !TickerMode.valuesOf(context).enabled) {
+    return Duration.zero;
+  }
+  final scale = AppearanceScope.maybeOf(context)?.motionScale ?? 1.0;
+  if (scale <= 0.01) return Duration.zero;
+  if ((scale - 1.0).abs() <= 0.001) return Duration(milliseconds: milliseconds);
+  return Duration(milliseconds: (milliseconds * scale).round().clamp(1, 2000));
+}
 
 /// Shared-axis crossfade + directional slide transition for panels and tabs.
 class SharedAxisSwitcher extends StatelessWidget {
@@ -209,23 +214,28 @@ class StaggeredReveal extends StatefulWidget {
 class _StaggeredRevealState extends State<StaggeredReveal>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
+  late final CurvedAnimation _curve;
 
   @override
   void initState() {
     super.initState();
-    final delayMs = widget.index.clamp(0, 8) * 24;
+    final delayMs = widget.index <= 0 ? 0 : widget.index.clamp(0, 8) * 24;
+    final totalMs = WorkbenchDurations.medium + delayMs;
+    final start = totalMs == 0 ? 0.0 : (delayMs / totalMs).clamp(0.0, 0.7);
     _controller = AnimationController(
       vsync: this,
-      duration: Duration(milliseconds: WorkbenchDurations.medium + delayMs),
+      duration: Duration(milliseconds: totalMs),
+    );
+    _curve = CurvedAnimation(
+      parent: _controller,
+      curve: Interval(start, 1.0, curve: WorkbenchCurves.springOut),
     );
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final disabled =
-        MediaQuery.disableAnimationsOf(context) ||
-        !TickerMode.valuesOf(context).enabled;
+    final disabled = workbenchDuration(context, 1) == Duration.zero;
     if (disabled) {
       _controller.value = 1;
     } else if (_controller.status == AnimationStatus.dismissed) {
@@ -235,24 +245,20 @@ class _StaggeredRevealState extends State<StaggeredReveal>
 
   @override
   void dispose() {
+    _curve.dispose();
     _controller.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final delayMs = widget.index.clamp(0, 8) * 24;
-    final totalMs = WorkbenchDurations.medium + delayMs;
-    final start = totalMs == 0 ? 0.0 : (delayMs / totalMs).clamp(0.0, 0.7);
-    final curve = CurvedAnimation(
-      parent: _controller,
-      curve: Interval(start, 1.0, curve: WorkbenchCurves.springOut),
-    );
+    if (_controller.value >= 1.0) return widget.child;
     return AnimatedBuilder(
-      animation: curve,
+      animation: _curve,
       child: widget.child,
       builder: (context, child) {
-        final v = curve.value;
+        final v = _curve.value;
+        if (v >= 0.999 && !_controller.isAnimating) return child!;
         return Opacity(
           opacity: v,
           alwaysIncludeSemantics: true,
