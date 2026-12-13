@@ -31,6 +31,26 @@ class OriginalPackagesTests(unittest.TestCase):
         self.save()
         self.assertEqual(load_original_packages(self.manifest, self.root), original)
         with self.assertRaises(ValueError): load_original_packages(self.manifest)
+    def test_relocation_keeps_each_record_format_and_never_substitutes_a_sibling(self):
+        original = self.root / self.records["rust"]["path"]
+        current = original.with_suffix(".morrowplugin")
+        current.write_bytes(original.read_bytes())
+        self.records["rust"]["path"] = "/another-machine/archive.morrowplugin"
+        self.save()
+        packages = load_original_packages(self.manifest, self.root)
+        self.assertEqual(Path(packages["rust"]["path"]), current.resolve())
+        self.assertEqual(Path(packages["cpp"]["path"]).suffix, ".mplugin")
+        current.write_bytes(b"corrupt")
+        with self.assertRaisesRegex(ValueError, "hash mismatch"):
+            load_original_packages(self.manifest, self.root)
+        current.unlink()
+        with self.assertRaisesRegex(ValueError, "missing"):
+            load_original_packages(self.manifest, self.root)
+        self.records["rust"]["path"] = "unsupported.zip"
+        self.save()
+        with self.assertRaisesRegex(ValueError, "extension"):
+            load_original_packages(self.manifest, self.root)
+
     def test_missing_language_unknown_field_bad_digest_or_changed_original_fail(self):
         self.save()
         originals = load_original_packages(self.manifest)

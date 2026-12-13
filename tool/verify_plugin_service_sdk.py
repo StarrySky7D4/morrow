@@ -35,7 +35,13 @@ def load_original_packages(manifest, package_root=None):
             raise ValueError("invalid original package path")
         # Explicit relocation uses a fixed layout and the pinned hash, never a
         # file picked by recency or an arbitrary basename from the old machine.
-        path = (Path(package_root) / language / "dist" / (digest + ".morrowplugin") if package_root else Path(record["path"]))
+        path = Path(record["path"])
+        if package_root is not None:
+            # Keep the manifest's format even when both spellings exist.
+            # A corrupt or missing original must not be masked by another file.
+            if path.suffix not in (".mplugin", ".morrowplugin"):
+                raise ValueError("invalid original package extension: " + language)
+            path = Path(package_root) / language / "dist" / (digest + path.suffix)
         if not path.is_absolute():
             path = manifest.resolve().parent / path
         if not path.is_file() or path.stat().st_size > 16 * 1024 * 1024:
@@ -50,7 +56,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sysroot", type=Path, help="required only when generating new guests")
     parser.add_argument("--original-packages", type=Path, help="replay a previously qualified packages.json; never build or repack these guests")
-    parser.add_argument("--package-root", type=Path, help="explicit relocation root containing LANGUAGE/dist/SHA256.morrowplugin")
+    parser.add_argument("--package-root", type=Path, help="explicit relocation root containing LANGUAGE/dist/SHA256.morrowplugin (legacy .mplugin for old manifests)")
     parser.add_argument("--output-root", type=Path)
     parser.add_argument("--build-root", type=Path, help="optional reusable Cargo cache; evidence still uses a new output root")
     parser.add_argument("--service-http", action="store_true", help="qualify the public-SDK outbound service starter instead of echo")

@@ -173,6 +173,61 @@ mod native {
         assert_eq!(std::fs::read(&path).unwrap(), newer.archive());
     }
     #[test]
+    fn legacy_catalog_reopens_without_copying_or_repairing_the_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = package();
+        let primary = Catalog::open(dir.path()).unwrap().install(&p).unwrap();
+        let legacy = primary.with_extension("mplugin");
+        std::fs::rename(&primary, &legacy).unwrap();
+        let cat = Catalog::open(dir.path()).unwrap();
+        assert_eq!(cat.install(&p).unwrap(), legacy);
+        assert_eq!(cat.load(p.digest()).unwrap().archive(), p.archive());
+        assert!(!primary.exists());
+
+        std::fs::write(&legacy, b"corrupt").unwrap();
+        assert!(cat.load(p.digest()).is_err());
+        assert!(cat.install(&p).is_err());
+        assert!(!primary.exists());
+        assert_eq!(std::fs::read(&legacy).unwrap(), b"corrupt");
+    }
+    #[test]
+    fn both_catalog_names_must_validate_before_preferring_the_new_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let cat = Catalog::open(dir.path()).unwrap();
+        let p = package();
+        let primary = cat.install(&p).unwrap();
+        let legacy = primary.with_extension("mplugin");
+        std::fs::write(&legacy, p.archive()).unwrap();
+        assert_eq!(cat.install(&p).unwrap(), primary);
+        assert_eq!(cat.load(p.digest()).unwrap().archive(), p.archive());
+        assert_eq!(std::fs::read(&legacy).unwrap(), p.archive());
+
+        let mut m = manifest();
+        m.package_version = "0.1.9-test.11".into();
+        let other = Package::build(m, MODULE).unwrap();
+        for (bad, good) in [(&legacy, &primary), (&primary, &legacy)] {
+            std::fs::write(bad, other.archive()).unwrap();
+            assert!(matches!(cat.load(p.digest()), Err(Error::Integrity)));
+            assert_eq!(cat.install(&p), Err(Error::Integrity));
+            assert_eq!(std::fs::read(bad).unwrap(), other.archive());
+            assert_eq!(std::fs::read(good).unwrap(), p.archive());
+            std::fs::write(bad, p.archive()).unwrap();
+        }
+    }
+    #[test]
+    fn legacy_non_file_blocks_install_even_with_valid_primary() {
+        let dir = tempfile::tempdir().unwrap();
+        let cat = Catalog::open(dir.path()).unwrap();
+        let p = package();
+        let primary = cat.install(&p).unwrap();
+        let legacy = primary.with_extension("mplugin");
+        std::fs::create_dir(&legacy).unwrap();
+        assert!(cat.load(p.digest()).is_err());
+        assert!(cat.install(&p).is_err());
+        assert_eq!(std::fs::read(&primary).unwrap(), p.archive());
+        assert!(legacy.is_dir());
+    }
+    #[test]
     fn concurrent_same_package_install_publishes_one_complete_file() {
         let dir = tempfile::tempdir().unwrap();
         std::thread::scope(|scope| {

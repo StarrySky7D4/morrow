@@ -867,47 +867,43 @@ pub mod catalog {
             self.root
                 .join(format!("{}.morrowplugin", Self::hex_digest(digest)))
         }
-        fn legacy_path(&self, digest: [u8; 32]) -> PathBuf {
-            self.root
-                .join(format!("{}.mplugin", Self::hex_digest(digest)))
+        /// Validate every existing name. Prefer the current name only after
+        /// checking that no legacy archive for this digest would be hidden.
+        fn existing(&self, digest: [u8; 32]) -> Result<Option<(PathBuf, Package)>> {
+            let primary = self.path(digest);
+            let legacy = primary.with_extension("mplugin");
+            let mut selected = None;
+            for path in [primary, legacy] {
+                let metadata = match fs::symlink_metadata(&path) {
+                    Ok(metadata) => metadata,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(_) => return Err(Error::Io),
+                };
+                if !metadata.file_type().is_file() {
+                    return Err(Error::Invalid("package file type"));
+                }
+                let package = read_file(&path)?;
+                if package.digest() != digest {
+                    return Err(Error::Integrity);
+                }
+                if selected.is_none() {
+                    selected = Some((path, package));
+                }
+            }
+            Ok(selected)
         }
         pub fn load(&self, digest: [u8; 32]) -> Result<Package> {
-            let primary = self.path(digest);
-            let path = match fs::symlink_metadata(&primary) {
-                Ok(_) => primary,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    self.legacy_path(digest)
-                }
-                Err(_) => return Err(Error::Io),
-            };
-            if !fs::symlink_metadata(&path)
-                .map_err(|_| Error::Io)?
-                .file_type()
-                .is_file()
-            {
-                return Err(Error::Invalid("package file type"));
-            }
-            let package = read_file(&path)?;
-            if package.digest() != digest {
-                return Err(Error::Integrity);
-            }
-            Ok(package)
+            self.existing(digest)?
+                .map(|(_, package)| package)
+                .ok_or(Error::Io)
         }
         /// Publish a complete synced file without overwriting another digest. Activation is separate.
         pub fn install(&self, package: &Package) -> Result<PathBuf> {
-            let path = self.path(package.digest());
-            // Reopening an installed immutable bundle only needs validation.
-            // Avoid writing/syncing a temporary archive on every application
-            // launch. File type, contents and digest still pass load(), and an
-            // invalid existing entry is never silently repaired or overwritten.
-            match fs::symlink_metadata(&path) {
-                Ok(_) => {
-                    self.load(package.digest())?;
-                    return Ok(path);
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => return Err(Error::Io),
+            let digest = package.digest();
+            if let Some((path, _)) = self.existing(digest)? {
+                return Ok(path);
             }
+            let path = self.path(digest);
             let mut staged = tempfile::NamedTempFile::new_in(&self.root).map_err(|_| Error::Io)?;
             staged.write_all(package.archive()).map_err(|_| Error::Io)?;
             staged.as_file().sync_all().map_err(|_| Error::Io)?;
@@ -916,8 +912,9 @@ pub mod catalog {
                 Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(_) => return Err(Error::Io),
             }
-            self.load(package.digest())?;
-            Ok(path)
+            self.existing(digest)?
+                .map(|(path, _)| path)
+                .ok_or(Error::Io)
         }
     }
 }
