@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:typed_data';
+
 import 'package:capnproto_dart/capnproto_dart.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -47,6 +48,8 @@ PluginLibraryEntry entry(
   List<String> approvedIo = const [],
   List<String> approved = const [],
   List<PluginTransformHandler> handlers = const [transform],
+  bool channelSupported = false,
+  bool blobUploadSupported = false,
   bool mutationSupported = false,
   PluginMutationBudget? mutationBudget,
 }) => PluginLibraryEntry(
@@ -64,6 +67,8 @@ PluginLibraryEntry entry(
   dependencies: const [],
   handlers: handlers,
   issue: '',
+  channelSupported: channelSupported,
+  blobUploadSupported: blobUploadSupported,
   mutationSupported: mutationSupported,
   mutationBudget: mutationBudget,
 );
@@ -145,6 +150,7 @@ class FakeBackend implements ExternalPluginControl {
   List<String>? lastApprovedIo;
   List<String>? lastApproved;
   Uint8List? lastInput;
+  PluginTransformHandler? lastTransform;
   @override
   Future<PluginLibraryPage> pluginPage({
     String cursor = '',
@@ -264,6 +270,7 @@ class FakeBackend implements ExternalPluginControl {
     Uint8List input,
   ) async {
     transforms++;
+    lastTransform = handler;
     lastInput = Uint8List.fromList(input);
     return Uint8List.fromList([65, 255]);
   }
@@ -898,6 +905,79 @@ void main() {
       expect(backend.entries.single.enabled, isTrue);
     },
   );
+
+  for (final kind in ['theme', 'layout', 'effect']) {
+    final presentation = [
+      PluginTransformHandler(
+        name: '$kind.describe',
+        inputType: 'morrow.ui.$kind.request.v1',
+        outputType: 'morrow.ui.$kind.v1',
+        maxInputBytes: 65536,
+        maxOutputBytes: 65536,
+      ),
+      if (kind == 'theme')
+        const PluginTransformHandler(
+          name: 'theme.artwork',
+          inputType: 'morrow.ui.theme.chunk.v1',
+          outputType: 'bytes',
+          maxInputBytes: 4,
+          maxOutputBytes: 32768,
+        ),
+    ];
+
+    testWidgets('only ordinary transforms remain usable alongside $kind', (
+      tester,
+    ) async {
+      final backend = FakeBackend([
+        entry(
+          'a',
+          enabled: true,
+          handlers: [...presentation, ...uiHandlers, transform],
+        ),
+      ]);
+      await mount(tester, backend);
+      await click(tester, 'plugin-entry-a');
+      await click(tester, 'plugin-transform-a');
+      final menu = tester.widget<DropdownButton<PluginTransformHandler>>(
+        find.byKey(const ValueKey('plugin-handler')),
+      );
+      expect(menu.items!.map((item) => item.value), [transform]);
+      await tester.enterText(find.byKey(const ValueKey('plugin-input')), 'abc');
+      await click(tester, 'plugin-run');
+      expect(backend.transforms, 1);
+      expect(backend.lastTransform, same(transform));
+      expect(backend.lastInput, [97, 98, 99]);
+      expect(backend.configurations, 0);
+      expect(backend.imports, 0);
+    });
+
+    testWidgets('pure $kind has no raw transform button', (tester) async {
+      final backend = FakeBackend([
+        entry('a', enabled: true, handlers: presentation),
+      ]);
+      await mount(tester, backend);
+      await click(tester, 'plugin-entry-a');
+      expect(find.byKey(const ValueKey('plugin-transform-a')), findsNothing);
+    });
+  }
+
+  for (final route in ['channel', 'upload']) {
+    testWidgets('$route packages still cannot use raw transforms', (
+      tester,
+    ) async {
+      final backend = FakeBackend([
+        entry(
+          'a',
+          enabled: true,
+          channelSupported: route == 'channel',
+          blobUploadSupported: route == 'upload',
+        ),
+      ]);
+      await mount(tester, backend);
+      await click(tester, 'plugin-entry-a');
+      expect(find.byKey(const ValueKey('plugin-transform-a')), findsNothing);
+    });
+  }
 
   testWidgets(
     'actual text input sends selected transform and binary result remains readable',

@@ -1,11 +1,14 @@
 import 'dart:convert';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+
 import '../appearance.dart';
 import '../theme_plugins/theme_plugin_controller.dart';
 import '../ui_plugins/effect_plugin_controller.dart';
 import '../ui_plugins/layout_plugin_controller.dart';
 import '../ui_plugins/ui_effect_spec.dart';
+import '../ui_plugins/ui_plugin_controller.dart';
 import '../ui_plugins/ui_layout_spec.dart';
 import 'workbench_strings.dart';
 
@@ -73,6 +76,8 @@ class _UiPluginStudioSectionState extends State<UiPluginStudioSection> {
     final s = WorkbenchStrings.of(context);
     final layoutController = LayoutPluginScope.of(context);
     final effectController = EffectPluginScope.of(context);
+    final layouts = layoutController?.view;
+    final effects = effectController?.view;
     final layout =
         layoutController?.effectiveLayout ?? UiLayoutSpec.defaultPreset;
 
@@ -89,7 +94,7 @@ class _UiPluginStudioSectionState extends State<UiPluginStudioSection> {
           s.uiPluginsSubtitle,
           style: TextStyle(color: p.muted, fontSize: 11, height: 1.4),
         ),
-        if (layoutController != null) ...[
+        if (layoutController != null && layouts != null) ...[
           const SizedBox(height: 14),
           Text(
             s.layoutSectionTitle,
@@ -121,26 +126,26 @@ class _UiPluginStudioSectionState extends State<UiPluginStudioSection> {
                     style: const TextStyle(fontSize: 11),
                   ),
                   selected:
-                      !layoutController.externalActive &&
+                      !layouts.hasEnabled &&
                       layoutController.preset.id == preset.id,
                   onSelected: layoutController.busy
                       ? null
-                      : (_) async {
-                          if (layoutController.externalActive) {
-                            await layoutController.deactivate();
-                          }
-                          await layoutController.selectPreset(preset.id);
-                        },
+                      : (_) => layoutController.selectPreset(
+                          preset.id,
+                          displayed: layouts,
+                        ),
                 ),
             ],
           ),
-          for (final entry in layoutController.entries) ...[
+          for (final entry in layouts.entries) ...[
             const SizedBox(height: 8),
             OutlinedButton(
               key: ValueKey('layout-plugin-${entry.id}'),
-              onPressed: layoutController.busy || !entry.available || entry.enabled
+              onPressed:
+                  layoutController.busy || !entry.available || entry.enabled
                   ? null
-                  : () => layoutController.activate(entry.id),
+                  : () =>
+                        layoutController.activate(entry.id, displayed: layouts),
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),
                 child: Row(
@@ -154,7 +159,7 @@ class _UiPluginStudioSectionState extends State<UiPluginStudioSection> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        entry.name,
+                        '${entry.name} · ${entry.version}',
                         style: const TextStyle(fontSize: 11),
                       ),
                     ),
@@ -163,19 +168,20 @@ class _UiPluginStudioSectionState extends State<UiPluginStudioSection> {
               ),
             ),
           ],
-          if (layoutController.externalActive) ...[
+          if (layouts.hasEnabled) ...[
             const SizedBox(height: 6),
-            Text(
-              s.layoutExternalActive,
-              style: TextStyle(color: p.accent, fontSize: 11),
-            ),
+            if (layoutController.externalActive)
+              Text(
+                s.layoutExternalActive,
+                style: TextStyle(color: p.accent, fontSize: 11),
+              ),
             Align(
               alignment: Alignment.centerLeft,
               child: TextButton(
                 key: const ValueKey('layout-plugin-deactivate'),
                 onPressed: layoutController.busy
                     ? null
-                    : layoutController.deactivate,
+                    : () => layoutController.deactivate(displayed: layouts),
                 child: Text(s.layoutDisableExternal),
               ),
             ),
@@ -187,7 +193,9 @@ class _UiPluginStudioSectionState extends State<UiPluginStudioSection> {
           if (layoutController.error != null) ...[
             const SizedBox(height: 6),
             Text(
-              s.layoutErrorNotice,
+              layoutController.error is UiPluginSelectionChanged
+                  ? s.pluginSelectionChanged
+                  : s.layoutErrorNotice,
               key: const ValueKey('layout-plugin-error'),
               style: TextStyle(
                 color: Theme.of(context).colorScheme.error,
@@ -196,7 +204,7 @@ class _UiPluginStudioSectionState extends State<UiPluginStudioSection> {
             ),
           ],
         ],
-        if (effectController != null) ...[
+        if (effectController != null && effects != null) ...[
           const SizedBox(height: 14),
           Text(
             s.effectSectionTitle,
@@ -216,10 +224,12 @@ class _UiPluginStudioSectionState extends State<UiPluginStudioSection> {
                 style: TextStyle(color: p.ink, fontSize: 11),
               ),
               subtitle: Text(
-                s.effectEcoSubtitle,
+                effectController.ecoEffective && !effectController.ecoOverride
+                    ? s.effectEcoPresetNotice
+                    : s.effectEcoSubtitle,
                 style: TextStyle(color: p.muted, fontSize: 10),
               ),
-              value: effectController.ecoEffective,
+              value: effectController.ecoOverride,
               onChanged: effectController.busy
                   ? null
                   : effectController.setEcoMode,
@@ -237,26 +247,26 @@ class _UiPluginStudioSectionState extends State<UiPluginStudioSection> {
                     style: const TextStyle(fontSize: 11),
                   ),
                   selected:
-                      !effectController.externalActive &&
+                      !effects.hasEnabled &&
                       effectController.preset.id == preset.id,
                   onSelected: effectController.busy
                       ? null
-                      : (_) async {
-                          if (effectController.externalActive) {
-                            await effectController.deactivate();
-                          }
-                          await effectController.selectPreset(preset.id);
-                        },
+                      : (_) => effectController.selectPreset(
+                          preset.id,
+                          displayed: effects,
+                        ),
                 ),
             ],
           ),
-          for (final entry in effectController.entries) ...[
+          for (final entry in effects.entries) ...[
             const SizedBox(height: 8),
             OutlinedButton(
               key: ValueKey('effect-plugin-${entry.id}'),
-              onPressed: effectController.busy || !entry.available || entry.enabled
+              onPressed:
+                  effectController.busy || !entry.available || entry.enabled
                   ? null
-                  : () => effectController.activate(entry.id),
+                  : () =>
+                        effectController.activate(entry.id, displayed: effects),
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),
                 child: Row(
@@ -270,7 +280,7 @@ class _UiPluginStudioSectionState extends State<UiPluginStudioSection> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        entry.name,
+                        '${entry.name} · ${entry.version}',
                         style: const TextStyle(fontSize: 11),
                       ),
                     ),
@@ -279,14 +289,14 @@ class _UiPluginStudioSectionState extends State<UiPluginStudioSection> {
               ),
             ),
           ],
-          if (effectController.externalActive)
+          if (effects.hasEnabled)
             Align(
               alignment: Alignment.centerLeft,
               child: TextButton(
                 key: const ValueKey('effect-plugin-deactivate'),
                 onPressed: effectController.busy
                     ? null
-                    : effectController.deactivate,
+                    : () => effectController.deactivate(displayed: effects),
                 child: Text(s.effectDisableExternal),
               ),
             ),
@@ -297,7 +307,9 @@ class _UiPluginStudioSectionState extends State<UiPluginStudioSection> {
           if (effectController.error != null) ...[
             const SizedBox(height: 6),
             Text(
-              s.effectErrorNotice,
+              effectController.error is UiPluginSelectionChanged
+                  ? s.pluginSelectionChanged
+                  : s.effectErrorNotice,
               key: const ValueKey('effect-plugin-error'),
               style: TextStyle(
                 color: Theme.of(context).colorScheme.error,

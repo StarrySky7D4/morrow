@@ -108,6 +108,7 @@ import 'ui_plugins/effect_plugin_controller.dart';
 import 'ui_plugins/layout_plugin_controller.dart';
 import 'ui_plugins/ui_effect_spec.dart';
 import 'ui_plugins/ui_layout_spec.dart';
+import 'ui_plugins/ui_plugin_controller.dart';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -409,9 +410,13 @@ class _MorrowAppState extends State<MorrowApp> {
     effectPlugins.addListener(_uiPluginChanged);
     _applyImageCacheBudget();
 
-    if (widget.themePlugins == null) unawaited(themePlugins.restore());
-    if (widget.layoutPlugins == null) unawaited(layoutPlugins.restore());
-    if (widget.effectPlugins == null) unawaited(effectPlugins.restore());
+    unawaited(
+      UiPluginController.restoreAll([
+        if (widget.themePlugins == null) themePlugins,
+        if (widget.layoutPlugins == null) layoutPlugins,
+        if (widget.effectPlugins == null) effectPlugins,
+      ]),
+    );
     warning = widget.initialWarning;
     try {
       restored = storage.read();
@@ -2170,13 +2175,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
 
   void _toggleEcoMode() {
     final effects = EffectPluginScope.of(context);
-    if (effects != null) unawaited(effects.setEcoMode(!effects.ecoEffective));
+    if (effects != null) unawaited(effects.setEcoMode(!effects.ecoOverride));
   }
 
   Future<void> _cycleLayoutPreset() async {
     final layouts = LayoutPluginScope.of(context);
     if (layouts == null || layouts.busy) return;
-    if (layouts.externalActive) await layouts.deactivate();
     final presets = UiLayoutSpec.builtinPresets;
     final idx = presets.indexWhere((e) => e.id == layouts.preset.id);
     await layouts.selectPreset(presets[(idx + 1) % presets.length].id);
@@ -2185,7 +2189,6 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   Future<void> _cycleEffectPreset() async {
     final effects = EffectPluginScope.of(context);
     if (effects == null || effects.busy) return;
-    if (effects.externalActive) await effects.deactivate();
     final presets = UiEffectSpec.builtinPresets;
     final idx = presets.indexWhere((e) => e.id == effects.preset.id);
     await effects.selectPreset(presets[(idx + 1) % presets.length].id);
@@ -4497,9 +4500,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       );
 
   Future<void> openPluginSettings() async {
-    final themes = ThemePluginScope.of(context);
-    final layouts = LayoutPluginScope.of(context);
-    final effects = EffectPluginScope.of(context);
+    final controllers = <UiPluginController?>[
+      ThemePluginScope.of(context),
+      LayoutPluginScope.of(context),
+      EffectPluginScope.of(context),
+    ];
     final backend = widget.workbench;
     if (backend == null) return;
     await settingsNavigator.currentState!.push<void>(
@@ -4507,17 +4512,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         builder: (_) => PluginSettingsPage(
           backend: backend,
           onChanged: () {
-            if (themes != null) unawaited(themes.refresh());
-            if (layouts != null) unawaited(layouts.refresh());
-            if (effects != null) unawaited(effects.refresh());
+            unawaited(UiPluginController.refreshAll(controllers));
             if (mounted) setState(() => _queries.invalidate());
           },
         ),
       ),
     );
-    if (themes != null) await themes.refresh();
-    if (layouts != null) await layouts.refresh();
-    if (effects != null) await effects.refresh();
+    await UiPluginController.refreshAll(controllers);
     // Successful plugin mutations invalidate through onChanged above. Merely
     // opening and closing settings must not clear the current query.
   }
