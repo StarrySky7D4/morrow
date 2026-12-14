@@ -238,7 +238,10 @@ class ChannelSdkToolingTests(unittest.TestCase):
         args = self.new()
         root = Path(args.path)
         result = tool.sdk_lock.write(root, self.sdk)
-        self.assertEqual(result["files"], 62)
+        self.assertEqual(result["files"], 63)
+        entries = tool.sdk_lock.parse((root / tool.sdk_lock.LOCK_NAME).read_bytes())
+        self.assertIn("rust/contracts/mutation_rename.capnp", entries)
+        self.assertEqual(entries, tool.sdk_lock.inventory(self.sdk))
         self.version(self.sdk / "rust/src/channel.rs", DECLARATION + "\n" + DECLARATION)
         before = self.snapshot(root)
         for option in ([], ["--update"]):

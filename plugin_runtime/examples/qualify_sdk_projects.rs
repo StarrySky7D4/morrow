@@ -11,24 +11,36 @@ mod frozen_sdk;
 fn project_package(language: &str, kind: &str) -> Package {
     let root = PathBuf::from(std::env::args_os().nth(1).expect("project root argument"));
     let dist = root.join(format!("{language}-{kind}")).join("dist");
-    let packages: Vec<_> = fs::read_dir(&dist)
-        .unwrap_or_else(|error| panic!("{}: {error}", dist.display()))
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|value| value == "morrowplugin"))
-        .collect();
-    assert_eq!(
-        packages.len(),
-        1,
-        "{} must have exactly one complete package",
-        dist.display()
-    );
-    let path = &packages[0];
-    let package = catalog::read_file(path).expect("generated archive must decode unchanged");
-    let digest = format!("{:x}", Sha256::digest(package.archive()));
-    assert_eq!(
-        path.file_stem().and_then(|name| name.to_str()),
-        Some(digest.as_str())
-    );
+    // The packager may reuse a legacy archive. Verify both names when present
+    // so an intact package cannot conceal a corrupt or different sibling.
+    let mut selected: Option<Package> = None;
+    for entry in fs::read_dir(&dist).unwrap_or_else(|error| panic!("{}: {error}", dist.display())) {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if !matches!(
+            path.extension().and_then(|value| value.to_str()),
+            Some("morrowplugin" | "mplugin")
+        ) {
+            continue;
+        }
+        assert!(entry.file_type().unwrap().is_file(), "{}", path.display());
+        let package = catalog::read_file(&path).expect("generated archive must decode unchanged");
+        let digest = format!("{:x}", Sha256::digest(package.archive()));
+        assert_eq!(
+            path.file_stem().and_then(|name| name.to_str()),
+            Some(digest.as_str())
+        );
+        if let Some(first) = &selected {
+            assert!(
+                first.archive() == package.archive(),
+                "{} contains different packages",
+                dist.display()
+            );
+        } else {
+            selected = Some(package);
+        }
+    }
+    let package = selected.unwrap_or_else(|| panic!("no package in {}", dist.display()));
     assert_eq!(
         package.manifest().package_id,
         format!("org.example.{language}-{kind}")
