@@ -12,6 +12,8 @@ import 'package:morrow_studio/component_material_page.dart';
 import 'package:morrow_studio/component_context_menu.dart';
 import 'package:morrow_studio/neumorphic_controls.dart';
 
+import 'workbench_test_helpers.dart';
+
 void main() {
   Future<void> tap(WidgetTester t, String key) async {
     final finder = find.byKey(ValueKey(key));
@@ -54,6 +56,7 @@ void main() {
         ),
       );
       await t.pumpAndSettle();
+      await openAppearanceTab(t);
     }
 
     Future<void> screenshot(String name) async {

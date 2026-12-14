@@ -10,6 +10,8 @@ import 'package:morrow_studio/style_input_border.dart';
 import 'package:morrow_studio/plugins/studio_storage.dart';
 import 'package:morrow_studio/component_material_page.dart';
 
+import 'workbench_test_helpers.dart';
+
 void main() {
   test('depth defaults, explicit zero, follows and invalid data', () {
     expect(SurfaceSettings.fromJson({}).styleDepth, 1);
@@ -103,6 +105,24 @@ void main() {
             expect(shadows[i].blurRadius, normal[i].blurRadius);
             if (depth == 0) expect(shadows[i].color.a, 0);
           }
+          expect(find.byType(NeumorphicSurface), findsNothing);
+          await t.pumpWidget(
+            MaterialApp(
+              home: Center(
+                child: SizedBox(
+                  width: 240,
+                  height: 100,
+                  child: Glass(
+                    componentId: 'a',
+                    p: p,
+                    recessed: true,
+                    child: const Text('Depth'),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await t.pumpAndSettle();
           final surface = t.widget<NeumorphicSurface>(
             find.byType(NeumorphicSurface),
           );
@@ -150,6 +170,7 @@ void main() {
           MorrowApp(initialLocale: const Locale('zh'), storage: storage),
         );
         await t.pumpAndSettle();
+        await openAppearanceTab(t);
       }
 
       await mount();

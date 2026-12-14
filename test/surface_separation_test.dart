@@ -128,18 +128,18 @@ void main() {
         await mouse.addPointer(location: const Offset(200, 20));
         await t.pumpAndSettle();
         final transform = t
-            .widget<AnimatedContainer>(
+            .widget<Transform>(
               find
                   .descendant(
                     of: find.byType(SurfaceInteraction),
-                    matching: find.byType(AnimatedContainer),
+                    matching: find.byType(Transform),
                   )
                   .first,
             )
-            .transform!;
+            .transform;
         expect(transform.storage[0], 1);
         expect(transform.storage[5], 1);
-        expect(transform.storage[13], -2);
+        expect(transform.storage[13], -2.5);
         await mouse.removePointer();
         expect(controller.text, 'retained');
         expect(t.takeException(), isNull);

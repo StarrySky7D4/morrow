@@ -1,12 +1,19 @@
-import 'surface_paint_boundary.dart';
+import 'appearance.dart';
+import 'liquid_glass.dart';
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
+import 'ui/workbench_motion.dart';
 
-Duration _motionDuration(BuildContext context, int milliseconds) =>
-    MediaQuery.disableAnimationsOf(context) ||
-        !TickerMode.valuesOf(context).enabled
-    ? Duration.zero
-    : Duration(milliseconds: milliseconds);
+Duration _motionDuration(BuildContext context, int milliseconds) {
+  if (MediaQuery.disableAnimationsOf(context) ||
+      !TickerMode.valuesOf(context).enabled) {
+    return Duration.zero;
+  }
+  final scale = AppearanceScope.maybeOf(context)?.motionScale ?? 1.0;
+  if (scale <= 0.01) return Duration.zero;
+  if ((scale - 1.0).abs() <= 0.001) return Duration(milliseconds: milliseconds);
+  return Duration(milliseconds: (milliseconds * scale).round().clamp(1, 2000));
+}
 
 /// Adds a small hover lift and press response without owning the child's tap.
 class SurfaceInteraction extends StatefulWidget {
@@ -60,13 +67,18 @@ class _SurfaceInteractionState extends State<SurfaceInteraction> {
 
   @override
   Widget build(BuildContext context) {
+    final hoverLiftEnabled =
+        AppearanceScope.maybeOf(context)?.hoverLiftEnabled ?? true;
+    if (!hoverLiftEnabled) {
+      return widget.child;
+    }
     final motion = _motionDuration(context, 150);
     final active = widget.enabled && motion > Duration.zero;
     final pressed = active && _pointer != null;
     final hovered = active && _hovered && !pressed;
     // Hover must not grow with the card width and consume adjacent gutters.
-    final scale = pressed ? 0.988 : 1.0;
-    final rise = hovered ? -2.0 : 0.0;
+    final scale = pressed ? 0.984 : 1.0;
+    final hoverTarget = hovered ? 1.0 : 0.0;
     return MouseRegion(
       onEnter: (_) {
         if (widget.enabled) setState(() => _hovered = true);
@@ -94,26 +106,19 @@ class _SurfaceInteractionState extends State<SurfaceInteraction> {
         },
         onPointerUp: (event) => _release(event.pointer),
         onPointerCancel: (event) => _release(event.pointer),
-        child: SurfacePaintBoundary(
-          child: AnimatedContainer(
+        child: TweenAnimationBuilder<double>(
+          tween: Tween(end: hoverTarget),
+          duration: motion,
+          curve: WorkbenchCurves.snappy,
+          child: AnimatedScale(
+            scale: scale,
             duration: motion,
-            curve: Curves.easeOutCubic,
-            transformAlignment: Alignment.center,
-            transform: Matrix4.identity()
-              ..setEntry(0, 0, scale)
-              ..setEntry(1, 1, scale)
-              ..setEntry(1, 3, rise),
-            decoration: BoxDecoration(
-              borderRadius: widget.borderRadius,
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: hovered ? 0.08 : 0),
-                  blurRadius: hovered ? 8 : 0,
-                  offset: Offset(0, hovered ? 3 : 0),
-                ),
-              ],
-            ),
+            curve: WorkbenchCurves.snappy,
             child: widget.child,
+          ),
+          builder: (context, hoverAmount, child) => Transform.translate(
+            offset: Offset(0, -2.5 * hoverAmount),
+            child: child,
           ),
         ),
       ),
@@ -156,20 +161,28 @@ class SurfaceAttachment extends StatelessWidget {
           opacity: attached ? 1 : 0.95,
           duration: duration,
           curve: Curves.easeOutCubic,
-          child: AnimatedContainer(
+          child: TweenAnimationBuilder<double>(
+            tween: Tween(end: attached ? 0.0 : 1.0),
             duration: duration,
             curve: Curves.easeOutCubic,
-            decoration: BoxDecoration(
-              borderRadius: borderRadius,
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: attached ? 0 : 0.10),
-                  blurRadius: attached ? 0 : 18,
-                  offset: Offset(0, attached ? 0 : 7),
-                ),
-              ],
-            ),
             child: child,
+            builder: (context, floatAmount, child) => CustomPaint(
+              painter: floatAmount <= 0.001
+                  ? null
+                  : OuterShadowPainter(
+                      borderRadius: borderRadius,
+                      shadows: [
+                        BoxShadow(
+                          color: Colors.black.withValues(
+                            alpha: 0.10 * floatAmount,
+                          ),
+                          blurRadius: 16,
+                          offset: Offset(0, 7 * floatAmount),
+                        ),
+                      ],
+                    ),
+              child: child,
+            ),
           ),
         ),
       ),

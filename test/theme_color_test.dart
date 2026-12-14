@@ -3,6 +3,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:morrow_studio/main.dart';
 import 'package:morrow_studio/storage.dart';
 
+import 'workbench_test_helpers.dart';
+
 void main() {
   Palette palette(WidgetTester t) =>
       t.widget<Studio>(find.byType(Studio)).palette;
@@ -28,6 +30,9 @@ void main() {
     );
     await t.pumpAndSettle();
     expect(find.byType(Studio), findsOneWidget);
+    if (width >= 1050) {
+      await openAppearanceTab(t);
+    }
   }
 
   Future<void> preview(WidgetTester t, String hex) async {
@@ -81,6 +86,7 @@ void main() {
         MorrowApp(initialLocale: const Locale('zh'), storage: storage),
       );
       await t.pumpAndSettle();
+      await openAppearanceTab(t);
       expect(palette(t).themeColor!.toARGB32(), 0xff12785a);
       expect(palette(t).theme, StudioTheme.dark);
       await tap(t, 'theme-color-reset');
@@ -101,6 +107,7 @@ void main() {
       final storage = MemoryStorage();
       await setup(t, storage, width: 390);
       await tap(t, 'appearance-toggle');
+      await openAppearanceTab(t);
       await tap(t, 'theme-color-compass');
       await preview(t, '#NOTHEX');
       expect(find.text('请输入 6 位十六进制色值'), findsOneWidget);

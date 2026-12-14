@@ -524,7 +524,7 @@ fn publication_rechecks_authentication_lifetime_and_missing_package_does_not_blo
     let digest: String = p.digest().iter().map(|b| format!("{b:02x}")).collect();
     std::fs::remove_file(
         dir.path()
-            .join(format!("plugin-manager/packages/{digest}.mplugin")),
+            .join(format!("plugin-manager/packages/{digest}.morrowplugin")),
     )
     .unwrap();
     assert!(

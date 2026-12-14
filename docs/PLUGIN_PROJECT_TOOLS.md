@@ -14,7 +14,7 @@
 
 `build` 与 `pack` 复用同一预检入口。Rust 的库名、cdylib 类型、源入口以及所选 SDK 路径／wasm-guest feature 不符时，在创建输出目录和查询编译器之前失败。预检不执行 Cargo 依赖求解，不验证锁文件完整可用性、编译脚本或业务实现，也不证明 handler 存在。实际依赖求解和构建继续由 `--locked` Cargo 与后续核心检查负责。文件读取不是原子快照，历史预检摘要不能替代构建时重新检查。
 
-`validate` 检查源工程声明，`doctor` 检查本机工具链，`check` 由 Rust 核心准备已有 `.mplugin` 包。三者均不授予能力，实际构建／执行验证仍需独立完成。
+`validate` 检查源工程声明，`doctor` 检查本机工具链，`check` 由 Rust 核心准备已有 `.morrowplugin` 或旧版 `.mplugin` 包。三者均不授予能力，实际构建／执行验证仍需独立完成。
 
 ```sh
 # 在新目录保留 21 个模板工程及每项生成／预检日志；不编译，不运行插件。
@@ -72,14 +72,14 @@ python tool/morrow_plugin.py pack "build/示例插件 项目"
 
 `new` 拒绝已存在的目标目录，不覆盖原文件；生成 `plugin.toml`、源码、README、LICENSE 和 `.gitignore`。Rust 另生成 Cargo 配置及锁文件。创建失败可能保留未完成目录，应检查后再选择新目录，不自动删除它。模板沿用 SDK 的 AGPL-3.0-only 许可。
 
-`build` 编译当前入口，输出 `PROJECT/build/plugin.wasm`。`pack` 无论之前是否构建过，都会在本次调用中先构建，再生成临时候选包、静态准备，最后发布到 `PROJECT/dist/<完整归档SHA256>.mplugin` 并核对原字节。配置在构建后重新核对；构建失败会停止后续打包，不从旧产物中挑选替代品。旧包继续保留在自己的摘要路径下。
+`build` 编译当前入口，输出 `PROJECT/build/plugin.wasm`。`pack` 无论之前是否构建过，都会在本次调用中先构建，再生成临时候选包、静态准备，最后发布到 `PROJECT/dist/<完整归档SHA256>.morrowplugin` 并核对原字节。如果同一摘要只有旧版 `.mplugin` 文件，校验后直接复用。两种文件同时存在时必须分别通过校验，优先使用 `.morrowplugin`。配置在构建后重新核对；构建失败会停止后续打包，不从旧产物中挑选替代品。旧包继续保留在自己的摘要路径下。
 
 根据 `pack` 输出的 `PACKAGE` 路径继续操作：
 
 ```powershell
-python tool/morrow_plugin.py check "build/示例插件 项目/dist/<sha256>.mplugin"
+python tool/morrow_plugin.py check "build/示例插件 项目/dist/<sha256>.morrowplugin"
 # input.bin 必须已存在，output.bin 必须不存在；替换上面的摘要占位符。
-python tool/morrow_plugin.py transform "build/示例插件 项目/dist/<sha256>.mplugin" bytes.reverse bytes bytes "input.bin" "output.bin"
+python tool/morrow_plugin.py transform "build/示例插件 项目/dist/<sha256>.morrowplugin" bytes.reverse bytes bytes "input.bin" "output.bin"
 ```
 
 `check` 校验并静态准备：报告包摘要、版本、声明能力、处理器、依赖及有效预算，不执行 guest、不安装、不启用、不授权。它不证明声明处理器确实存在于插件业务实现中，不解析实际提供者与批准锁。

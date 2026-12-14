@@ -58,6 +58,7 @@ extension _StudioCodexCards on _StudioState {
     refreshPage(() {
       codexFace = true;
       showAppearance = true;
+      focusMode = false;
       compactSettingsOpen = narrow;
     });
     saveFace(true);

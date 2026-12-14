@@ -55,6 +55,10 @@ import 'theme_package_import.dart';
 
 import 'package:morrow_plugin_ui/online.dart';
 
+// New packages use .morrowplugin. Keep existing archives selectable for
+// inspection and import under the same digest and permission checks.
+const _packageExtensions = ['morrowplugin', 'mplugin'];
+
 class PluginLibraryPage {
   const PluginLibraryPage({
     required this.revision,
@@ -242,13 +246,15 @@ class PluginLibraryEntry {
   bool get hasEligibleDirectoryChannels => directoryChannelHandlers.isNotEmpty;
 
   bool get isTheme =>
-      !channelSupported &&
-      handlers.any(
-        (h) =>
-            h.name == 'theme.describe' &&
-            h.inputType == 'morrow.ui.theme.request.v1' &&
-            h.outputType == 'morrow.ui.theme.v1',
-      );
+      !channelSupported && handlers.any((h) => h.isThemeDescriptor);
+
+  bool get isLayout =>
+      !channelSupported && handlers.any((h) => h.isLayoutDescriptor);
+
+  bool get isEffect =>
+      !channelSupported && handlers.any((h) => h.isEffectDescriptor);
+
+  bool get isUiPresentationPlugin => isTheme || isLayout || isEffect;
 }
 
 class PluginTransformHandler {
@@ -261,6 +267,33 @@ class PluginTransformHandler {
   });
   final String name, inputType, outputType;
   final int maxInputBytes, maxOutputBytes;
+
+  bool get isThemeDescriptor =>
+      name == 'theme.describe' &&
+      inputType == 'morrow.ui.theme.request.v1' &&
+      outputType == 'morrow.ui.theme.v1';
+
+  bool get isLayoutDescriptor =>
+      name == 'layout.describe' &&
+      inputType == 'morrow.ui.layout.request.v1' &&
+      outputType == 'morrow.ui.layout.v1';
+
+  bool get isEffectDescriptor =>
+      name == 'effect.describe' &&
+      inputType == 'morrow.ui.effect.request.v1' &&
+      outputType == 'morrow.ui.effect.v1';
+
+  // A package may also expose ordinary transforms. Omit only the dedicated
+  // presentation and managed-form handlers from the raw transform picker.
+  bool get isUiHandler =>
+      name == 'ui.form' ||
+      name == 'ui.edit' ||
+      isThemeDescriptor ||
+      isLayoutDescriptor ||
+      isEffectDescriptor ||
+      (name == 'theme.artwork' &&
+          inputType == 'morrow.ui.theme.chunk.v1' &&
+          outputType == 'bytes');
 }
 
 abstract interface class ExternalPluginControl {
@@ -673,7 +706,7 @@ class _PluginLibraryState extends State<PluginLibrary> {
       acceptedTypeGroups: [
         XTypeGroup(
           label: L10n.of(context).pluginsPackageFile,
-          extensions: ['mplugin', 'morrowplugin'],
+          extensions: _packageExtensions,
         ),
       ],
     );
@@ -687,8 +720,8 @@ class _PluginLibraryState extends State<PluginLibrary> {
               openFile(
                 acceptedTypeGroups: [
                   XTypeGroup(
-                    label: 'Theme plugin',
-                    extensions: ['morrowplugin', 'mplugin'],
+                    label: 'UI plugin',
+                    extensions: _packageExtensions,
                   ),
                 ],
               ));
@@ -698,7 +731,7 @@ class _PluginLibraryState extends State<PluginLibrary> {
           .inspectThemePackage(selected);
       if (!_current(backend, epoch)) return;
       if (preview.entries.length != 1) {
-        throw const FormatException('Incomplete theme preview');
+        throw const FormatException('Incomplete UI plugin preview');
       }
       setState(() {
         _candidateTheme = selected;
@@ -939,9 +972,7 @@ class _PluginLibraryState extends State<PluginLibrary> {
   List<PluginTransformHandler> _transforms(PluginLibraryEntry entry) =>
       (entry.channelSupported || entry.blobUploadSupported)
       ? []
-      : entry.handlers
-            .where((h) => h.name != 'ui.form' && h.name != 'ui.edit')
-            .toList();
+      : entry.handlers.where((h) => !h.isUiHandler).toList();
   Future<void> _openForm(PluginLibraryEntry entry) =>
       _guard((backend, epoch) async {
         await _drainReleases(backend);
@@ -1202,6 +1233,18 @@ class _PluginLibraryState extends State<PluginLibrary> {
               ? '主题插件 · 可叠加界面风格；启用时会停用其他主题。'
               : 'Theme plugin · combines with styles; enabling disables other themes.',
         ),
+      if (entry.isLayout)
+        _note(
+          Localizations.localeOf(context).languageCode == 'zh'
+              ? '布局插件 · 声明式工作台布局；启用时会停用其他布局插件，窄屏保留宿主响应布局。'
+              : 'Layout plugin · declarative workbench layout; enabling disables other layout plugins.',
+        ),
+      if (entry.isEffect)
+        _note(
+          Localizations.localeOf(context).languageCode == 'zh'
+              ? '效果与材质插件 · 控制模糊、光效与性能档位；启用时会停用其他效果插件。'
+              : 'Effect plugin · controls blur, optics and performance tier; enabling disables other effect plugins.',
+        ),
       _note(
         entry.declared.isEmpty
             ? L10n.of(context).pluginsNoPermissions
@@ -1323,7 +1366,7 @@ class _PluginLibraryState extends State<PluginLibrary> {
               spacing: 8,
               runSpacing: 8,
               children: [
-                if (!entry.isTheme ||
+                if (!entry.isUiPresentationPlugin ||
                     !entry.enabled ||
                     entry.declared.isNotEmpty)
                   _button(
@@ -1406,7 +1449,7 @@ class _PluginLibraryState extends State<PluginLibrary> {
                         : () => _openBlob(entry),
                     icon: Icons.save_outlined,
                   ),
-                if (!entry.isTheme && _transforms(entry).isNotEmpty)
+                if (_transforms(entry).isNotEmpty)
                   _button(
                     L10n.of(context).pluginsUseTransform,
                     'plugin-transform-${entry.id}',
@@ -1561,7 +1604,7 @@ class _PluginLibraryState extends State<PluginLibrary> {
                       height: 1.5,
                     ),
                   ),
-                  trailing: const Icon(Icons.chevron_right_rounded),
+                  trailing: Icon(Icons.chevron_right_rounded, color: widget.muted),
                   onTap: _busy ? null : _openIo,
                 ),
               ),
@@ -1570,9 +1613,10 @@ class _PluginLibraryState extends State<PluginLibrary> {
               if (_themeImport && _confirmed)
                 _note(
                   Localizations.localeOf(context).languageCode == 'zh'
-                      ? '已读取此设备的插件目录。当前 Web 入口仅支持主题插件；若上次导入中断，请核对下方记录，不会自动重复导入或启用。'
-                      : 'Loaded this device’s plugin catalog. Web imports support theme plugins only. After an interrupted import, check the list below; imports and activation are never retried automatically.',
+                      ? '已读取此设备的插件目录。Web 仅接受不含业务权限、IO 或依赖的主题、布局和效果插件。若上次导入中断，请核对下方记录，不会自动重复导入或启用。'
+                      : 'Loaded this device’s plugin catalog. Web imports support theme, layout and effect plugins without business permissions, IO or dependencies. After an interrupted import, check the list below; imports and activation are never retried automatically.',
                 ),
+              const SizedBox(height: 8),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
@@ -1580,8 +1624,8 @@ class _PluginLibraryState extends State<PluginLibrary> {
                   _button(
                     _themeImport
                         ? (Localizations.localeOf(context).languageCode == 'zh'
-                              ? '选择主题插件'
-                              : 'Choose theme plugin')
+                              ? '选择界面插件'
+                              : 'Choose UI plugin')
                         : L10n.of(context).pluginsChoosePackage,
                     'plugin-pick',
                     _inspect,

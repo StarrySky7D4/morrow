@@ -9,6 +9,7 @@ import 'package:morrow_studio/theme_plugins/theme_plugin_controller.dart';
 import 'package:morrow_studio/theme_plugins/theme_plugin_tile.dart';
 import 'theme_plugin_fixture.dart';
 import 'plugin_library_test.dart' as fixture;
+import 'workbench_test_helpers.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -156,6 +157,7 @@ void main() {
       final storage = MemoryStorage();
       await t.pumpWidget(MorrowApp(storage: storage, themePlugins: c));
       await t.pumpAndSettle();
+      await openAppearanceTab(t);
       expect(find.byKey(const ValueKey('theme-color-compass')), findsOneWidget);
       await c.activate(themeId);
       await t.pumpAndSettle();

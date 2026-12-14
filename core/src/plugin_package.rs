@@ -298,13 +298,30 @@ impl Package {
         }
         Ok(handler)
     }
-    /// Presentation providers share one active slot; styles remain client settings.
+    /// Presentation providers share one active slot per category; styles remain client settings.
     pub fn is_ui_theme(&self) -> bool {
         self.manifest.transform_handlers.iter().any(|h| {
             h.handler == "theme.describe"
                 && h.input_type == "morrow.ui.theme.request.v1"
                 && h.output_type == "morrow.ui.theme.v1"
         })
+    }
+    pub fn is_ui_layout(&self) -> bool {
+        self.manifest.transform_handlers.iter().any(|h| {
+            h.handler == "layout.describe"
+                && h.input_type == "morrow.ui.layout.request.v1"
+                && h.output_type == "morrow.ui.layout.v1"
+        })
+    }
+    pub fn is_ui_effect(&self) -> bool {
+        self.manifest.transform_handlers.iter().any(|h| {
+            h.handler == "effect.describe"
+                && h.input_type == "morrow.ui.effect.request.v1"
+                && h.output_type == "morrow.ui.effect.v1"
+        })
+    }
+    pub fn is_ui_presentation(&self) -> bool {
+        self.is_ui_theme() || self.is_ui_layout() || self.is_ui_effect()
     }
     /// Package declarations are not grants or proof that the guest implements the handler.
     pub fn transform_handler(
@@ -846,58 +863,73 @@ pub mod catalog {
                 root: root.canonicalize().map_err(|_| Error::Io)?,
             })
         }
-        fn path(&self, digest: [u8; 32]) -> PathBuf {
-            self.root.join(format!(
-                "{}.mplugin",
-                digest
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect::<String>()
-            ))
+        fn hex_digest(digest: [u8; 32]) -> String {
+            digest
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
         }
-        fn read_installed(&self, digest: [u8; 32], capacity: usize) -> Result<Vec<u8>> {
-            let path = self.path(digest);
-            if !fs::symlink_metadata(&path)
-                .map_err(|_| Error::Io)?
-                .file_type()
-                .is_file()
-            {
-                return Err(Error::Invalid("package file type"));
+        fn path(&self, digest: [u8; 32]) -> PathBuf {
+            self.root
+                .join(format!("{}.morrowplugin", Self::hex_digest(digest)))
+        }
+        /// Validate every existing name. Prefer the current name only after
+        /// checking that no legacy archive for this digest would be hidden.
+        fn existing<T>(
+            &self,
+            digest: [u8; 32],
+            validate: impl Fn(PathBuf) -> Result<T>,
+        ) -> Result<Option<T>> {
+            let primary = self.path(digest);
+            let legacy = primary.with_extension("mplugin");
+            let mut selected = None;
+            for path in [primary, legacy] {
+                let metadata = match fs::symlink_metadata(&path) {
+                    Ok(metadata) => metadata,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(_) => return Err(Error::Io),
+                };
+                if !metadata.file_type().is_file() {
+                    return Err(Error::Invalid("package file type"));
+                }
+                let checked = validate(path)?;
+                selected.get_or_insert(checked);
             }
-            read_bytes(&path, capacity)
+            Ok(selected)
         }
         pub fn load(&self, digest: [u8; 32]) -> Result<Package> {
-            let package = Package::decode(&self.read_installed(digest, 0)?)?;
-            if package.digest() != digest {
-                return Err(Error::Integrity);
-            }
-            Ok(package)
+            self.existing(digest, |path| {
+                let package = read_file(&path)?;
+                if package.digest() != digest {
+                    return Err(Error::Integrity);
+                }
+                Ok(package)
+            })?
+            .ok_or(Error::Io)
+        }
+        fn existing_path(&self, known: &Package) -> Result<Option<PathBuf>> {
+            self.existing(known.digest(), |path| {
+                // Reserve room for the EOF probe, but always read to the normal package bound.
+                let bytes = read_bytes(&path, known.archive().len() + 1)?;
+                if bytes != known.archive() {
+                    // Preserve the original decoder error for malformed or oversized files.
+                    Package::decode(&bytes)?;
+                    return Err(Error::Integrity);
+                }
+                Ok(path)
+            })
         }
         pub(super) fn revalidate(&self, known: &Package) -> Result<()> {
-            // Reserve room for the EOF probe, but always read to the normal package bound.
-            let bytes = self.read_installed(known.digest(), known.archive().len() + 1)?;
-            if bytes != known.archive() {
-                // Preserve the original decoder error for malformed or oversized files.
-                Package::decode(&bytes)?;
-                return Err(Error::Integrity);
-            }
+            self.existing_path(known)?.ok_or(Error::Io)?;
             Ok(())
         }
         /// Publish a complete synced file without overwriting another digest. Activation is separate.
         pub fn install(&self, package: &Package) -> Result<PathBuf> {
-            let path = self.path(package.digest());
-            // Reopening an installed immutable bundle only needs validation.
-            // Avoid writing/syncing a temporary archive on every application
-            // launch. File type, contents and digest still pass load(), and an
-            // invalid existing entry is never silently repaired or overwritten.
-            match fs::symlink_metadata(&path) {
-                Ok(_) => {
-                    self.load(package.digest())?;
-                    return Ok(path);
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => return Err(Error::Io),
+            let digest = package.digest();
+            if let Some(path) = self.existing_path(package)? {
+                return Ok(path);
             }
+            let path = self.path(digest);
             let mut staged = tempfile::NamedTempFile::new_in(&self.root).map_err(|_| Error::Io)?;
             staged.write_all(package.archive()).map_err(|_| Error::Io)?;
             staged.as_file().sync_all().map_err(|_| Error::Io)?;
@@ -906,9 +938,34 @@ pub mod catalog {
                 Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(_) => return Err(Error::Io),
             }
-            self.load(package.digest())?;
-            Ok(path)
+            self.existing_path(package)?.ok_or(Error::Io)
         }
+    }
+
+    #[test]
+    fn live_package_revalidation_checks_both_catalog_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(dir.path()).unwrap();
+        let module = b"\0asm\x01\0\0\0";
+        let manifest = Package::manifest_for("org.example.live", "1.0.0", module, vec![]);
+        let known = Package::build(manifest, module).unwrap();
+        let primary = catalog.install(&known).unwrap();
+        let legacy = primary.with_extension("mplugin");
+        fs::rename(&primary, &legacy).unwrap();
+        assert_eq!(catalog.revalidate(&known), Ok(()));
+        assert!(!primary.exists());
+
+        fs::write(&primary, known.archive()).unwrap();
+        assert_eq!(catalog.revalidate(&known), Ok(()));
+        for bad in [&legacy, &primary] {
+            fs::write(bad, b"corrupt").unwrap();
+            let expected = catalog.load(known.digest()).err().unwrap();
+            assert_eq!(catalog.revalidate(&known), Err(expected));
+            fs::write(bad, known.archive()).unwrap();
+        }
+        fs::remove_file(primary).unwrap();
+        fs::remove_file(legacy).unwrap();
+        assert_eq!(catalog.revalidate(&known), Err(Error::Io));
     }
 }
 

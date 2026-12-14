@@ -139,7 +139,7 @@ fn unavailable_package_keeps_visible_approval_and_allows_only_empty_clear() {
     let name: String = e.digest.iter().map(|b| format!("{b:02x}")).collect();
     let path = dir
         .path()
-        .join(format!("plugin-manager/packages/{name}.mplugin"));
+        .join(format!("plugin-manager/packages/{name}.morrowplugin"));
     std::fs::remove_file(&path).unwrap();
     let missing = entry(&w, &e.id);
     assert!(!missing.available);

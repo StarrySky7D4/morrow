@@ -101,8 +101,8 @@ New-Item -ItemType Directory -Force -Path $destination | Out-Null
 $releaseRoot = (Resolve-Path build/windows/x64/runner/Release).Path
 foreach ($file in Get-ChildItem -LiteralPath $releaseRoot -Recurse -File) {
   $relative = [IO.Path]::GetRelativePath($releaseRoot, $file.FullName)
-  # Only the explicitly listed first-party packages are shipped; old cached
-  # plugins in a reused Flutter Release directory never enter this preview.
+  # Stage only the allowlisted packages below. A reused Flutter Release
+  # directory may contain stale plugins, including earlier versions.
   if ($relative.StartsWith('plugins' + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { continue }
   $targetFile = Join-Path $destination $relative
   New-Item -ItemType Directory -Force -Path (Split-Path $targetFile) | Out-Null
@@ -113,26 +113,7 @@ $crt = 'C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Redist\MSVC\1
 if (Test-Path -LiteralPath $crt) { Copy-Item -Path "$crt/*.dll" -Destination $destination -Force }
 Copy-Item -LiteralPath build/workbench-host/release/morrow-workbench-supervisor.exe -Destination $destination
 Copy-Item -LiteralPath build/workbench-host/release/morrow-workbench-host.exe -Destination $destination
-New-Item -ItemType Directory -Force -Path (Join-Path $destination plugins) | Out-Null
-Copy-Item -LiteralPath build/workbench-host/bundle/workbench.morrowplugin -Destination (Join-Path $destination plugins/workbench.morrowplugin)
-foreach ($plugin in 'codex-assist','http-forward') {
-  $built = "build/workbench-host/bundle/$plugin.morrowplugin"
-  $installed = Join-Path $releaseRoot "plugins/$plugin.morrowplugin"
-  if ((Get-FileHash -LiteralPath $built).Hash -ne (Get-FileHash -LiteralPath $installed).Hash) {throw "Installed $plugin package differs from build"}
-  Copy-Item -LiteralPath $built -Destination (Join-Path $destination "plugins/$plugin.morrowplugin")
-}
-$theme = Get-Content plugins/mid_autumn/theme.json -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($theme.version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Invalid Mid-Autumn theme version' }
-$themeName = "morrow-mid-autumn-$($theme.version).morrowplugin"
-$themePackage = Join-Path $projectRoot "build/mid-autumn-plugin/bundle/$themeName"
-$installedTheme = Join-Path $releaseRoot "plugins/$themeName"
-if (-not (Test-Path -LiteralPath $themePackage -PathType Leaf) -or
-    -not (Test-Path -LiteralPath $installedTheme -PathType Leaf) -or
-    (Get-FileHash -LiteralPath $themePackage -Algorithm SHA256).Hash -ne
-      (Get-FileHash -LiteralPath $installedTheme -Algorithm SHA256).Hash) {
-  throw 'Mid-Autumn theme was not built and installed from the same package'
-}
-Copy-Item -LiteralPath $themePackage -Destination (Join-Path $destination "plugins/$themeName")
+Checked python @('-X','utf8','tool/package_preview_plugins.py',$destination)
 Copy-Item -LiteralPath LICENSE,NOTICE -Destination $destination -Force
 Copy-Item -LiteralPath packaging/USER_GUIDE.txt -Destination (Join-Path $destination '使用说明.txt')
 Copy-Item -LiteralPath packaging/THIRD_PARTY_NOTICES.txt -Destination $destination -Force
@@ -158,7 +139,9 @@ Copy-Item -Path packaging/licenses/* -Destination $licenses -Recurse -Force
 $toolchain = & rustc --print sysroot
 if ($LASTEXITCODE -ne 0) {throw 'Cannot locate Rust library notices'}
 Copy-Item -LiteralPath (Join-Path $toolchain 'share/doc/rust/COPYRIGHT-library.html') -Destination (Join-Path $licenses 'Rust-COPYRIGHT-library.html') -Force
-$manifests = @('workbench_host/Cargo.toml', 'plugins/workbench/Cargo.toml', 'plugins/mid_autumn/Cargo.toml', 'plugins/codex_assist/Cargo.toml', 'plugins/http_forward/Cargo.toml')
+$manifests = @('workbench_host/Cargo.toml', 'plugins/workbench/Cargo.toml', 'plugins/mid_autumn/Cargo.toml',
+               'plugins/codex_assist/Cargo.toml', 'plugins/http_forward/Cargo.toml',
+               'plugins/layout_zen/Cargo.toml', 'plugins/effect_eco_glass/Cargo.toml')
 $packages = foreach ($manifest in $manifests) {
   $metadata = & cargo metadata --offline --locked --manifest-path $manifest --format-version 1
   if ($LASTEXITCODE -ne 0) {throw "Cannot inventory Rust libraries for $manifest"}
@@ -176,6 +159,7 @@ $files = Get-ChildItem -LiteralPath $destination -Recurse -File | Where-Object {
 $sums = foreach ($file in $files) {"$((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $([IO.Path]::GetRelativePath($destination,$file.FullName).Replace('\','/'))"}
 [IO.File]::WriteAllLines((Join-Path $destination 'SHA256SUMS.txt'),$sums,[Text.UTF8Encoding]::new($false))
 Compress-Archive -Path "$destination/*" -DestinationPath $archive -CompressionLevel Optimal
+Checked python @('-X','utf8','tool/package_preview_plugins.py',$destination,'--check',$archive)
 $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
 "$hash  $([IO.Path]::GetFileName($archive))" | Set-Content -LiteralPath "$archive.sha256" -Encoding ascii
 Write-Output "Built $archive"

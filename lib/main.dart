@@ -50,6 +50,7 @@ import 'plugins/bootstrap_stub.dart'
 import 'plugins/studio_backend.dart';
 import 'plugins/workbench_backend.dart';
 import 'dart:async';
+import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:super_clipboard/super_clipboard.dart';
@@ -90,6 +91,31 @@ import 'media/texture_source.dart';
 import 'media/texture_repository.dart';
 import 'media/texture_backdrop.dart';
 import 'media/texture_link_dialog.dart';
+import 'ui/workbench_motion.dart';
+import 'ui/workbench_strings.dart';
+import 'ui/workbench_rail.dart';
+import 'ui/command_bar.dart';
+import 'ui/command_palette.dart';
+import 'ui/inspector_drawer.dart';
+import 'ui/workspace_header.dart';
+import 'ui/idea_card.dart';
+import 'schedule/schedule_store.dart';
+import 'ui/schedule_calendar_panel.dart';
+import 'widgets_suite/automation_engine.dart';
+import 'widgets_suite/countdown_store.dart';
+import 'widgets_suite/detached_window_bridge.dart';
+import 'widgets_suite/footer_reminder_controller.dart';
+import 'widgets_suite/timer_controller.dart';
+import 'ui/timer_widget_card.dart';
+import 'ui/countdown_widget_card.dart';
+import 'ui/automation_widget_card.dart';
+import 'ui/floating_widget_overlay.dart';
+import 'ui/ui_plugin_studio_section.dart';
+import 'ui_plugins/effect_plugin_controller.dart';
+import 'ui_plugins/layout_plugin_controller.dart';
+import 'ui_plugins/ui_effect_spec.dart';
+import 'ui_plugins/ui_layout_spec.dart';
+import 'ui_plugins/ui_plugin_controller.dart';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -143,10 +169,26 @@ class MorrowApp extends StatefulWidget {
     this.androidCodexDirectory,
     this.cardAttachmentImport,
     this.onImportLegacyCards,
+    this.schedulePreferences,
+    this.timerController,
+    this.countdownPreferences,
+    this.automationPreferences,
+    this.footerReminders,
+    this.detachedWindowBridge,
+    this.layoutPlugins,
+    this.effectPlugins,
   });
+  final FooterReminderController? footerReminders;
+  final DetachedWindowBridge? detachedWindowBridge;
+  final AutomationPreferences? automationPreferences;
+  final CountdownPreferences? countdownPreferences;
+  final TimerController? timerController;
+  final SchedulePreferences? schedulePreferences;
   final CardOrderPreferences? cardOrderPreferences;
   final TipPreferences? tipPreferences;
   final ThemePluginController? themePlugins;
+  final LayoutPluginController? layoutPlugins;
+  final EffectPluginController? effectPlugins;
   final Locale? initialLocale;
   final String? libraryDirectory;
   final bool pluginManagementAvailable;
@@ -167,19 +209,41 @@ class MorrowApp extends StatefulWidget {
 
 class _MorrowAppState extends State<MorrowApp> {
   late final ThemePluginController themePlugins;
+  late final LayoutPluginController layoutPlugins;
+  late final EffectPluginController effectPlugins;
   late final TipPreferences tipPreferences;
   late final CardOrderPreferences cardOrderPreferences;
+  late final SchedulePreferences schedulePreferences;
+  late final TimerController timerController;
+  late final CountdownPreferences countdownPreferences;
+  late final AutomationPreferences automationPreferences;
 
-  void _themePluginChanged() {
+  void _uiPluginChanged() {
+    _applyImageCacheBudget();
     if (mounted) setState(() {});
+  }
+
+  void _applyImageCacheBudget() {
+    final eco = effectPlugins.ecoEffective;
+    final cache = PaintingBinding.instance.imageCache;
+    cache.maximumSizeBytes = eco ? (16 << 20) : (32 << 20);
+    cache.maximumSize = eco ? 24 : 48;
   }
 
   @override
   void dispose() {
-    themePlugins.removeListener(_themePluginChanged);
+    themePlugins.removeListener(_uiPluginChanged);
+    layoutPlugins.removeListener(_uiPluginChanged);
+    effectPlugins.removeListener(_uiPluginChanged);
     if (widget.themePlugins == null) themePlugins.dispose();
+    if (widget.layoutPlugins == null) layoutPlugins.dispose();
+    if (widget.effectPlugins == null) effectPlugins.dispose();
     if (widget.tipPreferences == null) tipPreferences.dispose();
     if (widget.cardOrderPreferences == null) cardOrderPreferences.dispose();
+    if (widget.schedulePreferences == null) schedulePreferences.dispose();
+    if (widget.timerController == null) timerController.dispose();
+    if (widget.countdownPreferences == null) countdownPreferences.dispose();
+    if (widget.automationPreferences == null) automationPreferences.dispose();
     super.dispose();
   }
 
@@ -266,6 +330,13 @@ class _MorrowAppState extends State<MorrowApp> {
   @override
   void initState() {
     super.initState();
+    final cache = PaintingBinding.instance.imageCache;
+    if (cache.maximumSizeBytes > (32 << 20)) {
+      cache.maximumSizeBytes = 32 << 20;
+    }
+    if (cache.maximumSize > 48) {
+      cache.maximumSize = 48;
+    }
     storage = widget.storage ?? MemoryStorage();
     cardOrderPreferences =
         widget.cardOrderPreferences ??
@@ -285,18 +356,85 @@ class _MorrowAppState extends State<MorrowApp> {
               : LocalTipStore(libraryDirectory: widget.libraryDirectory),
         );
     if (widget.tipPreferences == null) unawaited(tipPreferences.restore());
+    schedulePreferences =
+        widget.schedulePreferences ??
+        SchedulePreferences(
+          storage is MemoryStorage
+              ? MemoryScheduleStore()
+              : LocalScheduleStore(libraryDirectory: widget.libraryDirectory),
+        );
+    if (widget.schedulePreferences == null) {
+      unawaited(schedulePreferences.restore());
+    }
+    timerController =
+        widget.timerController ??
+        TimerController(
+          storage is MemoryStorage
+              ? MemoryTimerStore()
+              : LocalTimerStore(libraryDirectory: widget.libraryDirectory),
+        );
+    if (widget.timerController == null) unawaited(timerController.restore());
+    countdownPreferences =
+        widget.countdownPreferences ??
+        CountdownPreferences(
+          storage is MemoryStorage
+              ? MemoryCountdownStore()
+              : LocalCountdownStore(libraryDirectory: widget.libraryDirectory),
+        );
+    if (widget.countdownPreferences == null) {
+      unawaited(countdownPreferences.restore());
+    }
+    automationPreferences =
+        widget.automationPreferences ??
+        AutomationPreferences(
+          storage is MemoryStorage
+              ? MemoryAutomationStore()
+              : LocalAutomationStore(libraryDirectory: widget.libraryDirectory),
+        );
+    if (widget.automationPreferences == null) {
+      unawaited(automationPreferences.restore());
+    }
+    final ExternalPluginControl? externalControl =
+        widget.workbench is ExternalPluginControl
+        ? widget.workbench as ExternalPluginControl
+        : null;
     themePlugins =
         widget.themePlugins ??
         ThemePluginController(
-          backend: widget.workbench is ExternalPluginControl
-              ? widget.workbench as ExternalPluginControl
-              : null,
+          backend: externalControl,
           store: storage is MemoryStorage
               ? MemoryThemePluginStore()
               : LocalThemePluginStore(),
         );
-    themePlugins.addListener(_themePluginChanged);
-    if (widget.themePlugins == null) unawaited(themePlugins.restore());
+    layoutPlugins =
+        widget.layoutPlugins ??
+        LayoutPluginController(
+          backend: externalControl,
+          store: storage is MemoryStorage
+              ? MemoryLayoutPluginStore()
+              : LocalLayoutPluginStore(),
+        );
+    effectPlugins =
+        widget.effectPlugins ??
+        EffectPluginController(
+          backend: externalControl,
+          store: storage is MemoryStorage
+              ? MemoryEffectPluginStore()
+              : LocalEffectPluginStore(),
+        );
+
+    themePlugins.addListener(_uiPluginChanged);
+    layoutPlugins.addListener(_uiPluginChanged);
+    effectPlugins.addListener(_uiPluginChanged);
+    _applyImageCacheBudget();
+
+    unawaited(
+      UiPluginController.restoreAll([
+        if (widget.themePlugins == null) themePlugins,
+        if (widget.layoutPlugins == null) layoutPlugins,
+        if (widget.effectPlugins == null) effectPlugins,
+      ]),
+    );
     warning = widget.initialWarning;
     try {
       restored = storage.read();
@@ -514,6 +652,119 @@ class _MorrowAppState extends State<MorrowApp> {
     if (native) applyWindowBackground();
   }
 
+  Object? _cachedThemeKey;
+  ThemeData? _cachedThemeData;
+
+  ThemeData _themeFor(Palette palette) {
+    final fontFamily = _fontFamily ?? 'Segoe UI';
+    final key = (
+      palette.dark,
+      palette.accent.toARGB32(),
+      palette.onAccent.toARGB32(),
+      palette.surface.toARGB32(),
+      palette.ink.toARGB32(),
+      palette.muted.toARGB32(),
+      palette.line.toARGB32(),
+      palette.visualStyle,
+      palette.surfaces.styleDepth,
+      palette.cornerRadius,
+      fontFamily,
+      palette.uiTheme,
+    );
+    if (_cachedThemeData != null && _cachedThemeKey == key) {
+      return _cachedThemeData!;
+    }
+    final built = applyVisualStyleControls(
+      ThemeData(
+        useMaterial3: true,
+        brightness: palette.dark ? Brightness.dark : Brightness.light,
+        fontFamily: fontFamily,
+        fontFamilyFallback: const ['Microsoft YaHei', 'Arial'],
+        scaffoldBackgroundColor: Colors.transparent,
+        snackBarTheme: const SnackBarThemeData(
+          showCloseIcon: true,
+          behavior: SnackBarBehavior.floating,
+        ),
+        filledButtonTheme: FilledButtonThemeData(
+          style: FilledButton.styleFrom(
+            shape: RoundedRectangleBorder(
+              borderRadius: palette.borderRadius(12),
+            ),
+          ),
+        ),
+        outlinedButtonTheme: OutlinedButtonThemeData(
+          style: OutlinedButton.styleFrom(
+            shape: RoundedRectangleBorder(
+              borderRadius: palette.borderRadius(12),
+            ),
+          ),
+        ),
+        textButtonTheme: TextButtonThemeData(
+          style: TextButton.styleFrom(
+            shape: RoundedRectangleBorder(
+              borderRadius: palette.borderRadius(10),
+            ),
+          ),
+        ),
+        iconButtonTheme: IconButtonThemeData(
+          style: IconButton.styleFrom(
+            shape: RoundedRectangleBorder(
+              borderRadius: palette.borderRadius(12),
+            ),
+          ),
+        ),
+        inputDecorationTheme: InputDecorationTheme(
+          filled: true,
+          fillColor: palette.surface.withValues(alpha: .13),
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 14,
+            vertical: 15,
+          ),
+          labelStyle: TextStyle(color: palette.muted, fontSize: 12),
+          enabledBorder: StyledInputBorder(
+            borderRadius: palette.borderRadius(13),
+            borderSide: BorderSide(color: palette.line),
+          ),
+          focusedBorder: StyledInputBorder(
+            borderRadius: palette.borderRadius(13),
+            borderSide: BorderSide(color: palette.accent),
+          ),
+          border: StyledInputBorder(borderRadius: palette.borderRadius(13)),
+        ),
+        popupMenuTheme: PopupMenuThemeData(
+          color: palette.surface.withValues(alpha: .95),
+          shape: RoundedRectangleBorder(
+            borderRadius: palette.borderRadius(16),
+          ),
+          textStyle: TextStyle(color: palette.ink, fontSize: 12),
+        ),
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: palette.accent,
+          primary: palette.accent,
+          onPrimary: palette.onAccent,
+          secondary: palette.accent,
+          onSecondary: palette.onAccent,
+          tertiary: palette.accent,
+          onTertiary: palette.onAccent,
+          surface: palette.surface,
+          onSurface: palette.ink,
+          brightness: palette.dark ? Brightness.dark : Brightness.light,
+        ),
+        textTheme: TextTheme(
+          bodyMedium: TextStyle(color: palette.ink, fontSize: 13),
+          bodySmall: TextStyle(color: palette.muted, fontSize: 12),
+        ),
+        tooltipTheme: const TooltipThemeData(
+          waitDuration: Duration(milliseconds: 400),
+        ),
+      ),
+      palette,
+    );
+    _cachedThemeKey = key;
+    _cachedThemeData = built;
+    return built;
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = Palette(
@@ -537,6 +788,7 @@ class _MorrowAppState extends State<MorrowApp> {
             (theme == StudioTheme.custom && (themeLightness ?? .885) < .46),
       ),
       themePlugins.fullOverride,
+      effectPlugins.effectiveEffect,
     );
     final labelOverrides = WorkbenchLabelsScope.maybeOf(context);
     final app = MaterialApp(
@@ -587,92 +839,9 @@ class _MorrowAppState extends State<MorrowApp> {
           ),
         );
       },
-      theme: applyVisualStyleControls(
-        ThemeData(
-          useMaterial3: true,
-          brightness: palette.dark ? Brightness.dark : Brightness.light,
-          fontFamily: _fontFamily ?? 'Segoe UI',
-          fontFamilyFallback: const ['Microsoft YaHei', 'Arial'],
-          scaffoldBackgroundColor: Colors.transparent,
-          snackBarTheme: const SnackBarThemeData(
-            showCloseIcon: true,
-            behavior: SnackBarBehavior.floating,
-          ),
-          filledButtonTheme: FilledButtonThemeData(
-            style: FilledButton.styleFrom(
-              shape: RoundedRectangleBorder(
-                borderRadius: palette.borderRadius(12),
-              ),
-            ),
-          ),
-          outlinedButtonTheme: OutlinedButtonThemeData(
-            style: OutlinedButton.styleFrom(
-              shape: RoundedRectangleBorder(
-                borderRadius: palette.borderRadius(12),
-              ),
-            ),
-          ),
-          textButtonTheme: TextButtonThemeData(
-            style: TextButton.styleFrom(
-              shape: RoundedRectangleBorder(
-                borderRadius: palette.borderRadius(10),
-              ),
-            ),
-          ),
-          iconButtonTheme: IconButtonThemeData(
-            style: IconButton.styleFrom(
-              shape: RoundedRectangleBorder(
-                borderRadius: palette.borderRadius(12),
-              ),
-            ),
-          ),
-          inputDecorationTheme: InputDecorationTheme(
-            filled: true,
-            fillColor: palette.surface.withValues(alpha: .13),
-            contentPadding: const EdgeInsets.symmetric(
-              horizontal: 14,
-              vertical: 15,
-            ),
-            labelStyle: TextStyle(color: palette.muted, fontSize: 12),
-            enabledBorder: StyledInputBorder(
-              borderRadius: palette.borderRadius(13),
-              borderSide: BorderSide(color: palette.line),
-            ),
-            focusedBorder: StyledInputBorder(
-              borderRadius: palette.borderRadius(13),
-              borderSide: BorderSide(color: palette.accent),
-            ),
-            border: StyledInputBorder(borderRadius: palette.borderRadius(13)),
-          ),
-          popupMenuTheme: PopupMenuThemeData(
-            color: palette.surface.withValues(alpha: .95),
-            shape: RoundedRectangleBorder(
-              borderRadius: palette.borderRadius(16),
-            ),
-            textStyle: TextStyle(color: palette.ink, fontSize: 12),
-          ),
-          colorScheme: ColorScheme.fromSeed(
-            seedColor: palette.accent,
-            primary: palette.accent,
-            onPrimary: palette.onAccent,
-            secondary: palette.accent,
-            onSecondary: palette.onAccent,
-            tertiary: palette.accent,
-            onTertiary: palette.onAccent,
-            surface: palette.surface,
-            onSurface: palette.ink,
-            brightness: palette.dark ? Brightness.dark : Brightness.light,
-          ),
-          textTheme: TextTheme(
-            bodyMedium: TextStyle(color: palette.ink, fontSize: 13),
-            bodySmall: TextStyle(color: palette.muted, fontSize: 12),
-          ),
-          tooltipTheme: const TooltipThemeData(
-            waitDuration: Duration(milliseconds: 400),
-          ),
-        ),
-        palette,
-      ),
+      themeAnimationDuration: const Duration(milliseconds: 280),
+      themeAnimationCurve: Curves.easeOutCubic,
+      theme: _themeFor(palette),
       home: Studio(
         libraryDirectory: widget.libraryDirectory,
         pluginManagementAvailable: widget.pluginManagementAvailable,
@@ -681,6 +850,8 @@ class _MorrowAppState extends State<MorrowApp> {
         cardAttachmentImport: widget.cardAttachmentImport,
         onImportLegacyCards: widget.onImportLegacyCards,
         desktopCaption: widget.nativeBackground != null && isWindowsDesktop,
+        footerReminders: widget.footerReminders,
+        detachedWindowBridge: widget.detachedWindowBridge,
         palette: palette,
         onTheme: (value) =>
             appearanceChanged(() => theme = value, native: true),
@@ -745,11 +916,32 @@ class _MorrowAppState extends State<MorrowApp> {
         },
       ),
     );
-    return CardOrderScope(
-      controller: cardOrderPreferences,
-      child: TipPreferencesScope(
-        controller: tipPreferences,
-        child: ThemePluginScope(controller: themePlugins, child: app),
+    return AutomationScope(
+      controller: automationPreferences,
+      child: CountdownScope(
+        controller: countdownPreferences,
+        child: TimerScope(
+          controller: timerController,
+          child: SchedulePreferencesScope(
+            controller: schedulePreferences,
+            child: CardOrderScope(
+              controller: cardOrderPreferences,
+              child: TipPreferencesScope(
+                controller: tipPreferences,
+                child: LayoutPluginScope(
+                  controller: layoutPlugins,
+                  child: EffectPluginScope(
+                    controller: effectPlugins,
+                    child: ThemePluginScope(
+                      controller: themePlugins,
+                      child: app,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -921,7 +1113,11 @@ class Studio extends StatefulWidget {
     this.androidCodexDirectory,
     this.cardAttachmentImport,
     this.onImportLegacyCards,
+    this.footerReminders,
+    this.detachedWindowBridge,
   });
+  final FooterReminderController? footerReminders;
+  final DetachedWindowBridge? detachedWindowBridge;
   final ValueChanged<SurfaceSettings>? onSurfaces;
   final WorkbenchBackend? workbench;
   final String? libraryDirectory;
@@ -952,6 +1148,7 @@ class Studio extends StatefulWidget {
 }
 
 class _StudioState extends State<Studio> with WidgetsBindingObserver {
+  final BackdropKey _workbenchBackdropKey = BackdropKey();
   EditorDraftHandoffCoordinator? _draftHandoffRecovery;
   EditorDraftHandoffCoordinator? _draftHandoffDialogOwner;
   DialogRoute<void>? _draftHandoffRoute;
@@ -1029,6 +1226,22 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
 
   WorkbenchFilter filter = GeneralFilter.all;
   String query = '';
+  DateTime _selectedScheduleDate = ScheduleEntry.dateOnly(DateTime.now());
+  late final FooterReminderController _footerReminders;
+  late final DetachedWindowBridge _detachedBridge;
+  final List<FloatingWindowState> _floatingWindows = [];
+  final Map<String, bool> _detachedWidgetPinned = {};
+  final Map<String, DetachedIdeaDraft> _detachedEditors = {};
+  final Map<String, bool> _detachedEditorPinned = {};
+  final Set<String> _firedScheduleReminders = {};
+  final Set<String> _firedCountdownReminders = {};
+  Timer? _scheduleWatchTimer;
+  TimerController? _boundTimer;
+  SchedulePreferences? _boundSchedule;
+  CountdownPreferences? _boundCountdown;
+  AutomationPreferences? _boundAutomation;
+  String? _lastDetachedThemeSig;
+  bool _suiteHooksAttached = false;
   final search = TextEditingController();
   final quickNote = TextEditingController();
   final searchFocus = FocusNode();
@@ -1044,6 +1257,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   final settingsNavigator = GlobalKey<NavigatorState>();
   bool sidebarExpanded = true;
   bool showCustomTone = false;
+  InspectorTab inspectorTab = InspectorTab.studio;
+  bool focusMode = false;
+  bool compactCards = false;
   late final MusicController music;
   bool backgroundSound = false;
   bool backgroundAudible = false;
@@ -1222,6 +1438,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _footerReminders = widget.footerReminders ?? FooterReminderController();
+    _detachedBridge = widget.detachedWindowBridge ?? DetachedWindowBridge();
+    _detachedBridge.onNativeAction = _handleDetachedAction;
+    _detachedBridge.onEditorAction = _handleDetachedEditorAction;
     search.addListener(() {
       final composing = search.value.composing;
       final active = composing.isValid && !composing.isCollapsed;
@@ -1236,6 +1456,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     sidebarExpanded = widget.restored?['sidebarExpanded'] as bool? ?? true;
     showAppearance = widget.restored?['appearanceExpanded'] as bool? ?? true;
     unawaited(restoreCodexFace());
+    compactCards = widget.restored?['compactCards'] as bool? ?? false;
+    final savedTab = widget.restored?['inspectorTab'] as String?;
+    inspectorTab = InspectorTab.values.firstWhere(
+      (t) => t.name == savedTab,
+      orElse: () => InspectorTab.studio,
+    );
     final savedMusic = widget.restored?['music'] as Map<String, dynamic>?;
     music = MusicController(
       plugin: widget.workbench?.studio,
@@ -1289,23 +1515,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     backTooltip: l.mainBackToWorkbench,
     child: compactSettingsOpen && codexFace && canUseCodexCards
         ? codexPanel()
-        : SingleChildScrollView(
-            key: const PageStorageKey('compact-settings-scroll'),
-            padding: const EdgeInsets.only(bottom: 20),
-            child: SettingsSections(
-              children: [
-                appearance(),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    scratchpad(),
-                    const SizedBox(height: 20),
-                    musicPanel(),
-                  ],
-                ),
-              ],
-            ),
-          ),
+        : _buildInspector(compact: true),
   );
 
   Map<String, dynamic> snapshot() => {
@@ -1319,6 +1529,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     'music': music.toJson(),
     'sidebarExpanded': sidebarExpanded,
     'appearanceExpanded': showAppearance,
+    'compactCards': compactCards,
+    'inspectorTab': inspectorTab.name,
   };
   void persist() {
     _localViews.clear();
@@ -1338,14 +1550,33 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   @override
   void didHaveMemoryPressure() {
     _localViews.clear();
+    _frameCounts = null;
     _queries.releaseCompletedViews();
     clearPluginCatalogSnapshots();
+    AmbientPainter.clearCache();
+    LiquidGlassSurface.clearCaches();
+    PaintingBinding.instance.imageCache.clear();
   }
 
   void refreshPage(VoidCallback update) => setState(update);
 
   @override
   void dispose() {
+    _scheduleWatchTimer?.cancel();
+    _scheduleWatchTimer = null;
+    if (_boundTimer?.onStarted == _handleTimerStarted) {
+      _boundTimer?.onStarted = null;
+    }
+    if (_boundTimer?.onCompleted == _handleTimerCompleted) {
+      _boundTimer?.onCompleted = null;
+    }
+    _boundTimer?.removeListener(_syncDetachedWindows);
+    _boundSchedule?.removeListener(_onScheduleOrCountdownChanged);
+    _boundCountdown?.removeListener(_onScheduleOrCountdownChanged);
+    _boundAutomation?.removeListener(_syncDetachedWindows);
+    unawaited(_detachedBridge.closeAll());
+    if (widget.detachedWindowBridge == null) _detachedBridge.dispose();
+    if (widget.footerReminders == null) _footerReminders.dispose();
     WidgetsBinding.instance.removeObserver(this);
     _queries.dispose();
     _codexSessions?.dispose();
@@ -1364,6 +1595,163 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       final runtime = _draftRuntimeFor(widget.workbench);
       if (runtime != null) {
         unawaited(runtime.editorDraftWorkspace.checkpointBeforeSuspend());
+      }
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final timer = TimerScope.of(context);
+    final schedule = SchedulePreferencesScope.of(context);
+    final countdown = CountdownScope.of(context);
+    final automation = AutomationScope.of(context);
+    if (!identical(_boundTimer, timer)) {
+      _boundTimer?.removeListener(_syncDetachedWindows);
+      if (_boundTimer?.onStarted == _handleTimerStarted) {
+        _boundTimer?.onStarted = null;
+      }
+      if (_boundTimer?.onCompleted == _handleTimerCompleted) {
+        _boundTimer?.onCompleted = null;
+      }
+      _boundTimer = timer;
+      _boundTimer?.onStarted = _handleTimerStarted;
+      _boundTimer?.onCompleted = _handleTimerCompleted;
+      _boundTimer?.addListener(_syncDetachedWindows);
+    }
+    if (!identical(_boundSchedule, schedule)) {
+      _boundSchedule?.removeListener(_onScheduleOrCountdownChanged);
+      _boundSchedule = schedule;
+      _boundSchedule?.addListener(_onScheduleOrCountdownChanged);
+    }
+    if (!identical(_boundCountdown, countdown)) {
+      _boundCountdown?.removeListener(_onScheduleOrCountdownChanged);
+      _boundCountdown = countdown;
+      _boundCountdown?.addListener(_onScheduleOrCountdownChanged);
+    }
+    if (!identical(_boundAutomation, automation)) {
+      _boundAutomation?.removeListener(_syncDetachedWindows);
+      _boundAutomation = automation;
+      _boundAutomation?.addListener(_syncDetachedWindows);
+    }
+    if (!_suiteHooksAttached) {
+      _suiteHooksAttached = true;
+      _scheduleWatchTimer?.cancel();
+      _scheduleWatchTimer = Timer.periodic(
+        const Duration(seconds: 20),
+        (_) => _checkDueSchedulesAndCountdowns(),
+      );
+    }
+    final themeSig = _detachedTheme().signature;
+    if (_lastDetachedThemeSig != themeSig) {
+      _lastDetachedThemeSig = themeSig;
+      if (_detachedWidgetPinned.isNotEmpty || _detachedEditors.isNotEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          _syncDetachedWindows();
+          _syncDetachedEditorsTheme();
+        });
+      }
+    }
+  }
+
+  AutomationRuntime _automationRuntime() => AutomationRuntime(
+    onPlayMusic: () {
+      if (!music.playing && music.current != null && !music.blocked) {
+        unawaited(music.toggle());
+      }
+    },
+    onPauseMusic: () {
+      if (music.playing) {
+        unawaited(music.pause());
+      }
+    },
+    onFooterReminder: (alert) => _footerReminders.post(alert),
+    onEnterFocusMode: () {
+      if (!focusMode && mounted) {
+        setState(() {
+          focusMode = true;
+          compactSettingsOpen = false;
+        });
+      }
+    },
+    onExitFocusMode: () {
+      if (focusMode && mounted) {
+        setState(() => focusMode = false);
+      }
+    },
+    onStartTimer: () => _boundTimer?.start(),
+  );
+
+  void _handleTimerStarted() {
+    final auto = AutomationScope.of(context);
+    if (auto == null || !mounted) return;
+    auto.trigger(
+      AutomationTrigger.timerStarted,
+      runtime: _automationRuntime(),
+      subject: _boundTimer?.linkedLabel,
+      linkedCardId: _boundTimer?.linkedCardId,
+    );
+  }
+
+  void _handleTimerCompleted() {
+    final auto = AutomationScope.of(context);
+    if (auto == null || !mounted) return;
+    auto.trigger(
+      AutomationTrigger.timerCompleted,
+      runtime: _automationRuntime(),
+      subject: _boundTimer?.linkedLabel,
+      linkedCardId: _boundTimer?.linkedCardId,
+    );
+  }
+
+  void _onScheduleOrCountdownChanged() {
+    _checkDueSchedulesAndCountdowns();
+    _syncDetachedWindows();
+  }
+
+  void _checkDueSchedulesAndCountdowns() {
+    if (!mounted) return;
+    final auto = AutomationScope.of(context);
+    final schedule = _boundSchedule;
+    final countdown = _boundCountdown;
+    if (auto == null) return;
+    final now = DateTime.now();
+    if (schedule != null) {
+      for (final entry in schedule.entriesForDate(now)) {
+        if (entry.completed || entry.isAllDay) continue;
+        final parts = entry.timeText.split(':');
+        if (parts.length != 2) continue;
+        final hh = int.tryParse(parts[0]);
+        final mm = int.tryParse(parts[1]);
+        if (hh == null || mm == null) continue;
+        final due = DateTime(now.year, now.month, now.day, hh, mm);
+        final diff = now.difference(due).inMinutes;
+        final fireKey = '${entry.id}@${entry.dateKey}';
+        if (diff >= 0 && diff <= 60 && _firedScheduleReminders.add(fireKey)) {
+          auto.trigger(
+            AutomationTrigger.scheduleDue,
+            runtime: _automationRuntime(),
+            subject: '${entry.timeText} ${entry.title}',
+            scheduleDate: entry.date,
+            linkedCardId: entry.linkedCardId,
+            now: now,
+          );
+        }
+      }
+    }
+    if (countdown != null) {
+      for (final item in countdown.todayItems(now)) {
+        final fireKey = '${item.id}@${item.targetDateKey}';
+        if (_firedCountdownReminders.add(fireKey)) {
+          auto.trigger(
+            AutomationTrigger.countdownToday,
+            runtime: _automationRuntime(),
+            subject: item.title,
+            linkedCardId: item.linkedCardId,
+            now: now,
+          );
+        }
       }
     }
   }
@@ -1820,19 +2208,342 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     return result;
   }
 
+  ({
+    int inbox,
+    int activeProjects,
+    int totalProjects,
+    int experiments,
+    int favorites,
+  })?
+  _frameCounts;
+
+  ({
+    int inbox,
+    int activeProjects,
+    int totalProjects,
+    int experiments,
+    int favorites,
+  })
+  _computeFrameCounts() {
+    final cached = _frameCounts;
+    if (cached != null) return cached;
+    var inbox = 0;
+    var activeProjects = 0;
+    var totalProjects = 0;
+    var experiments = 0;
+    var favorites = 0;
+    for (final idea in ideas) {
+      switch (idea.category) {
+        case '灵感':
+          inbox++;
+        case '进行中':
+          totalProjects++;
+          if (projectStage(idea) != '已完成') activeProjects++;
+        case '实验':
+          experiments++;
+      }
+      if (idea.favorite) favorites++;
+    }
+    return _frameCounts = (
+      inbox: inbox,
+      activeProjects: activeProjects,
+      totalProjects: totalProjects,
+      experiments: experiments,
+      favorites: favorites,
+    );
+  }
+
+  int get _inboxCount => _computeFrameCounts().inbox;
+  int get _activeProjectsCount => _computeFrameCounts().activeProjects;
+  int get _experimentsCount => _computeFrameCounts().experiments;
+  int get _favoritesCount => _computeFrameCounts().favorites;
+  Map<WorkbenchPage, int> get _pageCounts {
+    final counts = _computeFrameCounts();
+    return {
+      WorkbenchPage.overview: ideas.length,
+      WorkbenchPage.inbox: counts.inbox,
+      WorkbenchPage.projects: counts.totalProjects,
+      WorkbenchPage.laboratory: counts.experiments,
+      WorkbenchPage.favorites: counts.favorites,
+    };
+  }
+
+  void _toggleEcoMode() {
+    final effects = EffectPluginScope.of(context);
+    if (effects != null) unawaited(effects.setEcoMode(!effects.ecoOverride));
+  }
+
+  Future<void> _cycleLayoutPreset() async {
+    final layouts = LayoutPluginScope.of(context);
+    if (layouts == null || layouts.busy) return;
+    final presets = UiLayoutSpec.builtinPresets;
+    final idx = presets.indexWhere((e) => e.id == layouts.preset.id);
+    await layouts.selectPreset(presets[(idx + 1) % presets.length].id);
+  }
+
+  Future<void> _cycleEffectPreset() async {
+    final effects = EffectPluginScope.of(context);
+    if (effects == null || effects.busy) return;
+    final presets = UiEffectSpec.builtinPresets;
+    final idx = presets.indexWhere((e) => e.id == effects.preset.id);
+    await effects.selectPreset(presets[(idx + 1) % presets.length].id);
+  }
+  int get _remainingDailyCount =>
+      dailyTipItems.where((item) => !completed.contains(item.id)).length;
+  bool get _hasPluginSettings =>
+      widget.pluginManagementAvailable &&
+      (widget.workbench is WorkbenchPluginControl ||
+          widget.workbench is ExternalPluginControl ||
+          widget.workbench is WorkbenchProtectionBackup);
+
+  void _toggleFocusMode() {
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() => focusMode = !focusMode);
+  }
+
+  void _toggleCompactCards() {
+    setState(() => compactCards = !compactCards);
+    persist();
+  }
+
+  void _openCommandPalette() {
+    final s = WorkbenchStrings.of(context);
+    final desktop = MediaQuery.sizeOf(context).width >= 1050;
+    showCommandPalette(
+      context: context,
+      palette: p,
+      pageCounts: _pageCounts,
+      onSelectPage: selectSection,
+      onApplyWorkspaceFilter: (text) {
+        search.text = text;
+        search.selection = TextSelection.collapsed(offset: text.length);
+        setState(() {
+          query = text;
+          pluginProjection();
+        });
+      },
+      cards: [
+        for (final idea in ideas)
+          CommandPaletteCardItem(
+            id: idea.id,
+            title: displayTitle(idea),
+            subtitle: displayDescription(idea),
+            category: categoryLabel(idea.category),
+            icon: idea.icon,
+            color: idea.color,
+            onOpen: () => openIdea(idea),
+          ),
+      ],
+      actions: [
+        CommandPaletteActionItem(
+          id: 'new-idea',
+          label: s.actionNewIdea,
+          shortcut: 'Ctrl+N',
+          icon: Icons.add_rounded,
+          onRun: createIdea,
+        ),
+        CommandPaletteActionItem(
+          id: 'new-schedule',
+          label: s.scheduleAdd,
+          icon: Icons.event_note_rounded,
+          onRun: () => _createOrEditSchedule(date: _selectedScheduleDate),
+        ),
+        CommandPaletteActionItem(
+          id: 'float-timer',
+          label: '${s.timerTitle} (${s.widgetFloatTooltip})',
+          icon: Icons.timer_outlined,
+          onRun: () => _openFloatingWidget('timer'),
+        ),
+        CommandPaletteActionItem(
+          id: 'new-countdown',
+          label: s.countdownAdd,
+          icon: Icons.hourglass_bottom_rounded,
+          onRun: () => _createOrEditCountdown(),
+        ),
+        CommandPaletteActionItem(
+          id: 'new-automation',
+          label: s.automationAdd,
+          icon: Icons.bolt_rounded,
+          onRun: _createAutomationRule,
+        ),
+        CommandPaletteActionItem(
+          id: 'focus-mode',
+          label: focusMode ? s.actionFocusOff : s.actionFocusOn,
+          shortcut: 'Ctrl+Shift+F',
+          icon: focusMode
+              ? Icons.fullscreen_exit_rounded
+              : Icons.fullscreen_rounded,
+          onRun: _toggleFocusMode,
+        ),
+        CommandPaletteActionItem(
+          id: 'toggle-sidebar',
+          label: sidebarExpanded
+              ? s.actionCollapseSidebar
+              : s.actionExpandSidebar,
+          icon: Icons.view_sidebar_outlined,
+          onRun: () {
+            setState(() => sidebarExpanded = !sidebarExpanded);
+            persist();
+          },
+        ),
+        CommandPaletteActionItem(
+          id: 'toggle-inspector',
+          label: desktop && showAppearance
+              ? s.actionHideInspector
+              : s.actionShowInspector,
+          icon: Icons.tune_rounded,
+          onRun: () {
+            if (desktop) {
+              setState(() => showAppearance = !showAppearance);
+              persist();
+            } else {
+              FocusManager.instance.primaryFocus?.unfocus();
+              setState(() => compactSettingsOpen = true);
+            }
+          },
+        ),
+        CommandPaletteActionItem(
+          id: 'toggle-density',
+          label: compactCards ? s.actionSwitchGrid : s.actionSwitchList,
+          icon: compactCards
+              ? Icons.grid_view_rounded
+              : Icons.view_agenda_outlined,
+          onRun: _toggleCompactCards,
+        ),
+        CommandPaletteActionItem(
+          id: 'toggle-theme',
+          label: p.dark ? s.actionLightTheme : s.actionDarkTheme,
+          icon: p.dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
+          onRun: () =>
+              widget.onTheme(p.dark ? StudioTheme.white : StudioTheme.dark),
+        ),
+        if (!p.overridesMaterials)
+          CommandPaletteActionItem(
+            id: 'cycle-glass',
+            label: s.actionCycleGlass,
+            icon: Icons.blur_on_rounded,
+            onRun: () {
+              const modes = GlassMode.values;
+              widget.onMode(modes[(modes.indexOf(p.mode) + 1) % modes.length]);
+            },
+          ),
+        if (!p.overridesMaterials)
+          CommandPaletteActionItem(
+            id: 'component-materials',
+            label: s.actionComponentStyle,
+            icon: Icons.palette_outlined,
+            onRun: () => settingsNavigator.currentState!.push(
+              CanvasSettingsRoute<void>(
+                builder: (_) => ComponentMaterialListPage(
+                  palette: p,
+                  entries: componentEntries,
+                  onChanged: (value) {
+                    if (!mounted) return;
+                    updateSurfaces(value);
+                    widget.onAppearanceCommit();
+                  },
+                ),
+              ),
+            ),
+          ),
+        CommandPaletteActionItem(
+          id: 'toggle-eco',
+          label: s.actionToggleEco,
+          shortcut: 'Ctrl+Shift+E',
+          icon: Icons.eco_outlined,
+          onRun: _toggleEcoMode,
+        ),
+        CommandPaletteActionItem(
+          id: 'cycle-layout',
+          label: s.actionCycleLayout,
+          icon: Icons.view_quilt_outlined,
+          onRun: () => unawaited(_cycleLayoutPreset()),
+        ),
+        CommandPaletteActionItem(
+          id: 'cycle-effect',
+          label: s.actionCycleEffect,
+          icon: Icons.auto_awesome_outlined,
+          onRun: () => unawaited(_cycleEffectPreset()),
+        ),
+        if (_hasPluginSettings)
+          CommandPaletteActionItem(
+            id: 'plugin-settings',
+            label: s.actionPluginSettings,
+            icon: Icons.extension_outlined,
+            onRun: openPluginSettings,
+          ),
+      ],
+    );
+  }
+
+  Widget _buildInspector({required bool compact}) {
+    final layout =
+        LayoutPluginScope.of(context)?.effectiveLayout ??
+        UiLayoutSpec.defaultPreset;
+    return WorkbenchInspector(
+      palette: p,
+      tab: inspectorTab,
+      onTabChanged: (tab) {
+        setState(() => inspectorTab = tab);
+        persist();
+      },
+      music: music,
+      backgroundAudible: backgroundAudible,
+      remainingDailyTasks: _remainingDailyCount,
+      inboxCount: _inboxCount,
+      activeProjectsCount: _activeProjectsCount,
+      experimentsCount: _experimentsCount,
+      favoritesCount: _favoritesCount,
+      quickCaptureBuilder: (_) => quickCapture(),
+      timerBuilder: (_) => timerWidget(),
+      scheduleBuilder: (_) => scheduleWidget(),
+      countdownBuilder: (_) => countdownWidget(),
+      automationBuilder: (_) => automationWidget(),
+      scratchpadBuilder: (_) => scratchpad(),
+      musicPanelBuilder: (_) => musicPanel(),
+      appearanceBuilder: (_) => appearance(showExpand: !compact),
+      onOpenCodex: canUseCodexCards ? () => openCodexCard() : null,
+      onSelectPage: (page) {
+        if (compact) closeCompactSettings();
+        selectSection(page);
+      },
+      currentPage: section,
+      compact: compact,
+      moduleOrder: layout.inspectorModules,
+      showWorkspacePulse: layout.showWorkspacePulse,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     _frameIdeas = null;
+    _frameCounts = null;
+    final s = WorkbenchStrings.of(context);
+    final layout =
+        LayoutPluginScope.of(context)?.effectiveLayout ??
+        UiLayoutSpec.defaultPreset;
     return CallbackShortcuts(
       bindings: {
         if (compactSettingsOpen)
           const SingleActivator(LogicalKeyboardKey.escape):
-              closeCompactSettings,
+              closeCompactSettings
+        else if (focusMode)
+          const SingleActivator(LogicalKeyboardKey.escape): _toggleFocusMode,
         if (!compactSettingsOpen) ...{
-          const SingleActivator(LogicalKeyboardKey.keyK, control: true): () =>
-              searchFocus.requestFocus(),
+          const SingleActivator(LogicalKeyboardKey.keyK, control: true):
+              _openCommandPalette,
           const SingleActivator(LogicalKeyboardKey.keyN, control: true):
               createIdea,
+          const SingleActivator(
+            LogicalKeyboardKey.keyF,
+            control: true,
+            shift: true,
+          ): _toggleFocusMode,
+          const SingleActivator(
+            LogicalKeyboardKey.keyE,
+            control: true,
+            shift: true,
+          ): _toggleEcoMode,
         },
       },
       child: Scaffold(
@@ -1841,7 +2552,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             // Keep opaque modes opaque while their foregrounds crossfade.
             // This fill is inside DesktopFrame's clip, never in the native host.
             Positioned.fill(
-              child: ColoredBox(
+              child: AnimatedContainer(
+                duration: motionDuration(context, 280),
+                curve: Curves.easeOutCubic,
                 color: p.backdrop == BackgroundMode.transparent
                     ? (!kIsWeb &&
                               defaultTargetPlatform == TargetPlatform.android
@@ -1854,12 +2567,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             ),
             Positioned.fill(
               child: AnimatedSwitcher(
-                duration: MediaQuery.disableAnimationsOf(context)
-                    ? Duration.zero
-                    : const Duration(milliseconds: 360),
+                duration: motionDuration(context, 280),
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeInCubic,
                 child: RepaintBoundary(
                   key: ValueKey(
-                    '${p.theme.name}-${p.backdrop.name}-${p.solidColor.toARGB32()}',
+                    '${p.theme.name}-${p.backdrop.name}-${p.uiTheme != null}',
                   ),
                   child: SizedBox.expand(
                     child:
@@ -1882,13 +2595,14 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                   child: AnimatedContainer(
                     key: const ValueKey('transparent-canvas-tint'),
                     duration: motionDuration(context, 280),
+                    curve: Curves.easeOutCubic,
                     color: (p.surfaces.canvasColor ?? p.surface).withValues(
                       alpha: p.surfaces.canvasOpacity,
                     ),
                   ),
                 ),
               ),
-            if (p.liquidCanvas && !p.overridesMaterials)
+            if (p.liquidCanvas && !p.overridesMaterials && p.liquidRefractionEnabled)
               Positioned.fill(
                 child: IgnorePointer(
                   child: LiquidGlassSurface(
@@ -1911,129 +2625,320 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
               ),
             SafeArea(
               minimum: EdgeInsets.only(top: widget.desktopCaption ? 32 : 0),
-              child: CanvasNavigation(
-                navigatorKey: settingsNavigator,
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    final desktop = constraints.maxWidth >= 1050;
-                    _hasDesktopRail = desktop;
-                    final sidebar = constraints.maxWidth >= 760;
-                    return PopScope(
-                      canPop: !compactSettingsOpen,
-                      onPopInvokedWithResult: (didPop, result) {
-                        if (!didPop && compactSettingsOpen) {
-                          closeCompactSettings();
-                        }
-                      },
-                      child: SettingsPageTransition(
-                        showSettings: compactSettingsOpen,
-                        duration: motionDuration(context, 320),
-                        settings: compactSettings(),
-                        content: Padding(
-                          padding: EdgeInsets.all(desktop ? 24 : 12),
+              child: BackdropGroup(
+                backdropKey: _workbenchBackdropKey,
+                child: CanvasNavigation(
+                  navigatorKey: settingsNavigator,
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final desktop = constraints.maxWidth >= 1050;
+                      _hasDesktopRail = desktop;
+                      final sidebar = constraints.maxWidth >= 760;
+                      final inspectorWidth = codexFace && canUseCodexCards
+                          ? codexWidth(constraints.maxWidth)
+                          : layout.inspectorWidth;
+                      final showInspector =
+                          desktop && showAppearance && !focusMode;
+                      final railPanel = sidebar
+                          ? CollapsiblePanel(
+                              key: const ValueKey('sidebar-panel'),
+                              expanded: !focusMode,
+                              axis: Axis.horizontal,
+                              child: Padding(
+                                padding: EdgeInsets.only(
+                                  left:
+                                      layout.railPosition ==
+                                          WorkbenchRailPosition.right
+                                      ? (desktop ? 20 : 14)
+                                      : 0,
+                                  right:
+                                      layout.railPosition ==
+                                          WorkbenchRailPosition.left
+                                      ? (desktop ? 20 : 14)
+                                      : 0,
+                                ),
+                                child: WorkbenchRail(
+                                  palette: p,
+                                  section: section,
+                                  expanded: sidebarExpanded,
+                                  desktop: desktop,
+                                  counts: _pageCounts,
+                                  hasPluginSettings: _hasPluginSettings,
+                                  focusMode: focusMode,
+                                  expandedWidth: desktop
+                                      ? layout.railExpandedWidth
+                                      : null,
+                                  compactWidth: layout.railCompactWidth,
+                                  showCornerTips: layout.showCornerTips,
+                                  alignRight:
+                                      layout.railPosition ==
+                                      WorkbenchRailPosition.right,
+                                  onSelectPage: selectSection,
+                                  onToggleExpanded: () {
+                                    setState(
+                                      () => sidebarExpanded = !sidebarExpanded,
+                                    );
+                                    persist();
+                                  },
+                                  onCreateIdea: createIdea,
+                                  onOpenCommandPalette: _openCommandPalette,
+                                  onToggleFocusMode: _toggleFocusMode,
+                                  onOpenPluginSettings: openPluginSettings,
+                                  componentInteractions: componentInteractions,
+                                  cornerTipSurface: cornerTipSurface,
+                                ),
+                              ),
+                            )
+                          : null;
+                      final inspectorPanel = desktop
+                          ? CollapsiblePanel(
+                              key: const ValueKey('settings-side-panel'),
+                              expanded: showInspector,
+                              axis: Axis.horizontal,
+                              extent: inspectorWidth,
+                              child: Padding(
+                                padding: EdgeInsets.only(
+                                  left:
+                                      layout.inspectorSide ==
+                                          WorkbenchInspectorSide.right
+                                      ? 20
+                                      : 0,
+                                  right:
+                                      layout.inspectorSide ==
+                                          WorkbenchInspectorSide.left
+                                      ? 20
+                                      : 0,
+                                ),
+                                child: sideFaces(
+                                  compactSettingsOpen,
+                                  _buildInspector(compact: false),
+                                ),
+                              ),
+                            )
+                          : null;
+                      return PopScope(
+                        canPop: !compactSettingsOpen,
+                        onPopInvokedWithResult: (didPop, result) {
+                          if (!didPop && compactSettingsOpen) {
+                            closeCompactSettings();
+                          }
+                        },
+                        child: SettingsPageTransition(
+                          showSettings: compactSettingsOpen,
+                          duration: motionDuration(context, 320),
+                          settingsBuilder: (_) => compactSettings(),
+                          content: Padding(
+                          padding: EdgeInsets.all(
+                            desktop ? layout.pagePadding : 12,
+                          ),
                           child: Row(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              if (sidebar)
-                                CollapsiblePanel(
-                                  key: const ValueKey('sidebar-panel'),
-                                  expanded: sidebarExpanded,
-                                  axis: Axis.horizontal,
-                                  extent: desktop ? 234 : 192,
-                                  child: Padding(
-                                    padding: EdgeInsets.only(
-                                      right: desktop ? 26 : 16,
-                                    ),
-                                    child: navigation(),
-                                  ),
-                                ),
+                              if (railPanel != null &&
+                                  layout.railPosition ==
+                                      WorkbenchRailPosition.left)
+                                railPanel,
+                              if (inspectorPanel != null &&
+                                  layout.inspectorSide ==
+                                      WorkbenchInspectorSide.left)
+                                inspectorPanel,
                               Expanded(
                                 child: Stack(
                                   fit: StackFit.expand,
                                   children: [
                                     Column(
                                       children: [
-                                        header(sidebar, desktop),
+                                        WorkbenchCommandBar(
+                                          palette: p,
+                                          section: section,
+                                          visibleCount: visibleIdeas.length,
+                                          sidebar: sidebar,
+                                          desktop: desktop,
+                                          showAppearance: showAppearance,
+                                          focusMode: focusMode,
+                                          compactCards: compactCards,
+                                          search: search,
+                                          searchFocus: searchFocus,
+                                          onToggleAppearance: () {
+                                            if (desktop) {
+                                              if (focusMode) {
+                                                setState(() {
+                                                  focusMode = false;
+                                                  showAppearance = true;
+                                                });
+                                              } else {
+                                                setState(
+                                                  () => showAppearance =
+                                                      !showAppearance,
+                                                );
+                                              }
+                                              persist();
+                                            } else {
+                                              FocusManager.instance.primaryFocus
+                                                  ?.unfocus();
+                                              setState(
+                                                () =>
+                                                    compactSettingsOpen = true,
+                                              );
+                                            }
+                                          },
+                                          onToggleFocusMode: _toggleFocusMode,
+                                          onToggleCompactCards:
+                                              _toggleCompactCards,
+                                          onOpenCommandPalette:
+                                              _openCommandPalette,
+                                          onCreateIdea: createIdea,
+                                          onClearSearch: () => setState(() {
+                                            search.clear();
+                                            query = '';
+                                          }),
+                                          wrapSearchInteractions: (child) =>
+                                              componentInteractions(
+                                                'search',
+                                                child,
+                                              ),
+                                          recoveryControl: _recoveryControl(),
+                                        ),
+                                        if (widget.onImportLegacyCards != null)
+                                          Align(
+                                            alignment: Alignment.centerLeft,
+                                            child: TextButton.icon(
+                                              onPressed: menuWritable
+                                                  ? _importLegacyCards
+                                                  : null,
+                                              icon: const Icon(Icons.copy_all_outlined, size: 18),
+                                              label: Text(_legacyImportLabel),
+                                            ),
+                                          ),
                                         if (widget.workbench != null &&
                                             !widget.workbench!.writable) ...[
                                           const SizedBox(height: 12),
                                           readOnlyNotice(),
                                         ],
-                                        const SizedBox(height: 22),
+                                        const SizedBox(height: 16),
                                         Expanded(
                                           child: Row(
                                             crossAxisAlignment:
-                                                CrossAxisAlignment.start,
+                                                CrossAxisAlignment.stretch,
                                             children: [
                                               Expanded(
-                                                child: workspaceViewport(),
-                                              ),
-                                              if (desktop)
-                                                CollapsiblePanel(
-                                                  key: const ValueKey(
-                                                    'settings-side-panel',
-                                                  ),
-                                                  expanded: showAppearance,
-                                                  axis: Axis.horizontal,
-                                                  extent:
-                                                      codexFace &&
-                                                          canUseCodexCards
-                                                      ? codexWidth(
-                                                          constraints.maxWidth,
-                                                        )
-                                                      : 276,
-                                                  child: Padding(
-                                                    padding:
-                                                        const EdgeInsets.only(
-                                                          left: 24,
-                                                        ),
-                                                    child: sideFaces(
-                                                      compactSettingsOpen,
-                                                      SingleChildScrollView(
-                                                        child: Column(
-                                                          children: [
-                                                            appearance(
-                                                              showExpand: true,
-                                                            ),
-                                                            const SizedBox(
-                                                              height: 20,
-                                                            ),
-                                                            scratchpad(),
-                                                            const SizedBox(
-                                                              height: 20,
-                                                            ),
-                                                            musicPanel(),
-                                                            const SizedBox(
-                                                              height: 20,
-                                                            ),
-                                                            smallQuote(),
-                                                          ],
-                                                        ),
-                                                      ),
-                                                    ),
-                                                  ),
+                                                child: workspaceViewport(
+                                                  desktop: desktop,
+                                                  sidebar: sidebar,
                                                 ),
+                                              ),
+                                              if (inspectorPanel != null &&
+                                                  layout.inspectorSide ==
+                                                      WorkbenchInspectorSide
+                                                          .right)
+                                                inspectorPanel,
                                             ],
                                           ),
                                         ),
                                       ],
                                     ),
-                                    AnimatedPositioned(
-                                      duration: motionDuration(context, 280),
-                                      left: 0,
-                                      right: desktop && showAppearance
-                                          ? (codexFace && canUseCodexCards
-                                                ? codexWidth(
-                                                    constraints.maxWidth,
-                                                  )
-                                                : 276)
-                                          : 0,
-                                      bottom: 0,
-                                      child: componentInteractions(
-                                        'footer',
-                                        FooterOverlay(music: music),
+                                    if (layout.showFooterOverlay)
+                                      AnimatedPositioned(
+                                        duration: desktop
+                                            ? workbenchDuration(context, 280)
+                                            : Duration.zero,
+                                        curve: WorkbenchCurves.emphasized,
+                                        left: 0,
+                                        right:
+                                            (showInspector &&
+                                                layout.inspectorSide ==
+                                                    WorkbenchInspectorSide
+                                                        .right)
+                                            ? inspectorWidth
+                                            : 0,
+                                        bottom: sidebar || focusMode ? 0 : 72,
+                                        child: componentInteractions(
+                                          'footer',
+                                          FooterOverlay(
+                                            music: music,
+                                            timer: TimerScope.of(context),
+                                            schedule:
+                                                SchedulePreferencesScope.of(
+                                                  context,
+                                                ),
+                                            countdown: CountdownScope.of(
+                                              context,
+                                            ),
+                                            reminders: _footerReminders,
+                                            onTapTimer: () =>
+                                                _openFloatingWidget('timer'),
+                                            onTapSchedule: _focusScheduleDate,
+                                            onTapCard: _openCardById,
+                                          ),
+                                        ),
                                       ),
-                                    ),
+                                    if (_floatingWindows.isNotEmpty)
+                                      Positioned.fill(
+                                        child: FloatingWidgetLayer(
+                                          palette: p,
+                                          windows: _floatingWindows,
+                                          viewportSize: Size(
+                                            constraints.maxWidth,
+                                            constraints.maxHeight,
+                                          ),
+                                          canDetach: (_) =>
+                                              _detachedBridge.supportedPlatform,
+                                          contentBuilder:
+                                              _buildFloatingWidgetContent,
+                                          onMove: _moveFloatingWidget,
+                                          onResize: _resizeFloatingWidget,
+                                          onFocus: _focusFloatingWidget,
+                                          onDetach: (id) {
+                                            final idx = _floatingWindows
+                                                .indexWhere((w) => w.id == id);
+                                            final relPos = idx >= 0
+                                                ? _floatingWindows[idx].offset
+                                                : null;
+                                            _closeFloatingWidget(id);
+                                            _detachNativeWidget(
+                                              id,
+                                              relPos: relPos,
+                                            );
+                                          },
+                                          onDragEnd: _handleFloatingDragEnd,
+                                          onClose: _closeFloatingWidget,
+                                        ),
+                                      ),
+                                    if (!sidebar && !focusMode)
+                                      Positioned(
+                                        left: 0,
+                                        right: 0,
+                                        bottom: 0,
+                                        child: WorkbenchMobileNav(
+                                          palette: p,
+                                          section: section,
+                                          onSelectPage: selectSection,
+                                        ),
+                                      ),
+                                    if (focusMode)
+                                      Positioned(
+                                        right: 8,
+                                        bottom: 10,
+                                        child: Tooltip(
+                                          message: s.exitFocusTooltip,
+                                          child: FilledButton.tonalIcon(
+                                            key: const ValueKey(
+                                              'exit-focus-pill',
+                                            ),
+                                            onPressed: _toggleFocusMode,
+                                            icon: const Icon(
+                                              Icons.fullscreen_exit_rounded,
+                                              size: 16,
+                                            ),
+                                            label: Text(
+                                              s.actionFocusOff,
+                                              style: const TextStyle(
+                                                fontSize: 11,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
                                   ],
                                 ),
                               ),
@@ -2045,231 +2950,9 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                   },
                 ),
               ),
+              ),
             ),
           ],
-        ),
-      ),
-    );
-  }
-
-  Widget navigation() => componentInteractions('navigation', navigationBody());
-  Widget navigationBody() => Glass(
-    componentId: 'navigation',
-    p: p,
-    radius: 26,
-    child: LayoutBuilder(
-      builder: (context, constraints) => SingleChildScrollView(
-        child: ConstrainedBox(
-          constraints: BoxConstraints(minHeight: constraints.maxHeight),
-          child: IntrinsicHeight(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 26, 16, 16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.only(left: 12),
-                    child: Row(
-                      children: [
-                        logo(32),
-                        const SizedBox(width: 11),
-                        Expanded(
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            alignment: Alignment.centerLeft,
-                            child: Text(
-                              'Morrow',
-                              style: TextStyle(
-                                fontSize: 23,
-                                color: p.ink,
-                                fontWeight: FontWeight.w600,
-                                letterSpacing: -1,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 9),
-                  Padding(
-                    padding: const EdgeInsets.only(left: 13),
-                    child: Text(
-                      l.mainSidebarMotto,
-                      style: TextStyle(
-                        fontSize: 10,
-                        color: p.muted,
-                        letterSpacing: 1,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 42),
-                  Padding(
-                    padding: const EdgeInsets.only(left: 13, bottom: 14),
-                    child: Text(
-                      l.mainMySpace,
-                      style: TextStyle(
-                        fontSize: 10,
-                        color: p.muted,
-                        letterSpacing: 1.5,
-                      ),
-                    ),
-                  ),
-                  navItem(WorkbenchPage.overview, Icons.grid_view_rounded),
-                  navItem(
-                    WorkbenchPage.inbox,
-                    Icons.inbox_outlined,
-                    count: ideas.where((e) => e.category == '灵感').length,
-                  ),
-                  navItem(WorkbenchPage.projects, Icons.folder_open_rounded),
-                  navItem(WorkbenchPage.laboratory, Icons.science_outlined),
-                  const SizedBox(height: 14),
-                  Divider(color: p.line, indent: 12, endIndent: 12),
-                  const SizedBox(height: 14),
-                  navItem(
-                    WorkbenchPage.favorites,
-                    Icons.bookmark_border_rounded,
-                  ),
-                  if (widget.onImportLegacyCards != null)
-                    TextButton.icon(
-                      onPressed: menuWritable ? _importLegacyCards : null,
-                      icon: const Icon(Icons.copy_all_outlined, size: 18),
-                      label: Text(_legacyImportLabel),
-                    ),
-                  const Spacer(),
-                  componentInteractions(
-                    'corner-tips',
-                    cornerTipSurface(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Icon(
-                            Icons.wb_twilight_rounded,
-                            color: p.accent,
-                            size: 23,
-                          ),
-                          const SizedBox(height: 9),
-                          RotatingTip(
-                            key: const ValueKey('corner-tips'),
-                            lines:
-                                TipPreferencesScope.maybeOf(context)?.lines(
-                                  'corner-tips',
-                                  localizedCornerTips(context),
-                                ) ??
-                                localizedCornerTips(context),
-                            style: TextStyle(
-                              fontSize: 10,
-                              color: p.muted,
-                              height: 1.8,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 22),
-                  Row(
-                    children: [
-                      CircleAvatar(
-                        radius: 17,
-                        backgroundColor: p.accent.withValues(alpha: .13),
-                        child: Text(
-                          'D',
-                          style: TextStyle(color: p.accent, fontSize: 13),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              l.mainPersonalWorkspace,
-                              style: TextStyle(fontSize: 11, color: p.ink),
-                            ),
-                            Text(
-                              l.mainSidebarMotto,
-                              style: TextStyle(fontSize: 9, color: p.muted),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Icon(Icons.more_horiz, color: p.muted, size: 17),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    ),
-  );
-
-  Widget logo(double size) => Container(
-    width: size,
-    height: size,
-    decoration: BoxDecoration(
-      color: p.accent,
-      borderRadius: p.borderRadius(size * .34),
-    ),
-    child: Icon(Icons.all_inclusive_rounded, size: 23, color: p.onAccent),
-  );
-
-  Widget navItem(WorkbenchPage page, IconData icon, {int? count}) {
-    final title = workbenchLabels.page(page);
-    final selected = section == page;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 5),
-      child: NeumorphicSurface(
-        palette: p,
-        depth: selected ? -1 : 0,
-        borderRadius: p.borderRadius(12),
-        child: AnimatedContainer(
-          duration: motionDuration(context, 220),
-          decoration: BoxDecoration(
-            color: selected
-                ? p.accent.withValues(alpha: .13)
-                : Colors.transparent,
-            borderRadius: p.borderRadius(12),
-          ),
-          child: Material(
-            color: Colors.transparent,
-            child: InkWell(
-              borderRadius: p.borderRadius(12),
-              key: ValueKey('nav-${page.id}'),
-              onTap: () => selectSection(page),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 13,
-                ),
-                child: Row(
-                  children: [
-                    Icon(icon, size: 18, color: selected ? p.accent : p.muted),
-                    const SizedBox(width: 11),
-                    Expanded(
-                      child: Text(
-                        title,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: selected
-                              ? FontWeight.w600
-                              : FontWeight.w400,
-                          color: selected ? p.accent : p.muted,
-                        ),
-                      ),
-                    ),
-                    if (count != null)
-                      Text(
-                        '$count',
-                        style: TextStyle(fontSize: 10, color: p.muted),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-          ),
         ),
       ),
     );
@@ -2281,87 +2964,18 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     filter = GeneralFilter.all;
   });
 
-  Widget header(bool sidebar, bool desktop) => Row(
-    children: [
-      if (!sidebar)
-        PopupMenuButton<WorkbenchPage>(
-          tooltip: l.mainNavigation,
-          onSelected: selectSection,
-          icon: Icon(Icons.menu_rounded, color: p.ink),
-          itemBuilder: (_) => [
-            for (final page in WorkbenchPage.values)
-              PopupMenuItem(
-                value: page,
-                child: Text(workbenchLabels.page(page)),
-              ),
-            if (widget.onImportLegacyCards != null) ...[
-              const PopupMenuDivider(),
-              PopupMenuItem(
-                enabled: menuWritable,
-                onTap: _importLegacyCards,
-                child: Text(_legacyImportLabel),
-              ),
-            ],
-          ],
-        )
-      else ...[
-        IconButton(
-          key: const ValueKey('sidebar-toggle'),
-          tooltip: sidebarExpanded
-              ? l.mainCollapseSidebar
-              : l.mainExpandSidebar,
-          onPressed: () {
-            setState(() => sidebarExpanded = !sidebarExpanded);
-            persist();
-          },
-          icon: AnimatedRotation(
-            turns: sidebarExpanded ? 0 : .5,
-            duration: motionDuration(context, 340),
-            child: Icon(Icons.chevron_left_rounded, size: 19, color: p.muted),
-          ),
-        ),
-        Expanded(
-          child: Row(
-            children: [
-              Icon(Icons.space_dashboard_outlined, size: 16, color: p.muted),
-              const SizedBox(width: 9),
-              Flexible(
-                child: Text(
-                  l.mainWorkbench,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: p.muted, fontSize: 11),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Text('/', style: TextStyle(color: p.muted)),
-              const SizedBox(width: 10),
-              Flexible(
-                child: Text(
-                  workbenchLabels.page(section),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: p.ink, fontSize: 11),
-                ),
-              ),
-              const SizedBox(width: 10),
-            ],
-          ),
-        ),
-      ],
-      if (sidebar)
-        SizedBox(width: 246, child: searchField())
-      else
-        Expanded(child: searchField()),
-      const SizedBox(width: 8),
-      if (widget.workbench is WorkbenchEditorDraftRecovery ||
-          widget.workbench is WorkbenchEditorDraftHandoffProposalSupport ||
-          (widget.workbench is WorkbenchEditorRecovery &&
-              widget.workbench is WorkbenchEditorDraftImportSupport))
-        PopupMenuButton<String>(
+  Widget? _recoveryControl() {
+    if (widget.workbench is WorkbenchEditorDraftRecovery ||
+        widget.workbench is WorkbenchEditorDraftHandoffProposalSupport ||
+        (widget.workbench is WorkbenchEditorRecovery &&
+            widget.workbench is WorkbenchEditorDraftImportSupport)) {
+      return Material(
+        type: MaterialType.transparency,
+        child: PopupMenuButton<String>(
           key: const ValueKey('editor-recovery-open'),
           tooltip: l.mainEditorRecoveryTitle,
-          icon: Icon(Icons.history_rounded, size: 19, color: p.muted),
+          borderRadius: p.borderRadius(11),
+          shape: RoundedRectangleBorder(borderRadius: p.borderRadius(12)),
           onSelected: (value) {
             if (value == 'drafts') {
               unawaited(reviewDraftJournal());
@@ -2399,339 +3013,68 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                 child: Text(l.mainDraftHandoffRecoveryTitle),
               ),
           ],
-        )
-      else if (widget.workbench is WorkbenchEditorRecovery)
-        IconButton(
-          key: const ValueKey('editor-recovery-open'),
-          tooltip: l.mainEditorRecoveryTitle,
-          onPressed: reviewEditorRecovery,
-          icon: Icon(Icons.history_rounded, size: 19, color: p.muted),
-        )
-      else if (widget.workbench is WorkbenchEditorDraftImportSupport)
-        IconButton(
-          key: const ValueKey('draft-import-recovery-open'),
-          tooltip: l.mainDraftImportRecoveryTitle,
-          onPressed: reviewDraftImportRecovery,
-          icon: Icon(Icons.history_rounded, size: 19, color: p.muted),
-        ),
-      IconButton(
-        key: const ValueKey('appearance-toggle'),
-        tooltip: desktop && showAppearance
-            ? l.mainHideAppearance
-            : l.mainShowAppearance,
-        onPressed: () {
-          if (desktop) {
-            setState(() => showAppearance = !showAppearance);
-            persist();
-          } else {
-            FocusManager.instance.primaryFocus?.unfocus();
-            setState(() => compactSettingsOpen = true);
-          }
-        },
-        icon: Icon(Icons.tune_rounded, size: 19, color: p.muted),
-      ),
-    ],
-  );
-
-  Widget searchField() => componentInteractions('search', searchFieldBody());
-  Widget searchFieldBody() => SizedBox(
-    key: const ValueKey('header-search'),
-    height: 38,
-    child: Glass(
-      componentId: 'search',
-      recessed: true,
-      p: p,
-      radius: 12,
-      child: TextField(
-        controller: search,
-        focusNode: searchFocus,
-        style: TextStyle(fontSize: 11, color: p.ink),
-        decoration: InputDecoration(
-          prefixIcon: Icon(Icons.search, size: 17, color: p.muted),
-          hintText: l.mainSearchHint,
-          hintStyle: TextStyle(fontSize: 11, color: p.muted),
-          border: InputBorder.none,
-          contentPadding: const EdgeInsets.symmetric(vertical: 13),
-          suffixIcon: search.text.isEmpty
-              ? Padding(
-                  padding: const EdgeInsets.only(top: 12),
-                  child: Text(
-                    'Ctrl K',
-                    style: TextStyle(fontSize: 9, color: p.muted),
-                  ),
-                )
-              : IconButton(
-                  tooltip: l.mainClearSearch,
-                  onPressed: () => setState(() {
-                    search.clear();
-                    query = '';
-                  }),
-                  icon: const Icon(Icons.close, size: 14),
-                ),
-        ),
-      ),
-    ),
-  );
-
-  Widget greeting() => Row(
-    crossAxisAlignment: CrossAxisAlignment.center,
-    children: [
-      Expanded(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'A LITTLE SPACE FOR BIG IDEAS',
-              style: TextStyle(fontSize: 9, color: p.accent, letterSpacing: 2),
-            ),
-            const SizedBox(height: 9),
-            Text(
-              section == WorkbenchPage.overview
-                  ? l.mainGreeting
-                  : workbenchLabels.page(section),
-              style: TextStyle(
-                fontSize: 27,
-                height: 1.3,
-                fontWeight: FontWeight.w600,
-                letterSpacing: -.7,
-                color: p.ink,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              l.mainGreetingDetail,
-              style: TextStyle(fontSize: 12, color: p.muted),
-            ),
-          ],
-        ),
-      ),
-      const SizedBox(width: 12),
-      FilledButton.icon(
-        onPressed: createIdea,
-        style: FilledButton.styleFrom(
-          backgroundColor: p.accent,
-          foregroundColor: p.onAccent,
-          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 17),
-          shape: RoundedRectangleBorder(borderRadius: p.borderRadius(12)),
-        ),
-        icon: const Icon(Icons.add, size: 17),
-        label: Text(l.mainNewIdea, style: TextStyle(fontSize: 11)),
-      ),
-    ],
-  );
-
-  Widget hero() => componentInteractions('hero', heroBody());
-  Widget heroBody() => LayoutBuilder(
-    builder: (context, constraints) => Glass(
-      componentId: 'hero',
-      p: p,
-      radius: 23,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(minHeight: p.uiTheme == null ? 214 : 254),
-        child: Stack(
-          children: [
-            if (p.uiTheme != null &&
-                ThemePluginScope.of(context)?.plugin != null)
-              Positioned.fill(
-                child: ClipRRect(
-                  borderRadius: p.borderRadius(23),
-                  child: Align(
-                    alignment: Alignment.centerRight,
-                    child: SizedBox(
-                      width: constraints.maxWidth < 520
-                          ? constraints.maxWidth
-                          : math.min(constraints.maxWidth * .57, 381),
-                      height: double.infinity,
-                      child: Opacity(
-                        opacity: constraints.maxWidth < 520 ? .18 : 1,
-                        child: ThemeArtwork(
-                          plugin: ThemePluginScope.of(context)!.plugin!,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              )
-            else
-              Positioned(
-                right: constraints.maxWidth < 520 ? -145 : -20,
-                top: -70,
-                bottom: -70,
-                width: 340,
-                child: IgnorePointer(
-                  child: Opacity(
-                    opacity: constraints.maxWidth < 520 ? .24 : 1,
-                    child: CustomPaint(painter: OrbPainter(p)),
-                  ),
-                ),
-              ),
-            Padding(
-              padding: const EdgeInsets.all(25),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Container(
-                        width: 5,
-                        height: 5,
-                        decoration: BoxDecoration(
-                          color: p.accent,
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                      const SizedBox(width: 7),
-                      Text(
-                        ThemePluginScope.of(context)?.plugin?.caption(
-                              Localizations.localeOf(context),
-                            ) ??
-                            l.mainHeroCaption,
-                        style: TextStyle(
-                          fontSize: 8,
-                          letterSpacing: 1.6,
-                          color: p.accent,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 20),
-                  Text(
-                    l.mainHeroTitle,
-                    style: TextStyle(
-                      fontSize: 21,
-                      fontWeight: FontWeight.w500,
-                      color: p.ink,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    l.mainHeroBody,
-                    style: TextStyle(
-                      fontSize: 11,
-                      height: 1.85,
-                      color: p.muted,
-                    ),
-                  ),
-                  const SizedBox(height: 20),
-                  InkWell(
-                    onTap: createIdea,
-                    borderRadius: p.borderRadius(8),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 5),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            l.mainCaptureNow,
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: p.accent,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Icon(
-                            Icons.arrow_forward_rounded,
-                            color: p.accent,
-                            size: 15,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    ),
-  );
-
-  Widget collectionHeader() => Wrap(
-    alignment: WrapAlignment.spaceBetween,
-    crossAxisAlignment: WrapCrossAlignment.center,
-    spacing: 12,
-    runSpacing: 12,
-    children: [
-      Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            section == WorkbenchPage.overview
-                ? l.mainRecentThoughts
-                : workbenchLabels.page(section),
-            style: TextStyle(
-              fontSize: 15,
-              color: p.ink,
-              fontWeight: FontWeight.w600,
-            ),
+          child: WorkbenchCommandBar.actionIconBox(
+            context: context,
+            p: p,
+            icon: Icon(Icons.history_rounded, size: 18, color: p.muted),
           ),
-          const SizedBox(width: 8),
-          Text(
-            _usesHostQueries &&
-                    _queries.phase != QueryPhase.ready &&
-                    !_queries.refreshing
-                ? '…'
-                : visibleIdeas.length.toString().padLeft(2, '0'),
-            style: TextStyle(fontSize: 10, color: p.muted),
-          ),
-        ],
-      ),
-      Wrap(
-        spacing: 4,
-        runSpacing: 4,
-        children: pageFilters
-            .map(
-              (label) => Padding(
-                padding: const EdgeInsets.only(left: 4),
-                child: InkWell(
-                  borderRadius: p.borderRadius(8),
-                  key: ValueKey('filter-${label.id}'),
-                  onTap: () => setState(() => filter = label),
-                  child: NeumorphicSurface(
-                    palette: p,
-                    depth: filter == label ? -0.8 : 0,
-                    borderRadius: p.borderRadius(8),
-                    child: AnimatedContainer(
-                      duration: motionDuration(context, 200),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 11,
-                        vertical: 7,
-                      ),
-                      decoration: BoxDecoration(
-                        color: filter == label
-                            ? p.accent.withValues(alpha: .13)
-                            : Colors.transparent,
-                        borderRadius: p.borderRadius(8),
-                      ),
-                      child: Text(
-                        workbenchLabels.filter(label),
-                        style: TextStyle(
-                          fontSize: 10,
-                          color: filter == label ? p.accent : p.muted,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            )
-            .toList(),
-      ),
-    ],
-  );
+        ),
+      );
+    }
+    if (widget.workbench is WorkbenchEditorRecovery) {
+      return WorkbenchCommandBar.actionIconButton(
+        key: const ValueKey('editor-recovery-open'),
+        context: context,
+        p: p,
+        tooltip: l.mainEditorRecoveryTitle,
+        onPressed: reviewEditorRecovery,
+        icon: Icon(Icons.history_rounded, size: 18, color: p.muted),
+      );
+    }
+    if (widget.workbench is WorkbenchEditorDraftImportSupport) {
+      return WorkbenchCommandBar.actionIconButton(
+        key: const ValueKey('draft-import-recovery-open'),
+        context: context,
+        p: p,
+        tooltip: l.mainDraftImportRecoveryTitle,
+        onPressed: reviewDraftImportRecovery,
+        icon: Icon(Icons.history_rounded, size: 18, color: p.muted),
+      );
+    }
+    return null;
+  }
 
-  Widget workspaceViewport() {
+  Widget _heroBackdropArtwork() {
+    final plugin = ThemePluginScope.of(context)?.plugin;
+    if (p.uiTheme != null && plugin != null) {
+      return ThemeArtwork(plugin: plugin);
+    }
+    if (p.uiEffect?.enableHeroOrb == false) {
+      return const SizedBox.shrink();
+    }
+    return RepaintBoundary(child: CustomPaint(painter: OrbPainter(p)));
+  }
+
+  Widget workspaceViewport({required bool desktop, required bool sidebar}) {
+    final layout =
+        LayoutPluginScope.of(context)?.effectiveLayout ??
+        UiLayoutSpec.defaultPreset;
     final items = visibleIdeas;
+    final queryPending =
+        _usesHostQueries &&
+        _queries.phase == QueryPhase.loading &&
+        !_queries.refreshing;
+    final showInlineCapture = !desktop || !showAppearance || focusMode;
     return WorkspaceViewport(
       page: section.id,
+      pageIndex: section.index,
       session: widget.workbench ?? this,
-      queryPending:
-          _usesHostQueries &&
-          _queries.phase == QueryPhase.loading &&
-          !_queries.refreshing,
+      queryPending: queryPending,
+      compactList: compactCards,
+      maxColumns: layout.maxGridColumns,
+      cardGap: layout.cardGap,
+      contentMaxWidth: layout.contentMaxWidth,
+      ecoMode: p.ecoMode,
       cardRegionKey: ValueKey(switch (section) {
         WorkbenchPage.inbox => 'inbox-list',
         WorkbenchPage.projects => 'project-board',
@@ -2745,18 +3088,47 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         WorkbenchPage.projects => 660,
         _ => double.infinity,
       },
+      threeColumnWidth: section == WorkbenchPage.overview
+          ? 860
+          : double.infinity,
       status: cardsStatus(items),
       header: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          greeting(),
-          const SizedBox(height: 24),
-          if (section == WorkbenchPage.overview) hero() else pageIntro(),
-          const SizedBox(height: 28),
-          collectionHeader(),
-          const SizedBox(height: 6),
-          Align(alignment: Alignment.centerRight, child: cardSortMenu()),
-          const SizedBox(height: 16),
+          if (section == WorkbenchPage.overview) ...[
+            if (layout.showHero)
+              WorkbenchBentoHero(
+                palette: p,
+                backdropArtwork: _heroBackdropArtwork(),
+                inboxCount: _inboxCount,
+                activeProjectsCount: _activeProjectsCount,
+                experimentsCount: _experimentsCount,
+                favoritesCount: _favoritesCount,
+                headerStyle: layout.headerStyle,
+                onSelectPage: selectSection,
+                onCreateIdea: createIdea,
+                wrapInteractions: componentInteractions,
+              ),
+          ] else
+            pageIntro(),
+          if (section != WorkbenchPage.overview || layout.showHero)
+            const SizedBox(height: 18),
+          WorkspaceFilterBar(
+            palette: p,
+            section: section,
+            filter: filter,
+            pageFilters: pageFilters,
+            query: query,
+            visibleCount: items.length,
+            queryPending: queryPending,
+            sortMenu: cardSortMenu(),
+            onSelectFilter: (label) => setState(() => filter = label),
+            onClearQuery: () => setState(() {
+              search.clear();
+              query = '';
+            }),
+          ),
+          const SizedBox(height: 14),
         ],
       ),
       itemBuilder: (_, index) => sortableCard(
@@ -2766,8 +3138,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             : specializedCard(items[index], index),
       ),
       footer: Padding(
-        padding: const EdgeInsets.only(top: 22, bottom: 94),
-        child: quickCapture(),
+        padding: EdgeInsets.only(
+          top: showInlineCapture ? 20 : 0,
+          bottom: sidebar
+              ? (layout.showFooterOverlay ? 76 : 24)
+              : (layout.showFooterOverlay ? 136 : 96),
+        ),
+        child: showInlineCapture ? quickCapture() : const SizedBox.shrink(),
       ),
     );
   }
@@ -2865,196 +3242,1017 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     return null;
   }
 
-  Widget ideaCard(Idea idea) => cardInteractions(
-    idea,
-    Glass(
-      componentId: 'card:${idea.id}',
-      p: p,
-      radius: 19,
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: () => openIdea(idea),
-          borderRadius: p.borderRadius(19),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(19, 16, 13, 17),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Container(
-                      width: 34,
-                      height: 34,
-                      decoration: BoxDecoration(
-                        color: p
-                            .componentColor(idea.color)
-                            .withValues(alpha: .15),
-                        borderRadius: p.borderRadius(11),
-                      ),
-                      child: Icon(
-                        idea.icon,
-                        color: p.dark
-                            ? Color.lerp(
-                                p.componentColor(idea.color),
-                                Colors.white,
-                                .3,
-                              )
-                            : p.componentColor(idea.color),
-                        size: 19,
-                      ),
-                    ),
-                    const Spacer(),
-                    IconButton(
-                      tooltip: idea.favorite
-                          ? l.mainUnfavoriteTooltip(displayTitle(idea))
-                          : l.mainFavoriteTooltip(displayTitle(idea)),
-                      constraints: const BoxConstraints(
-                        minWidth: 32,
-                        minHeight: 32,
-                      ),
-                      padding: EdgeInsets.zero,
-                      onPressed: () {
-                        if (widget.workbench != null) {
-                          pluginChange(
-                            PluginAction.favorite,
-                            idea,
-                            flag: !idea.favorite,
-                          );
-                          return;
-                        }
-                        setState(() => idea.favorite = !idea.favorite);
-                        persist();
-                      },
-                      icon: SoftSwap(
-                        child: Icon(
-                          idea.favorite
-                              ? Icons.bookmark_rounded
-                              : Icons.bookmark_border_rounded,
-                          key: ValueKey(idea.favorite),
-                          size: 17,
-                          color: idea.favorite
-                              ? p.accent
-                              : p.muted.withValues(alpha: .5),
-                        ),
-                      ),
-                    ),
-                  ],
+  Widget ideaCard(Idea idea) {
+    void toggleFavorite() {
+      if (widget.workbench != null) {
+        pluginChange(PluginAction.favorite, idea, flag: !idea.favorite);
+        return;
+      }
+      setState(() => idea.favorite = !idea.favorite);
+      persist();
+    }
+
+    final totalSteps = idea.versioned?.tasks.length ?? idea.todos.length;
+    final completedSteps =
+        idea.versioned?.completeCount ?? idea.legacyCompletedCount;
+    final ambiguousSteps = idea.versioned?.ambiguousCount ?? 0;
+    final favoriteTooltip = idea.favorite
+        ? l.mainUnfavoriteTooltip(displayTitle(idea))
+        : l.mainFavoriteTooltip(displayTitle(idea));
+    final attachmentHintLabel = idea.attachments.isNotEmpty
+        ? l.mainCardAttachments(
+            idea.attachments.length,
+            idea.attachments.first.source.name,
+          )
+        : null;
+    final schedulePrefs = SchedulePreferencesScope.of(context);
+    final cardSchedules =
+        schedulePrefs?.entriesForCard(idea.id) ?? const <ScheduleEntry>[];
+    final primarySchedule = schedulePrefs?.primaryEntryForCard(idea.id);
+    final s = WorkbenchStrings.of(context);
+    final scheduleLabel = primarySchedule == null
+        ? null
+        : s.formatCardScheduleBadge(
+            primarySchedule,
+            DateTime.now(),
+            cardSchedules.length,
+          );
+    final scheduleCompleted = primarySchedule?.completed ?? false;
+    final onTapSchedule = primarySchedule == null
+        ? null
+        : () => _focusScheduleDate(primarySchedule.date);
+
+    return cardInteractions(
+      idea,
+      radius: compactCards ? 16 : 20,
+      compactCards
+          ? WorkbenchIdeaListRow(
+              palette: p,
+              id: idea.id,
+              title: displayTitle(idea),
+              description: displayDescription(idea),
+              categoryLabel: categoryLabel(idea.category),
+              timeLabel: timeLabel(idea.time),
+              icon: idea.icon,
+              color: idea.color,
+              favorite: idea.favorite,
+              favoriteTooltip: favoriteTooltip,
+              attachmentCount: idea.attachments.length,
+              scheduleLabel: scheduleLabel,
+              scheduleCompleted: scheduleCompleted,
+              onTapSchedule: onTapSchedule,
+              completedSteps: completedSteps,
+              totalSteps: totalSteps,
+              onTap: () => openIdea(idea),
+              onToggleFavorite: toggleFavorite,
+            )
+          : WorkbenchIdeaCard(
+              palette: p,
+              id: idea.id,
+              title: displayTitle(idea),
+              description: displayDescription(idea),
+              categoryLabel: categoryLabel(idea.category),
+              timeLabel: timeLabel(idea.time),
+              icon: idea.icon,
+              color: idea.color,
+              favorite: idea.favorite,
+              favoriteTooltip: favoriteTooltip,
+              attachmentCount: idea.attachments.length,
+              attachmentHintLabel: attachmentHintLabel,
+              scheduleLabel: scheduleLabel,
+              scheduleCompleted: scheduleCompleted,
+              onTapSchedule: onTapSchedule,
+              completedSteps: completedSteps,
+              totalSteps: totalSteps,
+              ambiguousSteps: ambiguousSteps,
+              canEdit: canChangeCard(idea),
+              density:
+                  (LayoutPluginScope.of(context)?.effectiveLayout ??
+                          UiLayoutSpec.defaultPreset)
+                      .cardDensity,
+              onTap: () => openIdea(idea),
+              onToggleFavorite: toggleFavorite,
+              onEdit: () => openIdea(idea, initialAction: 'edit'),
+            ),
+    );
+  }
+
+  List<ScheduleCardOption> _scheduleCardOptions() => [
+    for (final idea in ideas)
+      ScheduleCardOption(
+        id: idea.id,
+        title: displayTitle(idea),
+        categoryLabel: categoryLabel(idea.category),
+        icon: idea.icon,
+        color: idea.color,
+      ),
+  ];
+
+  void _focusScheduleDate(DateTime date) {
+    final normalized = ScheduleEntry.dateOnly(date);
+    final desktop = MediaQuery.sizeOf(context).width >= 1050;
+    setState(() {
+      _selectedScheduleDate = normalized;
+      codexFace = false;
+      inspectorTab = InspectorTab.studio;
+      if (desktop) {
+        focusMode = false;
+        showAppearance = true;
+      } else {
+        compactSettingsOpen = true;
+      }
+    });
+    persist();
+  }
+
+  Future<void> _createOrEditSchedule({
+    ScheduleEntry? entry,
+    DateTime? date,
+    String? linkedCardId,
+    String? suggestedTitle,
+  }) async {
+    final prefs = SchedulePreferencesScope.of(context);
+    if (prefs == null) return;
+    final result = await showScheduleEntryDialog(
+      context: context,
+      palette: p,
+      cards: _scheduleCardOptions(),
+      initialDate: entry?.date ?? date ?? _selectedScheduleDate,
+      initialEntry: entry,
+      initialLinkedCardId: linkedCardId,
+      initialTitle: suggestedTitle,
+    );
+    if (!mounted || result == null) return;
+    if (entry == null) {
+      await prefs.add(
+        title: result.title,
+        date: result.date,
+        timeText: result.timeText,
+        note: result.note,
+        linkedCardId: result.linkedCardId,
+      );
+    } else {
+      await prefs.update(result);
+    }
+    if (!mounted) return;
+    setState(() => _selectedScheduleDate = result.date);
+  }
+
+  void _openCardById(String cardId) {
+    for (final idea in ideas) {
+      if (idea.id == cardId) {
+        openIdea(idea);
+        return;
+      }
+    }
+  }
+
+  Future<void> _createOrEditCountdown({
+    CountdownItem? item,
+    String? linkedCardId,
+  }) async {
+    final prefs = CountdownScope.of(context);
+    if (prefs == null) return;
+    final result = await showCountdownDialog(
+      context: context,
+      palette: p,
+      cards: _scheduleCardOptions(),
+      initialItem: item,
+      initialLinkedCardId: linkedCardId,
+    );
+    if (!mounted || result == null) return;
+    if (item == null) {
+      await prefs.add(
+        title: result.title,
+        targetDate: result.targetDate,
+        note: result.note,
+        pinned: result.pinned,
+        linkedCardId: result.linkedCardId,
+      );
+    } else {
+      await prefs.update(result);
+    }
+  }
+
+  Future<void> _createAutomationRule() async {
+    final auto = AutomationScope.of(context);
+    if (auto == null) return;
+    final result = await showAutomationRuleDialog(context: context, palette: p);
+    if (!mounted || result == null) return;
+    await auto.addRule(
+      name: result.name,
+      trigger: result.trigger,
+      action: result.action,
+      customMessage: result.customMessage,
+    );
+  }
+
+  void _openFloatingWidget(String id) {
+    final s = WorkbenchStrings.of(context);
+    final existingIdx = _floatingWindows.indexWhere((w) => w.id == id);
+    if (existingIdx >= 0) {
+      _focusFloatingWidget(id);
+      return;
+    }
+    final meta = switch (id) {
+      'timer' => (s.timerTitle, Icons.timer_outlined, const Size(320, 290)),
+      'schedule' => (
+        s.scheduleTitle,
+        Icons.calendar_month_rounded,
+        const Size(340, 420),
+      ),
+      'countdown' => (
+        s.countdownTitle,
+        Icons.hourglass_bottom_rounded,
+        const Size(320, 300),
+      ),
+      _ => (s.automationTitle, Icons.bolt_rounded, const Size(340, 340)),
+    };
+    final step = _floatingWindows.length * 28.0;
+    setState(() {
+      _floatingWindows.add(
+        FloatingWindowState(
+          id: id,
+          title: meta.$1,
+          icon: meta.$2,
+          offset: Offset(120 + step, 96 + step),
+          size: meta.$3,
+        ),
+      );
+    });
+  }
+
+  void _focusFloatingWidget(String id) {
+    final idx = _floatingWindows.indexWhere((w) => w.id == id);
+    if (idx < 0 || idx == _floatingWindows.length - 1) return;
+    setState(() {
+      final item = _floatingWindows.removeAt(idx);
+      _floatingWindows.add(item);
+    });
+  }
+
+  void _moveFloatingWidget(String id, Offset delta) {
+    final idx = _floatingWindows.indexWhere((w) => w.id == id);
+    if (idx < 0) return;
+    setState(() {
+      final cur = _floatingWindows[idx];
+      _floatingWindows[idx] = cur.copyWith(offset: cur.offset + delta);
+    });
+  }
+
+  void _resizeFloatingWidget(String id, Offset delta) {
+    final idx = _floatingWindows.indexWhere((w) => w.id == id);
+    if (idx < 0) return;
+    setState(() {
+      final cur = _floatingWindows[idx];
+      _floatingWindows[idx] = cur.copyWith(
+        size: Size(
+          (cur.size.width + delta.dx).clamp(
+            FloatingWindowState.minWidth,
+            FloatingWindowState.maxWidth,
+          ),
+          (cur.size.height + delta.dy).clamp(
+            FloatingWindowState.minHeight,
+            FloatingWindowState.maxHeight,
+          ),
+        ),
+      );
+    });
+  }
+
+  void _closeFloatingWidget(String id) {
+    setState(() {
+      _floatingWindows.removeWhere((w) => w.id == id);
+    });
+  }
+
+  void _handleFloatingDragEnd(String id, Size viewportSize) {
+    final idx = _floatingWindows.indexWhere((w) => w.id == id);
+    if (idx < 0 || !_detachedBridge.supportedPlatform) return;
+    final cur = _floatingWindows[idx];
+    const threshold = 36.0;
+    final outside = cur.offset.dx < -threshold ||
+        cur.offset.dy < -threshold ||
+        cur.offset.dx + cur.size.width > viewportSize.width + threshold ||
+        cur.offset.dy + cur.size.height > viewportSize.height + threshold;
+    if (outside) {
+      final relPos = cur.offset;
+      _closeFloatingWidget(id);
+      _detachNativeWidget(id, relPos: relPos);
+    }
+  }
+
+  final Map<String, Offset> _detachedWidgetRelPos = {};
+
+  void _detachNativeWidget(String id, {Offset? relPos}) {
+    if (!_detachedBridge.supportedPlatform) return;
+    setState(() {
+      _detachedWidgetPinned[id] = _detachedWidgetPinned[id] ?? true;
+      if (relPos != null) {
+        _detachedWidgetRelPos[id] = relPos;
+      }
+    });
+    _syncDetachedWindows();
+  }
+
+  void _handleDetachedAction(String id, String action) {
+    if (!mounted) return;
+    switch (action) {
+      case 'toggle':
+        _boundTimer?.toggle();
+      case 'reset':
+        _boundTimer?.reset();
+      case 'togglePin':
+        setState(() {
+          _detachedWidgetPinned[id] = !(_detachedWidgetPinned[id] ?? true);
+        });
+        _syncDetachedWindows();
+      case 'dock':
+        setState(() {
+          _detachedWidgetPinned.remove(id);
+          _detachedWidgetRelPos.remove(id);
+        });
+        unawaited(_detachedBridge.close(id));
+    }
+  }
+
+  DetachedWindowTheme _detachedTheme() {
+    final surfaceColor = p.overridesMaterials
+        ? p.surface
+        : (p.backdrop == BackgroundMode.solid ? p.solidColor : p.surface);
+    final radius = p.overridesMaterials ? p.uiTheme!.radius : p.cornerRadius;
+    final family =
+        Theme.of(context).textTheme.bodyMedium?.fontFamily ??
+        'Microsoft YaHei UI';
+    return DetachedWindowTheme(
+      dark: p.dark,
+      surfaceArgb: surfaceColor.toARGB32(),
+      bgArgb: p.background.toARGB32(),
+      inkArgb: p.ink.toARGB32(),
+      mutedArgb: p.muted.toARGB32(),
+      accentArgb: p.accent.toARGB32(),
+      onAccentArgb: p.onAccent.toARGB32(),
+      lineArgb: p.line.toARGB32(),
+      edgeArgb: p.glassEdge.toARGB32(),
+      cornerRadius: radius,
+      frostedOpacity: p.frostedOpacity,
+      isSolid: p.backdrop == BackgroundMode.solid,
+      fontFamily: family,
+    );
+  }
+
+  void _syncDetachedEditorsTheme() {
+    if (!mounted || _detachedEditors.isEmpty) return;
+    final theme = _detachedTheme();
+    for (final entry in List<MapEntry<String, DetachedIdeaDraft>>.from(
+      _detachedEditors.entries,
+    )) {
+      final draft = entry.value;
+      final pinned = _detachedEditorPinned[draft.id] ?? true;
+      unawaited(
+        _detachedBridge.openEditor(
+          id: draft.id,
+          windowTitle: draft.isEdit ? l.mainEditIdeaTitle : l.mainNewIdeaTitle,
+          title: draft.title,
+          description: draft.description,
+          category: draft.category,
+          todos: draft.todos,
+          pinned: pinned,
+          dark: theme.dark,
+          accentArgb: theme.accentArgb,
+          bgArgb: theme.bgArgb,
+          theme: theme,
+          previewMode: draft.previewMode,
+          updateThemeOnly: true,
+        ),
+      );
+    }
+  }
+
+  void _syncDetachedWindows() {
+    if (!mounted || _detachedWidgetPinned.isEmpty) return;
+    final s = WorkbenchStrings.of(context);
+    final now = DateTime.now();
+    final theme = _detachedTheme();
+    for (final entry in List<MapEntry<String, bool>>.from(
+      _detachedWidgetPinned.entries,
+    )) {
+      final id = entry.key;
+      final pinned = entry.value;
+      final relPos = _detachedWidgetRelPos[id];
+      if (id == 'timer' && _boundTimer != null) {
+        final t = _boundTimer!;
+        unawaited(
+          _detachedBridge.openOrUpdate(
+            id: 'timer',
+            kind: 'timer',
+            title: s.timerTitle,
+            primaryText: t.formattedTime,
+            secondaryText: t.linkedLabel ?? s.timerModeLabel(t.mode),
+            badgeText: s.timerTodayStats(
+              t.completedSessionsToday,
+              t.focusMinutesToday,
+            ),
+            progress: t.progress,
+            running: t.running,
+            pinned: pinned,
+            dark: theme.dark,
+            accentArgb: theme.accentArgb,
+            bgArgb: theme.bgArgb,
+            theme: theme,
+            relX: relPos?.dx.round(),
+            relY: relPos?.dy.round(),
+          ),
+        );
+      } else if (id == 'countdown' && _boundCountdown != null) {
+        final item = _boundCountdown!.primaryForFooter(now);
+        unawaited(
+          _detachedBridge.openOrUpdate(
+            id: 'countdown',
+            kind: 'countdown',
+            title: s.countdownTitle,
+            primaryText: item == null
+                ? s.countdownEmpty
+                : s.countdownDaysBadge(item.daysFrom(now)),
+            secondaryText: item?.title ?? '',
+            badgeText: item?.targetDateKey ?? '',
+            progress: 0.0,
+            running: false,
+            pinned: pinned,
+            dark: theme.dark,
+            accentArgb: theme.accentArgb,
+            bgArgb: theme.bgArgb,
+            theme: theme,
+            relX: relPos?.dx.round(),
+            relY: relPos?.dy.round(),
+          ),
+        );
+      } else if (id == 'schedule' && _boundSchedule != null) {
+        final todayItems = _boundSchedule!.entriesForDate(now);
+        final first = todayItems.isEmpty ? null : todayItems.first;
+        unawaited(
+          _detachedBridge.openOrUpdate(
+            id: 'schedule',
+            kind: 'schedule',
+            title: s.scheduleTitle,
+            primaryText: first?.title ?? s.scheduleEmptyDay,
+            secondaryText: first == null
+                ? ''
+                : (first.isAllDay ? s.scheduleAllDay : first.timeText),
+            badgeText: s.scheduleTodayPending(
+              _boundSchedule!.pendingCountForDate(now),
+            ),
+            progress: 0.0,
+            running: false,
+            pinned: pinned,
+            dark: theme.dark,
+            accentArgb: theme.accentArgb,
+            bgArgb: theme.bgArgb,
+            theme: theme,
+            relX: relPos?.dx.round(),
+            relY: relPos?.dy.round(),
+          ),
+        );
+      } else if (id == 'automation' && _boundAutomation != null) {
+        final enabled = _boundAutomation!.rules.where((r) => r.enabled).toList();
+        final latestLog = _boundAutomation!.logs.isEmpty
+            ? null
+            : _boundAutomation!.logs.first;
+        unawaited(
+          _detachedBridge.openOrUpdate(
+            id: 'automation',
+            kind: 'automation',
+            title: s.automationTitle,
+            primaryText: s.automationEnabledBadge(_boundAutomation!.enabledCount),
+            secondaryText: latestLog?.summary ??
+                (enabled.isNotEmpty ? enabled.first.name : ''),
+            badgeText: enabled.isNotEmpty ? enabled.first.name : '',
+            progress: 0.0,
+            running: false,
+            pinned: pinned,
+            dark: theme.dark,
+            accentArgb: theme.accentArgb,
+            bgArgb: theme.bgArgb,
+            theme: theme,
+            relX: relPos?.dx.round(),
+            relY: relPos?.dy.round(),
+          ),
+        );
+      }
+    }
+  }
+
+  void _openNativeDetachedEditor(DetachedIdeaDraft draft, {Offset? relPos}) {
+    if (!_detachedBridge.supportedPlatform) return;
+    _detachedEditors[draft.id] = draft;
+    _detachedEditorPinned[draft.id] = _detachedEditorPinned[draft.id] ?? true;
+    final theme = _detachedTheme();
+    unawaited(
+      _detachedBridge.openEditor(
+        id: draft.id,
+        windowTitle: draft.isEdit ? l.mainEditIdeaTitle : l.mainNewIdeaTitle,
+        title: draft.title,
+        description: draft.description,
+        category: draft.category,
+        todos: draft.todos,
+        pinned: _detachedEditorPinned[draft.id] ?? true,
+        dark: theme.dark,
+        accentArgb: theme.accentArgb,
+        bgArgb: theme.bgArgb,
+        theme: theme,
+        previewMode: draft.previewMode,
+        relX: relPos?.dx.round(),
+        relY: relPos?.dy.round(),
+      ),
+    );
+  }
+
+  void _handleDetachedEditorAction(
+    String id,
+    String action,
+    DetachedEditorPayload payload,
+  ) {
+    if (!mounted) return;
+    final draft = _detachedEditors[id];
+    if (action == 'close') {
+      _detachedEditors.remove(id);
+      _detachedEditorPinned.remove(id);
+      unawaited(_detachedBridge.close(id));
+      return;
+    }
+    if (draft == null) return;
+    final updated = draft.copyWith(
+      title: payload.title,
+      description: payload.description,
+      category: payload.category,
+      todos: payload.todos,
+    );
+    if (action == 'togglePin') {
+      final nextPin = !(_detachedEditorPinned[id] ?? true);
+      _detachedEditorPinned[id] = nextPin;
+      _detachedEditors[id] = updated;
+      final theme = _detachedTheme();
+      unawaited(
+        _detachedBridge.openEditor(
+          id: id,
+          windowTitle: updated.isEdit
+              ? l.mainEditIdeaTitle
+              : l.mainNewIdeaTitle,
+          title: updated.title,
+          description: updated.description,
+          category: updated.category,
+          todos: updated.todos,
+          pinned: nextPin,
+          dark: theme.dark,
+          accentArgb: theme.accentArgb,
+          bgArgb: theme.bgArgb,
+          theme: theme,
+          previewMode: updated.previewMode,
+        ),
+      );
+      return;
+    }
+    if (action == 'dock') {
+      _detachedEditors.remove(id);
+      _detachedEditorPinned.remove(id);
+      unawaited(_detachedBridge.close(id));
+      if (updated.isEdit && updated.initialIdea != null) {
+        unawaited(
+          openIdea(
+            updated.initialIdea!,
+            initialAction: 'edit',
+            initialDraft: updated,
+          ),
+        );
+      } else {
+        unawaited(createIdea(initialDraft: updated));
+      }
+      return;
+    }
+    if (action == 'save') {
+      _detachedEditors.remove(id);
+      _detachedEditorPinned.remove(id);
+      unawaited(_detachedBridge.close(id));
+      unawaited(_saveDetachedDraft(updated));
+    }
+  }
+
+  Future<void> _saveDetachedDraft(DetachedIdeaDraft draft) async {
+    final backend = widget.workbench;
+    final baseline = draft.initialIdea;
+    final cleanTitle = draft.title.trim().isEmpty
+        ? l.mainNewIdeaTitle
+        : draft.title.trim();
+    final cleanDesc = draft.description.trim().isEmpty
+        ? '从一个小小的念头开始。'
+        : draft.description.trim();
+    final todoList = draft.todos
+        .split('\n')
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty)
+        .toSet()
+        .toList();
+    final idea = Idea(
+      cleanTitle,
+      cleanDesc,
+      draft.category,
+      baseline?.icon ?? Icons.auto_awesome_outlined,
+      baseline?.color ?? const Color(0xFF9D87D4),
+      attachments: List.of(baseline?.attachments ?? const []),
+      stage: draft.stage,
+      hypothesis: draft.hypothesis,
+      conclusion: draft.conclusion,
+      id: draft.id,
+      versioned: baseline?.versioned,
+      contentOwner: baseline?.contentOwner,
+      contentRevision: baseline?.contentRevision,
+      favorite: baseline?.favorite ?? draft.initialFavorite,
+      time: baseline?.time ?? '刚刚',
+      todos: todoList,
+      completed: (baseline?.completed ?? <String>{}).intersection(
+        todoList.toSet(),
+      ),
+    );
+    if (backend == null) {
+      setState(() {
+        final idx = ideas.indexWhere((item) => item.id == idea.id);
+        if (idx >= 0) {
+          ideas[idx] = idea;
+        } else {
+          ideas.insert(0, idea);
+        }
+        filter = GeneralFilter.all;
+        query = '';
+        search.clear();
+      });
+      persist();
+    } else {
+      try {
+        final retained = backend is WorkbenchEditorDraftRuntime
+            ? (backend as WorkbenchEditorDraftRuntime).retainedEditorDraft(
+                idea.id,
+              )
+            : null;
+        if (retained != null) {
+          final saved = await pendingUiWrites.track(
+            retained.editor.save(
+              idea,
+              EditorFields(
+                title: cleanTitle,
+                description: cleanDesc,
+                hypothesis: draft.hypothesis,
+                conclusion: draft.conclusion,
+                todos: draft.todos,
+              ),
+            ),
+          );
+          if (mounted && identical(widget.workbench, backend)) {
+            _acceptEditorResult(saved, backend);
+          }
+        } else if (baseline?.versioned != null &&
+            backend is WorkbenchVersionedEditorSupport &&
+            backend is WorkbenchMixedContent) {
+          WorkbenchEditorSession? editor;
+          try {
+            final session = await (backend as WorkbenchVersionedEditorSupport)
+                .openVersionedEditor(
+                  idea.id,
+                  expectedRevision: idea.contentRevision,
+                );
+            editor = VersionedWorkbenchEditorAdapter(
+              session,
+              baseline!.versioned!,
+              (backend as WorkbenchMixedContent).workspaceRecord,
+              isCurrent: () => mounted && identical(widget.workbench, backend),
+              reopen: (confirmed) =>
+                  _openConfirmedVersionedEditor(backend, confirmed),
+            );
+            final saved = await pendingUiWrites.track(
+              editor.save(
+                idea,
+                EditorFields(
+                  title: cleanTitle,
+                  description: cleanDesc,
+                  hypothesis: draft.hypothesis,
+                  conclusion: draft.conclusion,
+                  todos: draft.todos,
                 ),
-                const SizedBox(height: 14),
+              ),
+            );
+            if (mounted && identical(widget.workbench, backend)) {
+              _acceptEditorResult(saved, backend);
+            }
+          } finally {
+            await editor?.close().catchError((_) {});
+          }
+        } else {
+          WorkbenchEditorSession? editor;
+          try {
+            editor = await _openEditor(idea.id, !draft.isEdit);
+            if (editor != null) {
+              final saved = await pendingUiWrites.track(
+                editor.save(
+                  idea,
+                  EditorFields(
+                    title: cleanTitle,
+                    description: cleanDesc,
+                    hypothesis: draft.hypothesis,
+                    conclusion: draft.conclusion,
+                    todos: draft.todos,
+                  ),
+                ),
+              );
+              if (mounted && identical(widget.workbench, backend)) {
+                _acceptEditorResult(saved, backend);
+              }
+            } else {
+              await pluginChange(
+                draft.isEdit ? PluginAction.edit : PluginAction.create,
+                idea,
+              );
+            }
+          } finally {
+            await editor?.close().catchError((_) {});
+          }
+        }
+      } catch (_) {
+        if (!mounted) return;
+        _footerReminders.post(
+          FooterAlert(
+            id: 'detached-save-err-${DateTime.now().microsecondsSinceEpoch}',
+            badge: l.mainSaveNotSubmitted,
+            message: cleanTitle,
+            linkedCardId: idea.id,
+            createdAt: DateTime.now(),
+          ),
+        );
+        return;
+      }
+    }
+    if (!mounted) return;
+    _footerReminders.post(
+      FooterAlert(
+        id: 'detached-save-${DateTime.now().microsecondsSinceEpoch}',
+        badge: l.mainSaveIdea,
+        message: cleanTitle,
+        linkedCardId: idea.id,
+        createdAt: DateTime.now(),
+      ),
+    );
+  }
+
+  Widget _buildDetachedNoticeCard(
+    String id,
+    String title,
+    IconData icon,
+  ) {
+    final s = WorkbenchStrings.of(context);
+    return Glass(
+      componentId: id,
+      p: p,
+      radius: 20,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Row(
+          children: [
+            Icon(icon, size: 16, color: p.accent),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                s.widgetDetachedBanner(title),
+                style: TextStyle(fontSize: 11, color: p.ink),
+              ),
+            ),
+            TextButton(
+              onPressed: () => _handleDetachedAction(id, 'dock'),
+              child: Text(
+                s.widgetDockTooltip,
+                style: const TextStyle(fontSize: 11),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFloatingWidgetContent(String id) => switch (id) {
+    'timer' => timerWidget(embedded: true),
+    'schedule' => scheduleWidget(embedded: true),
+    'countdown' => countdownWidget(embedded: true),
+    _ => automationWidget(embedded: true),
+  };
+
+  Widget timerWidget({bool embedded = false}) {
+    final timer = TimerScope.of(context);
+    if (timer == null) return const SizedBox.shrink();
+    final s = WorkbenchStrings.of(context);
+    if (!embedded && _detachedWidgetPinned.containsKey('timer')) {
+      return _buildDetachedNoticeCard('timer', s.timerTitle, Icons.timer_outlined);
+    }
+    final card = ListenableBuilder(
+      listenable: timer,
+      builder: (context, _) => WorkbenchTimerCard(
+        palette: p,
+        controller: timer,
+        cards: _scheduleCardOptions(),
+        embedded: embedded,
+        onFloat: embedded ? null : () => _openFloatingWidget('timer'),
+        onDetach: embedded || !_detachedBridge.supportedPlatform
+            ? null
+            : () => _detachNativeWidget('timer'),
+      ),
+    );
+    return embedded ? card : componentInteractions('timer', card);
+  }
+
+  Widget countdownWidget({bool embedded = false}) {
+    final prefs = CountdownScope.of(context);
+    if (prefs == null) return const SizedBox.shrink();
+    final s = WorkbenchStrings.of(context);
+    if (!embedded && _detachedWidgetPinned.containsKey('countdown')) {
+      return _buildDetachedNoticeCard(
+        'countdown',
+        s.countdownTitle,
+        Icons.hourglass_bottom_rounded,
+      );
+    }
+    final card = ListenableBuilder(
+      listenable: prefs,
+      builder: (context, _) => WorkbenchCountdownCard(
+        palette: p,
+        preferences: prefs,
+        cards: _scheduleCardOptions(),
+        embedded: embedded,
+        onCreate: () => _createOrEditCountdown(),
+        onEdit: (item) => _createOrEditCountdown(item: item),
+        onOpenCard: _openCardById,
+        onFloat: embedded ? null : () => _openFloatingWidget('countdown'),
+        onDetach: embedded || !_detachedBridge.supportedPlatform
+            ? null
+            : () => _detachNativeWidget('countdown'),
+      ),
+    );
+    return embedded ? card : componentInteractions('countdown', card);
+  }
+
+  Widget automationWidget({bool embedded = false}) {
+    final prefs = AutomationScope.of(context);
+    if (prefs == null) return const SizedBox.shrink();
+    final s = WorkbenchStrings.of(context);
+    if (!embedded && _detachedWidgetPinned.containsKey('automation')) {
+      return _buildDetachedNoticeCard(
+        'automation',
+        s.automationTitle,
+        Icons.bolt_rounded,
+      );
+    }
+    final card = ListenableBuilder(
+      listenable: prefs,
+      builder: (context, _) => WorkbenchAutomationCard(
+        palette: p,
+        preferences: prefs,
+        embedded: embedded,
+        onCreateRule: _createAutomationRule,
+        onRunRuleNow: (rule) =>
+            prefs.runRuleNow(rule, runtime: _automationRuntime()),
+        onFloat: embedded ? null : () => _openFloatingWidget('automation'),
+        onDetach: embedded || !_detachedBridge.supportedPlatform
+            ? null
+            : () => _detachNativeWidget('automation'),
+      ),
+    );
+    return embedded ? card : componentInteractions('automation', card);
+  }
+
+  Widget scheduleWidget({bool embedded = false}) {
+    final prefs = SchedulePreferencesScope.of(context);
+    if (prefs == null) return const SizedBox.shrink();
+    final s = WorkbenchStrings.of(context);
+    if (!embedded && _detachedWidgetPinned.containsKey('schedule')) {
+      return _buildDetachedNoticeCard(
+        'schedule',
+        s.scheduleTitle,
+        Icons.calendar_month_rounded,
+      );
+    }
+    final card = ListenableBuilder(
+      listenable: prefs,
+      builder: (context, _) => WorkbenchScheduleCard(
+        palette: p,
+        preferences: prefs,
+        cards: _scheduleCardOptions(),
+        selectedDate: _selectedScheduleDate,
+        embedded: embedded,
+        onSelectDate: (date) =>
+            setState(() => _selectedScheduleDate = ScheduleEntry.dateOnly(date)),
+        onOpenCard: _openCardById,
+        onCreateEntry: () => _createOrEditSchedule(date: _selectedScheduleDate),
+        onEditEntry: (entry) => _createOrEditSchedule(entry: entry),
+        onFloat: embedded ? null : () => _openFloatingWidget('schedule'),
+        onDetach: embedded || !_detachedBridge.supportedPlatform
+            ? null
+            : () => _detachNativeWidget('schedule'),
+      ),
+    );
+    return embedded ? card : componentInteractions('schedule', card);
+  }
+
+  Widget quickCapture() =>
+      componentInteractions('quick-capture', quickCaptureBody());
+  Widget quickCaptureBody() {
+    final s = WorkbenchStrings.of(context);
+    return Glass(
+      componentId: 'quick-capture',
+      p: p,
+      radius: 18,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 12, 10, 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.edit_note_rounded, color: p.accent, size: 17),
+                const SizedBox(width: 6),
                 Text(
-                  displayTitle(idea),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                  s.quickCaptureTitle,
                   style: TextStyle(
-                    fontSize: 14,
+                    fontSize: 12.5,
                     fontWeight: FontWeight.w600,
                     color: p.ink,
                   ),
                 ),
-                const SizedBox(height: 8),
-                Text(
-                  displayDescription(idea),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 11, color: p.muted, height: 1.8),
-                ),
-                if (idea.attachments.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 10),
-                    child: Text(
-                      l.mainCardAttachments(
-                        idea.attachments.length,
-                        idea.attachments.first.source.name,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 10, color: p.accent),
-                    ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    s.quickCaptureSubtitle,
+                    textAlign: TextAlign.right,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 10.5, color: p.muted),
                   ),
-                const SizedBox(height: 19),
-                Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 12,
-                  runSpacing: 12,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 7,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: p
-                            .componentColor(idea.color)
-                            .withValues(alpha: .1),
-                        borderRadius: p.borderRadius(5),
-                      ),
-                      child: Text(
-                        categoryLabel(idea.category),
-                        style: TextStyle(
-                          fontSize: 9,
-                          color: p.dark
-                              ? Color.lerp(
-                                  p.componentColor(idea.color),
-                                  Colors.white,
-                                  .4,
-                                )
-                              : Color.lerp(
-                                  p.componentColor(idea.color),
-                                  Colors.black,
-                                  .16,
-                                ),
-                        ),
-                      ),
-                    ),
-                    Text(
-                      timeLabel(idea.time),
-                      style: TextStyle(fontSize: 9, color: p.muted),
-                    ),
-                  ],
                 ),
               ],
             ),
-          ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: quickNote,
+                    onSubmitted: (_) => saveQuickNote(),
+                    style: TextStyle(fontSize: 12, color: p.ink),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      filled: true,
+                      fillColor: p.surface.withValues(alpha: p.dark ? 0.25 : 0.45),
+                      hintText: l.mainQuickHint,
+                      hintStyle: TextStyle(fontSize: 11, color: p.muted),
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Tooltip(
+                  message: l.mainCaptureIdea,
+                  child: InkWell(
+                    borderRadius: p.borderRadius(11),
+                    onTap: saveQuickNote,
+                    child: Container(
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: p.accent,
+                        borderRadius: p.borderRadius(11),
+                        boxShadow: [
+                          BoxShadow(
+                            color: p.accent.withValues(
+                              alpha: p.dark ? 0.30 : 0.24,
+                            ),
+                            blurRadius: 10,
+                            offset: const Offset(0, 3),
+                          ),
+                        ],
+                      ),
+                      child: Icon(
+                        Icons.arrow_upward_rounded,
+                        size: 17,
+                        color: p.onAccent,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
         ),
       ),
-    ),
-  );
-
-  Widget quickCapture() =>
-      componentInteractions('quick-capture', quickCaptureBody());
-  Widget quickCaptureBody() => Glass(
-    componentId: 'quick-capture',
-    p: p,
-    radius: 17,
-    child: Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 9, 8),
-      child: Row(
-        children: [
-          Icon(Icons.edit_note_rounded, color: p.accent, size: 22),
-          const SizedBox(width: 10),
-          Expanded(
-            child: TextField(
-              controller: quickNote,
-              onSubmitted: (_) => saveQuickNote(),
-              style: TextStyle(fontSize: 12, color: p.ink),
-              decoration: InputDecoration(
-                hintText: l.mainQuickHint,
-                hintStyle: TextStyle(fontSize: 11, color: p.muted),
-                border: InputBorder.none,
-              ),
-            ),
-          ),
-          IconButton(
-            tooltip: l.mainCaptureIdea,
-            onPressed: saveQuickNote,
-            icon: Icon(Icons.arrow_upward_rounded, size: 18, color: p.accent),
-          ),
-        ],
-      ),
-    ),
-  );
+    );
+  }
 
   Future<void> saveQuickNote() async {
     final text = quickNote.text.trim();
@@ -3273,6 +4471,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     'search': l.mainComponentSearch,
     'hero': l.mainComponentHero,
     'quick-capture': l.mainComponentQuickCapture,
+    'timer': WorkbenchStrings.of(context).timerTitle,
+    'schedule': WorkbenchStrings.of(context).scheduleTitle,
+    'countdown': WorkbenchStrings.of(context).countdownTitle,
+    'automation': WorkbenchStrings.of(context).automationTitle,
     'appearance': l.mainAppearance,
     'plugin-settings': l.mainPluginSettings,
     if (widget.workbench is ExternalPluginControl) ...{
@@ -3345,8 +4547,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     widget.onAppearanceCommit();
   }
 
-  Widget cardInteractions(Idea idea, Widget child, {Key? key}) =>
-      ComponentContextMenu(
+  Widget cardInteractions(
+    Idea idea,
+    Widget child, {
+    Key? key,
+    double radius = 20,
+  }) => ComponentContextMenu(
         key: key,
         actions: () => [
           ComponentMenuAction(
@@ -3355,6 +4561,25 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             onSelected: () => openIdea(idea),
           ),
           ...extraCardActions(idea),
+          ComponentMenuAction(
+            label: WorkbenchStrings.of(context).scheduleActionLinkCard,
+            icon: Icons.event_available_outlined,
+            onSelected: () => _createOrEditSchedule(
+              date: _selectedScheduleDate,
+              linkedCardId: idea.id,
+              suggestedTitle: displayTitle(idea),
+            ),
+          ),
+          ComponentMenuAction(
+            label: WorkbenchStrings.of(context).timerFocusAction,
+            icon: Icons.timer_outlined,
+            onSelected: () {
+              final timer = TimerScope.of(context);
+              timer?.bindCard(idea.id, label: displayTitle(idea));
+              timer?.start();
+              _openFloatingWidget('timer');
+            },
+          ),
           ComponentMenuAction(
             label: idea.favorite
                 ? l.mainUnfavoriteTooltip(displayTitle(idea))
@@ -3382,13 +4607,21 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
             ),
         ],
         child: SurfaceInteraction(
-          borderRadius: p.borderRadius(20),
+          borderRadius: p.componentBorderRadius(
+            radius,
+            componentId: 'card:${idea.id}',
+          ),
           child: child,
         ),
       );
 
   Future<void> openPluginSettings() async {
-    final themes = ThemePluginScope.of(context);
+    if (!_hasPluginSettings) return;
+    final controllers = <UiPluginController?>[
+      ThemePluginScope.of(context),
+      LayoutPluginScope.of(context),
+      EffectPluginScope.of(context),
+    ];
     final backend = widget.workbench;
     if (backend == null) return;
     await settingsNavigator.currentState!.push<void>(
@@ -3402,13 +4635,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                 }
               : null,
           onChanged: () {
-            if (themes != null) unawaited(themes.refresh());
+            unawaited(UiPluginController.refreshAll(controllers));
             if (mounted) setState(() => _queries.invalidate());
           },
         ),
       ),
     );
-    if (themes != null) await themes.refresh();
+    await UiPluginController.refreshAll(controllers);
     // Successful plugin mutations invalidate through onChanged above. Merely
     // opening and closing settings must not clear the current query.
   }
@@ -3539,39 +4772,20 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                 ),
               ),
               const SizedBox(width: 8),
-              if (canUseCodexCards)
-                Tooltip(
-                  message: Localizations.localeOf(context).languageCode == 'zh'
-                      ? '翻到 Codex 对话'
-                      : 'Show Codex conversations',
-                  child: SizedBox(
-                    width: 54,
-                    child: TextButton(
-                      key: const ValueKey('codex-flip-open'),
-                      style: TextButton.styleFrom(
-                        padding: EdgeInsets.zero,
-                        minimumSize: const Size(48, 32),
-                      ),
-                      onPressed: () => openCodexCard(),
-                      child: const Text('Codex'),
-                    ),
-                  ),
-                )
-              else
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 100),
-                  child: Text(
-                    l.mainMakeYours,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.end,
-                    style: TextStyle(
-                      fontSize: 7,
-                      letterSpacing: 1,
-                      color: p.muted,
-                    ),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 100),
+                child: Text(
+                  l.mainMakeYours,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.end,
+                  style: TextStyle(
+                    fontSize: 7,
+                    letterSpacing: 1,
+                    color: p.muted,
                   ),
                 ),
+              ),
               if (showExpand)
                 IconButton(
                   key: const ValueKey('settings-expand'),
@@ -3614,6 +4828,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
               },
             ),
           ],
+          UiPluginStudioSection(palette: p),
           const SizedBox(height: 16),
           languagePicker(),
           const SizedBox(height: 12),
@@ -3783,6 +4998,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                         child: Glass(
                           p: p,
                           radius: 13,
+                          useBackdropGroup: false,
                           child: Center(
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
@@ -4022,7 +5238,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                 children: BackgroundMode.values
                     .map(
                       (mode) => SizedBox(
-                        width: (constraints.maxWidth - 8) / 2,
+                        width: (constraints.maxWidth - 12) / 2,
                         child: backgroundOption(mode),
                       ),
                     )
@@ -4069,9 +5285,21 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                               key: ValueKey('tint-$index'),
                               onTap: () => widget.onTint(index),
                               borderRadius: p.borderRadius(20),
-                              child: Container(
+                              child: AnimatedContainer(
+                                duration: motionDuration(context, 220),
+                                curve: Curves.easeOutCubic,
                                 width: 28,
                                 height: 28,
+                                transform: Matrix4.diagonal3Values(
+                                  p.customColor == null && p.solidTint == index
+                                      ? 1.08
+                                      : 1.0,
+                                  p.customColor == null && p.solidTint == index
+                                      ? 1.08
+                                      : 1.0,
+                                  1.0,
+                                ),
+                                transformAlignment: Alignment.center,
                                 decoration: BoxDecoration(
                                   color: Palette(
                                     p.theme,
@@ -4086,7 +5314,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                                             p.solidTint == index
                                         ? p.accent
                                         : p.line,
-                                    width: 1.5,
+                                    width:
+                                        p.customColor == null &&
+                                            p.solidTint == index
+                                        ? 2.0
+                                        : 1.5,
                                   ),
                                 ),
                                 child:
@@ -4463,79 +5695,83 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   }
 
   Widget scratchpad() => componentInteractions('daily', scratchpadBody());
-  Widget scratchpadBody() => Glass(
-    componentId: 'daily',
-    p: p,
-    radius: 22,
-    child: Padding(
-      padding: const EdgeInsets.all(19),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(Icons.bolt_outlined, color: p.accent, size: 17),
-              const SizedBox(width: 7),
-              Text(
-                l.mainDaily,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: p.ink,
+  Widget scratchpadBody() {
+    final items = dailyTipItems;
+    final doneCount = items.where((item) => completed.contains(item.id)).length;
+    final progress = items.isEmpty ? 0.0 : doneCount / items.length;
+    return Glass(
+      componentId: 'daily',
+      p: p,
+      radius: 20,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.bolt_outlined, color: p.accent, size: 17),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    l.mainDaily,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: p.ink,
+                    ),
+                  ),
+                ),
+                Text(
+                  '$doneCount/${items.length}',
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
+                    color: p.accent,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            ClipRRect(
+              borderRadius: p.borderRadius(4),
+              child: TweenAnimationBuilder<double>(
+                tween: Tween(end: progress),
+                duration: workbenchDuration(context, WorkbenchDurations.medium),
+                curve: WorkbenchCurves.springOut,
+                builder: (context, value, _) => LinearProgressIndicator(
+                  value: value,
+                  minHeight: 4,
+                  backgroundColor: p.line,
+                  color: p.accent,
                 ),
               ),
-            ],
-          ),
-          const SizedBox(height: 17),
-          for (final item in dailyTipItems)
-            LittleTask(
-              key: ValueKey('daily-task:${item.id}'),
-              title: item.text,
-              canChange: () =>
-                  mounted &&
-                  menuWritable &&
-                  dailyTipItems.any((current) => current.id == item.id),
-              done: completed.contains(item.id),
-              onChanged: (done) => setDailyTipCompletion(item.id, done),
             ),
-          const SizedBox(height: 9),
-          Text(
-            TipPreferencesScope.maybeOf(
-                  context,
-                )?.dailyCaption(l.mainSlowProgress) ??
-                l.mainSlowProgress,
-            style: TextStyle(fontSize: 9, color: p.muted),
-          ),
-        ],
+            const SizedBox(height: 12),
+            for (final item in items)
+              LittleTask(
+                key: ValueKey('daily-task:${item.id}'),
+                title: item.text,
+                canChange: () =>
+                    mounted &&
+                    menuWritable &&
+                    dailyTipItems.any((current) => current.id == item.id),
+                done: completed.contains(item.id),
+                onChanged: (done) => setDailyTipCompletion(item.id, done),
+              ),
+            const SizedBox(height: 8),
+            Text(
+              TipPreferencesScope.maybeOf(
+                    context,
+                  )?.dailyCaption(l.mainSlowProgress) ??
+                  l.mainSlowProgress,
+              style: TextStyle(fontSize: 9, color: p.muted),
+            ),
+          ],
+        ),
       ),
-    ),
-  );
-
-  Widget smallQuote() => Padding(
-    padding: const EdgeInsets.symmetric(horizontal: 17, vertical: 8),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          '“',
-          style: TextStyle(
-            color: p.accent.withValues(alpha: .4),
-            fontSize: 42,
-            height: 1,
-          ),
-        ),
-        Text(
-          l.mainCuriosity,
-          style: TextStyle(color: p.muted, fontSize: 12, height: 1.9),
-        ),
-        const SizedBox(height: 12),
-        Text(
-          l.mainStayCurious,
-          style: TextStyle(fontSize: 7, color: p.muted, letterSpacing: 1.4),
-        ),
-      ],
-    ),
-  );
+    );
+  }
 
   bool _acceptEditorResult(Idea result, WorkbenchBackend? backend) {
     if (!mounted || !identical(widget.workbench, backend)) return false;
@@ -4744,18 +5980,20 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   }
 
   Future<void> createIdea({
+    DetachedIdeaDraft? initialDraft,
     CodexProposal? codexDraft,
     String? codexTitle,
   }) async {
     final backend = widget.workbench;
-    final target = Idea.nextId();
+    final target = initialDraft?.id ?? Idea.nextId();
     WorkbenchEditorSession? editor;
     EditorDraftOwner? draftOwner;
-    final category = switch (section) {
-      WorkbenchPage.projects => '进行中',
-      WorkbenchPage.laboratory => '实验',
-      _ => '灵感',
-    };
+    final category = initialDraft?.category ??
+        switch (section) {
+          WorkbenchPage.projects => '进行中',
+          WorkbenchPage.laboratory => '实验',
+          _ => '灵感',
+        };
     try {
       editor = await _openEditor(target, true);
       draftOwner = await _retainEditorDraft(
@@ -4779,13 +6017,21 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         importAttachment: widget.cardAttachmentImport,
         codexDraft: codexDraft,
         codexTitle: codexTitle,
+        initialDraft: initialDraft,
         editor: editor,
         draftOwner: draftOwner,
         draftRuntime: _draftRuntimeFor(backend),
         isCurrent: () => mounted && identical(widget.workbench, backend),
-        initialFavorite: section == WorkbenchPage.favorites,
+        initialFavorite:
+            initialDraft?.initialFavorite ?? section == WorkbenchPage.favorites,
         plugin: widget.workbench?.studio,
         initialCategory: category,
+        onDetachToNative: _detachedBridge.supportedPlatform
+            ? (draft, relPos) => _openNativeDetachedEditor(
+                draft,
+                relPos: relPos,
+              )
+            : null,
       ),
     );
     if (!mounted || !identical(widget.workbench, backend)) return;
@@ -5288,9 +6534,143 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     if (upgraded != null && current()) await openIdea(upgraded);
   }
 
+  Widget _buildCardScheduleSection(Idea idea) {
+    final prefs = SchedulePreferencesScope.of(context);
+    if (prefs == null) return const SizedBox.shrink();
+    final s = WorkbenchStrings.of(context);
+    final now = DateTime.now();
+    return ListenableBuilder(
+      listenable: prefs,
+      builder: (_, _) {
+        final items = prefs.entriesForCard(idea.id);
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const SizedBox(height: 20),
+            Row(
+              children: [
+                Icon(Icons.event_note_rounded, size: 14, color: p.accent),
+                const SizedBox(width: 6),
+                Text(
+                  s.scheduleCardSectionTitle,
+                  style: TextStyle(
+                    color: p.accent,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const Spacer(),
+                TextButton.icon(
+                  key: const ValueKey('idea-detail-add-schedule'),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    splashFactory: NoSplash.splashFactory,
+                  ),
+                  onPressed: () => _createOrEditSchedule(
+                    date: _selectedScheduleDate,
+                    linkedCardId: idea.id,
+                    suggestedTitle: displayTitle(idea),
+                  ),
+                  icon: const Icon(Icons.add_rounded, size: 15),
+                  label: Text(
+                    s.scheduleCardAdd,
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            if (items.isEmpty)
+              Text(
+                s.scheduleCardEmpty,
+                style: TextStyle(fontSize: 11, color: p.muted),
+              )
+            else
+              for (final entry in items)
+                Container(
+                  margin: const EdgeInsets.only(bottom: 6),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 7,
+                  ),
+                  decoration: BoxDecoration(
+                    color: p.surface.withValues(alpha: p.dark ? 0.25 : 0.45),
+                    borderRadius: p.borderRadius(10),
+                    border: Border.all(color: p.line),
+                  ),
+                  child: Row(
+                    children: [
+                      InkWell(
+                        borderRadius: p.borderRadius(8),
+                        onTap: () => prefs.toggleCompleted(entry.id),
+                        child: Icon(
+                          entry.completed
+                              ? Icons.check_circle_rounded
+                              : Icons.radio_button_unchecked_rounded,
+                          size: 16,
+                          color: entry.completed ? p.accent : p.muted,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              entry.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                                color: entry.completed ? p.muted : p.ink,
+                                decoration: entry.completed
+                                    ? TextDecoration.lineThrough
+                                    : null,
+                              ),
+                            ),
+                            Text(
+                              s.formatScheduleStamp(entry, now),
+                              style: TextStyle(fontSize: 10, color: p.accent),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: s.scheduleEdit,
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => _createOrEditSchedule(entry: entry),
+                        icon: Icon(
+                          Icons.edit_outlined,
+                          size: 14,
+                          color: p.muted,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: s.scheduleUnlinkTooltip,
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => prefs.update(
+                          entry.copyWith(clearLinkedCard: true),
+                        ),
+                        icon: Icon(
+                          Icons.link_off_rounded,
+                          size: 14,
+                          color: p.muted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+          ],
+        );
+      },
+    );
+  }
+
   Future<void> openIdea(
     Idea idea, {
     String? initialAction,
+    DetachedIdeaDraft? initialDraft,
     CodexProposal? codexDraft,
   }) async {
     final expectedCodexRevision = idea.contentRevision;
@@ -5325,14 +6705,54 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         await showStudioDialog<String>(
           context: context,
           builder: (dialogContext) => StatefulBuilder(
-            builder: (_, refresh) => StudioDialog(
-              icon: idea.icon,
-              title: displayTitle(idea),
-              subtitle: l.mainIdeaDetails,
-              content: SizedBox(
-                width: 390,
-                child: SingleChildScrollView(
-                  child: Column(
+            builder: (_, refresh) {
+              final canDetachCard =
+                  _detachedBridge.supportedPlatform && canChangeCard(idea);
+              void detachCard([Offset? relPos]) {
+                final draft = DetachedIdeaDraft(
+                  id: idea.id,
+                  isEdit: true,
+                  previewMode: true,
+                  initialIdea: idea,
+                  initialFavorite: idea.favorite,
+                  title: idea.title,
+                  description: idea.description,
+                  category: idea.category,
+                  todos: idea.todos.join('\n'),
+                  stage: idea.stage,
+                  hypothesis: idea.hypothesis,
+                  conclusion: idea.conclusion,
+                );
+                Navigator.pop(dialogContext);
+                _openNativeDetachedEditor(draft, relPos: relPos);
+              }
+
+              return StudioDialog(
+                icon: idea.icon,
+                title: displayTitle(idea),
+                subtitle: l.mainIdeaDetails,
+                width: 520,
+                draggable: true,
+                resizable: true,
+                minWidth: 360,
+                maxWidth: 1000,
+                minHeight: 300,
+                maxHeight: 860,
+                headerActions: [
+                  if (canDetachCard)
+                    IconButton.filledTonal(
+                      key: const ValueKey('card-details-detach-window'),
+                      tooltip: WorkbenchStrings.of(context).editorDetachTooltip,
+                      onPressed: () => detachCard(),
+                      icon: const Icon(Icons.open_in_new_rounded, size: 17),
+                    ),
+                ],
+                onDragOutside: canDetachCard
+                    ? (offset) => detachCard(offset)
+                    : null,
+                content: SizedBox(
+                width: double.infinity,
+                child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -5536,10 +6956,10 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                                 : 'Upgrade checklist',
                           ),
                         ),
+                      _buildCardScheduleSection(idea),
                     ],
                   ),
                 ),
-              ),
               actions: [
                 if (canUseCodexCards && !idea.contentDeleted)
                   TextButton(
@@ -5565,7 +6985,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
                   child: Text(l.mainDone),
                 ),
               ],
-            ),
+            );
+            },
           ),
         );
     if (!mounted || !identical(widget.workbench, backend)) return;
@@ -5647,6 +7068,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         builder: (_) => NewIdeaDialog(
           initialIdea: idea,
           importAttachment: widget.cardAttachmentImport,
+          initialDraft: initialDraft,
           editor: editor,
           draftOwner: draftOwner,
           autofocusTitle: autofocusTitle,
@@ -5654,6 +7076,12 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
           draftRuntime: _draftRuntimeFor(backend),
           isCurrent: () => mounted && identical(widget.workbench, backend),
           plugin: widget.workbench?.studio,
+          onDetachToNative: _detachedBridge.supportedPlatform
+              ? (draft, relPos) => _openNativeDetachedEditor(
+                  draft,
+                  relPos: relPos,
+                )
+              : null,
         ),
       );
       if (!mounted || !identical(widget.workbench, backend)) return;
@@ -5786,12 +7214,65 @@ class LittleTask extends StatelessWidget {
   );
 }
 
+@immutable
+class DetachedIdeaDraft {
+  const DetachedIdeaDraft({
+    required this.id,
+    required this.isEdit,
+    this.previewMode = false,
+    this.initialIdea,
+    this.initialFavorite = false,
+    this.title = '',
+    this.description = '',
+    this.category = '灵感',
+    this.todos = '',
+    this.stage = '待整理',
+    this.hypothesis = '',
+    this.conclusion = '',
+  });
+
+  final String id;
+  final bool isEdit;
+  final bool previewMode;
+  final Idea? initialIdea;
+  final bool initialFavorite;
+  final String title;
+  final String description;
+  final String category;
+  final String todos;
+  final String stage;
+  final String hypothesis;
+  final String conclusion;
+
+  DetachedIdeaDraft copyWith({
+    String? title,
+    String? description,
+    String? category,
+    String? todos,
+    bool? previewMode,
+  }) => DetachedIdeaDraft(
+    id: id,
+    isEdit: isEdit,
+    previewMode: previewMode ?? this.previewMode,
+    initialIdea: initialIdea,
+    initialFavorite: initialFavorite,
+    title: title ?? this.title,
+    description: description ?? this.description,
+    category: category ?? this.category,
+    todos: todos ?? this.todos,
+    stage: stage,
+    hypothesis: hypothesis,
+    conclusion: conclusion,
+  );
+}
+
 class NewIdeaDialog extends StatefulWidget {
   const NewIdeaDialog({
     super.key,
     this.initialIdea,
     this.codexDraft,
     this.codexTitle,
+    this.initialDraft,
     this.initialCategory = '灵感',
     this.readClipboard,
     this.importAttachment,
@@ -5807,13 +7288,16 @@ class NewIdeaDialog extends StatefulWidget {
     this.targetId,
     this.initialFavorite = false,
     this.isCurrent,
+    this.onDetachToNative,
   });
   final Idea? initialIdea;
   final CodexProposal? codexDraft;
   final String? codexTitle;
+  final DetachedIdeaDraft? initialDraft;
   final String? targetId;
   final bool initialFavorite;
   final bool Function()? isCurrent;
+  final void Function(DetachedIdeaDraft draft, Offset? relPos)? onDetachToNative;
   final WorkbenchEditorSession? editor;
   final EditorDraftOwner? draftOwner;
   final WorkbenchEditorDraftRuntime? draftRuntime;
@@ -6662,6 +8146,15 @@ class _NewIdeaDialogState extends State<NewIdeaDialog> {
         ..clear()
         ..addAll(review.views.map((view) => view.attachment));
     }
+    if (widget.initialDraft case final detached?) {
+      title.text = detached.title;
+      description.text = detached.description;
+      category = detached.category;
+      todos.text = detached.todos;
+      stage = detached.stage;
+      hypothesis.text = detached.hypothesis;
+      conclusion.text = detached.conclusion;
+    }
     for (final controller in [
       title,
       description,
@@ -6739,8 +8232,33 @@ class _NewIdeaDialogState extends State<NewIdeaDialog> {
     super.dispose();
   }
 
+  void _detachToNative({Offset? relPos}) {
+    final onDetach = widget.onDetachToNative;
+    if (_readOnly || onDetach == null || saving || importing) {
+      return;
+    }
+    final draft = DetachedIdeaDraft(
+      id: _targetId,
+      isEdit: _baseline != null,
+      initialIdea: _baseline,
+      initialFavorite: _baseline?.favorite ?? widget.initialFavorite,
+      title: title.text,
+      description: description.text,
+      category: category,
+      todos: todos.text,
+      stage: stage,
+      hypothesis: hypothesis.text,
+      conclusion: conclusion.text,
+    );
+    Navigator.pop(context);
+    onDetach(draft, relPos);
+  }
+
   @override
-  Widget build(BuildContext context) => WindowsEditorShortcuts(child: PopScope(
+  Widget build(BuildContext context) {
+    final s = WorkbenchStrings.of(context);
+    final canDetach = !_readOnly && widget.onDetachToNative != null;
+    return WindowsEditorShortcuts(child: PopScope(
     canPop: !saving && !importing,
     child: Actions(
       actions: <Type, Action<Intent>>{
@@ -6754,6 +8272,24 @@ class _NewIdeaDialogState extends State<NewIdeaDialog> {
       child: StudioDialog(
         canClose: !saving && !importing,
         width: 820,
+        draggable: true,
+        resizable: true,
+        minWidth: 420,
+        maxWidth: 1200,
+        minHeight: 380,
+        maxHeight: 920,
+        headerActions: [
+          if (canDetach)
+            IconButton.filledTonal(
+              key: const ValueKey('idea-detach-window'),
+              tooltip: s.editorDetachTooltip,
+              onPressed: saving || importing ? null : () => _detachToNative(),
+              icon: const Icon(Icons.open_in_new_rounded, size: 17),
+            ),
+        ],
+        onDragOutside: canDetach
+            ? (offset) => _detachToNative(relPos: offset)
+            : null,
         title: _readOnly
             ? l.mainDraftJournalTitle
             : _baseline == null
@@ -6763,11 +8299,10 @@ class _NewIdeaDialogState extends State<NewIdeaDialog> {
         content: AbsorbPointer(
           absorbing: importing,
           child: SizedBox(
-            width: 740,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
+            width: double.infinity,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
                   TextField(
                     key: const ValueKey('idea-title'),
                     controller: title,
@@ -6922,7 +8457,6 @@ class _NewIdeaDialogState extends State<NewIdeaDialog> {
                     ),
                 ],
               ),
-            ),
           ),
         ),
         actions: [
@@ -7046,11 +8580,40 @@ class _NewIdeaDialogState extends State<NewIdeaDialog> {
       ),
     ),
   ));
+  }
 }
 
 class AmbientPainter extends CustomPainter {
   AmbientPainter(this.p);
   final Palette p;
+  static (int, int, Float32List)? _grainCache;
+
+  static void clearCache() => _grainCache = null;
+
+  static Float32List _grainPoints(int w, int h) {
+    final cached = _grainCache;
+    if (cached != null && cached.$1 == w && cached.$2 == h) {
+      return cached.$3;
+    }
+    const step = 9.0;
+    final cols = ((w - 2) / step).ceil().clamp(0, 10000);
+    final rows = ((h - 2) / step).ceil().clamp(0, 10000);
+    final pts = Float32List(cols * rows * 2);
+    final random = math.Random(19);
+    var offset = 0;
+    for (var y = 2.0; y < h; y += step) {
+      for (var x = 2.0; x < w; x += step) {
+        if (offset + 1 < pts.length) {
+          pts[offset++] = x + random.nextDouble() * 2;
+          pts[offset++] = y + random.nextDouble() * 2;
+        }
+      }
+    }
+    final trimmed = offset == pts.length ? pts : pts.sublist(0, offset);
+    _grainCache = (w, h, trimmed);
+    return trimmed;
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
     if (p.backdrop == BackgroundMode.transparent) return;
@@ -7060,20 +8623,19 @@ class AmbientPainter extends CustomPainter {
     }
     canvas.drawRect(Offset.zero & size, Paint()..color = p.background);
     if (p.backdrop == BackgroundMode.texture) {
+      if (p.uiEffect?.enableAmbientGrain == false) return;
       final grain = Paint()
-        ..color = p.ink.withValues(alpha: p.dark ? .075 : .085);
-      final random = math.Random(19);
-      for (double y = 2; y < size.height; y += 7) {
-        for (double x = 2; x < size.width; x += 7) {
-          canvas.drawCircle(
-            Offset(x + random.nextDouble() * 2, y + random.nextDouble() * 2),
-            .45 + random.nextDouble() * .25,
-            grain,
-          );
-        }
-      }
+        ..color = p.ink.withValues(alpha: p.dark ? .075 : .085)
+        ..strokeWidth = 1.2
+        ..strokeCap = StrokeCap.round;
+      canvas.drawRawPoints(
+        ui.PointMode.points,
+        _grainPoints(size.width.ceil(), size.height.ceil()),
+        grain,
+      );
       return;
     }
+    if (p.uiEffect?.enableAmbientGlow == false) return;
     void glow(Offset center, double radius, Color color) {
       canvas.drawCircle(
         center,
@@ -7131,7 +8693,11 @@ class AmbientPainter extends CustomPainter {
       oldDelegate.p.grayscale != p.grayscale ||
       oldDelegate.p.lightness != p.lightness ||
       oldDelegate.p.customColor != p.customColor ||
-      oldDelegate.p.themeColor != p.themeColor;
+      oldDelegate.p.themeColor != p.themeColor ||
+      oldDelegate.p.uiEffect?.enableAmbientGrain !=
+          p.uiEffect?.enableAmbientGrain ||
+      oldDelegate.p.uiEffect?.enableAmbientGlow !=
+          p.uiEffect?.enableAmbientGlow;
 }
 
 class OrbPainter extends CustomPainter {
@@ -7152,8 +8718,8 @@ class OrbPainter extends CustomPainter {
             .withValues(alpha: .15)
         ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 21),
     );
-    for (var i = 0; i < 48; i++) {
-      final t = i / 47;
+    for (var i = 0; i < 16; i++) {
+      final t = i / 15;
       final ring = Rect.fromCenter(
         center: Offset(0, -10 + t * 23),
         width: 202 - math.sin(t * math.pi) * 21,
@@ -7163,7 +8729,7 @@ class OrbPainter extends CustomPainter {
         ring,
         Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 2.3
+          ..strokeWidth = 2.6
           ..shader = SweepGradient(
             colors: [
               p.themeTint(const Color(0xFFE5DBF0), .6).withValues(alpha: .65),

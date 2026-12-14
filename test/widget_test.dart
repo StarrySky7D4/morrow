@@ -9,6 +9,8 @@ import 'package:morrow_studio/storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:morrow_studio/media/texture_source.dart';
 
+import 'workbench_test_helpers.dart';
+
 void main() {
   testWidgets(
     'Header controls remain at the right inset on desktop and mobile',
@@ -21,12 +23,21 @@ void main() {
         await tester.pumpWidget(const MorrowApp(initialLocale: Locale('zh')));
         await tester.pumpAndSettle();
         final settings = find.byKey(const ValueKey('appearance-toggle'));
+        final newIdea = find.byKey(const ValueKey('header-new-idea'));
         final search = find.byKey(const ValueKey('header-search'));
         final inset = width >= 1050 ? 24.0 : 12.0;
-        expect(tester.getRect(settings).right, closeTo(width - inset, .1));
+        final expectedRight = width - inset;
+        if (width < 760) {
+          expect(tester.getRect(newIdea).right, closeTo(expectedRight, .1));
+        } else {
+          expect(
+            tester.getRect(newIdea).right,
+            lessThanOrEqualTo(expectedRight + .1),
+          );
+        }
         expect(
           tester.getRect(search).right,
-          closeTo(tester.getRect(settings).left - 8, .1),
+          lessThanOrEqualTo(tester.getRect(settings).left - 8),
         );
         await tester.tap(settings);
         await tester.pumpAndSettle();
@@ -38,7 +49,14 @@ void main() {
           );
           expect(find.byTooltip('关闭设置'), findsNothing);
         } else {
-          expect(tester.getRect(settings).right, closeTo(width - inset, .1));
+          expect(
+            tester.getSize(find.byKey(const ValueKey('settings-side-panel'))).width,
+            0,
+          );
+          expect(
+            tester.getRect(newIdea).right,
+            lessThanOrEqualTo(width - inset + .1),
+          );
         }
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox());
@@ -131,6 +149,7 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('appearance-toggle')));
         await tester.pumpAndSettle();
       }
+      await openAppearanceTab(tester);
       for (final theme in StudioTheme.values) {
         for (final mode in GlassMode.values) {
           final themeControl = find.byKey(ValueKey('theme-${theme.name}'));
@@ -278,6 +297,7 @@ void main() {
     await tester.tap(find.text('撤销'));
     await tester.pumpAndSettle();
     expect(find.text('数字花园 · 第二版'), findsOneWidget);
+    await openAppearanceTab(tester);
     for (final key in [
       'theme-dark',
       'mode-clear',
@@ -320,6 +340,7 @@ void main() {
         MorrowApp(initialLocale: const Locale('zh'), storage: storage),
       );
       await tester.pumpAndSettle();
+      await openAppearanceTab(tester);
       final slider = find.byKey(const ValueKey('frosted-opacity'));
       await tester.ensureVisible(slider);
       await tester.drag(slider, const Offset(-500, 0));
@@ -370,6 +391,7 @@ void main() {
         tester.widget<Studio>(find.byType(Studio)).palette.frostedOpacity,
         .2,
       );
+      await openAppearanceTab(tester);
       for (final mode in [BackgroundMode.solid, BackgroundMode.texture]) {
         final control = find.byKey(ValueKey('background-${mode.name}'));
         await tester.ensureVisible(control);
@@ -399,6 +421,7 @@ void main() {
       await launch(tester, const Size(390, 844));
       await tester.tap(find.byKey(const ValueKey('appearance-toggle')));
       await tester.pumpAndSettle();
+      await openAppearanceTab(tester);
       await tester.ensureVisible(
         find.byKey(const ValueKey('background-texture')),
       );
@@ -419,8 +442,9 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('compact-settings-back')));
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('新建灵感'));
-      await tester.tap(find.text('新建灵感'));
+      final newIdea = find.byKey(const ValueKey('header-new-idea'));
+      await tester.ensureVisible(newIdea);
+      await tester.tap(newIdea);
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('idea-title')), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -464,6 +488,7 @@ void main() {
       );
       expect(image, findsOneWidget);
       expect(tester.getSize(image), const Size(1440, 1000));
+      await openAppearanceTab(tester);
       for (final mode in ['ambient', 'texture']) {
         final control = find.byKey(ValueKey('background-$mode'));
         await tester.ensureVisible(control);
