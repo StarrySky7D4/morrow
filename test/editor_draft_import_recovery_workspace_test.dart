@@ -10,6 +10,8 @@ import 'package:morrow_studio/plugins/editor_draft_import.dart';
 import 'package:morrow_studio/plugins/studio_storage.dart';
 import 'package:morrow_studio/plugins/workbench_native.dart';
 
+import 'fixtures/editor_native_widget.dart';
+
 final _host = Platform.environment['MORROW_WORKBENCH_HOST'];
 final _package = Platform.environment['MORROW_WORKBENCH_PACKAGE'];
 const _card = 'inactive-recovery-ui-card';
@@ -24,17 +26,6 @@ EditorDraftTextValue _text() => const EditorDraftTextValue(
   composingStart: -1,
   composingEnd: -1,
 );
-Future<void> _wait(WidgetTester t, bool Function() ready) async {
-  for (var i = 0; i < 100; i++) {
-    await t.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 20)),
-    );
-    await t.pump(const Duration(milliseconds: 50));
-    if (ready()) return;
-  }
-  expect(ready(), isTrue, reason: 'Native recovery UI did not settle');
-}
-
 void main() {
   testWidgets(
     'workspace recovery menu discovers discarded draft after reopen and cancels only on confirmation',
@@ -124,119 +115,83 @@ void main() {
             initialLocale: const Locale('en'),
           ),
         );
-        await _wait(
+        await waitFor(
           t,
           () => find
               .byKey(const ValueKey('editor-recovery-open'))
               .evaluate()
               .isNotEmpty,
         );
-        await t.tap(find.byKey(const ValueKey('editor-recovery-open')));
-        // Native background queries can keep an indicator animated; advance the
-        // route while allowing actual process I/O rather than draining fake time.
-        await t.pump();
-        await t.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 40)),
-        );
-        await t.pump(const Duration(milliseconds: 500));
+        await tapNative(t, 'editor-recovery-open');
         expect(
           find.byKey(const ValueKey('editor-recovery-menu-edits')),
           findsOneWidget,
         );
-        await t.tap(find.byKey(const ValueKey('editor-recovery-menu-imports')));
-        await _wait(
+        await tapNative(t, 'editor-recovery-menu-imports');
+        await waitFor(
           t,
           () => find.text('Recovered attachment.txt').evaluate().isNotEmpty,
         );
         expect(find.byType(EditorDraftImportRecoveryDialog), findsOneWidget);
         expect(t.takeException(), isNull);
-        await t.runAsync(() async {
-          final current = await backend!.editorDraftImports.inspectDecision(
-            intent,
-          );
-          expect(
-            current.decision!.status,
-            EditorDraftImportDecisionStatus.conflict,
-          );
-          expect(current.decision!.decisionRevision, BigInt.one);
-        });
+        Future<EditorDraftImportSnapshot> inspect() => native(
+          t,
+          () => backend!.editorDraftImports.inspectDecision(intent),
+        );
+        final first = await inspect();
+        expect(
+          first.decision!.status,
+          EditorDraftImportDecisionStatus.conflict,
+        );
+        expect(first.decision!.decisionRevision, BigInt.one);
         // Dismissing the review does not cancel or replay any decision.
-        Navigator.of(
-          t.element(find.byType(EditorDraftImportRecoveryDialog)),
-        ).pop();
-        // Native background queries can keep an indicator animated; advance the
-        // route while allowing actual process I/O rather than draining fake time.
-        await t.pump();
-        await t.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 40)),
+        Navigator.of(t.element(find.byType(EditorDraftImportRecoveryDialog)))
+            .pop();
+        await waitFor(
+          t,
+          () => find.byType(EditorDraftImportRecoveryDialog).evaluate().isEmpty,
         );
-        await t.pump(const Duration(milliseconds: 500));
-        await t.runAsync(() async {
-          expect(
-            (await backend!.editorDraftImports.inspectDecision(
-              intent,
-            )).decision!.status,
-            EditorDraftImportDecisionStatus.conflict,
-          );
-        });
-        await t.tap(find.byKey(const ValueKey('editor-recovery-open')));
-        // Native background queries can keep an indicator animated; advance the
-        // route while allowing actual process I/O rather than draining fake time.
-        await t.pump();
-        await t.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 40)),
+        expect(
+          (await inspect()).decision!.status,
+          EditorDraftImportDecisionStatus.conflict,
         );
-        await t.pump(const Duration(milliseconds: 500));
-        await t.tap(find.byKey(const ValueKey('editor-recovery-menu-imports')));
-        await _wait(
+        await tapNative(t, 'editor-recovery-open');
+        await tapNative(t, 'editor-recovery-menu-imports');
+        await waitFor(
           t,
           () => find.text('Recovered attachment.txt').evaluate().isNotEmpty,
         );
         final cancel = find.byKey(
           const ValueKey('draft-import-recovery-cancel-$_op'),
         );
-        await t.ensureVisible(cancel);
-        await t.tap(cancel);
-        // Native background queries can keep an indicator animated; advance the
-        // route while allowing actual process I/O rather than draining fake time.
-        await t.pump();
-        await t.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 40)),
-        );
-        await t.pump(const Duration(milliseconds: 500));
-        await t.runAsync(() async {
-          expect(
-            (await backend!.editorDraftImports.inspectDecision(
-              intent,
-            )).decision!.status,
-            EditorDraftImportDecisionStatus.conflict,
-          );
-        });
-        await t.tap(
+        await tapNative(t, 'draft-import-recovery-cancel-$_op');
+        expect(
           find.byKey(const ValueKey('draft-import-recovery-cancel-confirm')),
+          findsOneWidget,
         );
-        await _wait(t, () => cancel.evaluate().isEmpty);
-        await t.runAsync(() async {
-          final current = await backend!.editorDraftImports.inspectDecision(
-            intent,
-          );
-          expect(
-            current.decision!.status,
-            EditorDraftImportDecisionStatus.cancelled,
-          );
-          expect(current.decision!.decisionRevision, BigInt.two);
-          await expectLater(
-            backend!.editorDraftImports.abandon(intent),
-            throwsA(isA<EditorDraftImportFailure>()),
-          );
-        });
+        expect(
+          (await inspect()).decision!.status,
+          EditorDraftImportDecisionStatus.conflict,
+        );
+        await tapNative(t, 'draft-import-recovery-cancel-confirm');
+        await waitFor(t, () => cancel.evaluate().isEmpty);
+        final confirmed = await inspect();
+        expect(
+          confirmed.decision!.status,
+          EditorDraftImportDecisionStatus.cancelled,
+        );
+        expect(confirmed.decision!.decisionRevision, BigInt.two);
+        await expectLater(
+          native(t, () => backend!.editorDraftImports.abandon(intent)),
+          throwsA(isA<EditorDraftImportFailure>()),
+        );
         expect(t.takeException(), isNull);
       } finally {
         await t.pumpWidget(const SizedBox());
-        await t.runAsync(() async {
-          await backend?.close();
-          if (directory != null) await directory!.delete(recursive: true);
-        });
+        if (backend != null) await native(t, () => backend!.close());
+        if (directory != null) {
+          await t.runAsync(() => directory!.delete(recursive: true));
+        }
       }
     },
     skip: !Platform.isWindows || _host == null || _package == null,
