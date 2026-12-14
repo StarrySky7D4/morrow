@@ -43,6 +43,8 @@ test.54 合并重复开库校验、以有界并行计算证据，并在同一校
 
 ## 从源码运行
 
+修改工作台前可查阅[源码导航与定向回归](docs/WORKBENCH_SOURCE_MAP.md)，按功能定位 Flutter、Rust 宿主和插件运行时的对应模块。
+
 根目录的 `pubspec.yaml` 固定 Flutter 3.50.0 stable（Dart 3.14.0），两条 Flutter CI 流程从这里读取版本。Windows 还需要 Visual Studio C++ 桌面构建工具与 Windows SDK、Rust 工具链，以及加入 PATH 的 Cap’n Proto 编译器。
 
 本机的新 SDK 位于 `D:\build_cache\f350\flutter`，可在当前 PowerShell 会话将其 `bin` 目录放在 PATH 首位。Windows 预览包的入口为 `lib/main.dart`。需要核验原生无障碍遍历树时，按 [Windows 框架说明](tool/flutter_windows_semantics/NOTICE.txt) 准备隔离框架，并将生成的包配置传给构建和测试。
