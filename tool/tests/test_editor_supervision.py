@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import editor_supervision as supervision
@@ -22,12 +22,17 @@ class EditorSupervisionTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.content = Path(tmp.name) / 'Content-测试'
+        self.selections = {}
+        # The Windows example separately tests actual encoded registry files.
+        self.checker = self.enterContext(patch.object(supervision, '_selection_digest',
+                                                     return_value='a' * 64))
 
     def pair(self, number=1, generation=1, store='store', phase='seed', pid=10):
         path = self.content / store
         path.mkdir(parents=True, exist_ok=True)
-        for name in ('active-library.lock', 'workbench.db'):
+        for name in ('active-library.lock', 'workbench.db', 'workbench.db.audit-key'):
             (path / name).touch()
+        (path / 'active-library.pb.lz4').write_bytes(b'x' * 48)
         profile = hashlib.sha256(path.resolve().as_posix().lower().encode()).hexdigest()
         running = dict(
             version=2, profile=profile, generation=generation, incarnation=f'{number:064x}',
@@ -56,7 +61,8 @@ class EditorSupervisionTests(unittest.TestCase):
             events = ''.join(json.dumps(e) + '\n' for e in events)
         path.write_text(events, encoding='utf-8')
         return supervision.verify_phase(self.content, scenario, phase, pid, ARTIFACTS,
-                                        previous if previous is not None else [])
+                                        previous if previous is not None else [],
+                                        selections=self.selections)
 
     def test_bind_single_and_double_lifetimes_to_each_supported_scenario(self):
         for scenario, phase in [('history', 'seed'), ('resume', 'new-seed'),
@@ -173,16 +179,34 @@ class EditorSupervisionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.run_phase(self.pair(2, 2), previous=[prior])
 
-    def test_reject_missing_managed_lease_and_selected_library(self):
+    def test_reject_missing_managed_lease_and_invalid_selection(self):
         events = self.pair()
         directory = self.content / 'store'
         (directory / 'active-library.lock').unlink()
         with self.assertRaisesRegex(ValueError, 'managed editor'):
             self.run_phase(events)
         (directory / 'active-library.lock').touch()
-        (directory / 'active-library.pb.lz4').touch()
+        pointer = directory / 'active-library.pb.lz4'
+        pointer.unlink()
         with self.assertRaisesRegex(ValueError, 'library selection'):
             self.run_phase(events)
+        for size in (0, 43, 32769):
+            pointer.write_bytes(b'x' * size)
+            with self.assertRaisesRegex(ValueError, 'library selection'):
+                self.run_phase(events)
+        self.checker.assert_not_called()
+
+    def test_selection_rechecked_and_bound_across_clients(self):
+        events = self.run_phase(self.pair())
+        self.checker.return_value = 'b' * 64
+        with self.assertRaisesRegex(ValueError, 'selection changed'):
+            self.run_phase(self.pair(2, 2, phase='recover', pid=11), phase='recover',
+                           pid=11, previous=[{'supervision': events}])
+
+    def test_invalid_original_selection_cannot_be_ignored(self):
+        self.checker.side_effect = ValueError('Invalid initial editor library selection')
+        with self.assertRaisesRegex(ValueError, 'library selection'):
+            self.run_phase(self.pair())
 
     def test_win32_extended_drive_and_unc_profiles(self):
         for source, normalized in [(r'\\?\C:\Mixed\Store', 'c:/mixed/store'),

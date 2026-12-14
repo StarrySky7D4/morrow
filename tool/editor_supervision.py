@@ -5,6 +5,11 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import subprocess
+
+
+PROFILE_CHECK = (Path(__file__).resolve().parents[1] /
+                 'build/workbench-host/release/examples/verify_editor_profile.exe')
 
 
 _PAIR = (('opened', 'store'), ('released', 'store'))
@@ -28,21 +33,36 @@ def _plan(scenario: str) -> tuple:
     raise ValueError('Unsupported supervised editor scenario')
 
 
-def _profile(directory: Path) -> str:
-    # Windows TEMP can use 8.3 component aliases. Canonicalize the checked
-    # parent first, then reject links on the fresh store or either input.
+def _selection_digest(directory: Path) -> str:
+    # The isolated Rust checker reconstructs the generation-one self-selection
+    # using the original audit identity. It never opens a database or registry.
+    result = subprocess.run([str(PROFILE_CHECK), str(directory)], capture_output=True,
+                            timeout=30, check=False)
+    if result.returncode:
+        raise ValueError('Invalid initial editor library selection')
+    return _digest(result.stdout.decode('ascii').strip())
+
+
+def _profile(directory: Path, selections: dict[str, str]) -> str:
+    if directory.parent.is_symlink() or directory.parent.is_junction():
+        raise ValueError('Redirected editor fixture root')
     directory = directory.parent.resolve(strict=True) / directory.name
-    if not directory.is_dir() or directory.resolve(strict=True) != directory:
+    if (not directory.is_dir() or directory.is_symlink() or directory.is_junction()
+            or directory.resolve(strict=True) != directory):
         raise ValueError('Missing or redirected supervised editor store')
-    # Each fresh managed profile starts with a registry lease and its own DB.
-    # A selected-library pointer would allow the DB to live elsewhere.
-    for name in ('active-library.lock', 'workbench.db'):
+    for name in ('active-library.lock', 'workbench.db', 'workbench.db.audit-key'):
         path = directory / name
-        if not path.is_file() or path.resolve(strict=True) != path:
+        if not path.is_file() or path.is_symlink() or path.resolve(strict=True) != path:
             raise ValueError('Missing managed editor store input: ' + name)
-    if (directory / 'active-library.pb.lz4').exists():
-        raise ValueError('Unexpected library selection in a fresh editor profile')
-    return _path_digest(directory)
+    pointer = directory / 'active-library.pb.lz4'
+    if (not pointer.is_file() or pointer.is_symlink() or pointer.resolve(strict=True) != pointer
+            or not 44 <= pointer.stat().st_size <= 32768):
+        raise ValueError('Missing or invalid library selection in a managed editor profile')
+    digest = _selection_digest(directory)
+    profile = _path_digest(directory)
+    if selections.setdefault(profile, digest) != digest:
+        raise ValueError('Editor library selection changed between clients')
+    return profile
 
 
 def _path_digest(directory: Path) -> str:
@@ -84,7 +104,7 @@ def _match(actual: dict, expected: dict, where: str) -> None:
 
 
 def verify_phase(content: Path, scenario: str, phase: str, pid: int,
-                 artifacts: dict, previous: list[dict]) -> list[dict]:
+                 artifacts: dict, previous: list[dict], *, selections: dict[str, str]) -> list[dict]:
     """Bind this stage to its original client, stores, binaries and earlier owners."""
     plan = _plan(scenario)
     if not isinstance(phase, str) or not re.fullmatch('[a-z0-9-]+', phase):
@@ -159,7 +179,7 @@ def verify_phase(content: Path, scenario: str, phase: str, pid: int,
         check(events, prior.get('phase', events[0].get('phase')),
               prior.get('window', {}).get('pid', events[0].get('pid')), {})
 
-    profiles = {name: _profile(content / name) for name in {store for _, store in plan}}
+    profiles = {name: _profile(content / name, selections) for name in {store for _, store in plan}}
     path = content / f'supervision-{phase}.jsonl'
     if not path.is_file() or path.is_symlink():
         raise ValueError('Missing original editor supervision evidence')

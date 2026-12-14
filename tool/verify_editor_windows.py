@@ -112,7 +112,7 @@ def main() -> int:
     if args.supervised and args.scenario in ('retirement', 'diskfull'):
         parser.error('This fault fixture requires its original direct transport')
     if args.supervised:
-        from editor_supervision import verify_phase
+        from editor_supervision import PROFILE_CHECK, verify_phase
     if os.name != 'nt':
         parser.error('Requires actual Windows application execution')
     flutter = shutil.which('flutter.bat') or shutil.which('flutter')
@@ -212,7 +212,17 @@ def main() -> int:
     }[args.scenario]
     phases = []
     failure = None
+    selections = {}
     try:
+        if args.supervised:
+            with (output/'profile-build.log').open('xb') as log:
+                subprocess.run(['cargo', 'build', '--locked', '--offline', '--release',
+                                '--manifest-path', 'audit/Cargo.toml', '--target-dir',
+                                'build/workbench-host', '--example', 'verify_editor_profile'],
+                               cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT,
+                               check=True)
+            checker = pin(PROFILE_CHECK)
+            save('profile-checker.json', checker)
         for phase in selected_phases:
             environment['MORROW_DRAFT_REVIEW_PHASE'] = phase
             content_name = ('content-'+phase if args.scenario == 'faults' else
@@ -262,8 +272,12 @@ def main() -> int:
                     if (installed.resolve(strict=True) != installed or
                             pin(installed)['sha256'] != artifact['sha256']):
                         raise RuntimeError('Installed editor artifact mismatch: ' + label)
+                if pin(PROFILE_CHECK) != checker:
+                    raise RuntimeError('Editor profile verifier changed during qualification')
                 row['supervision'] = verify_phase(
-                    content, args.scenario, phase, window['pid'], artifacts, phases)
+                    content, args.scenario, phase, window['pid'], artifacts, phases,
+                    selections=selections)
+                row['selection_sha256'] = dict(selections)
             if not phases:
                 originals = artifacts
                 save('original-artifacts.json', originals)
