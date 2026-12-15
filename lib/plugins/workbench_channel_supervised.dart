@@ -80,6 +80,7 @@ final class SupervisedWorkbenchChannel implements WorkbenchChannel {
   WorkbenchSupervisionState? _validatedState;
   WorkbenchSupervisionState? _initialValidatedState;
   bool _startupFailed = false, _normalCloseRequested = false;
+  bool _normalCloseWritten = false, _heartbeatPipeClosed = false;
   bool _quarantineSent = false, _quarantineWritten = false;
   bool _quarantineWritePending = false;
   // Independent deeply immutable copies, never read back from public state.
@@ -186,9 +187,12 @@ final class SupervisedWorkbenchChannel implements WorkbenchChannel {
   Future<int> get exitCode => _exit.future;
   Future<void> _send(int kind, Uint8List bytes) {
     final next = _writes.then((_) async {
-      // Retire already queued heartbeats after the open catch marks failure.
+      // A queued heartbeat can run after shutdown, before the final status
+      // has drained from stdout. It must not turn process exit into a read error.
       if (kind == 2 &&
           ((_startupFailed && !_normalCloseRequested) ||
+              _heartbeatPipeClosed ||
+              (_normalCloseWritten && _code != null) ||
               _validatedState?.released == true)) {
         return;
       }
@@ -206,7 +210,14 @@ final class SupervisedWorkbenchChannel implements WorkbenchChannel {
         process.stdin.add([kind]);
         process.stdin.add(bytes);
         await process.stdin.flush();
+        if (kind == 3) _normalCloseWritten = true;
       } on SocketException catch (error, stack) {
+        if (kind == 2) {
+          // Classify the failure inside the writer, before a queued close
+          // can run. A close request alone does not prove it was delivered.
+          _heartbeatFailed(error, stack);
+          return;
+        }
         // A rejected owner can close stdin before the first business reply.
         // Revoke admission before the next queued write can reach this pipe.
         // Heartbeat and quarantine writes have separate completion rules.
@@ -346,11 +357,13 @@ final class SupervisedWorkbenchChannel implements WorkbenchChannel {
   }
 
   void _heartbeatFailed(Object error, StackTrace stack) {
-    // Windows can report a pending heartbeat write after the final status
-    // and both EOFs, but before Process.exitCode. _finish still checks all three.
-    if (error is SocketException &&
-        _normalCloseRequested &&
-        _validatedState?.released == true) {
+    // The supervisor can close its input pipe before Windows delivers its
+    // final status. Only retire outgoing heartbeats after the ordered close
+    // was flushed. Keep validating the original stdout through both EOFs.
+    // _finish still requires a bound durable release and actual zero exit.
+    if (error is SocketException && _normalCloseWritten) {
+      _heartbeatPipeClosed = true;
+      _heartbeat?.cancel();
       return;
     }
     _fail(error, stack);
