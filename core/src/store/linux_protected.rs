@@ -85,6 +85,8 @@ fn supported_content(c: &Connection) -> Result<()> {
         "retentions",
         "blob_stage_operations",
         "blob_stage_history",
+        "blob_upload_requests",
+        "blob_upload_history",
         "records",
         "sealed_segments",
         "task_evidence",
@@ -174,6 +176,8 @@ fn initialize_current(
         service_authority::create_identity(c)?;
         channel_journal::create(c)?;
         super::blob_stage::create(c)?;
+        super::blob_upload_journal::create(c)?;
+        super::changes_history::create(c)?;
         sql(c.execute_batch(read_archive_budget::INDEX))?;
         sql(c.pragma_update(None, "user_version", SCHEMA_VERSION))?;
         binding::bind(c, trust)?;
@@ -625,6 +629,79 @@ mod tests {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert!(s.card("card").is_err());
     }
+    #[test]
+    fn current_schema_matches_the_portable_initializer_including_indexes_and_triggers() {
+        fn schema(path: &Path) -> Vec<(String, String, String)> {
+            let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap();
+            let mut stmt = db
+                .prepare(
+                    "SELECT type, name, sql FROM sqlite_schema
+                     WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+                )
+                .unwrap();
+            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        }
+        let dir = directory();
+        let guarded = dir.path().join("guarded.db");
+        let portable = dir.path().join("portable.db");
+        drop(store(&guarded));
+        drop(Store::open_audited(&portable, Default::default(), true, trust()).unwrap());
+        assert_eq!(schema(&guarded), schema(&portable));
+    }
+
+    #[test]
+    fn valid_upload_history_is_preserved_and_refused_by_the_limited_store() {
+        use crate::{blob_stage::Command, blob_upload_journal::Request};
+        use sha2::{Digest, Sha256};
+
+        let dir = directory();
+        let path = dir.path().join("upload.db");
+        let mut portable = Store::open_adapter(
+            &path,
+            Default::default(),
+            true,
+            None,
+            true,
+            Some(trust()),
+            super::super::AuthorityProfile::Native,
+        )
+        .unwrap();
+        let request = Request {
+            submission: [5; 32],
+            package_id: "org.example.upload-history".into(),
+            package_digest: [12; 32],
+            registry_revision: 7,
+            nomination_ref: [13; 32],
+            command: Command {
+                owner_domain: [14; 32],
+                operation_id: "upload".into(),
+                byte_length: 5,
+                sha256: Sha256::digest(b"value").into(),
+            },
+            handler: "upload".into(),
+            input_sha256: Sha256::digest(b"input").into(),
+            binding_sha256: [15; 32],
+        };
+        portable
+            .reserve_blob_upload_local_authorized(&request, 1, || Ok(()))
+            .unwrap();
+        portable.integrity_check().unwrap();
+        drop(portable);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(matches!(
+            ProtectedStoreSlice::open_synthetic(&path, Default::default(), false, trust()),
+            Err(Error::Invalid(
+                "protected Store slice persisted feature unavailable"
+            ))
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
     #[test]
     fn guarded_fresh_init_real_card_and_ack_match_portable_bytes_and_reopen() {
         let dir = directory();
