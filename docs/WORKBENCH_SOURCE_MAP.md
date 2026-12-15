@@ -12,6 +12,7 @@
 | 编辑器 | `lib/editor/` 按会话、字段、草稿操作、恢复和独立窗口组织。 |
 | 插件管理 | `lib/plugins/plugin_library.dart` 组合页面。同名目录处理目录查询、条目、权限、包操作和工具。 |
 | 原生通信 | `lib/plugins/workbench_native.dart` 组装 RustWorkbench。同名目录的 `transport.dart` 持有通道和请求队列，其他文件按能力实现接口。 |
+| 草稿协议 | `lib/plugins/editor_draft_codec.dart` 保留公开编解码接口。同名目录中的 `validation.dart` 校验长度和身份，`request.dart` 编解码请求，`handoff.dart` 和 `proposals.dart` 处理交接。读取结果时从 `envelope.dart` 进入记录、谱系与归档解码。 |
 
 这些 Dart 子文件通过 `part` 共享所属库的私有声明。外部调用者继续导入原库入口。与生命周期或动态调用相关的方法保留在对象上，扩展负责具体的界面操作。
 
@@ -23,8 +24,25 @@
 | 代理任务 | `workbench_host/src/agent_tasks/worker.rs` 持有执行线程和资源，`worker/scheduler.rs` 管理调度器租约、退出确认和待回收记录。 |
 | 插件 I/O | `plugin_runtime/src/io_jobs.rs` 定义公共接口。子目录的 `admission.rs` 接收任务，`worker_loop.rs` 串行处理队列，`execution.rs` 执行任务，`report.rs` 处理结果。 |
 | Windows 文件操作 | `plugin_runtime/src/io_jobs/mutation_commands.rs` 定义会话和上限。同名目录拆分目标选择、预算、批准、暂存、提交、执行和历史查询。 |
+| 草稿传输 | `workbench_host/src/editor_draft_api.rs` 保留动作分派与契约摘要。子目录的 `requests.rs` 读取请求，`replies.rs` 构造响应，`transfer.rs` 绑定上传与下载。调整报文时同时检查 Dart 编解码和宿主测试。 |
+| 插件通道 | `plugin_runtime/src/channel.rs` 持有队列和通道生命周期。子目录的 `producer.rs` 处理生产端背压和确认，`dispatch.rs` 处理每次请求，`invocation.rs` 管理等待和任务结束。 |
+| 数据库 | `core/src/store.rs` 声明版本并提供卡片操作。`store/connection.rs` 负责准入、按版本迁移与连接初始化，`store/integrity.rs` 检查同一快照的记录和审计绑定。调整迁移时同步检查 `tool/inspect_build_inventory.py`。 |
+| 证据分块 | `core/src/store/evidence_chunks.rs` 是读写入口。子目录的 `pipeline.rs` 和 `reuse.rs` 实现并行验证与事务内复用，`parallel_tests.rs` 检查错误顺序与工作线程收尾。 |
+| Linux 存储 | `core/src/linux_storage/sqlite_vfs.rs` 持有受保护的连接。子目录按注册、描述符、文件回调和 SQL 授权拆分。受限存储 `core/src/store/linux_protected.rs` 只支持部分操作。 |
+| Linux 控制器测试 | `linux/native_supervisor/src/controller_transport.rs` 管理启动通道，`controller_transport/frames.rs` 负责帧读写。`guardian_fixture/` 中的 `wire.rs` 传递消息和描述符，`witness.rs` 核对退出与输出回收。 |
+| Windows 子进程 | `native_pipe_win_001/src/job_process.rs` 保留启动接口。子目录的 `environment.rs` 处理环境，`stdio.rs` 创建管道，`native.rs` 封装系统调用，`owner/` 管理创建、恢复、观察和句柄回收。 |
 
 改动影响文件操作的模块时，同时检查 `tool/verify_guest_mutation_content_crash.ps1` 和 `tool/verify_guest_mutation_crash_recovery.ps1` 的源码指纹清单。运行 `python -m unittest discover -s tool/tests -p test_mutation_source_inventory.py` 可检查拆分后的文件是否都在对应清单内。
+
+## Windows 独立窗口
+
+从 `windows/runner/detached_widgets.cpp` 跟踪 Flutter 消息与窗口生命周期。子目录 `detached/` 中的 `controls.cpp` 处理控件和命中测试，`text.cpp` 统一换行与字符编码，`drawing.cpp` 提供绘制工具，`card_preview.cpp`、`editor_paint.cpp` 和 `widget_paint.cpp` 分别绘制卡片预览、编辑器和小组件。
+
+在已完成 Windows x64 Release 构建的工作目录中，单独运行原生交互测试。测试在独立桌面打开窗口并使用进程内 Flutter 消息回环，不切换当前桌面。测试程序输出在构建目录的 `native-tests` 下。
+
+```powershell
+cmake --build build/windows/x64 --config Release --target check-detached-widgets
+```
 
 ## 定向回归
 
@@ -34,6 +52,23 @@
 flutter test --no-pub test/modern_workbench_ui_test.dart test/mixed_workspace_ui_test.dart test/plugin_library_test.dart
 cargo test --locked --manifest-path workbench_host/Cargo.toml --lib
 cargo test --locked --manifest-path plugin_runtime/Cargo.toml --features packages --lib --test io_jobs --test mutation_owner
+```
+
+存储与草稿协议的定向检查可在对应工具链就绪后分别运行。
+
+```powershell
+python -m unittest discover -s tool/tests -p test_build_inventory.py
+cargo test --locked --manifest-path core/Cargo.toml --lib --tests --example plugin_package
+cargo test --locked --manifest-path workbench_host/Cargo.toml --lib editor_draft_api::
+flutter test --no-pub test/editor_draft_codec_test.dart test/editor_draft_resume_codec_test.dart test/editor_draft_handoff_codec_test.dart test/editor_draft_handoff_proposal_codec_test.dart test/editor_draft_history_codec_test.dart test/editor_archive_maintenance_codec_test.dart
+```
+
+以下首条命令在 Linux 运行。后两条在 Windows 运行，分别覆盖默认配置和会话验收功能。
+
+```text
+cargo test --locked --manifest-path linux/native_supervisor/Cargo.toml
+cargo test --locked --manifest-path native_pipe_win_001/Cargo.toml
+cargo test --locked --manifest-path native_pipe_win_001/Cargo.toml --features c28-product-session-qualification
 ```
 
 Windows 预览包的构建和原生集成检查见 [README](../README.md#从源码运行)。运行原生用例前，分别将 `MORROW_WORKBENCH_HOST` 和 `MORROW_WORKBENCH_PACKAGE` 指向构建出的宿主和内置包，避免跳过依赖它们的检查。
