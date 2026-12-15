@@ -292,6 +292,41 @@ mod tests {
     use std::io::Read;
     use tokio::io::AsyncWriteExt;
 
+    use windows_sys::Win32::Foundation::{CompareObjectHandles, HANDLE};
+
+    // Handle values can be reused as soon as CloseHandle returns. Keep a
+    // separate reference to identify this pipe even if the slot is recycled.
+    struct ServerIdentity {
+        slot: HANDLE,
+        reference: OwnedHandle,
+    }
+
+    impl ServerIdentity {
+        fn capture(server: &OwnedHandle) -> Self {
+            let identity = Self {
+                slot: crate::raw(server),
+                reference: server.try_clone().expect("duplicate the test pipe handle"),
+            };
+            assert!(
+                identity.matches(),
+                "duplicate must identify the original pipe"
+            );
+            identity
+        }
+
+        fn matches(&self) -> bool {
+            // SAFETY: the reference stays owned throughout this comparison.
+            // Windows compares handles without dereferencing either as a
+            // pointer. A closed or recycled slot cannot identify this pipe.
+            unsafe { CompareObjectHandles(self.slot, crate::raw(&self.reference)) != 0 }
+        }
+
+        // Consume the duplicate before reading to EOF on the peer.
+        fn still_open(self) -> bool {
+            self.matches()
+        }
+    }
+
     #[test]
     fn real_pipe_pending_write_reaps_before_reporting_and_shutdown() {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -377,7 +412,7 @@ mod tests {
         runtime.block_on(async {
             let (server, client) =
                 crate::job_process::stdio_pipe(true).expect("create real stdio pipe");
-            let original = crate::raw(&server);
+            let original = ServerIdentity::capture(&server);
             let mut writer = JobStdin::new(server);
             let proof = writer.proof();
             let payload = vec![0x63u8; MAX_IO];
@@ -397,12 +432,7 @@ mod tests {
                 started.elapsed() < Duration::from_secs(1),
                 "stdin Drop must never wait for native completion"
             );
-            let mut flags = 0;
-            // SAFETY: this API validates either a closed handle value or the actual
-            // still-owned leaked Pipe handle; flags is writable DWORD storage.
-            let open = unsafe {
-                windows_sys::Win32::Foundation::GetHandleInformation(original, &mut flags)
-            } != 0;
+            let open = original.still_open();
             if proof.closed_and_reaped() {
                 assert!(
                     !open,
@@ -433,7 +463,7 @@ mod tests {
             .unwrap();
         runtime.block_on(async {
             let (server, client) = crate::job_process::stdio_pipe(true).unwrap();
-            let original = crate::raw(&server);
+            let original = ServerIdentity::capture(&server);
             let mut writer = JobStdin::new(server);
             let proof = writer.proof();
             assert!(!proof.finished());
@@ -462,14 +492,8 @@ mod tests {
                 proof.closed_and_reaped(),
                 "actual cancelled write must be reaped and server closed"
             );
-            let mut flags = 0;
-            // SAFETY: GetHandleInformation validates a former handle value and
-            // writes DWORD flags without dereferencing a user-owned object.
-            assert_eq!(
-                unsafe {
-                    windows_sys::Win32::Foundation::GetHandleInformation(original, &mut flags)
-                },
-                0,
+            assert!(
+                !original.still_open(),
                 "confirmed reclamation closes the actual parent handle"
             );
             let mut file = std::fs::File::from(client);
@@ -489,7 +513,7 @@ mod tests {
             .unwrap();
         runtime.block_on(async {
             let (server, client) = crate::job_process::stdio_pipe(true).unwrap();
-            let original = crate::raw(&server);
+            let original = ServerIdentity::capture(&server);
             let mut writer = JobStdin::new(server);
             let payload = vec![0x36u8; MAX_IO];
             assert!(
@@ -507,11 +531,7 @@ mod tests {
             })
             .await
             .expect("zero budget reaper must stop");
-            let mut flags = 0;
-            // SAFETY: validates the actual retained or already closed handle.
-            let open = unsafe {
-                windows_sys::Win32::Foundation::GetHandleInformation(original, &mut flags)
-            } != 0;
+            let open = original.still_open();
             assert_eq!(proof.closed_and_reaped(), !open);
             drop(client); // Never require EOF when actual Pipe remains retained.
         });
