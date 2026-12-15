@@ -147,6 +147,32 @@ class Reader:
                 raise InventoryError('Source changed during inspection: ' + name)
 
 
+def database_versions(reader: Reader) -> tuple[int, list[tuple[str, str]]]:
+    """Read the declared schema and the admission and migration code together."""
+    store = source_code(reader.text('core/src/store.rs'), 'Store')
+    one(r'^mod connection;$', store, 'Store connection module')
+    version = int(one(r'^pub const SCHEMA_VERSION: i64 = ([0-9]+);$', store,
+                      'database schema version'))
+    raw = reader.text('core/src/store/connection.rs')
+    code = source_code(raw, 'Store connection')
+    ranges = re.findall(r'!matches!\(version, ([0-9]+)\.\.=(SCHEMA_VERSION|[0-9]+)\)', code)
+    if len(ranges) != 3 or ranges[1][0] != ranges[2][0]:
+        raise InventoryError('Unsupported/ambiguous database source format')
+    if any(end not in ('SCHEMA_VERSION', str(version)) for _, end in ranges):
+        raise InventoryError('Database admission and schema versions differ')
+
+    # The master version alone cannot detect a missing intermediate migration.
+    # Check the original literal only at unmasked calls, excluding comments.
+    pattern = r'pragma_update\(None, "user_version", ([0-9]+)\)'
+    migrations = [int(m[1]) for m in re.finditer(pattern, raw)
+                  if code.startswith('pragma_update', m.start())]
+    first = int(ranges[1][0]) + 1
+    if not migrations or migrations[-1] != version or any(
+            target != expected for expected, target in enumerate(migrations, start=first)):
+        raise InventoryError('Database accepted version and migration target differ')
+    return version, [(low, str(version)) for low, _ in ranges]
+
+
 def collect(root: Path) -> dict:
     reader = Reader(root)
     pubspec = reader.text('pubspec.yaml')
@@ -176,16 +202,7 @@ def collect(root: Path) -> dict:
     accepted_abis = tuple(int(v.strip()) for v in accepted_abis.split('|'))
     if len(set(accepted_abis)) != len(accepted_abis):
         raise InventoryError('Duplicate guest ABI acceptance')
-    store = reader.text('core/src/store.rs')
-    schema_version = int(one(r'^pub const SCHEMA_VERSION: i64 = ([0-9]+);$', store, 'database schema version'))
-    raw_ranges = re.findall(r'!matches!\(version, ([0-9]+)\.\.=(SCHEMA_VERSION|[0-9]+)\)', store)
-    ranges = [(start, str(schema_version) if end == 'SCHEMA_VERSION' else end) for start, end in raw_ranges]
-    if len(ranges) != 3 or len({end for _, end in ranges}) != 1 or ranges[1] != ranges[2]:
-        raise InventoryError('Unsupported/ambiguous database source format')
-    migrations = [int(v) for v in re.findall(r'pragma_update\(None, "user_version", ([0-9]+)\)', store)]
-    database = int(ranges[1][1])
-    if not migrations or max(migrations) != database or database != schema_version:
-        raise InventoryError('Database accepted version and migration target differ')
+    database, ranges = database_versions(reader)
     mirrors = []
     for name in CONTRACTS:
         host, sdk = 'core/schemas/' + name, 'sdk/rust/contracts/' + name
@@ -329,7 +346,7 @@ def render(data: dict, git: tuple[str, str], artifacts: list, tools: list) -> st
               [(name, value, path + ' = ' + sdk) for name, value, path, sdk in data['protocols']] +
               [('accepted guest ABI (source predicate)', ', '.join(map(str, data['accepted_abis'])), 'core/src/plugin_package.rs'),
                ('frozen guest ABI (provenance)', data['frozen_abi'], 'sdk/compat/guest-v1-rc1/provenance.txt'),
-               ('database migration target (source; no user database read)', data['database'], 'core/src/store.rs')]),
+               ('database migration target (source; no user database read)', data['database'], 'core/src/store.rs + core/src/store/connection.rs')]),
         '', '## Current schema digests', '',
         'LF SHA-256 normalizes CRLF only, matching existing contract hashing. Raw SHA-256 identifies file bytes. '
         f'{len(data["mirrors"])} current host/SDK mirrors and {len(data["protocols"])} protocol versions were compared; this is not old-binary compatibility execution.', '',

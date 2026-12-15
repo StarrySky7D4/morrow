@@ -31,6 +31,7 @@ class InventoryTests(unittest.TestCase):
         self.root.mkdir()
         required = [
             "pubspec.yaml", "core/src/plugin_package.rs", "core/src/store.rs",
+            "core/src/store/connection.rs",
             "sdk/rust/src/dependency_call.rs", "sdk/rust/src/io.rs", "sdk/rust/src/service.rs", "sdk/rust/src/service_resources.rs", "sdk/rust/src/channel.rs",
             "sdk/compat/guest-v1-rc1.sha256", "android/app/build.gradle.kts",
             "lib/plugins/bootstrap_native.dart",
@@ -220,25 +221,47 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(inventory.constant("pub const VERSION: u16 = 000001;", "VERSION", "legacy fixture"), 1)
 
     def test_database_migration_and_all_acceptance_predicates_must_agree(self):
-        path = "core/src/store.rs"
+        module = "core/src/store.rs"
+        path = "core/src/store/connection.rs"
+        root = (self.root / module).read_text(encoding="utf-8")
         saved = (self.root / path).read_text(encoding="utf-8")
-        current = self.collect()["database"]
-        modifications = [
-            saved.replace(f'pragma_update(None, "user_version", {current})',
-                          f'pragma_update(None, "user_version", {current + 1})'),
-            re.sub(r'!matches!\(version, ([0-9]+)\.\.=(?:[0-9]+|SCHEMA_VERSION)\)',
-                   lambda m: f'!matches!(version, {m[1]}..={current + 1})', saved, count=1),
-            saved + f"\n!matches!(version, 4..={current})\n",
-        ]
-        modifications.append(saved.replace(f'const SCHEMA_VERSION: i64 = {current};',
-                                           f'const SCHEMA_VERSION: i64 = {current + 1};'))
-        for changed in modifications:
-            self.assertNotEqual(changed, saved)
-            with self.subTest(change=modifications.index(changed)):
-                self.write(path, changed)
-                with self.assertRaises(inventory.InventoryError):
-                    self.collect()
-        self.write(path, saved)
+        data = self.collect()
+        current = data["database"]
+        self.assertIn(module, data["reader"].files)
+        self.assertIn(path, data["reader"].files)
+        for name, original, changed in [
+            (path, saved, saved.replace(f'pragma_update(None, "user_version", {current})',
+                                        f'pragma_update(None, "user_version", {current + 1})')),
+            (path, saved, re.sub(r'!matches!\(version, ([0-9]+)\.\.=(?:[0-9]+|SCHEMA_VERSION)\)',
+                                 lambda m: f'!matches!(version, {m[1]}..={current + 1})', saved, count=1)),
+            (path, saved, saved + f"\n!matches!(version, 4..={current})\n"),
+            (module, root, root.replace(f'const SCHEMA_VERSION: i64 = {current};',
+                                        f'const SCHEMA_VERSION: i64 = {current + 1};')),
+            (module, root, root.replace("mod connection;", "// mod connection;")),
+        ]:
+            self.assertNotEqual(changed, original)
+            with self.subTest(file=name, change=hashlib.sha256(changed.encode()).hexdigest()[:8]):
+                self.write(name, changed)
+                try:
+                    with self.assertRaises(inventory.InventoryError):
+                        self.collect()
+                finally:
+                    self.write(name, original)
+
+    def test_missing_intermediate_migration_is_not_hidden_by_a_comment(self):
+        path = "core/src/store/connection.rs"
+        saved = (self.root / path).read_text(encoding="utf-8")
+        version = self.collect()["database"] - 1
+        call = f'pragma_update(None, "user_version", {version})'
+        self.assertIn(call, saved)
+        self.write(path, saved.replace(call, f"/* {call} */ something_else()"))
+        with self.assertRaises(inventory.InventoryError):
+            self.collect()
+
+    def test_missing_connection_source_fails_inventory(self):
+        (self.root / "core/src/store/connection.rs").unlink()
+        with self.assertRaises(OSError):
+            self.collect()
 
     def test_missing_source_file_fails_instead_of_skipping(self):
         (self.root / "audit/Cargo.toml").unlink()
