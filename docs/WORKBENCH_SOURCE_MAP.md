@@ -45,6 +45,23 @@
 cmake --build build/windows/x64 --config Release --target check-detached-widgets
 ```
 
+## Rust 集成测试
+
+以下测试保留原 Cargo 测试目标。入口持有共用夹具，按职责用 `include!` 引入同名子目录中的用例。精确筛选仍使用原有的测试名。新增用例时，在对应子文件中添加测试。新建分组时，在入口登记文件，并检查 `-- --list` 输出。
+
+| 测试入口 | 用例位置 |
+| --- | --- |
+| `extensions/agent-session-exec-v1-r2/tests/session.rs` | `session/` 负责写入与检查点、准入、分叉与完整性、容量、清退、代际和压缩。 |
+| `extensions/agent-session-exec-v1-r2/tests/safe_exec.rs` | `safe_exec/` 负责报告、超时与重启、领取权限、Unix 回调、核对和清退。 |
+| `plugin_runtime/tests/mutation_owner.rs` | `mutation_owner/` 负责计划发现、草稿、执行、所有权和预算、上传、取消。已有的 Wasm、故障和批准测试保留在 `support/`。 |
+
+在 Windows 上执行下列命令。第二条覆盖常规文件变更。三种语言的 9 项 Wasm 用例另用 `tool/verify_plugin_mutation_wasm.ps1` 准备插件并运行。Unix 回调在 Linux 上执行第一条命令时覆盖。
+
+```text
+cargo test --locked --manifest-path extensions/agent-session-exec-v1-r2/Cargo.toml
+cargo test --locked --release --manifest-path plugin_runtime/Cargo.toml --features packages --test mutation_owner -- --test-threads=1
+```
+
 ## 定向回归
 
 在仓库根目录、已安装并锁定依赖的环境中运行。Windows 目录选择用例使用 `D:\build_cache` 下的独立临时目录。
