@@ -1,6 +1,16 @@
 cmake_minimum_required(VERSION 3.14)
 project(runner LANGUAGES CXX)
 
+set(DETACHED_WIDGET_SOURCES
+  "detached_widgets.cpp"
+  "detached/card_preview.cpp"
+  "detached/controls.cpp"
+  "detached/drawing.cpp"
+  "detached/editor_paint.cpp"
+  "detached/text.cpp"
+  "detached/widget_paint.cpp"
+)
+
 # Define the application target. To change its name, change BINARY_NAME in the
 # top-level CMakeLists.txt, not the value here, or `flutter run` will no longer
 # work.
@@ -11,7 +21,7 @@ add_executable(${BINARY_NAME} WIN32
   "canvas_backdrop.cpp"
   "office_clipboard.cpp"
   "system_fonts.cpp"
-  "detached_widgets.cpp"
+  ${DETACHED_WIDGET_SOURCES}
   "main.cpp"
   "utils.cpp"
   "win32_window.cpp"
@@ -52,3 +62,27 @@ target_compile_definitions(morrow-document-page PRIVATE NOMINMAX)
 target_compile_options(morrow-document-page PRIVATE /utf-8 /EHsc)
 target_link_libraries(morrow-document-page PRIVATE windowsapp)
 add_dependencies(${BINARY_NAME} flutter_assemble morrow-document-page)
+
+# The native test runs on a private desktop. Keep it out of the runner bundle.
+add_executable(morrow-detached-widgets-test EXCLUDE_FROM_ALL
+  "tests/detached_widgets_test.cpp"
+  ${DETACHED_WIDGET_SOURCES}
+)
+apply_standard_settings(morrow-detached-widgets-test)
+target_compile_features(morrow-detached-widgets-test PRIVATE cxx_std_20)
+target_compile_definitions(morrow-detached-widgets-test PRIVATE NOMINMAX)
+target_compile_options(morrow-detached-widgets-test PRIVATE /utf-8)
+target_include_directories(morrow-detached-widgets-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(morrow-detached-widgets-test PRIVATE
+  flutter flutter_wrapper_app dwmapi dwrite ole32 d2d1 dxguid
+)
+set_target_properties(morrow-detached-widgets-test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/native-tests"
+)
+add_custom_target(check-detached-widgets
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+          "${FLUTTER_LIBRARY}" "$<TARGET_FILE_DIR:morrow-detached-widgets-test>"
+  COMMAND "$<TARGET_FILE:morrow-detached-widgets-test>"
+  DEPENDS morrow-detached-widgets-test
+  VERBATIM
+)
