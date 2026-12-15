@@ -1,11 +1,9 @@
 //! Native task API only; Linux intentionally retains unsupported protected maintenance.
 use super::*;
 use crate::io_tasks::{StateSlot, StoragePhase};
-use morrow_core::{
-    dispatch::HostRuntime,
-    plugin_package::{Package, catalog::Catalog, io, registry::Registry},
-    store::Store,
-};
+use morrow_core::plugin_package::{Package, catalog::Catalog, io, registry::Registry};
+#[cfg(not(target_os = "windows"))]
+use morrow_core::{dispatch::HostRuntime, store::Store};
 use morrow_plugin_runtime::{Limits, io_jobs::JobLimits, manager::Manager};
 use std::{
     io::{Seek, SeekFrom, Write},

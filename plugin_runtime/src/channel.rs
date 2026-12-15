@@ -6,7 +6,6 @@ mod invocation;
 mod producer;
 mod source;
 use crate::{
-    Fault,
     manager::{Control, ManagedInstance, Manager},
     monotonic::Instant,
 };
