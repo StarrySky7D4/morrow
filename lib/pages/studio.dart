@@ -188,6 +188,8 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
         List<Idea>
       >{};
   List<Idea>? _frameIdeas;
+  List<ScheduleCardOption>? _scheduleCards;
+  Locale? _scheduleLocale;
   List<Idea> get visibleIdeas =>
       _frameIdeas ??= applyCardOrder(_calculateVisibleIdeas());
 
@@ -283,11 +285,13 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
     'inspectorTab': inspectorTab.name,
   };
   void persist() {
+    _scheduleCards = null;
     _localViews.clear();
     widget.onSave(snapshot());
   }
 
   void _publishCardProjection() {
+    _scheduleCards = null;
     final publish = widget.onWorkspaceCardsChanged;
     if (publish == null) {
       persist();
@@ -301,6 +305,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   void didHaveMemoryPressure() {
     _localViews.clear();
     _frameCounts = null;
+    _scheduleCards = null;
     _queries.releaseCompletedViews();
     clearPluginCatalogSnapshots();
     AmbientPainter.clearCache();
@@ -352,6 +357,11 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final locale = Localizations.localeOf(context);
+    if (_scheduleLocale != locale) {
+      _scheduleLocale = locale;
+      _scheduleCards = null;
+    }
     final timer = TimerScope.of(context);
     final schedule = SchedulePreferencesScope.of(context);
     final countdown = CountdownScope.of(context);
@@ -421,6 +431,7 @@ class _StudioState extends State<Studio> with WidgetsBindingObserver {
       _draftHandoffDialogOwner = null;
       _localViews.clear();
       _frameIdeas = null;
+      _scheduleCards = null;
       _knownContentRevisions.clear();
       _pluginBusyOwner = null;
       _pendingVersioned.clear();

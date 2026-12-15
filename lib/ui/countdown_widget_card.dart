@@ -3,7 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../appearance.dart';
 import '../schedule/schedule_store.dart';
 import '../widgets_suite/countdown_store.dart';
-import 'schedule_calendar_panel.dart';
+import 'linked_card_picker.dart';
 import 'workbench_controls.dart';
 import 'workbench_strings.dart';
 
@@ -58,7 +58,10 @@ class WorkbenchCountdownCard extends StatelessWidget {
     final s = WorkbenchStrings.of(context);
     final now = (nowProvider ?? DateTime.now)();
     final items = preferences.entries;
-    final cardMap = {for (final c in cards) c.id: c};
+    final cardMap = linkedCardDetails(
+      cards,
+      items.map((item) => item.linkedCardId),
+    );
 
     final body = Padding(
       padding: embedded
@@ -403,35 +406,11 @@ Future<CountdownItem?> showCountdownDialog({
                 ],
               ),
               const SizedBox(height: 12),
-              DropdownButtonFormField<String?>(
+              LinkedCardPicker(
                 key: const ValueKey('countdown-card-picker'),
-                initialValue: selectedCardId,
-                isExpanded: true,
-                decoration: InputDecoration(labelText: s.scheduleLinkCardLabel),
-                items: [
-                  DropdownMenuItem<String?>(
-                    value: null,
-                    child: Text(s.scheduleNoLinkedCard),
-                  ),
-                  for (final card in cards)
-                    DropdownMenuItem<String?>(
-                      value: card.id,
-                      child: Row(
-                        children: [
-                          Icon(card.icon, size: 15, color: card.color),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              '[${card.categoryLabel}] ${card.title}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                ],
-                onChanged: (v) => refresh(() => selectedCardId = v),
+                cards: cards,
+                selectedId: selectedCardId,
+                onChanged: (card) => refresh(() => selectedCardId = card?.id),
               ),
               const SizedBox(height: 10),
               SwitchListTile.adaptive(

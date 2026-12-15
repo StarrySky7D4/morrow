@@ -3,7 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../appearance.dart';
 import '../widgets_suite/timer_controller.dart';
-import 'schedule_calendar_panel.dart';
+import 'linked_card_picker.dart';
 import 'workbench_controls.dart';
 import 'workbench_strings.dart';
 
@@ -95,11 +95,6 @@ class _WorkbenchTimerCardState extends State<WorkbenchTimerCard> {
     final controller = widget.controller;
     final cards = widget.cards;
     final s = WorkbenchStrings.of(context);
-    final selectedCard = controller.linkedCardId != null &&
-            cards.any((c) => c.id == controller.linkedCardId)
-        ? controller.linkedCardId
-        : null;
-
     final body = Padding(
       padding: widget.embedded
           ? const EdgeInsets.fromLTRB(12, 8, 12, 12)
@@ -510,55 +505,13 @@ class _WorkbenchTimerCardState extends State<WorkbenchTimerCard> {
             ],
           ),
           const SizedBox(height: 10),
-          DropdownButtonFormField<String?>(
+          LinkedCardPicker(
             key: const ValueKey('timer-card-picker'),
-            initialValue: selectedCard,
-            isExpanded: true,
-            style: TextStyle(fontSize: 11, color: p.ink),
-            decoration: InputDecoration(
-              isDense: true,
-              labelText: s.timerLinkCard,
-              labelStyle: TextStyle(fontSize: 10, color: p.muted),
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 10,
-                vertical: 8,
-              ),
-            ),
-            items: [
-              DropdownMenuItem<String?>(
-                value: null,
-                child: Text(
-                  s.timerNoCard,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              for (final card in cards)
-                DropdownMenuItem<String?>(
-                  value: card.id,
-                  child: Row(
-                    children: [
-                      Icon(card.icon, size: 13, color: card.color),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          '${card.title}${controller.focusMinutesForCard(card.id) > 0 ? ' (${controller.focusMinutesForCard(card.id)}m)' : ''}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-            ],
-            onChanged: (value) {
-              if (value == null) {
-                controller.bindCard(null);
-              } else {
-                final card = cards.firstWhere((c) => c.id == value);
-                controller.bindCard(card.id, label: card.title);
-              }
-            },
+            cards: cards,
+            selectedId: controller.linkedCardId,
+            focusMinutes: controller.focusMinutesForCard,
+            onChanged: (card) =>
+                controller.bindCard(card?.id, label: card?.title),
           ),
         ],
       ),

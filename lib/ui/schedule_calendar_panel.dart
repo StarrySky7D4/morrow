@@ -2,26 +2,11 @@ import 'package:material_ui/material_ui.dart';
 
 import '../appearance.dart';
 import '../schedule/schedule_store.dart';
+import 'linked_card_picker.dart';
 import 'workbench_controls.dart';
 import 'workbench_strings.dart';
 
-/// Lightweight card metadata exposed to the schedule widget and dialog.
-@immutable
-class ScheduleCardOption {
-  const ScheduleCardOption({
-    required this.id,
-    required this.title,
-    required this.categoryLabel,
-    required this.icon,
-    required this.color,
-  });
-
-  final String id;
-  final String title;
-  final String categoryLabel;
-  final IconData icon;
-  final Color color;
-}
+export 'linked_card_picker.dart' show ScheduleCardOption;
 
 class WorkbenchScheduleCard extends StatefulWidget {
   const WorkbenchScheduleCard({
@@ -148,7 +133,10 @@ class _WorkbenchScheduleCardState extends State<WorkbenchScheduleCard> {
     );
     final pendingToday = widget.preferences.pendingCountForDate(today);
     final dayEntries = widget.preferences.entriesForDate(widget.selectedDate);
-    final cardMap = {for (final card in widget.cards) card.id: card};
+    final cardMap = linkedCardDetails(
+      widget.cards,
+      dayEntries.map((entry) => entry.linkedCardId),
+    );
     final cells = _calendarGridDays(_visibleMonth);
 
     final content = Padding(
@@ -841,35 +829,11 @@ Future<ScheduleEntry?> showScheduleEntryDialog({
                 ],
               ),
               const SizedBox(height: 14),
-              DropdownButtonFormField<String?>(
+              LinkedCardPicker(
                 key: const ValueKey('schedule-card-picker'),
-                initialValue: selectedCardId,
-                isExpanded: true,
-                decoration: InputDecoration(labelText: s.scheduleLinkCardLabel),
-                items: [
-                  DropdownMenuItem<String?>(
-                    value: null,
-                    child: Text(s.scheduleNoLinkedCard),
-                  ),
-                  for (final card in cards)
-                    DropdownMenuItem<String?>(
-                      value: card.id,
-                      child: Row(
-                        children: [
-                          Icon(card.icon, size: 15, color: card.color),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              '[${card.categoryLabel}] ${card.title}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                ],
-                onChanged: (value) => refresh(() => selectedCardId = value),
+                cards: cards,
+                selectedId: selectedCardId,
+                onChanged: (card) => refresh(() => selectedCardId = card?.id),
               ),
               const SizedBox(height: 14),
               TextField(

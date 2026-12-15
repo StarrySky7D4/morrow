@@ -108,6 +108,9 @@ class WorkbenchStrings {
       zh ? '时间格式应为 HH:MM（如 09:30），留空为全天' : 'Use HH:MM (e.g. 09:30) or leave blank';
   String get scheduleNoteLabel => zh ? '备注（可选）' : 'Note (optional)';
   String get scheduleLinkCardLabel => zh ? '关联卡片' : 'Linked card';
+  String get linkedCardSearch =>
+      zh ? '搜索标题、分类或卡片 ID' : 'Search title, category or card ID';
+  String get linkedCardEmpty => zh ? '没有匹配的卡片' : 'No matching cards';
   String get scheduleNoLinkedCard => zh ? '不关联卡片' : 'No linked card';
   String get scheduleMissingCard => zh ? '关联卡片已移除' : 'Linked card removed';
   String get scheduleActionLinkCard => zh ? '关联到日程' : 'Link to schedule';

@@ -9,6 +9,7 @@
 | 启动和应用状态 | `lib/main.dart` 负责启动与存储回退，`lib/app/morrow_app.dart` 管理应用状态和顶层界面。 |
 | 工作区 | `lib/pages/studio.dart` 持有状态和生命周期，`workbench_layout.dart` 组合布局，`workbench_commands.dart` 处理命令。 |
 | 卡片 | `lib/content/idea.dart` 定义卡片模型。投影、视口、详情、排序、写入分别在 `lib/pages/card_*.dart`。 |
+| 卡片关联 | 日程、倒计时和计时器共用 `lib/ui/linked_card_picker.dart`。工作区在 `lib/pages/schedule_actions.dart` 生成标题、分类和 ID 等展示信息，选择器只为可见范围构建列表项。用 `test/linked_card_picker_test.dart` 检查大列表、同名选择与计时器刷新。 |
 | 编辑器 | `lib/editor/` 按会话、字段、草稿操作、恢复和独立窗口组织。 |
 | 插件管理 | `lib/plugins/plugin_library.dart` 组合页面。同名目录处理目录查询、条目、权限、包操作和工具。 |
 | 原生通信 | `lib/plugins/workbench_native.dart` 组装 RustWorkbench。同名目录的 `transport.dart` 持有通道和请求队列，其他文件按能力实现接口。 |

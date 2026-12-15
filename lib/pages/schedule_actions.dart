@@ -102,7 +102,9 @@ extension _ScheduleActions on _StudioState {
     }
   }
 
-  List<ScheduleCardOption> _scheduleCardOptions() => [
+  // Share a display snapshot across the inspector and floating widgets.
+  // Timer ticks must not rebuild the whole workspace projection.
+  List<ScheduleCardOption> _scheduleCardOptions() => _scheduleCards ??= [
     for (final idea in ideas)
       ScheduleCardOption(
         id: idea.id,
@@ -223,12 +225,14 @@ extension _ScheduleActions on _StudioState {
         Icons.timer_outlined,
       );
     }
+    final cards = _scheduleCardOptions();
     final card = ListenableBuilder(
       listenable: timer,
       builder: (context, _) => WorkbenchTimerCard(
+        key: ValueKey((timer, widget.workbench, widget.libraryDirectory)),
         palette: p,
         controller: timer,
-        cards: _scheduleCardOptions(),
+        cards: cards,
         embedded: embedded,
         onFloat: embedded ? null : () => _openFloatingWidget('timer'),
         onDetach: embedded || !_detachedBridge.supportedPlatform
@@ -250,12 +254,13 @@ extension _ScheduleActions on _StudioState {
         Icons.hourglass_bottom_rounded,
       );
     }
+    final cards = _scheduleCardOptions();
     final card = ListenableBuilder(
       listenable: prefs,
       builder: (context, _) => WorkbenchCountdownCard(
         palette: p,
         preferences: prefs,
-        cards: _scheduleCardOptions(),
+        cards: cards,
         embedded: embedded,
         onCreate: () => _createOrEditCountdown(),
         onEdit: (item) => _createOrEditCountdown(item: item),
@@ -309,12 +314,13 @@ extension _ScheduleActions on _StudioState {
         Icons.calendar_month_rounded,
       );
     }
+    final cards = _scheduleCardOptions();
     final card = ListenableBuilder(
       listenable: prefs,
       builder: (context, _) => WorkbenchScheduleCard(
         palette: p,
         preferences: prefs,
-        cards: _scheduleCardOptions(),
+        cards: cards,
         selectedDate: _selectedScheduleDate,
         embedded: embedded,
         onSelectDate: (date) => refreshPage(
