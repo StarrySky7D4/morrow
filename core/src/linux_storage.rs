@@ -21,7 +21,6 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-#[path = "linux_sqlite_vfs.rs"]
 mod sqlite_vfs;
 pub use sqlite_vfs::{GuardedSqliteConnection, GuardedSqliteTransaction};
 pub(crate) use sqlite_vfs::{GuardedStoreOutcome, StoreObjectGuard};
