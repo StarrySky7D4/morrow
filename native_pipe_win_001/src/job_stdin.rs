@@ -291,7 +291,6 @@ mod tests {
     use super::*;
     use std::io::Read;
     use tokio::io::AsyncWriteExt;
-
     use windows_sys::Win32::Foundation::{CompareObjectHandles, HANDLE};
 
     // Handle values can be reused as soon as CloseHandle returns. Keep a
@@ -325,6 +324,16 @@ mod tests {
         fn still_open(self) -> bool {
             self.matches()
         }
+    }
+
+    #[test]
+    fn a_live_handle_to_another_pipe_is_not_the_original_server() {
+        let (server, _client) = crate::job_process::stdio_pipe(true).unwrap();
+        let (other, _other_client) = crate::job_process::stdio_pipe(true).unwrap();
+        let mut identity = ServerIdentity::capture(&server);
+        // Model slot reuse deterministically without relying on allocation order.
+        identity.slot = crate::raw(&other);
+        assert!(!identity.still_open());
     }
 
     #[test]
