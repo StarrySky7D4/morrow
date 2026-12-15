@@ -8,8 +8,10 @@ import re
 import subprocess
 
 
-PROFILE_CHECK = (Path(__file__).resolve().parents[1] /
-                 'build/workbench-host/release/examples/verify_editor_profile.exe')
+# The audit example uses a different Cargo feature graph from the production
+# workbench. Never let it invalidate the host while pinning a UI run.
+PROFILE_TARGET = Path(__file__).resolve().parents[1] / 'build/editor-profile-checker'
+PROFILE_CHECK = PROFILE_TARGET / 'release/examples/verify_editor_profile.exe'
 
 
 _PAIR = (('opened', 'store'), ('released', 'store'))

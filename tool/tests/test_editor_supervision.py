@@ -18,6 +18,13 @@ ARTIFACTS = {name: {'sha256': hashlib.sha256(name.encode()).hexdigest()}
 
 
 class EditorSupervisionTests(unittest.TestCase):
+    def test_profile_verifier_uses_a_separate_cargo_target(self):
+        build = Path(__file__).resolve().parents[2] / 'build'
+        self.assertEqual(supervision.PROFILE_TARGET.parent, build)
+        self.assertNotEqual(supervision.PROFILE_TARGET, build / 'workbench-host')
+        self.assertEqual(supervision.PROFILE_CHECK,
+                         supervision.PROFILE_TARGET / 'release/examples/verify_editor_profile.exe')
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

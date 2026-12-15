@@ -112,7 +112,7 @@ def main() -> int:
     if args.supervised and args.scenario in ('retirement', 'diskfull'):
         parser.error('This fault fixture requires its original direct transport')
     if args.supervised:
-        from editor_supervision import PROFILE_CHECK, verify_phase
+        from editor_supervision import PROFILE_CHECK, PROFILE_TARGET, verify_phase
     if os.name != 'nt':
         parser.error('Requires actual Windows application execution')
     flutter = shutil.which('flutter.bat') or shutil.which('flutter')
@@ -218,7 +218,7 @@ def main() -> int:
             with (output/'profile-build.log').open('xb') as log:
                 subprocess.run(['cargo', 'build', '--locked', '--offline', '--release',
                                 '--manifest-path', 'audit/Cargo.toml', '--target-dir',
-                                'build/workbench-host', '--example', 'verify_editor_profile'],
+                                str(PROFILE_TARGET), '--example', 'verify_editor_profile'],
                                cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT,
                                check=True)
             checker = pin(PROFILE_CHECK)
