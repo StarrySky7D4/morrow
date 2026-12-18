@@ -1,9 +1,11 @@
 import 'package:material_ui/material_ui.dart';
+
 import 'host_notices.dart';
 import 'legacy_library_location.dart';
 import 'workbench_supervision.dart';
 import 'workbench_owner_management.dart';
 import 'session_coordinator.dart';
+
 import 'package:morrow_i18n/morrow_i18n.dart';
 
 String workbenchFailureMessage(
@@ -78,7 +80,7 @@ class _WorkbenchRecoveryState extends State<WorkbenchRecovery> {
         (widget.onChooseLibrary == null)) {
       _folderProblem = null;
     }
-    if (oldWidget.session != widget.session) {
+    if (!identical(oldWidget.session, widget.session)) {
       oldWidget.session?.removeListener(_sessionChanged);
       widget.session?.addListener(_sessionChanged);
       _ownerPreview = null;
@@ -93,11 +95,16 @@ class _WorkbenchRecoveryState extends State<WorkbenchRecovery> {
       setState(() {
         if (_previewGeneration != null &&
             _previewGeneration != widget.session?.generation) {
+          // A successful manual reopen also advances the generation.
+          // Warn only if an outstanding preview was invalidated.
+          if (_ownerPreview != null) {
+            _error = const WorkbenchOwnerManagementUnconfirmed(
+              'stale_owner_preview',
+            );
+          }
+          _previewGeneration = null;
           _ownerPreview = null;
           _resourceRecovered = false;
-          _error = const WorkbenchOwnerManagementUnconfirmed(
-            'stale_owner_preview',
-          );
         }
       });
     }
@@ -108,6 +115,12 @@ class _WorkbenchRecoveryState extends State<WorkbenchRecovery> {
     widget.session?.removeListener(_sessionChanged);
     super.dispose();
   }
+
+  bool get _showInitialMessage =>
+      !_resourceRecovered ||
+      widget.failure is! WorkbenchSupervisionUnconfirmed ||
+      widget.message != null ||
+      widget.onChooseLibrary != null;
 
   bool get _blocked => _busy || !(widget.session?.mayRecover ?? true);
   bool _busy = false;
@@ -122,6 +135,10 @@ class _WorkbenchRecoveryState extends State<WorkbenchRecovery> {
   LibraryFolderProblem? _folderProblem;
   String _words(BuildContext context, String zh, String en) =>
       L10n.of(context).localeName.startsWith('zh') ? zh : en;
+  bool _sameSession(SessionCoordinator? session, int? generation) =>
+      identical(session, widget.session) &&
+      generation == widget.session?.generation;
+
   Future<void> _previewOwner() async {
     if (_busy) return;
     setState(() {
@@ -134,20 +151,23 @@ class _WorkbenchRecoveryState extends State<WorkbenchRecovery> {
     try {
       final preview = await widget.onPreviewOwner!();
       if (mounted) {
-        if (!identical(session, widget.session) ||
-            generation != widget.session?.generation) {
+        if (!_sameSession(session, generation)) return;
+        final confirmed = preview.confirmedRecovery != null;
+        if (confirmed && session?.owner != null) {
           throw const WorkbenchOwnerManagementUnconfirmed(
-            'stale_owner_preview',
+            'recovery_result_unconfirmed',
           );
         }
         setState(() {
-          _ownerPreview = preview;
+          _ownerPreview = confirmed ? null : preview;
           _previewGeneration = generation;
-          _resourceRecovered = preview.confirmedRecovery != null;
+          _resourceRecovered = confirmed;
         });
       }
     } catch (e) {
-      if (mounted) setState(() => _error = e);
+      if (mounted && _sameSession(session, generation)) {
+        setState(() => _error = e);
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -208,8 +228,7 @@ class _WorkbenchRecoveryState extends State<WorkbenchRecovery> {
       setState(() => _busy = false);
       return;
     }
-    if (!identical(session, widget.session) ||
-        generation != widget.session?.generation ||
+    if (!_sameSession(session, generation) ||
         !identical(preview, _ownerPreview) ||
         !_transportEnded) {
       setState(() {
@@ -227,14 +246,21 @@ class _WorkbenchRecoveryState extends State<WorkbenchRecovery> {
     });
     try {
       final result = await widget.onRecoverOwner!(preview!);
-      if (mounted) {
+      // The caller can replace the coordinator while the native receipt
+      // is in flight, including with another session at the same generation.
+      if (mounted && _sameSession(session, generation)) {
+        if (!result.hasOriginalResourceProof || session?.owner != null) {
+          throw const WorkbenchOwnerManagementUnconfirmed(
+            'recovery_result_unconfirmed',
+          );
+        }
         setState(() {
-          _resourceRecovered = result.recovered;
+          _resourceRecovered = true;
           _ownerPreview = null;
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && _sameSession(session, generation)) {
         setState(() {
           _error = e;
           _ownerPreview = null;
@@ -270,11 +296,6 @@ class _WorkbenchRecoveryState extends State<WorkbenchRecovery> {
       context,
       '当前程序或插件与原始证明不一致，拒绝恢复。',
       'Current executable or plugin artifacts differ from the original proof. Recovery is refused.',
-    ),
-    'already_resource_recovered' => _words(
-      context,
-      '资源恢复已确认；原操作结果仍未知。关闭此窗口后可以手动重新打开。',
-      'Resource recovery is already confirmed; outcomes remain Unknown. Select Retry to open a new session.',
     ),
     'ui_transport_still_live' => _words(
       context,
@@ -393,20 +414,22 @@ class _WorkbenchRecoveryState extends State<WorkbenchRecovery> {
                             ),
                             const SizedBox(height: 12),
                           ],
-                          Text(
-                            widget.onChooseLibrary != null
-                                ? _words(
-                                    context,
-                                    '默认卡库来自早期版本。要继续使用原卡片，请选择已完成迁移的副本。也可以选择独立卡库或空文件夹开始使用。',
-                                    'Your default library was created by an earlier version. Choose a migrated copy to use its cards, or select a separate library or an empty folder.',
-                                  )
-                                : widget.message ??
-                                      workbenchFailureMessage(
-                                        widget.failure ?? StateError('startup'),
-                                        localization: l,
-                                      ),
-                            style: const TextStyle(height: 1.6),
-                          ),
+                          if (_showInitialMessage)
+                            Text(
+                              widget.onChooseLibrary != null
+                                  ? _words(
+                                      context,
+                                      '默认卡库来自早期版本。要继续使用原卡片，请选择已完成迁移的副本。也可以选择独立卡库或空文件夹开始使用。',
+                                      'Your default library was created by an earlier version. Choose a migrated copy to use its cards, or select a separate library or an empty folder.',
+                                    )
+                                  : widget.message ??
+                                        workbenchFailureMessage(
+                                          widget.failure ??
+                                              StateError('startup'),
+                                          localization: l,
+                                        ),
+                              style: const TextStyle(height: 1.6),
+                            ),
                           if (widget.onRestoreSnapshot != null) ...[
                             const SizedBox(height: 12),
                             Text(
@@ -451,8 +474,7 @@ class _WorkbenchRecoveryState extends State<WorkbenchRecovery> {
                             ),
                             if (_ownerPreview case final preview?) ...[
                               Text(_ownerReason(context, preview.reason)),
-                              if ((preview.eligible || _resourceRecovered) &&
-                                  !_transportEnded)
+                              if (preview.eligible && !_transportEnded)
                                 Text(
                                   _ownerReason(
                                     context,
@@ -479,8 +501,8 @@ class _WorkbenchRecoveryState extends State<WorkbenchRecovery> {
                               Text(
                                 _words(
                                   context,
-                                  '资源恢复已确认，原操作结果仍未知。点击重试以打开新会话。',
-                                  'Resource recovery is confirmed; original outcomes remain Unknown. Select Retry to open a new session.',
+                                  '资源恢复已确认，原操作结果仍未知。选择“${l.recoveryRetry}”以打开新会话。',
+                                  'Resource recovery is confirmed. The original outcomes remain Unknown. Select “${l.recoveryRetry}” to open a new session.',
                                 ),
                               ),
                           ],
@@ -512,8 +534,7 @@ class _WorkbenchRecoveryState extends State<WorkbenchRecovery> {
                               _error is WorkbenchOwnerManagementUnconfirmed
                                   ? _ownerReason(
                                       context,
-                                      (_error
-                                              as WorkbenchOwnerManagementUnconfirmed)
+                                      (_error as WorkbenchOwnerManagementUnconfirmed)
                                           .reason,
                                     )
                                   : workbenchFailureMessage(

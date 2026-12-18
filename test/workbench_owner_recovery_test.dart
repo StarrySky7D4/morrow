@@ -127,6 +127,7 @@ void main() {
         WorkbenchRecovery(
           locale: const Locale('en'),
           session: session,
+          failure: const WorkbenchSupervisionUnconfirmed('missing shutdown'),
           onPreviewOwner: () async {
             checks++;
             if (checks == 1) return preview();
@@ -181,15 +182,21 @@ void main() {
       expect(session.exitCode, isNull);
       expect(session.transportExitCode, 2);
       expect(session.closeError, isNotNull);
+      expect(find.textContaining('library owner is retained'), findsNothing);
       expect(
-        find.textContaining('Select Retry to open a new session'),
-        findsNWidgets(2),
+        find.textContaining('original outcomes remain Unknown'),
+        findsOneWidget,
       );
       await t.ensureVisible(find.byKey(const ValueKey('retry-workbench')));
       await t.tap(find.byKey(const ValueKey('retry-workbench')));
       await t.pumpAndSettle();
       expect(retries, 1);
       expect(session.generation, epoch + 1);
+      expect(find.textContaining('preview is stale'), findsNothing);
+      expect(
+        find.textContaining('original outcomes remain Unknown'),
+        findsNothing,
+      );
       expect(session.owner, same(newOwner));
       expect(session.mayRecover, isFalse);
       expect(
@@ -458,6 +465,7 @@ void main() {
         WorkbenchRecovery(
           locale: const Locale('en'),
           session: session,
+          failure: const WorkbenchSupervisionUnconfirmed('missing shutdown'),
           onRetry: () async {
             retries++;
           },
@@ -493,6 +501,7 @@ void main() {
       await t.pumpAndSettle();
       expect(repairs, 1);
       expect(retries, 0);
+      expect(find.textContaining('library owner is retained'), findsNothing);
       expect(
         find.textContaining('original outcomes remain Unknown'),
         findsOneWidget,
@@ -503,6 +512,128 @@ void main() {
       expect(retries, 1);
     },
   );
+  for (final fails in [false, true]) {
+    testWidgets(
+      'late recovery cannot change a replacement session (fails=$fails)',
+      (t) async {
+        final old = await failedSession(t);
+        final current = await failedSession(t);
+        final pending = Completer<WorkbenchOwnerRecovery>();
+        var calls = 0;
+        WorkbenchRecovery page(SessionCoordinator session) => WorkbenchRecovery(
+          locale: const Locale('en'),
+          session: session,
+          failure: const WorkbenchSupervisionUnconfirmed('prior session'),
+          onRetry: () async => fail('no automatic retry'),
+          onPreviewOwner: () async => preview(),
+          onRecoverOwner: (_) {
+            calls++;
+            return pending.future;
+          },
+        );
+        await t.pumpWidget(page(old));
+        await t.pumpAndSettle();
+        expect(
+          find.textContaining('library owner is retained'),
+          findsOneWidget,
+        );
+        await t.tap(find.byKey(const ValueKey('preview-owner-recovery')));
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const ValueKey('recover-owner')));
+        await t.pumpAndSettle();
+        await t.tap(find.byType(Checkbox));
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const ValueKey('confirm-owner-recovery')));
+        await t.pump(const Duration(milliseconds: 450));
+        await t.pump();
+        expect(calls, 1);
+        await t.pumpWidget(page(current));
+        if (fails) {
+          pending.completeError(
+            const WorkbenchOwnerManagementUnconfirmed(
+              'recovery_result_unconfirmed',
+            ),
+          );
+        } else {
+          pending.complete(recovered());
+        }
+        await t.pumpAndSettle();
+        expect(
+          find.textContaining('library owner is retained'),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('original outcomes remain Unknown'),
+          findsNothing,
+        );
+        expect(
+          find.textContaining('commit or output is unconfirmed'),
+          findsNothing,
+        );
+        expect(current.mayRecover, isFalse);
+        expect(
+          t
+              .widget<FilledButton>(
+                find.byKey(const ValueKey('retry-workbench')),
+              )
+              .onPressed,
+          isNull,
+        );
+      },
+    );
+  }
+
+  testWidgets(
+    'a read-back cannot claim release while the current owner remains',
+    (t) async {
+      final session = await failedSession(t);
+      await t.pumpWidget(
+        WorkbenchRecovery(
+          locale: const Locale('en'),
+          session: session,
+          failure: const WorkbenchSupervisionUnconfirmed('unknown'),
+          onRetry: () async => fail('no automatic retry'),
+          onPreviewOwner: () async => confirmedPreview(),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('preview-owner-recovery')));
+      await t.pumpAndSettle();
+      expect(session.owner, isNotNull);
+      expect(find.textContaining('library owner is retained'), findsOneWidget);
+      expect(
+        find.textContaining('commit or output is unconfirmed'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('original outcomes remain Unknown'),
+        findsNothing,
+      );
+    },
+  );
+
+  testWidgets('resource confirmation keeps unrelated library errors visible', (
+    t,
+  ) async {
+    await t.pumpWidget(
+      WorkbenchRecovery(
+        locale: const Locale('en'),
+        failure: StateError('Morrow workbench host: library not found'),
+        onRetry: () async => fail('no automatic retry'),
+        onPreviewOwner: () async => confirmedPreview(),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('preview-owner-recovery')));
+    await t.pumpAndSettle();
+    expect(find.text('library not found'), findsOneWidget);
+    expect(
+      find.textContaining('original outcomes remain Unknown'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('“Try again”'), findsOneWidget);
+  });
+
   testWidgets('missing proof shows diagnostic and has no recover action', (
     t,
   ) async {
