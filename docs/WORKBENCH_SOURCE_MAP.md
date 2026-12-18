@@ -7,6 +7,8 @@
 | 修改范围 | 入口及职责 |
 | --- | --- |
 | 启动和应用状态 | `lib/main.dart` 负责启动与存储回退，`lib/app/morrow_app.dart` 管理应用状态和顶层界面。 |
+| 异常退出和重开 | `lib/plugins/session_coordinator.dart` 跟踪当前会话和进程退出。`workbench_owner_management.dart` 核对原始回收证明。`workbench_recovery.dart` 处理检查、确认和手动重开。资源回收不改变业务操作的结果。 |
+| 草稿显示 | `lib/editor/new_idea_dialog.dart` 负责编辑和只读预览。分类和阶段显示名来自 `lib/plugins/workbench_labels.dart`。保留存储值和用户自定义名称。 |
 | 工作区 | `lib/pages/studio.dart` 持有状态和生命周期，`workbench_layout.dart` 组合布局，`workbench_commands.dart` 处理命令。 |
 | 卡片 | `lib/content/idea.dart` 定义卡片模型。投影、视口、详情、排序、写入分别在 `lib/pages/card_*.dart`。 |
 | 卡片关联 | 日程、倒计时和计时器共用 `lib/ui/linked_card_picker.dart`。工作区在 `lib/pages/schedule_actions.dart` 生成标题、分类和 ID 等展示信息，选择器只为可见范围构建列表项。用 `test/linked_card_picker_test.dart` 检查大列表、同名选择与计时器刷新。 |
@@ -78,6 +80,7 @@ cargo test --locked --manifest-path plugin_runtime/Cargo.toml --features package
 python -m unittest discover -s tool/tests -p test_build_inventory.py
 cargo test --locked --manifest-path core/Cargo.toml --lib --tests --example plugin_package
 cargo test --locked --manifest-path workbench_host/Cargo.toml --lib editor_draft_api::
+flutter test --no-pub test/workbench_owner_recovery_test.dart test/workbench_recovery_test.dart test/editor_draft_resume_action_test.dart
 flutter test --no-pub test/editor_draft_codec_test.dart test/editor_draft_resume_codec_test.dart test/editor_draft_handoff_codec_test.dart test/editor_draft_handoff_proposal_codec_test.dart test/editor_draft_history_codec_test.dart test/editor_archive_maintenance_codec_test.dart
 ```
 
