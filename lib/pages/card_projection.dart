@@ -7,14 +7,7 @@ extension _CardProjection on _StudioState {
     '实验' => l.mainCategoryExperiment,
     _ => value,
   };
-  String stageLabel(String value) {
-    for (final stage in WorkbenchStage.values) {
-      if (WorkbenchV1.stage(stage) == value) {
-        return workbenchLabels.filter(StageFilter(stage));
-      }
-    }
-    return value;
-  }
+  String stageLabel(String value) => workbenchLabels.stageLabel(value);
 
   String timeLabel(String value) => switch (value) {
     '刚刚' => l.mainJustNow,

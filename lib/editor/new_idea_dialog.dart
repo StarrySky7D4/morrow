@@ -328,6 +328,7 @@ class _NewIdeaDialogState extends State<NewIdeaDialog> {
   @override
   Widget build(BuildContext context) {
     final s = WorkbenchStrings.of(context);
+    final labels = WorkbenchLabelsScope.of(context);
     final canDetach = !_readOnly && widget.onDetachToNative != null;
     return WindowsEditorShortcuts(
       child: PopScope(
@@ -448,7 +449,8 @@ class _NewIdeaDialogState extends State<NewIdeaDialog> {
                     const SizedBox(height: 14),
                     if (_readOnly)
                       SelectableText(
-                        '${l.mainCategoryPrompt}: $category\n${l.mainTaskStagePrompt}: $stage',
+                        '${l.mainCategoryPrompt}: ${labels.folderLabel(category)}\n'
+                        '${l.mainTaskStagePrompt}: ${labels.stageLabel(stage)}',
                       ),
                     if (_baseline?.versioned == null && !_readOnly)
                       DropdownButtonFormField<String>(
@@ -461,13 +463,7 @@ class _NewIdeaDialogState extends State<NewIdeaDialog> {
                             .map(
                               (s) => DropdownMenuItem(
                                 value: s,
-                                child: Text(
-                                  s == '灵感'
-                                      ? l.mainPageInbox
-                                      : s == '进行中'
-                                      ? l.mainPageProjects
-                                      : l.mainPageLaboratory,
-                                ),
+                                child: Text(labels.folderLabel(s)),
                               ),
                             )
                             .toList(),

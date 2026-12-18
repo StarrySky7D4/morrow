@@ -21,6 +21,8 @@ EditorDraftWriteRequest _request(
   String save,
   String commit, {
   String card = 'card',
+  String category = '灵感',
+  String stage = '待整理',
 }) => EditorDraftWriteRequest(
   cardId: card,
   draftId: draft,
@@ -30,21 +32,29 @@ EditorDraftWriteRequest _request(
   sourceRevision: BigInt.one,
   predecessorOperation: '',
   predecessorDigest: const [],
-  values: const EditorDraftValues(
+  values: EditorDraftValues(
     title: _empty,
     description: _empty,
     hypothesis: _empty,
     conclusion: _empty,
     todos: _empty,
-    category: '灵感',
-    stage: '待整理',
+    category: category,
+    stage: stage,
   ),
   assets: const [],
 );
 
-final _review = EditorDraftReview(
+final _review = _saved('灵感', '待整理');
+
+EditorDraftReview _saved(String category, String stage) => EditorDraftReview(
   record: EditorDraftRecord(
-    request: _request('parent', 'save', 'business'),
+    request: _request(
+      'parent',
+      'save',
+      'business',
+      category: category,
+      stage: stage,
+    ),
     generation: BigInt.one,
     currentGeneration: BigInt.one,
     active: true,
@@ -139,6 +149,53 @@ void main() {
       }
     },
   );
+
+  testWidgets('draft review shows editor labels and preserves raw metadata', (
+    tester,
+  ) async {
+    for (final (category, stage) in [
+      ('灵感', '待整理'),
+      ('进行中', '推进中'),
+      ('实验', '待验证'),
+      ('Custom folder', 'Unlisted stage'),
+    ]) {
+      final review = _saved(category, stage);
+      for (final locale in [const Locale('en'), const Locale('zh')]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            locale: locale,
+            supportedLocales: AppLocalizations.supportedLocales,
+            localizationsDelegates: const [
+              AppLocalizations.delegate,
+              ...GlobalMaterialLocalizations.delegates,
+            ],
+            home: Scaffold(
+              body: NewIdeaDialog(key: ObjectKey(review), savedDraft: review),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final l = AppLocalizations.of(
+          tester.element(find.byType(NewIdeaDialog)),
+        )!;
+        final (folder, status) = switch (category) {
+          '灵感' => (l.mainPageInbox, l.mainStageUnsorted),
+          '进行中' => (l.mainPageProjects, l.mainStageActive),
+          '实验' => (l.mainPageLaboratory, l.mainStageUnverified),
+          _ => (category, stage),
+        };
+        expect(
+          find.text(
+            '${l.mainCategoryPrompt}: $folder\n${l.mainTaskStagePrompt}: $status',
+          ),
+          findsOneWidget,
+        );
+        final values = review.record.request.values;
+        expect((values.category, values.stage), (category, stage));
+        expect(find.byKey(const ValueKey('idea-save')), findsNothing);
+      }
+    }
+  });
 
   testWidgets('an inspection offers review and keeps business save hidden', (
     tester,

@@ -1,5 +1,6 @@
 import 'package:morrow_i18n/morrow_i18n.dart';
 import 'package:flutter/widgets.dart';
+
 import 'workbench_ids.dart';
 
 /// Presentation-only labels. This scope permits label changes without changing
@@ -26,6 +27,24 @@ class WorkbenchLabels {
         WorkbenchPage.laboratory => l.mainPageLaboratory,
         WorkbenchPage.favorites => l.mainPageFavorites,
       };
+  // Stored card and draft values remain v1 tokens. Unknown values are
+  // user content and must survive a locale change verbatim.
+  String folderLabel(String category) => switch (category) {
+    '灵感' => page(WorkbenchPage.inbox),
+    '进行中' => page(WorkbenchPage.projects),
+    '实验' => page(WorkbenchPage.laboratory),
+    _ => category,
+  };
+
+  String stageLabel(String value) {
+    for (final stage in WorkbenchStage.values) {
+      if (WorkbenchV1.stage(stage) == value) {
+        return filter(StageFilter(stage));
+      }
+    }
+    return value;
+  }
+
   String sort(WorkbenchSort value) =>
       sorts[value] ??
       switch (value) {
