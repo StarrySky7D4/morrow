@@ -43,8 +43,16 @@ fn real() -> Command {
 }
 fn helper(root: &std::path::Path, mode: &str) -> Command {
     let mut command = Command::new(std::env::current_exe().unwrap());
+    // The reader rejects the libtest header after four bytes and closes stdout.
+    // A subsequent test-name write can fail before the child reads its offer.
+    // Terse mode keeps the malformed header but omits that second write.
     command
-        .args(["--exact", "controlled_reader_child", "--nocapture"])
+        .args([
+            "--exact",
+            "controlled_reader_child",
+            "--nocapture",
+            "--quiet",
+        ])
         .env("MORROW_READER_TEST_MODE", mode)
         .env("MORROW_READER_TEST_READY", root.join("ready"));
     command
@@ -52,10 +60,9 @@ fn helper(root: &std::path::Path, mode: &str) -> Command {
 fn ready(reader: &mut RemoteReader, path: &std::path::Path) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !path.exists() {
-        assert!(
-            reader.poll_exit().unwrap().is_none(),
-            "controlled child exited before marker"
-        );
+        if let Some(status) = reader.poll_exit().unwrap() {
+            panic!("controlled child exited before marker: {status}");
+        }
         assert!(Instant::now() < deadline, "child marker timeout");
         std::thread::sleep(Duration::from_millis(5));
     }
