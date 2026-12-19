@@ -621,6 +621,7 @@ pub fn expected_private_sddl() -> io::Result<String> {
 
 pub mod job;
 pub mod controller_lease;
+pub mod startup_qos;
 
 mod job_process;
 

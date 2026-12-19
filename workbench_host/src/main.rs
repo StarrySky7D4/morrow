@@ -215,11 +215,24 @@ fn run() -> morrow_workbench_host::Result<()> {
         None
     };
     product_gate.check()?;
-    let mut host = if managed {
-        morrow_workbench_host::Workbench::open_managed(std::path::Path::new(&database), package)?
-    } else {
-        morrow_workbench_host::Workbench::open(std::path::Path::new(&database), package)?
+    let open = || {
+        let path = std::path::Path::new(&database);
+        if managed {
+            morrow_workbench_host::Workbench::open_managed(path, package)
+        } else {
+            morrow_workbench_host::Workbench::open(path, package)
+        }
     };
+    // Apply the Windows hint to the supervised open only. Restore the original
+    // scheduling policy before attaching the product gate or serving requests.
+    #[cfg(windows)]
+    let mut host = if _supervised_watch.is_some() && expected_binding.is_some() {
+        morrow_native_pipe_win::startup_qos::with_startup_qos(open)?
+    } else {
+        open()?
+    };
+    #[cfg(not(windows))]
+    let mut host = open()?;
     host.bind_product_gate(product_gate.clone());
     #[cfg(windows)]
     if _supervised_watch.is_some() && expected_binding.is_some() {

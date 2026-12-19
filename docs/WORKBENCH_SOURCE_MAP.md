@@ -38,6 +38,7 @@
 | Linux 存储 | `core/src/linux_storage/sqlite_vfs.rs` 持有受保护的连接。子目录按注册、描述符、文件回调和 SQL 授权拆分。受限存储 `core/src/store/linux_protected.rs` 只支持部分操作。 |
 | Linux 控制器测试 | `linux/native_supervisor/src/controller_transport.rs` 管理启动通道，`controller_transport/frames.rs` 负责帧读写。`guardian_fixture/` 中的 `wire.rs` 传递消息和描述符，`witness.rs` 核对退出与输出回收。 |
 | Windows 子进程 | `native_pipe_win_001/src/job_process.rs` 保留启动接口。子目录的 `environment.rs` 处理环境，`stdio.rs` 创建管道，`native.rs` 封装系统调用，`owner/` 管理创建、恢复、观察和句柄回收。 |
+| Windows 开库 | `workbench_host/src/main.rs` 在监督与身份检查通过后调用 `native_pipe_win_001/src/startup_qos.rs`。仅在开库时确认已接通电源、节电关闭、进程和当前线程均采用自动策略后，才为当前线程请求 HighQoS。退出开库作用域时恢复自动策略。登记、后台校验线程、后续请求及完整性校验规则不变。 |
 
 改动影响文件操作的模块时，同时检查 `tool/verify_guest_mutation_content_crash.ps1` 和 `tool/verify_guest_mutation_crash_recovery.ps1` 的源码指纹清单。运行 `python -m unittest discover -s tool/tests -p test_mutation_source_inventory.py` 可检查拆分后的文件是否都在对应清单内。
 
