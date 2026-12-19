@@ -77,13 +77,26 @@ Windows 外观回归覆盖明暗控件、样式切换、弹窗和保存后重开
 flutter test --no-pub test/appearance_test.dart test/neumorphic_controls_gallery_test.dart test/ui_style_workflow_test.dart test/experimental_style_workflow_test.dart test/surface_style_transition_test.dart
 ```
 
-在仓库根目录、已安装并锁定依赖的环境中运行。Windows 目录选择用例使用 `D:\build_cache` 下的独立临时目录。
+在仓库根目录、已安装并锁定依赖的环境中运行。下列 Rust 命令只选取指定测试目标，避免无意启动需要其他输入的目录监听用例。
 
 ```powershell
 flutter test --no-pub test/modern_workbench_ui_test.dart test/mixed_workspace_ui_test.dart test/plugin_library_test.dart
 cargo test --locked --manifest-path workbench_host/Cargo.toml --lib
-cargo test --locked --manifest-path plugin_runtime/Cargo.toml --features packages --lib --test io_jobs --test mutation_owner
+cargo test --locked --manifest-path plugin_runtime/Cargo.toml --features packages --test io_jobs --test mutation_owner -- --test-threads=1
 ```
+
+### Windows 插件运行时无屏回归
+
+包含运行时库、文件事务、原生目录监听和共享读取进程。先准备好 Rust、Cap'n Proto、离线 Cargo 依赖和三个原始模块。将 `--watch-modules` 指向包含 `watch-rust.wasm`、`watch-c.wasm`、`watch-cpp.wasm` 的目录。脚本依据[原始模块清单](qualification/evidence/resume-20261105-watch/cold-watch-build.json)中的长度和 SHA-256 核对输入。清单中的旧路径无需存在。只有重编译模块且摘要不符时，保留差异，另行核对原件。
+
+```powershell
+python -B -m unittest discover -s tool -p test_verify_plugin_runtime_windows.py
+python -B tool/verify_plugin_runtime_windows.py --watch-modules 'D:\build_cache\watch-modules'
+```
+
+第二条命令为每次运行在 `D:\build_cache` 正下方新建一层临时目录。再嵌套一层会增加持有的祖先句柄，影响八个资源的替换上限测试。脚本只给子进程设置临时路径和回执路径，按单线程执行 `packages` 配置下的默认用例。请保留输出目录中的 `plan.json`、`cargo.log`、`result.json` 和分项回执。失败时脚本不会自动重试。结果不覆盖实际弹窗、显式忽略的专项用例或发布验收。
+
+### 存储与草稿
 
 存储与草稿协议的定向检查可在对应工具链就绪后分别运行。
 
