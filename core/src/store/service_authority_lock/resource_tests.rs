@@ -89,7 +89,10 @@ fn resource_epoch_capacity_is_atomic_and_dead_or_revoked_entries_are_reclaimed()
         .collect();
     let live = epochs.bind(&keys).unwrap();
     let extra = ServiceAuthorityResource::Configuration("extra".into());
-    assert_eq!(epochs.bind(&[extra.clone()]).err(), Some(Error::Limit));
+    assert_eq!(
+        epochs.bind(std::slice::from_ref(&extra)).err(),
+        Some(Error::Limit)
+    );
     assert!(live.iter().all(|v| !v.load(Ordering::Acquire)));
     epochs.revoke(&keys[0]);
     assert!(live[0].load(Ordering::Acquire));

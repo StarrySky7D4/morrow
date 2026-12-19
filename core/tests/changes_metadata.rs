@@ -319,8 +319,10 @@ fn permanent_feed_filters_before_payload_and_survives_seal() {
     .unwrap();
     s.seal_pending(&signed).unwrap();
     assert!(s.pending(0, 20).unwrap().is_empty());
-    let mut budget = ChangesBudget::default();
-    budget.page_candidates = 1;
+    let budget = ChangesBudget {
+        page_candidates: 1,
+        ..ChangesBudget::default()
+    };
     let b = batch(&s, budget).unwrap();
     assert_eq!(b.changes().len(), 2);
     assert_eq!(b.changes()[0].card_sha256, a.content_sha256);
@@ -485,8 +487,10 @@ fn bounded_candidate_pages_empty_selection_and_output_limits() {
         s.create_local(&format!("secret-op-{i}"), &card(&format!("secret-{i}")))
             .unwrap();
     }
-    let mut b = ChangesBudget::default();
-    b.page_candidates = 3;
+    let mut b = ChangesBudget {
+        page_candidates: 3,
+        ..ChangesBudget::default()
+    };
     assert!(batch(&s, b).unwrap().changes().is_empty());
     b.max_candidates = 69;
     assert!(matches!(batch(&s, b), Err(Error::Limit)));
@@ -520,19 +524,27 @@ fn compressed_commits_charge_declared_raw_and_per_page_aggregate() {
         let c = CardRecord::new(id, "text", 1, "title", vec![0; 2 * 1024 * 1024]).unwrap();
         s.create_local(&format!("create-{id}"), &c).unwrap();
     }
-    let mut b = ChangesBudget::default();
-    b.max_single_decoded_bytes = 1024 * 1024;
+    let b = ChangesBudget {
+        max_single_decoded_bytes: 1024 * 1024,
+        ..ChangesBudget::default()
+    };
     assert!(matches!(batch(&s, b), Err(Error::Limit)));
-    b = ChangesBudget::default();
-    b.max_decoded_bytes = 3 * 1024 * 1024;
+    let b = ChangesBudget {
+        max_decoded_bytes: 3 * 1024 * 1024,
+        ..ChangesBudget::default()
+    };
     assert!(matches!(batch(&s, b), Err(Error::Limit)));
-    b = ChangesBudget::default();
-    b.max_page_decoded_bytes = 3 * 1024 * 1024;
+    let mut b = ChangesBudget {
+        max_page_decoded_bytes: 3 * 1024 * 1024,
+        ..ChangesBudget::default()
+    };
     assert!(matches!(batch(&s, b), Err(Error::Limit)));
     b.page_candidates = 1;
     assert_eq!(batch(&s, b).unwrap().changes().len(), 2);
-    b = ChangesBudget::default();
-    b.max_container_bytes = 1;
+    let b = ChangesBudget {
+        max_container_bytes: 1,
+        ..ChangesBudget::default()
+    };
     assert!(matches!(batch(&s, b), Err(Error::Limit)));
 }
 #[test]
@@ -646,8 +658,10 @@ fn authority_and_original_deadline_are_checked_before_release() {
         })
         .is_err()
     );
-    let mut budget = ChangesBudget::default();
-    budget.max_duration_ms = 50;
+    let budget = ChangesBudget {
+        max_duration_ms: 50,
+        ..ChangesBudget::default()
+    };
     let b = batch(&s, budget).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(70));
     assert!(s.validate_changes_batch(&b, [7; 32], &ids()).is_err());
@@ -732,8 +746,10 @@ fn hard_budget_ceilings_and_retained_event_limit_never_truncate_success() {
     let (_d, mut s) = store();
     s.create_local("create-a", &card("a")).unwrap();
     s.set_attachments_local("next", "a", 1, &[]).unwrap();
-    let mut b = ChangesBudget::default();
-    b.max_events = 1;
+    let mut b = ChangesBudget {
+        max_events: 1,
+        ..ChangesBudget::default()
+    };
     assert!(matches!(batch(&s, b), Err(Error::Limit)));
     b.max_events = 2;
     assert_eq!(batch(&s, b).unwrap().changes().len(), 2);

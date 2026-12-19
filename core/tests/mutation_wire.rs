@@ -408,7 +408,6 @@ fn wire_header_and_result_enum_cannot_bypass_validation() {
     root.set_operation_id("mutation-test");
     root.set_deadline_ms(1_000);
     root.set_prepare_delete(());
-    drop(root);
     let bytes = serialize::write_message_to_words(&message);
     assert_eq!(Request::decode(&bytes), Err(Error::UnsupportedVersion));
 

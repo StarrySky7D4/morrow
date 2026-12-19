@@ -49,7 +49,7 @@ impl Lane {
         // enter a worker's decoder cache. The limit here applies only to the
         // outer envelope and its raw bytes. Nested package limits still apply.
         if item.bytes.len() > REUSE_LIMIT
-            || !crate::envelope::raw_length_hint(&item.bytes).is_some_and(|n| n <= REUSE_LIMIT)
+            || crate::envelope::raw_length_hint(&item.bytes).is_none_or(|n| n > REUSE_LIMIT)
         {
             let checked = item.scan(version, &mut EvidenceDecoder::default());
             self.scratch.reclaim(item.bytes);

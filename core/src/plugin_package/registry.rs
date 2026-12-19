@@ -1066,11 +1066,17 @@ mod tests {
         );
 
         let r = registry.revision();
-        registry.set_enabled("org.example.theme1", t1, true, r).unwrap();
+        registry
+            .set_enabled("org.example.theme1", t1, true, r)
+            .unwrap();
         let r = registry.revision();
-        registry.set_enabled("org.example.layout1", l1, true, r).unwrap();
+        registry
+            .set_enabled("org.example.layout1", l1, true, r)
+            .unwrap();
         let r = registry.revision();
-        registry.set_enabled("org.example.effect1", e1, true, r).unwrap();
+        registry
+            .set_enabled("org.example.effect1", e1, true, r)
+            .unwrap();
 
         assert!(registry.selection("org.example.theme1").unwrap().enabled);
         assert!(registry.selection("org.example.layout1").unwrap().enabled);
@@ -1078,7 +1084,9 @@ mod tests {
 
         // Enabling a second layout disables only layout1, leaving theme1 and effect1 enabled.
         let r = registry.revision();
-        registry.set_enabled("org.example.layout2", l2, true, r).unwrap();
+        registry
+            .set_enabled("org.example.layout2", l2, true, r)
+            .unwrap();
         assert!(registry.selection("org.example.theme1").unwrap().enabled);
         assert!(!registry.selection("org.example.layout1").unwrap().enabled);
         assert!(registry.selection("org.example.layout2").unwrap().enabled);
@@ -1086,7 +1094,9 @@ mod tests {
 
         // Enabling a second theme disables only theme1.
         let r = registry.revision();
-        registry.set_enabled("org.example.theme2", t2, true, r).unwrap();
+        registry
+            .set_enabled("org.example.theme2", t2, true, r)
+            .unwrap();
         assert!(!registry.selection("org.example.theme1").unwrap().enabled);
         assert!(registry.selection("org.example.theme2").unwrap().enabled);
         assert!(registry.selection("org.example.layout2").unwrap().enabled);
@@ -1094,7 +1104,9 @@ mod tests {
 
         // Enabling a second effect disables only effect1.
         let r = registry.revision();
-        registry.set_enabled("org.example.effect2", e2, true, r).unwrap();
+        registry
+            .set_enabled("org.example.effect2", e2, true, r)
+            .unwrap();
         assert!(registry.selection("org.example.theme2").unwrap().enabled);
         assert!(registry.selection("org.example.layout2").unwrap().enabled);
         assert!(!registry.selection("org.example.effect1").unwrap().enabled);
@@ -1113,7 +1125,10 @@ mod tests {
         let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
 
         let installed = catalog.install(&pkg).unwrap();
-        assert_eq!(installed.extension().and_then(|e| e.to_str()), Some("morrowplugin"));
+        assert_eq!(
+            installed.extension().and_then(|e| e.to_str()),
+            Some("morrowplugin")
+        );
         assert!(pkg_dir.join(format!("{hex}.morrowplugin")).is_file());
         assert!(!pkg_dir.join(format!("{hex}.mplugin")).exists());
         assert_eq!(catalog.load(digest).unwrap().digest(), digest);
