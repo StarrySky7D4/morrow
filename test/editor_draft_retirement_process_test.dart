@@ -46,6 +46,12 @@ Future<void> inject(String action, String parent) async {
       'Retirement fixture failed to $action: ${result.stdout}\n${result.stderr}',
     );
   }
+  final receipt = jsonDecode(result.stdout as String);
+  if (receipt is! Map ||
+      receipt['action'] != action ||
+      receipt['complete'] != true) {
+    throw StateError('Retirement fixture did not confirm $action');
+  }
 }
 
 String digest(EditorDraftRecord record) =>
@@ -137,10 +143,15 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
           ),
         );
         await t.runAsync(() => file.delete());
+        String? armedParent;
         final runtime = FaultDraftRuntime(
           host,
           'actual-retirement-abort',
-          beforeRetire: () => inject('arm', owner.session.draftId),
+          beforeRetire: () async {
+            final parent = owner.session.draftId;
+            await inject('arm', parent);
+            armedParent = parent;
+          },
         );
         await t.pumpWidget(
           MaterialApp(
@@ -178,6 +189,23 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
         final attempt = owner.commit!;
         expect(attempt.stage, 'retire');
         expect(attempt.finished, false);
+        // A failure in beforeRetire also leaves the commit at 'retire'. Only
+        // accept a storage failure from the original, armed host operation.
+        if (armedParent != owner.session.draftId) {
+          fail('Parent retirement trigger was not armed: ${attempt.failure}');
+        }
+        expect(attempt.failure, isA<EditorDraftHandoffProposalFailure>());
+        final failure = attempt.failure! as EditorDraftHandoffProposalFailure;
+        expect(failure.cardId, target);
+        expect(failure.parentDraftId, armedParent);
+        expect(
+          failure.childOperation,
+          attempt.proposal!.handoff.request.operation,
+        );
+        expect(failure.outcomeUnknown, true);
+        expect(failure.cause, isStateError);
+        final hostError = (failure.cause as StateError).message;
+        expect(hostError, 'Storage');
         expect(editor.saves, 1);
         expect(runtime.acknowledgements, 0);
         expect(runtime.proposals.calls, {
@@ -236,7 +264,10 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
           'parent_active': true,
           'child_active': true,
           'normal_close_accepted': false,
-          'retirement_error_type': attempt.failure.runtimeType.toString(),
+          'retirement_error_type': failure.runtimeType.toString(),
+          'armed_parent_draft_id': armedParent,
+          'actual_host_failure': hostError,
+          'retirement_outcome_unknown': failure.outcomeUnknown,
           'fault':
               'exact_parent_SQLite_UPDATE_ABORT_then_original_transport_EOF',
         });
