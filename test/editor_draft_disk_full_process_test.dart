@@ -2,6 +2,7 @@
 // formal recovery buttons and a separate native client verifying the commit.
 import 'dart:convert';
 import 'dart:io';
+
 import 'package:crypto/crypto.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,9 +11,11 @@ import 'package:morrow_studio/main.dart';
 import 'package:morrow_studio/plugins/editor_draft.dart';
 import 'package:morrow_studio/plugins/editor_draft_codec.dart';
 import 'package:morrow_studio/plugins/workbench_native.dart';
+
 import 'editor_draft_review_process_test.dart' as fixture;
 import 'editor_draft_resume_process_test.dart' show controllers;
 import 'fixtures/editor_draft_reply_faults.dart';
+import 'fixtures/editor_process_receipt.dart';
 
 final rootPath = fixture.rootPath, phase = fixture.phase;
 final python = Platform.environment['MORROW_CLOSE_TEST_PYTHON'];
@@ -45,11 +48,8 @@ Future<Map<String, dynamic>> volumeAction(String action) async {
     );
   }
   return jsonDecode(
-        await File(
-          '${File(volumePlan!).parent.path}/$action.json',
-        ).readAsString(),
-      )
-      as Map<String, dynamic>;
+    await File('${File(volumePlan!).parent.path}/$action.json').readAsString(),
+  ) as Map<String, dynamic>;
 }
 
 void main({Future<void> Function(WidgetTester)? prepareWindow}) {
@@ -64,13 +64,8 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
         addTearDown(t.view.reset);
       }
       final root = Directory(rootPath!);
-      final plan =
-          jsonDecode(
-                await File(volumePlan!).readAsString().then(
-                  (value) => value.replaceFirst('\ufeff', ''),
-                ),
-              )
-              as Map;
+      final planText = await t.runAsync(File(volumePlan!).readAsString);
+      final plan = jsonDecode(planText!.replaceFirst('\ufeff', '')) as Map;
       final store = Directory('${plan['mount']}/store');
       final result = <String, Object?>{
         'pid': pid,
@@ -256,10 +251,7 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
               .toString(),
         });
       } else {
-        final previous =
-            jsonDecode(await File('${root.path}/full.json').readAsString())
-                as Map;
-        expect(previous['pid'], isNot(pid));
+        final previous = await readEditorPhase(t, root, 'full');
         final content = await fixture.native(
           t,
           host.versionedContent.read(target),
@@ -297,9 +289,9 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
       await fixture.native(t, host.close());
       result['complete'] = true;
       await t.runAsync(
-        () => File(
-          '${root.path}/$phase.json',
-        ).writeAsString(jsonEncode(result), flush: true),
+        () =>
+            File('${root.path}/$phase.json')
+                .writeAsString(jsonEncode(result), flush: true),
       );
     },
     skip: !available,
