@@ -1,4 +1,5 @@
 import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6,19 +7,16 @@ import 'package:morrow_studio/appearance.dart';
 import 'package:morrow_studio/neumorphic_controls.dart';
 
 void main() {
-  final icons = File(
-    'build/windows-corners/x64/runner/Release/data/flutter_assets/fonts/MaterialIcons-Regular.otf',
-  );
+  // Use the icon font bundled by flutter test, even on a clean checkout.
+  TestWidgetsFlutterBinding.ensureInitialized();
   final font = File(r'C:\Windows\Fonts\segoeui.ttf');
-  final canCapture =
-      Platform.isWindows && font.existsSync() && icons.existsSync();
+  final canCapture = Platform.isWindows && font.existsSync();
 
   setUpAll(() async {
     if (!canCapture) return;
     await (FontLoader(
-          'MaterialIcons',
-        )..addFont(Future.value(ByteData.sublistView(icons.readAsBytesSync()))))
-        .load();
+      'MaterialIcons',
+    )..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'))).load();
     await (FontLoader('GalleryFont')
           ..addFont(Future.value(ByteData.sublistView(font.readAsBytesSync()))))
         .load();
@@ -206,11 +204,13 @@ void main() {
     );
   }
 
+  // Keep the reference images in sync with the SDK pinned in pubspec.yaml.
+  const goldens = 'goldens/flutter-3.50.0';
   testWidgets('light control gallery', (tester) async {
-    await capture(tester, light, 'goldens/neumorphic_controls_light.png');
+    await capture(tester, light, '$goldens/neumorphic_controls_light.png');
   }, skip: !canCapture);
 
   testWidgets('dark control gallery', (tester) async {
-    await capture(tester, dark, 'goldens/neumorphic_controls_dark.png');
+    await capture(tester, dark, '$goldens/neumorphic_controls_dark.png');
   }, skip: !canCapture);
 }
