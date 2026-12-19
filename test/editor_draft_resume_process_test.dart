@@ -20,7 +20,9 @@ import 'package:morrow_studio/plugins/versioned_editor_adapter.dart';
 import 'package:morrow_studio/plugins/workbench_native.dart';
 
 import 'package:morrow_studio/plugins/workbench_backend.dart';
+
 import 'editor_draft_review_process_test.dart' as fixture;
+import 'fixtures/editor_process_receipt.dart';
 import 'fixtures/editor_workbench.dart';
 
 final rootPath = fixture.rootPath, phase = fixture.phase;
@@ -235,11 +237,7 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
         await t.pumpWidget(const SizedBox());
         await fixture.native(t, host.finishEditorDraftClose(prepared));
       } else if (action == 'verify') {
-        final committed =
-            jsonDecode(
-                  await File('${root.path}/$prefix-commit.json').readAsString(),
-                )
-                as Map;
+        final committed = await readEditorPhase(t, root, '$prefix-commit');
         expect(committed['pid'], isNot(pid));
         final current = await fixture.native(
           t,
@@ -282,10 +280,11 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
           t,
           host.editorDrafts.read(original.cardId, original.draftId),
         ))!;
-        final priorFile = File(
-          '${root.path}/$prefix-${action == 'edit' ? 'seed' : 'edit'}.json',
+        final prior = await readEditorPhase(
+          t,
+          root,
+          '$prefix-${action == 'edit' ? 'seed' : 'edit'}',
         );
-        final prior = jsonDecode(await priorFile.readAsString()) as Map;
         expect(prior['pid'], isNot(pid));
         expect(prior['draft_id'], before.request.draftId);
         expect(
@@ -407,9 +406,8 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
           expect(shown.attachments, hasLength(1));
           await t.runAsync(() async {
             expect(
-              await File(
-                shown.attachments.single.source.location,
-              ).readAsBytes(),
+              await File(shown.attachments.single.source.location)
+                  .readAsBytes(),
               [0, 255, 42, 9],
             );
           });
@@ -433,9 +431,9 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
       await fixture.native(t, closeEditorWorkbench(host));
       result['complete'] = true;
       await t.runAsync(
-        () => File(
-          '${root.path}/$phase.json',
-        ).writeAsString(jsonEncode(result), flush: true),
+        () =>
+            File('${root.path}/$phase.json')
+                .writeAsString(jsonEncode(result), flush: true),
       );
     },
     skip: !available,

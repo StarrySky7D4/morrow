@@ -2,6 +2,7 @@
 // recovery through the formal handoff and saved-draft menus.
 import 'dart:convert';
 import 'dart:io';
+
 import 'package:crypto/crypto.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -14,9 +15,11 @@ import 'package:morrow_studio/plugins/editor_draft_owner.dart';
 import 'package:morrow_studio/plugins/studio_storage.dart';
 import 'package:morrow_studio/plugins/workbench_native.dart';
 import 'package:morrow_studio/plugins/workbench_channel_native.dart';
+
 import 'editor_draft_review_process_test.dart' as fixture;
 import 'editor_draft_resume_process_test.dart' show controllers, assertRaw;
 import 'fixtures/editor_draft_reply_faults.dart';
+import 'fixtures/editor_process_receipt.dart';
 
 final rootPath = fixture.rootPath, phase = fixture.phase;
 final python = Platform.environment['MORROW_CLOSE_TEST_PYTHON'];
@@ -66,17 +69,13 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
         'complete': false,
         'phase': phase,
       };
-      late Map previous;
+      late Map<String, dynamic> previous;
       if (phase != 'fail') {
-        previous = (await t.runAsync(
-          () async =>
-              jsonDecode(
-                    await File(
-                      '${root.path}/${phase == 'recover' ? 'fail' : 'recover'}.json',
-                    ).readAsString(),
-                  )
-                  as Map,
-        ))!;
+        previous = await readEditorPhase(
+          t,
+          root,
+          phase == 'recover' ? 'fail' : 'recover',
+        );
         expect(previous['pid'], isNot(pid));
         if (phase == 'recover') {
           await fixture.native(
@@ -106,8 +105,7 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
           loseReply: false,
           afterActualSave: () {
             fields[1].value = const TextEditingValue(
-              text:
-                  'S2 survives failed retirement 😀 [asset](attachment:selected.bin)',
+              text: 'S2 survives failed retirement 😀 [asset](attachment:selected.bin)',
               selection: TextSelection(
                 baseOffset: 1,
                 extentOffset: 3,
@@ -127,17 +125,18 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
             create: true,
           ),
         );
-        await t.runAsync(() async {
-          final file = File('${root.path}/selected.bin');
-          await file.writeAsBytes([44, 3, 0, 255], flush: true);
-          await host.importEditorDraftFile(
+        final file = File('${root.path}/selected.bin');
+        await t.runAsync(() => file.writeAsBytes([44, 3, 0, 255], flush: true));
+        await fixture.native(
+          t,
+          host.importEditorDraftFile(
             owner,
             path: file.path,
             name: 'selected.bin',
             kind: 'file',
-          );
-          await file.delete();
-        });
+          ),
+        );
+        await t.runAsync(() => file.delete());
         final runtime = FaultDraftRuntime(
           host,
           'actual-retirement-abort',
@@ -391,9 +390,9 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
       }
       result['complete'] = true;
       await t.runAsync(
-        () => File(
-          '${root.path}/$phase.json',
-        ).writeAsString(jsonEncode(result), flush: true),
+        () =>
+            File('${root.path}/$phase.json')
+                .writeAsString(jsonEncode(result), flush: true),
       );
     },
     skip: !available,

@@ -18,6 +18,7 @@ import 'package:morrow_studio/plugins/workbench_native.dart';
 import 'editor_draft_review_process_test.dart' as fixture;
 import 'editor_draft_resume_process_test.dart' show controllers;
 import 'fixtures/editor_draft_reply_faults.dart';
+import 'fixtures/editor_process_receipt.dart';
 import 'fixtures/editor_workbench.dart';
 
 final rootPath = fixture.rootPath, phase = fixture.phase;
@@ -258,9 +259,7 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
           'selected_source_deleted_before_commit': true,
         });
       } else if (phase == 'archive') {
-        final previous =
-            jsonDecode(await File('$rootPath/reselect.json').readAsString())
-                as Map;
+        final previous = await readEditorPhase(t, root, 'reselect');
         expect(previous['pid'], isNot(pid));
         final parentId = previous['parent_draft_id'] as String;
         final original = (await fixture.native(
@@ -369,12 +368,8 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
           'archived_count': after.archivedCount,
         });
       } else if (phase == 'maintain' || phase == 'maintenance-verify') {
-        final previous =
-            jsonDecode(await File('$rootPath/reselect.json').readAsString())
-                as Map;
-        final originalArchive =
-            jsonDecode(await File('$rootPath/archive.json').readAsString())
-                as Map;
+        final previous = await readEditorPhase(t, root, 'reselect');
+        final originalArchive = await readEditorPhase(t, root, 'archive');
         expect(previous['pid'], isNot(pid));
         expect(originalArchive['pid'], isNot(pid));
         final parentId = originalArchive['parent_draft_id'] as String;
@@ -455,9 +450,7 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
           );
           result['archived_bytes_after'] = after.archivedBytes.toString();
         } else {
-          final saved =
-              jsonDecode(await File('$rootPath/maintain.json').readAsString())
-                  as Map;
+          final saved = await readEditorPhase(t, root, 'maintain');
           expect(saved['pid'], isNot(pid));
           expect(saved['complete'], true);
           receipt = (await fixture.native(
@@ -566,9 +559,7 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
           'new_accounting_only': true,
         });
       } else {
-        final previous =
-            jsonDecode(await File('$rootPath/reselect.json').readAsString())
-                as Map;
+        final previous = await readEditorPhase(t, root, 'reselect');
         expect(previous['pid'], isNot(pid));
         final content = await fixture.native(
           t,
@@ -597,8 +588,8 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
           1,
         );
         final archiveFile = File('$rootPath/archive.json');
-        if (await archiveFile.exists()) {
-          final archived = jsonDecode(await archiveFile.readAsString()) as Map;
+        if ((await t.runAsync(archiveFile.exists))!) {
+          final archived = await readEditorPhase(t, root, 'archive');
           expect(archived['pid'], isNot(pid));
           final history = host.editorDrafts as EditorDraftHistoryControl;
           final receipt = await fixture.native(
@@ -625,9 +616,9 @@ void main({Future<void> Function(WidgetTester)? prepareWindow}) {
       await fixture.native(t, closeEditorWorkbench(host));
       result['complete'] = true;
       await t.runAsync(
-        () => File(
-          '$rootPath/$phase.json',
-        ).writeAsString(jsonEncode(result), flush: true),
+        () =>
+            File('$rootPath/$phase.json')
+                .writeAsString(jsonEncode(result), flush: true),
       );
     },
     skip: !available,
