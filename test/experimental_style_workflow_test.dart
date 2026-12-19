@@ -1,13 +1,14 @@
 import 'dart:io';
 import 'dart:ui' as ui;
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:morrow_studio/main.dart';
 import 'package:morrow_studio/liquid_glass.dart';
 import 'package:morrow_studio/storage.dart';
 
+import 'support/control_capture_fonts.dart';
 import 'workbench_test_helpers.dart';
 
 void main() {
@@ -196,20 +197,7 @@ void main() {
       final shadowSetting = debugDisableShadows;
       debugDisableShadows = false;
       addTearDown(() => debugDisableShadows = shadowSetting);
-      for (final entry in {
-        'MaterialIcons':
-            'build/windows-corners/x64/runner/Release/data/flutter_assets/fonts/MaterialIcons-Regular.otf',
-        'Segoe UI': 'C:/Windows/Fonts/msyh.ttc',
-      }.entries) {
-        final file = File(entry.value);
-        if (file.existsSync()) {
-          final loader = FontLoader(entry.key)
-            ..addFont(
-              Future.value(ByteData.sublistView(file.readAsBytesSync())),
-            );
-          await t.runAsync(loader.load);
-        }
-      }
+      await t.runAsync(loadWorkbenchPreviewFonts);
       for (final theme in ['white', 'dark']) {
         for (final style in VisualStyle.values.where((s) => s.experimental)) {
           final storage = MemoryStorage();

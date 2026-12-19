@@ -6,17 +6,16 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:morrow_studio/appearance.dart';
 import 'package:morrow_studio/neumorphic_controls.dart';
 
+import 'support/control_capture_fonts.dart';
+
 void main() {
-  // Use the icon font bundled by flutter test, even on a clean checkout.
   TestWidgetsFlutterBinding.ensureInitialized();
   final font = File(r'C:\Windows\Fonts\segoeui.ttf');
   final canCapture = Platform.isWindows && font.existsSync();
 
   setUpAll(() async {
     if (!canCapture) return;
-    await (FontLoader(
-      'MaterialIcons',
-    )..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'))).load();
+    await loadControlIcons();
     await (FontLoader('GalleryFont')
           ..addFont(Future.value(ByteData.sublistView(font.readAsBytesSync()))))
         .load();

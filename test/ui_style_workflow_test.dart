@@ -1,9 +1,9 @@
 import 'dart:io';
 import 'dart:ui' as ui;
+
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:morrow_i18n/morrow_i18n.dart';
 import 'package:morrow_studio/main.dart';
@@ -12,6 +12,7 @@ import 'package:morrow_studio/component_material_page.dart';
 import 'package:morrow_studio/component_context_menu.dart';
 import 'package:morrow_studio/neumorphic_controls.dart';
 
+import 'support/control_capture_fonts.dart';
 import 'workbench_test_helpers.dart';
 
 void main() {
@@ -32,20 +33,7 @@ void main() {
     final shadows = debugDisableShadows;
     debugDisableShadows = false;
     addTearDown(() => debugDisableShadows = shadows);
-    final icons = File(
-      'build/windows-corners/x64/runner/Release/data/flutter_assets/fonts/MaterialIcons-Regular.otf',
-    );
-    if (icons.existsSync()) {
-      final loader = FontLoader('MaterialIcons')
-        ..addFont(Future.value(ByteData.sublistView(icons.readAsBytesSync())));
-      await t.runAsync(loader.load);
-    }
-    final font = File('C:/Windows/Fonts/msyh.ttc');
-    if (font.existsSync()) {
-      final loader = FontLoader('Segoe UI')
-        ..addFont(Future.value(ByteData.sublistView(font.readAsBytesSync())));
-      await t.runAsync(loader.load);
-    }
+    await t.runAsync(loadWorkbenchPreviewFonts);
     final storage = MemoryStorage();
     const capture = ValueKey('style-capture');
     Future<void> mount() async {
@@ -68,9 +56,8 @@ void main() {
         final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
         image.dispose();
         await Directory('build/ui-style-preview').create(recursive: true);
-        await File(
-          'build/ui-style-preview/$name.png',
-        ).writeAsBytes(bytes!.buffer.asUint8List());
+        await File('build/ui-style-preview/$name.png')
+            .writeAsBytes(bytes!.buffer.asUint8List());
       });
     }
 
