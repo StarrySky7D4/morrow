@@ -1,6 +1,8 @@
 import 'dart:convert';
+
 import 'package:material_ui/material_ui.dart';
-import '../appearance.dart';
+
+import '../appearance/settings.dart';
 
 const effectDescriptionHandler = 'effect.describe';
 const effectRequestType = 'morrow.ui.effect.request.v1';
@@ -68,7 +70,8 @@ class UiEffectSpec {
       names: {'zh': '均衡光学', 'en': 'Balanced Optics'},
       descriptions: {
         'zh': '默认视觉效果：保留适度玻璃模糊、液态高光与流畅过渡。',
-        'en': 'Default balance of glass blur, liquid rim and smooth transitions.',
+        'en':
+            'Default balance of glass blur, liquid rim and smooth transitions.',
       },
     ),
     UiEffectSpec(
@@ -107,7 +110,8 @@ class UiEffectSpec {
       names: {'zh': '轻拟物雕琢', 'en': 'Tactile Studio'},
       descriptions: {
         'zh': '增强阴影轮廓并适度收敛模糊开销，突出卡片层次。',
-        'en': 'Crisp fluent edges and moderate blur with stronger depth shadows.',
+        'en':
+            'Crisp fluent edges and moderate blur with stronger depth shadows.',
       },
       visualStyle: VisualStyle.fluent,
       styleDepth: 1.15,

@@ -1,8 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
-import 'appearance.dart';
-import 'experimental_controls.dart';
-import 'neumorphic_controls.dart';
+import 'appearance/settings.dart';
+import 'controls/experimental_surface_painter.dart';
+import 'controls/neumorphic_surface.dart';
 
 /// Fixed-size visual state; an interrupted tween never retains earlier borders.
 @immutable

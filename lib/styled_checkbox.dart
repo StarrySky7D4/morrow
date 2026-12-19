@@ -1,7 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
-import 'appearance.dart';
-import 'neumorphic_controls.dart';
+import 'appearance/palette.dart';
+import 'appearance/settings.dart';
+import 'controls/neumorphic_surface.dart';
 
 /// A native checkbox with a continuously changing outline and inset relief.
 /// The border only paints decoration; Checkbox still owns state and semantics.

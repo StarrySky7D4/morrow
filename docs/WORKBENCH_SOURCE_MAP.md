@@ -9,6 +9,9 @@
 | 启动和应用状态 | `lib/main.dart` 负责启动与存储回退，`lib/app/morrow_app.dart` 管理应用状态和顶层界面。 |
 | 异常退出和重开 | `lib/plugins/session_coordinator.dart` 跟踪当前会话和进程退出。`workbench_owner_management.dart` 核对原始回收证明。`workbench_recovery.dart` 处理检查、确认和手动重开。资源回收不改变业务操作的结果。 |
 | 草稿显示 | `lib/editor/new_idea_dialog.dart` 负责编辑和只读预览。分类和阶段显示名来自 `lib/plugins/workbench_labels.dart`。保留存储值和用户自定义名称。 |
+| 外观与特效 | `lib/appearance.dart` 保留原导入路径。`lib/appearance/settings.dart` 定义参数，`palette.dart` 合并主题和特效，`scope.dart` 提供上下文和动效时长。特效描述符只依赖设置类型。 |
+| 玻璃与弹窗 | `lib/appearance/glass.dart` 处理材质和表面绘制，`studio_dialog.dart` 管理弹窗布局、拖动和关闭。 |
+| 新拟态控件 | `lib/neumorphic_controls.dart` 导出原控件。`lib/controls/` 按表面绘制、主题、滑块、开关和勾选控件组织。输入框和复选框直接复用绘制层，避免与控件主题相互导入。 |
 | 工作区 | `lib/pages/studio.dart` 持有状态和生命周期，`workbench_layout.dart` 组合布局，`workbench_commands.dart` 处理命令。 |
 | 卡片 | `lib/content/idea.dart` 定义卡片模型。投影、视口、详情、排序、写入分别在 `lib/pages/card_*.dart`。 |
 | 卡片关联 | 日程、倒计时和计时器共用 `lib/ui/linked_card_picker.dart`。工作区在 `lib/pages/schedule_actions.dart` 生成标题、分类和 ID 等展示信息，选择器只为可见范围构建列表项。用 `test/linked_card_picker_test.dart` 检查大列表、同名选择与计时器刷新。 |
@@ -66,6 +69,12 @@ cargo test --locked --release --manifest-path plugin_runtime/Cargo.toml --featur
 ```
 
 ## 定向回归
+
+Windows 外观回归覆盖明暗控件、样式切换、弹窗和保存后重开。[截图基准说明](../test/goldens/README.md)列出字体和 Flutter 版本。运行后请确认亮色和暗色两项都执行了。
+
+```powershell
+flutter test --no-pub test/appearance_test.dart test/neumorphic_controls_gallery_test.dart test/ui_style_workflow_test.dart test/experimental_style_workflow_test.dart test/surface_style_transition_test.dart
+```
 
 在仓库根目录、已安装并锁定依赖的环境中运行。Windows 目录选择用例使用 `D:\build_cache` 下的独立临时目录。
 
