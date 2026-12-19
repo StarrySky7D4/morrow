@@ -330,6 +330,12 @@ fn test49_generated_package_is_loaded_as_published_without_repacking() {
         .filter(|p| p.extension().is_some_and(|e| e == "morrowplugin"))
         .collect();
     assert_eq!(files.len(), 1);
+    // The compatibility probe must exercise the published test.49 artifact.
+    use sha2::{Digest, Sha256};
+    assert_eq!(
+        format!("{:x}", Sha256::digest(std::fs::read(&files[0]).unwrap())),
+        "eb22853dea47b5b8eb3f9897b9e8444e2de1fd3f0c2ee4ea0dd4799cae84d368"
+    );
     let dir = tempfile::tempdir().unwrap();
     let mut w = Workbench::open_managed(dir.path(), None).unwrap();
     let e = import(&mut w, &files[0]);
@@ -453,4 +459,86 @@ fn repeated_close_and_close_after_revocation_do_not_close_a_new_form() {
     w.configure_external(&e.id, &e.digest, revision(&w), &e.declared, false)
         .unwrap();
     w.external_ui_close(&e.id, second.generation).unwrap();
+}
+
+#[test]
+fn missing_package_keeps_approvals_on_disable_and_requires_the_current_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = Workbench::open_managed(dir.path(), None).unwrap();
+    let e = import(&mut w, &fixture("rust-task"));
+    enable(&mut w, &e);
+    let active = entry(&w, &e.id);
+    assert!(!active.approved.is_empty());
+    let path = dir.path().join(format!(
+        "plugin-manager/packages/{}.morrowplugin",
+        e.digest
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    ));
+    let moved = dir.path().join("unavailable.morrowplugin");
+    std::fs::rename(&path, &moved).unwrap();
+    let original = std::fs::read(&moved).unwrap();
+    let r = revision(&w);
+    let mut wrong = e.digest.clone();
+    wrong[0] ^= 1;
+    for (digest, stale) in [(&e.digest, r - 1), (&wrong, r)] {
+        assert!(
+            w.configure_external(&e.id, digest, stale, &active.approved, false)
+                .is_err()
+        );
+        assert!(w.remove_external(&e.id, digest, stale).is_err());
+    }
+    assert!(
+        w.configure_external(&e.id, &e.digest, r, &[], false)
+            .is_err()
+    );
+    assert_eq!(revision(&w), r);
+    assert!(entry(&w, &e.id).enabled);
+    w.configure_external(&e.id, &e.digest, r, &active.approved, false)
+        .unwrap();
+    let disabled = entry(&w, &e.id);
+    assert!(!disabled.enabled && !disabled.available);
+    assert_eq!(disabled.approved, active.approved);
+    let after = revision(&w);
+    assert!(after > r);
+    assert!(
+        w.configure_external(&e.id, &e.digest, after, &active.approved, true)
+            .is_err()
+    );
+    assert!(w.remove_external(&e.id, &e.digest, r).is_err());
+    assert_eq!(revision(&w), after);
+    w.finish().unwrap();
+    drop(w);
+
+    // A fresh manager still verifies every selected file, including disabled
+    // selections. Failure must not repair the selection or revive a grant.
+    let registry = dir.path().join("plugin-manager/state/selection.morrow");
+    let committed = std::fs::read(&registry).unwrap();
+    let mut w = Workbench::open_managed(dir.path(), None).unwrap();
+    assert!(w.catalog_page("", None).is_err());
+    assert!(w.maintenance_warning().is_some());
+    assert!(w.remove_external(&e.id, &e.digest, after).is_err());
+    w.finish().unwrap();
+    drop(w);
+    assert_eq!(std::fs::read(&registry).unwrap(), committed);
+
+    std::fs::rename(&moved, &path).unwrap();
+    let mut w = Workbench::open_managed(dir.path(), None).unwrap();
+    let reopened = entry(&w, &e.id);
+    assert!(!reopened.enabled && reopened.available);
+    assert_eq!(reopened.approved, active.approved);
+    assert_eq!(revision(&w), after);
+    std::fs::rename(&path, &moved).unwrap();
+    w.remove_external(&e.id, &e.digest, after).unwrap();
+    assert!(w.catalog_page("", None).unwrap().entries.is_empty());
+    assert!(!path.exists());
+    assert_eq!(std::fs::read(moved).unwrap(), original);
+    w.finish().unwrap();
+    drop(w);
+
+    let mut w = Workbench::open_managed(dir.path(), None).unwrap();
+    assert!(w.catalog_page("", None).unwrap().entries.is_empty());
+    assert!(revision(&w) > after);
+    w.finish().unwrap();
 }

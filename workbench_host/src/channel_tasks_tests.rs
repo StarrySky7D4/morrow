@@ -61,6 +61,10 @@ impl Setup {
             _directory: directory,
         }
     }
+    fn close_requested(&self) -> bool {
+        self.app.channel_tasks.job.as_ref().unwrap().close_requested
+    }
+
     fn prepare(&self, submission: u8) -> Prepare {
         let budget = Budget::from_proto(
             self.package
@@ -292,5 +296,117 @@ fn production_never_started_close_proves_no_producer_without_faking_executor_joi
     assert!(state.resource_reclaimed);
     assert!(!state.worker_joined);
     assert!(setup.app.state.local().is_ok());
+    setup.app.finish().unwrap();
+}
+
+#[test]
+#[ignore = "requires the actual production directory package via MORROW_CHANNEL_DIRECTORY_PACKAGE"]
+fn rejected_catalog_decisions_never_stop_the_prepared_channel() {
+    let mut setup = Setup::new();
+    let p = setup.prepare(85);
+    let revision = p.registry_revision;
+    let id = p.package_id.clone();
+    let digest = p.package_digest;
+    let mut wrong = digest;
+    wrong[0] ^= 1;
+    let state = setup.app.prepare_channel(p).unwrap();
+    for (request_digest, request_revision, grants) in [
+        (wrong, revision, false),
+        (digest, revision - 1, false),
+        (digest, revision, true),
+    ] {
+        let reply = wire_call(&mut setup.app, wire::Action::PluginApprove, |mut r| {
+            r.set_id(&id);
+            r.set_sha256(&request_digest);
+            r.set_revision(request_revision);
+            r.set_limit(0);
+            if grants {
+                r.init_approved_capabilities(1).set(0, "read-content");
+            } else {
+                r.init_approved_capabilities(0);
+            }
+        });
+        assert!(!error(&reply).is_empty());
+        assert!(!setup.close_requested());
+        assert!(setup.app.channel_tasks.fences.is_empty());
+        assert_eq!(setup.app.channel_status(&state.key).unwrap().phase, 0);
+    }
+
+    let reply = wire_call(&mut setup.app, wire::Action::PluginRemove, |mut r| {
+        r.set_id(&id);
+        r.set_sha256(&digest);
+        r.set_revision(revision);
+    });
+    assert!(error(&reply).is_empty(), "{}", error(&reply));
+    let closed = setup.app.channel_status(&state.key).unwrap();
+    assert_eq!(closed.phase, 5);
+    assert!(closed.resource_reclaimed);
+    assert_eq!(closed.cleanup_proof, CleanupProof::NoProducer);
+    assert!(!closed.worker_joined);
+    assert!(setup.app.channel_tasks.fences.is_empty());
+    assert!(
+        !setup
+            .app
+            .catalog_page("", None)
+            .unwrap()
+            .entries
+            .iter()
+            .any(|entry| entry.id == id)
+    );
+    setup.app.finish().unwrap();
+}
+
+#[test]
+#[ignore = "requires the actual production directory package via MORROW_CHANNEL_DIRECTORY_PACKAGE"]
+fn borrowed_owner_only_fences_an_exact_source_only_stop() {
+    let mut setup = Setup::new();
+    let p = setup.prepare(86);
+    let id = p.package_id.clone();
+    let digest = p.package_digest;
+    let revision = p.registry_revision;
+    let key = setup.app.prepare_channel(p).unwrap().key;
+    // Exercise the same unavailable-owner state as the executor, without a
+    // scheduler race. Only the original receiver can publish this decision.
+    let owner = setup.app.state.take_channel_owner().unwrap();
+    let stop = |app: &mut Workbench, approvals: &[String]| {
+        app.configure_external(&id, &digest, revision, approvals, false)
+    };
+    assert!(stop(&mut setup.app, &["read-content".into()]).is_err());
+    assert!(
+        setup
+            .app
+            .remove_external(&id, &digest, revision - 1)
+            .is_err()
+    );
+    assert!(setup.app.channel_tasks.fences.is_empty());
+    assert!(!setup.close_requested());
+
+    assert!(stop(&mut setup.app, &[]).is_err());
+    assert!(setup.close_requested());
+    assert_eq!(setup.app.channel_tasks.fences.len(), 1);
+    setup.app.state.restore_channel_owner(owner, false).unwrap();
+    let closed = setup.app.channel_status(&key).unwrap();
+    assert!(closed.resource_reclaimed);
+    assert_eq!(closed.cleanup_proof, CleanupProof::NoProducer);
+    let pending = setup.app.catalog_page("", None).unwrap();
+    assert_eq!(pending.revision, revision);
+    assert!(
+        pending
+            .entries
+            .iter()
+            .any(|entry| entry.id == id && entry.enabled)
+    );
+    let blocked = setup.app.prepare_channel(setup.prepare(87)).unwrap_err();
+    assert!(blocked.to_string().contains("pending catalog stop"));
+    stop(&mut setup.app, &[]).unwrap();
+    assert!(setup.app.channel_tasks.fences.is_empty());
+    let committed = setup.app.catalog_page("", None).unwrap();
+    assert!(committed.revision > revision);
+    assert!(
+        committed
+            .entries
+            .iter()
+            .any(|entry| entry.id == id && !entry.enabled)
+    );
     setup.app.finish().unwrap();
 }

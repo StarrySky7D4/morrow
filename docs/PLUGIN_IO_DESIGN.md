@@ -28,7 +28,7 @@
 | `plugin_runtime/src/lib.rs` | 固定导入白名单、任务先 read 后 complete、内存边界、共享 host_calls、取消 | 仅 IO 模式新增固定导入；异步 IO 作业的有界提交／查询，不阻塞执行线程等待整个网络请求 |
 | `plugin_runtime/src/package.rs`、`manager.rs`、`instance_pool.rs` | 包准备、真实连接批准上限、控制变更先撤权、实例清理 | IO 准备／执行入口；关闭实例同时取消作业、拒绝迟到输出、回收资源 |
 | `plugin_runtime/src/shared_objects.rs` | 不可变对象、租约、映射、实际宿主绑定 | 可复用固定结果传输，描述本身仍不是访问权限；无自动依赖转授 |
-| `workbench_host/src/plugin_catalog.rs` | 第三方包导入、启用、独立零对象 grant 转换和表单 | 可信选择文件／网络目标、显示实际授权范围、启动 IO 任务；不能默认给所有已启用插件 IO |
+| `workbench_host/src/plugin_catalog.rs` 与 `plugin_catalog/decisions.rs` | 第三方包导入、权限与启停、独立零对象 grant 转换和表单 | 可信选择文件／网络目标、显示实际授权范围、启动 IO 任务；不能默认给所有已启用插件 IO |
 | `sdk/rust/src/{wasm,ffi}.rs`、`sdk/c/include`、`sdk/cpp/include` | 三语言固定字节契约、受控 Wasm transport、所有权和释放边界 | 独立 IO codec、transport、C ABI 与 C++ RAII；暂不新增 TS／JS 插件 SDK |
 
 早期基础 `Runner` 的导入包括 `morrow_v1.exchange`、`morrow_task_v1.read_input/complete`、可选 `morrow_dependency_v1.call`；后续已增加专用受管 IO 入口，仍不提供任意 WASI 文件或网络。现有取消检查发生在执行／导入边界，纯循环受 fuel 限制，fuel **不能中断任意阻塞的宿主回调**。因此不能直接在现有 `Exchange` 闭包里增加无界同步 HTTP 客户端。

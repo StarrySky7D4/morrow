@@ -15,7 +15,10 @@ use morrow_plugin_runtime::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
-use std::{collections::BTreeSet, time::Duration};
+use std::time::Duration;
+
+mod decisions;
+
 #[derive(Debug)]
 pub struct PluginCatalogPage {
     pub revision: u64,
@@ -107,41 +110,6 @@ fn io_capability(kind: IoCapability) -> &'static str {
         IoCapability::WebSocketConnect => "websocket-connect",
     }
 }
-fn io_approval(values: &[String]) -> Result<BTreeSet<IoCapability>> {
-    if values.len() > morrow_core::plugin_package::io::MAX_CAPABILITIES {
-        return Err("IO capability decision budget".into());
-    }
-    let mut set = BTreeSet::new();
-    for value in values {
-        let kind = (1..=morrow_core::plugin_package::io::MAX_CAPABILITIES as i32)
-            .filter_map(|n| IoCapability::from_number(n).ok())
-            .find(|&kind| io_capability(kind) == value)
-            .ok_or("unknown IO capability")?;
-        if !set.insert(kind) {
-            return Err("duplicate IO capability".into());
-        }
-    }
-    Ok(set)
-}
-fn approval(values: &[String]) -> Result<BTreeSet<GrantKind>> {
-    let mut set = BTreeSet::new();
-    for value in values {
-        let kind = match value.as_str() {
-            "rename" => GrantKind::Rename,
-            "summary" => GrantKind::ReadSummary,
-            "operation" => GrantKind::QueryOperation,
-            "attachment" => GrantKind::ReadAttachment,
-            "create-content" => GrantKind::CreateContent,
-            "edit-content" => GrantKind::EditContent,
-            "read-content" => GrantKind::ReadContent,
-            _ => return Err(format!("未知插件权限：{value}").into()),
-        };
-        if !set.insert(kind) {
-            return Err("权限重复。".into());
-        }
-    }
-    Ok(set)
-}
 const CHANNEL_ROUTE_ISSUE: &str = "此插件需要流/事件通道；当前工作台尚未接入，不能启用或运行。";
 fn reject_unbound_channel(package: &Package) -> Result<()> {
     if package.channel_declaration().is_some() {
@@ -194,31 +162,6 @@ impl WorkbenchState {
             return Err("插件状态已变化，请刷新后重新确认。".into());
         }
         Ok(r)
-    }
-    pub(crate) fn external_package(
-        &self,
-        id: &str,
-        digest: &[u8],
-        revision: u64,
-    ) -> Result<Package> {
-        self.catalog_revision(Some(revision))?;
-        if self.builtin_id(id) {
-            return Err("内置工作台插件请使用原设置入口。".into());
-        }
-        let s = self
-            .manager
-            .as_ref()
-            .unwrap()
-            .selection(id)
-            .ok_or("插件未选择或已移除。")?;
-        if digest != s.digest {
-            return Err("插件摘要已变化，请重新确认。".into());
-        }
-        Ok(self
-            .manager
-            .as_ref()
-            .ok_or("插件目录不可用。")?
-            .installed_package(s.digest)?)
     }
     fn entry(&self, p: &Package, s: Option<&Selection>) -> PluginEntry {
         let m = p.manifest();
@@ -518,160 +461,6 @@ impl WorkbenchState {
         result?;
         cleanup
     }
-    /// Category approval only: no endpoint, path, credential, object grant or enable decision.
-    pub fn configure_external_blob_upload(
-        &mut self,
-        id: &str,
-        digest: &[u8],
-        revision: u64,
-        approved: bool,
-    ) -> Result<()> {
-        self.catalog_revision(Some(revision))?;
-        if self.builtin_id(id) {
-            return Err("内置插件需要专用设置入口。".into());
-        }
-        let manager = self.manager.as_mut().ok_or("插件目录不可用。")?;
-        let selection = manager.selection(id).ok_or("插件未选择。")?;
-        if digest != selection.digest {
-            return Err("插件摘要已变化，请重新确认。".into());
-        }
-        let exact = selection.digest;
-        let result = manager.approve_blob_upload(id, exact, approved, revision);
-        let cleanup = self.maintain_external();
-        result?;
-        cleanup
-    }
-    /// Independent category ceiling; grants no directory or observation window.
-    #[cfg(windows)]
-    pub fn configure_external_fs_watch(
-        &mut self,
-        id: &str,
-        digest: &[u8],
-        revision: u64,
-        approved: bool,
-    ) -> Result<()> {
-        self.catalog_revision(Some(revision))?;
-        if self.builtin_id(id) {
-            return Err("内置插件需要专用设置入口。".into());
-        }
-        let manager = self.manager.as_mut().ok_or("插件目录不可用。")?;
-        let selection = manager.selection(id).ok_or("插件未选择。")?;
-        if digest != selection.digest {
-            return Err("插件摘要已变化，请重新确认。".into());
-        }
-        let exact = selection.digest;
-        let result = manager.approve_fs_watch(id, exact, approved, revision);
-        let cleanup = self.maintain_external();
-        result?;
-        cleanup
-    }
-    /// Category approval only: no endpoint, path, credential, object grant or enable decision.
-    pub fn configure_external_io(
-        &mut self,
-        id: &str,
-        digest: &[u8],
-        revision: u64,
-        approved: &[String],
-    ) -> Result<()> {
-        self.catalog_revision(Some(revision))?;
-        if self.builtin_id(id) {
-            return Err("built-in plugin requires its dedicated settings".into());
-        }
-        let allowed = io_approval(approved)?;
-        let selection = self
-            .manager
-            .as_ref()
-            .unwrap()
-            .selection(id)
-            .ok_or("plugin is not selected")?;
-        if digest != selection.digest {
-            return Err("plugin digest changed".into());
-        }
-        let exact_digest = selection.digest;
-        // Manager preflights the verified declaration before revoking. Empty approval
-        // can clear a missing package; expansions still require its original bytes.
-        let result = self
-            .manager
-            .as_mut()
-            .unwrap()
-            .approve_io(id, exact_digest, allowed, revision);
-        let cleanup = self.maintain_external();
-        result?;
-        cleanup
-    }
-    pub fn configure_external(
-        &mut self,
-        id: &str,
-        digest: &[u8],
-        revision: u64,
-        approved: &[String],
-        enable: bool,
-    ) -> Result<()> {
-        self.catalog_revision(Some(revision))?;
-        if self.builtin_id(id) {
-            return Err("内置工作台插件请使用原设置入口。".into());
-        }
-        let allowed = approval(approved)?;
-        let selection = self
-            .manager
-            .as_ref()
-            .unwrap()
-            .selection(id)
-            .ok_or("插件未选择或已移除。")?;
-        if selection.digest != digest {
-            return Err("插件摘要已变化，请重新确认。".into());
-        }
-        let exact_digest = selection.digest;
-        if !enable && selection.approved != allowed {
-            return Err("停用不能同时修改权限；请保留当前批准。".into());
-        }
-        if enable {
-            let p = self.external_package(id, digest, revision)?;
-            if p.channel_declaration().is_some() && !self.channel_route_ready(&p) {
-                return Err(CHANNEL_ROUTE_ISSUE.into());
-            }
-            #[cfg(target_arch = "wasm32")]
-            validate_browser_theme(&p)?;
-            if !allowed.is_subset(p.capabilities()) {
-                return Err("批准权限必须属于当前包声明。".into());
-            }
-            if p.manifest().dependencies.iter().any(|d| !d.optional) {
-                return Err("此插件需要依赖批准，当前界面尚不支持配置依赖。".into());
-            }
-            PreparedPackage::new(p, Limits::default())
-                .map_err(|e| format!("插件准备失败：{e:?}"))?;
-        }
-        let manager = self.manager.as_mut().unwrap();
-        let result = if enable {
-            manager
-                .approve(id, exact_digest, allowed, revision)
-                .and_then(|_| manager.set_enabled(id, exact_digest, true, manager.revision()))
-        } else {
-            manager.set_enabled(id, exact_digest, false, revision)
-        };
-        let cleanup = self.maintain_external();
-        result?;
-        cleanup
-    }
-    pub fn remove_external(&mut self, id: &str, digest: &[u8], revision: u64) -> Result<()> {
-        self.catalog_revision(Some(revision))?;
-        if self.builtin_id(id) {
-            return Err("内置工作台插件请使用原设置入口。".into());
-        }
-        let selection = self
-            .manager
-            .as_ref()
-            .unwrap()
-            .selection(id)
-            .ok_or("插件未选择或已移除。")?;
-        if selection.digest != digest {
-            return Err("插件摘要已变化，请重新确认。".into());
-        }
-        let result = self.manager.as_mut().unwrap().remove(id, revision);
-        let cleanup = self.maintain_external();
-        result?;
-        cleanup
-    }
     pub(crate) fn maintain_external(&mut self) -> Result<()> {
         self.pool.maintain(
             self.manager.as_ref().ok_or("插件管理不可用。")?,
@@ -693,7 +482,12 @@ impl WorkbenchState {
         self.finish_stopped_session();
         Ok(())
     }
-    pub(crate) fn start_external(&mut self, id: &str, digest: &[u8], revision: u64) -> Result<Session> {
+    pub(crate) fn start_external(
+        &mut self,
+        id: &str,
+        digest: &[u8],
+        revision: u64,
+    ) -> Result<Session> {
         let p = self.external_package(id, digest, revision)?;
         reject_unbound_channel(&p)?;
         if p.manifest().dependencies.iter().any(|d| !d.optional) {
@@ -929,75 +723,6 @@ impl Workbench {
     ) -> Result<()> {
         self.local_state_mut()?
             .import_plugin(path, expected_digest, revision)
-    }
-    pub fn configure_external_io(
-        &mut self,
-        id: &str,
-        digest: &[u8],
-        revision: u64,
-        approved: &[String],
-    ) -> Result<()> {
-        self.local_state_mut()?
-            .configure_external_io(id, digest, revision, approved)
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn configure_external_blob_upload(
-        &mut self,
-        id: &str,
-        digest: &[u8],
-        revision: u64,
-        approved: bool,
-    ) -> Result<()> {
-        self.local_state_mut()?
-            .configure_external_blob_upload(id, digest, revision, approved)
-    }
-    #[cfg(windows)]
-    pub fn configure_external_fs_watch(
-        &mut self,
-        id: &str,
-        digest: &[u8],
-        revision: u64,
-        approved: bool,
-    ) -> Result<()> {
-        self.local_state_mut()?
-            .configure_external_fs_watch(id, digest, revision, approved)
-    }
-    pub fn configure_external(
-        &mut self,
-        id: &str,
-        digest: &[u8],
-        revision: u64,
-        approved: &[String],
-        enable: bool,
-    ) -> Result<()> {
-        #[cfg(not(target_arch = "wasm32"))]
-        if !enable {
-            if let Ok(owner) = self.state.local() {
-                owner.external_package(id, digest, revision)?;
-            }
-            self.channel_tasks
-                .fence_catalog_stop(id, digest, revision)?;
-        }
-        self.local_state_mut()?
-            .configure_external(id, digest, revision, approved, enable)?;
-        #[cfg(not(target_arch = "wasm32"))]
-        self.channel_tasks.clear_catalog_fence(id, digest, revision);
-        Ok(())
-    }
-    pub fn remove_external(&mut self, id: &str, digest: &[u8], revision: u64) -> Result<()> {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            if let Ok(owner) = self.state.local() {
-                owner.external_package(id, digest, revision)?;
-            }
-            self.channel_tasks
-                .fence_catalog_stop(id, digest, revision)?;
-        }
-        self.local_state_mut()?
-            .remove_external(id, digest, revision)?;
-        #[cfg(not(target_arch = "wasm32"))]
-        self.channel_tasks.clear_catalog_fence(id, digest, revision);
-        Ok(())
     }
     #[allow(clippy::too_many_arguments)]
     pub fn run_external_transform(

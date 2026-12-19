@@ -24,6 +24,7 @@
 | 修改范围 | 入口及职责 |
 | --- | --- |
 | 宿主请求 | `workbench_host/src/protocol.rs` 保留公开入口。子目录的 `frame.rs` 校验帧，`routing.rs` 区分调度动作，`business.rs` 分派业务。平台特定处理沿用条件编译。 |
+| 插件目录 | `workbench_host/src/plugin_catalog.rs` 管理查询、导入、转换和表单。子目录的 `decisions.rs` 处理选择校验、批准、启停和卸载。涉及通道停止时同时检查 `channel_tasks.rs`，复验见[插件管理](PLUGIN_APPLICATION_MANAGEMENT.md#复验入口)。 |
 | 代理任务 | `workbench_host/src/agent_tasks/worker.rs` 持有执行线程和资源，`worker/scheduler.rs` 管理调度器租约、退出确认和待回收记录。 |
 | 插件 I/O | `plugin_runtime/src/io_jobs.rs` 定义公共接口。子目录的 `admission.rs` 接收任务，`worker_loop.rs` 串行处理队列，`execution.rs` 执行任务，`report.rs` 处理结果。 |
 | Windows 文件操作 | `plugin_runtime/src/io_jobs/mutation_commands.rs` 定义会话和上限。同名目录拆分目标选择、预算、批准、暂存、提交、执行和历史查询。 |
